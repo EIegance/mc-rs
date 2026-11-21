@@ -23,9 +23,11 @@ use super::pipes::Pipes;
 use super::proj;
 use super::util::{self, GpuBuffer, HostBuffer, Image, Stage};
 use super::xray::Volume;
+use super::pipes::{DEPTH_FORMAT, VIEW_FORMAT};
 use super::{AtlasUpload, QueueItem, SceneParams, SceneQueue};
 use crate::device::Device;
 use crate::error::VkError;
+use crate::particles::{Fog, FogMode, FrameState, ParticlePass, TextureSlot};
 
 /// Vertices per slab (64 MiB).
 pub const SLAB_VERTS: u32 = 1 << 22;
@@ -64,6 +66,23 @@ pub struct Globals {
     pub counts: [u32; 4],
 }
 
+/// The particles' lightmap (ARGB, index = sky * 16 + block) for a day light of `daylight` (0 to 1), and the light coordinate of a particle without its own
+/// (full sky light). Block light is not dimmed, so an emissive particle stays bright at night.
+pub fn particle_light(daylight: f32) -> ([u32; 256], u32) {
+    let mut map = [0u32; 256];
+    for sky in 0..16usize {
+        for block in 0..16usize {
+            let v = (block as f32 / 15.0).max(sky as f32 / 15.0 * daylight.clamp(0.0, 1.0));
+            let c = (v * 255.0 + 0.5) as u32;
+            map[sky * 16 + block] = 0xFF00_0000 | c << 16 | c << 8 | c;
+        }
+    }
+    (map, 15 << 20)
+}
+
+/// What a fully dark picture multiplies the colours with (the shaders carry the same three numbers).
+pub const NIGHT: [f32; 3] = [0.2, 0.22, 0.34];
+
 /// The sky's top and horizon colours.
 pub fn sky_colors(dark: bool, gradient: bool, flat: [f32; 3]) -> ([f32; 3], [f32; 3]) {
     if !gradient {
@@ -78,7 +97,7 @@ pub fn sky_colors(dark: bool, gradient: bool, flat: [f32; 3]) -> ([f32; 3], [f32
 /// The frame's uniform block for `p` on a `size` view.
 pub fn build_globals(p: &SceneParams, size: [u32; 2]) -> Globals {
     let vk = proj::gl_to_vk(&p.mvp);
-    let (top, mut horizon) = sky_colors(p.dark, p.look.sky, p.flat_sky);
+    let (mut top, mut horizon) = sky_colors(p.dark, p.look.sky, p.flat_sky);
     // ATM-5: a previewed atmosphere's haze takes the place of the Studio's (and tints the horizon); none = exactly the old values
     let atmos = p.atmos_fog.filter(|_| p.look.fog && p.fog.is_some());
     let mut fog_rgb = horizon;
@@ -93,6 +112,14 @@ pub fn build_globals(p: &SceneParams, size: [u32; 2]) -> Globals {
         (None, Some((s, e))) => [s, e, if p.dark { 0.55 } else { 0.8 }, 1.0],
         (None, None) => [0.0, 1.0, 0.0, 0.0],
     };
+    // ATM-5: the time of day. At night the sky, the haze and (in the shaders, `misc.z`) the terrain take the game's cold dark blue; 0 is exactly the day
+    let k = p.darkness.clamp(0.0, 1.0);
+    if k > 0.0 {
+        let dim = |c: [f32; 3]| [0, 1, 2].map(|i| c[i] * (1.0 - k + NIGHT[i] * k));
+        top = dim(top);
+        horizon = dim(horizon);
+        fog_rgb = dim(fog_rgb);
+    }
     let ghost = p.ore_view && p.look.ore_ghost;
     Globals {
         mvp: vk,
@@ -103,7 +130,7 @@ pub fn build_globals(p: &SceneParams, size: [u32; 2]) -> Globals {
         fog_color: [fog_rgb[0], fog_rgb[1], fog_rgb[2], 1.0],
         sky_top: [top[0], top[1], top[2], 1.0],
         sky_horizon: [horizon[0], horizon[1], horizon[2], 1.0],
-        misc: [p.look.sun as u32 as f32, ghost as u32 as f32, 0.0, 0.0],
+        misc: [p.look.sun as u32 as f32, ghost as u32 as f32, k, 0.0],
         screen: [size[0] as f32, size[1] as f32, 0.0, 0.0],
         counts: [0; 4],
     }
@@ -169,6 +196,9 @@ pub struct Scene {
     /// Far to near.
     visible_trans: Vec<(i32, i32)>,
     last_uploaded: usize,
+    /// ATM-5: the game's particle pass in forward-Z mode (made when a frame first has particles) and the revision of the textures it holds.
+    particles: Option<ParticlePass>,
+    particle_rev: Option<u64>,
 }
 
 impl Scene {
@@ -218,6 +248,8 @@ impl Scene {
             visible_opaque: Vec::new(),
             visible_trans: Vec::new(),
             last_uploaded: 0,
+            particles: None,
+            particle_rev: None,
         })
     }
 
@@ -713,6 +745,52 @@ impl Scene {
         Ok(())
     }
 
+    /// ATM-5: makes the particle pass when a frame first has particles and uploads their textures when they are new (before the scene's rendering scope: the
+    /// upload runs its own submit). A failure is reported in the scene's stats and the particles are left out.
+    pub fn prepare_particles(&mut self, p: &SceneParams) {
+        let Some(sp) = p.particles.as_ref() else { return };
+        if self.particles.is_none() {
+            match ParticlePass::new_forward(&self.device, VIEW_FORMAT, DEPTH_FORMAT, self.fif) {
+                Ok(pass) => self.particles = Some(pass),
+                Err(e) => {
+                    self.queue.report(|s| s.error = Some(format!("the particle pass: {e}")));
+                    return;
+                }
+            }
+        }
+        let (Some(pass), Some(t)) = (self.particles.as_mut(), sp.textures.as_ref()) else { return };
+        if self.particle_rev == Some(t.rev) {
+            return;
+        }
+        self.particle_rev = Some(t.rev);
+        for (slot, tex) in [(TextureSlot::Sheet, &t.sheet), (TextureSlot::Content, &t.content)] {
+            if let Some((w, h, rgba)) = tex {
+                if let Err(e) = pass.upload_texture(slot, *w, *h, rgba, false) {
+                    self.queue.report(|s| s.error = Some(format!("a particle texture: {e}")));
+                }
+            }
+        }
+    }
+
+    /// ATM-5: the previewed particles over the finished scene, inside its rendering scope (depth tested against the terrain, never written). The haze is the
+    /// frame's own (linear, radial), the lightmap is the time of day: sky light scaled by the daylight, block light as it is.
+    pub fn record_particles(&mut self, cmd: vk::CommandBuffer, slot: usize, p: &SceneParams, extent: vk::Extent2D) -> Result<(), VkError> {
+        if (p.ore_view && p.look.ore_ghost) || p.xray.is_some() {
+            return Ok(());
+        }
+        let (Some(sp), Some(pass)) = (p.particles.as_ref(), self.particles.as_mut()) else { return Ok(()) };
+        let g = build_globals(p, [extent.width, extent.height]);
+        let fog = if g.fog[3] > 0.5 {
+            Fog { mode: FogMode::Linear, start: g.fog[0], end: g.fog[1].max(g.fog[0] + 1.0), density: 1.0, color: [g.fog_color[0], g.fog_color[1], g.fog_color[2], 1.0], radial: true }
+        } else {
+            Fog::OFF
+        };
+        let (lightmap, current_light) = particle_light(1.0 - p.darkness.clamp(0.0, 1.0));
+        let state = FrameState { modelview: sp.view, projection: sp.proj, view: sp.billboard, fog, lightmap, current_light };
+        pass.record(cmd, slot, extent, &state, &sp.batch)?;
+        Ok(())
+    }
+
     fn clear_depth(&self, cmd: vk::CommandBuffer, extent: vk::Extent2D) {
         let att = [vk::ClearAttachment::default().aspect_mask(vk::ImageAspectFlags::DEPTH).clear_value(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 1.0, stencil: 0 } })];
         let rect = [vk::ClearRect { rect: vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent }, base_array_layer: 0, layer_count: 1 }];
@@ -790,6 +868,8 @@ mod tests {
             far: None,
             xray: None,
             atmos_fog: None,
+            darkness: 0.0,
+            particles: None,
         }
     }
 
@@ -836,6 +916,35 @@ mod tests {
         assert_eq!(g.sky_horizon, plain.sky_horizon);
         // no previewed haze: bit-identical to the Studio's
         assert_eq!(build_globals(&params(), [100, 50]).fog, [100.0, 300.0, 0.8, 1.0]);
+    }
+
+    #[test]
+    fn the_night_darkens_the_sky_and_the_haze_and_the_day_is_unchanged() {
+        let day = build_globals(&params(), [100, 50]);
+        assert_eq!(day.misc[2], 0.0);
+        let mut p = params();
+        p.darkness = 1.0;
+        let night = build_globals(&p, [100, 50]);
+        assert_eq!(night.misc[2], 1.0);
+        for i in 0..3 {
+            assert!((night.sky_top[i] - day.sky_top[i] * NIGHT[i]).abs() < 1e-6);
+            assert!((night.sky_horizon[i] - day.sky_horizon[i] * NIGHT[i]).abs() < 1e-6);
+            assert!((night.fog_color[i] - day.fog_color[i] * NIGHT[i]).abs() < 1e-6);
+        }
+        p.darkness = 0.0;
+        let again = build_globals(&p, [100, 50]);
+        assert_eq!((again.sky_top, again.sky_horizon, again.fog_color, again.misc), (day.sky_top, day.sky_horizon, day.fog_color, day.misc));
+    }
+
+    #[test]
+    fn the_particle_lightmap_follows_the_daylight_and_keeps_block_light() {
+        let (day, cur) = particle_light(1.0);
+        assert_eq!(cur, 15 << 20);
+        assert_eq!(day[15 * 16] & 0xFFFFFF, 0xFFFFFF, "full sky light at noon is white");
+        let (night, _) = particle_light(0.0);
+        assert_eq!(night[15 * 16] & 0xFFFFFF, 0, "sky light at midnight is black");
+        assert_eq!(night[15] & 0xFFFFFF, 0xFFFFFF, "block light 15 stays white");
+        assert_eq!(day[7 * 16 + 7] & 0xFF000000, 0xFF000000);
     }
 
     #[test]

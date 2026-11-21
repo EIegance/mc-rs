@@ -197,6 +197,8 @@ pub struct FrameParams {
     pub far: Option<FarParams>,
     /// ATM-5: the previewed biome atmosphere's haze (the Atmosphere page's view fills it in).
     pub atmos_fog: Option<render_vk::studio::AtmosFog>,
+    /// ATM-5: how dark the picture is (0 = day, the Studio's own look).
+    pub darkness: f32,
 }
 
 impl FrameParams {
@@ -210,7 +212,7 @@ impl FrameParams {
             (n, f.max(far_min))
         };
         let (eye, _, _) = cam.view();
-        Self { mvp: cam.mvp_far(aspect, far_min), anchor, eye, look, ortho, near_far, fog: cam.fog_range(), ore_view, dark, far: None, atmos_fog: None }
+        Self { mvp: cam.mvp_far(aspect, far_min), anchor, eye, look, ortho, near_far, fog: cam.fog_range(), ore_view, dark, far: None, atmos_fog: None, darkness: 0.0 }
     }
 
     /// The host's plain parameters.
@@ -230,6 +232,8 @@ impl FrameParams {
             far: self.far,
             xray: self.look.xray.then(XrayParams::default),
             atmos_fog: self.atmos_fog,
+            darkness: self.darkness,
+            particles: None,
         }
     }
 }
@@ -300,7 +304,14 @@ impl Renderer {
 
     /// The egui paint callback for `rect`: the host draws the view there.
     pub fn callback(&self, rect: egui::Rect, params: FrameParams) -> egui::PaintCallback {
-        egui::PaintCallback { rect, callback: Arc::new(ViewCallback { id: self.queue.id(), queue: self.queue.clone(), params: params.scene() }) }
+        self.callback_with(rect, params, None)
+    }
+
+    /// [`Renderer::callback`] with the previewed biome atmosphere's particles (ATM-5), drawn over the scene by the game's particle pass.
+    pub fn callback_with(&self, rect: egui::Rect, params: FrameParams, particles: Option<Arc<render_vk::studio::StudioParticles>>) -> egui::PaintCallback {
+        let mut scene = params.scene();
+        scene.particles = particles;
+        egui::PaintCallback { rect, callback: Arc::new(ViewCallback { id: self.queue.id(), queue: self.queue.clone(), params: scene }) }
     }
 }
 

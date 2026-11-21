@@ -173,6 +173,7 @@ impl Inner {
             (S::FRAGMENT_SHADER | S::LATE_FRAGMENT_TESTS, A::SHADER_READ | A::DEPTH_STENCIL_ATTACHMENT_WRITE),
             (S::EARLY_FRAGMENT_TESTS | S::LATE_FRAGMENT_TESTS, A::DEPTH_STENCIL_ATTACHMENT_READ | A::DEPTH_STENCIL_ATTACHMENT_WRITE),
         );
+        scene.prepare_particles(p);
         let clear = p.flat_sky;
         let color_att = [vk::RenderingAttachmentInfo::default()
             .image_view(t.color.view)
@@ -190,7 +191,7 @@ impl Inner {
         // SAFETY: `cmd` is recording outside a rendering scope; the images were moved to their attachment layouts
         unsafe { dev.cmd_begin_rendering(cmd, &info) };
         util::set_full_viewport(&dev, cmd, extent);
-        let drawn = scene.record_world(cmd, slot, p, extent);
+        let drawn = scene.record_world(cmd, slot, p, extent).and_then(|()| scene.record_particles(cmd, slot, p, extent));
         // SAFETY: closes the scope opened above
         unsafe { dev.cmd_end_rendering(cmd) };
         drawn?;
@@ -355,7 +356,7 @@ mod tests {
     use crate::studio::{Look, SceneParams};
 
     fn params(look: Look) -> SceneParams {
-        SceneParams { mvp: [0.0; 16], anchor: (0, 0), eye: [0.0; 3], ortho: true, near_far: (200.0, 4000.0), fog: None, look, ore_view: false, dark: false, flat_sky: [0.0; 3], far: None, xray: None, atmos_fog: None }
+        SceneParams { mvp: [0.0; 16], anchor: (0, 0), eye: [0.0; 3], ortho: true, near_far: (200.0, 4000.0), fog: None, look, ore_view: false, dark: false, flat_sky: [0.0; 3], far: None, xray: None, atmos_fog: None, darkness: 0.0, particles: None }
     }
 
     #[test]

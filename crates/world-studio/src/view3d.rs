@@ -1245,6 +1245,7 @@ impl View3d {
         }
         // ATM-5: the previewed biome atmosphere steps with the frame; its haze replaces the Studio's
         let atmos_on = self.atmos.active();
+        let mut particles = None;
         if atmos_on {
             let bias = self.bias();
             let world = crate::atmos_preview::StudioAtmosWorld { region: &self.region, bands: &self.atmos_bands };
@@ -1254,13 +1255,11 @@ impl View3d {
             if let (Some(f), Some(far)) = (params.atmos_fog, params.far.as_mut()) {
                 far.fog = (f.start, f.end);
             }
+            params.darkness = self.atmos.darkness();
+            particles = self.atmos.particles(&self.cam, aspect, reach * 1.5, anchor, bias);
             ctx.request_repaint_after(Duration::from_millis(33));
         }
-        painter.add(self.renderer.callback(rect, params));
-        if atmos_on {
-            let bias = self.bias();
-            self.atmos.draw(ctx, &painter, rect, &mvp, &self.cam, &self.region, anchor, bias);
-        }
+        painter.add(self.renderer.callback_with(rect, params, particles));
         gizmo::draw(&painter, &mvp, rect, &handles, &self.gz);
         for m in &self.tool_marks {
             let Some(y) = m.y else { continue };

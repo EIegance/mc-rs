@@ -108,6 +108,8 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
     let sun = normalize(vec3<f32>(0.45, 0.8, 0.35));
     let lit = 0.55 + 0.45 * max(dot(n, sun), 0.0);
     var rgb = textureLoad(colors, t, i32(pc.level), 0).rgb * lit;
+    // ATM-5: the time of day (misc.z = 0 is the day: the multiplier is exactly 1)
+    rgb = rgb * mix(vec3<f32>(1.0), vec3<f32>(0.2, 0.22, 0.34), g.misc.z);
     let d = length(in.world - g.eye.xyz);
     let f = smoothstep(far.fog.x, far.fog.y, d) * far.fog.z;
     rgb = mix(rgb, g.fog_color.rgb, f);

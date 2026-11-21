@@ -167,6 +167,12 @@ impl Camera {
 
     /// [`Camera::mvp`] with the far plane at least `far_min` blocks away (ST-VK: the far field is drawn beyond the framed area).
     pub fn mvp_far(&self, aspect: f32, far_min: f32) -> Mat4 {
+        let (view, proj) = self.view_proj_far(aspect, far_min);
+        mul(&proj, &view)
+    }
+
+    /// The view and the projection matrix [`Camera::mvp_far`] multiplies (OpenGL convention, column major): the particle pass takes them apart.
+    pub fn view_proj_far(&self, aspect: f32, far_min: f32) -> (Mat4, Mat4) {
         let (eye, yaw, pitch) = self.view();
         let f = Self::fwd(yaw, pitch);
         let at = [eye[0] + f[0], eye[1] + f[1], eye[2] + f[2]];
@@ -181,7 +187,7 @@ impl Camera {
                 perspective(60.0f32.to_radians(), aspect, near, far.max(far_min))
             }
         };
-        mul(&proj, &view)
+        (view, proj)
     }
 
     /// Mouse drag with the primary button: orbit / look / pan (isometric).

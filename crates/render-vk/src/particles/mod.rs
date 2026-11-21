@@ -77,6 +77,8 @@ pub struct ParticlePass {
     /// (sample count, additive): the additive one (ATM-2) is made when a batch first has an additive run.
     pipelines: std::collections::HashMap<(u32, bool), vk::Pipeline>,
     formats: (vk::Format, vk::Format),
+    /// ATM-5: draws into the World Studio's forward-Z depth buffer (`LESS_OR_EQUAL`, the shader writes forward depth) instead of the game's reverse-Z.
+    forward: bool,
     pool: vk::DescriptorPool,
     frame_set: vk::DescriptorSet,
     uniform: HostBuffer,
@@ -91,6 +93,15 @@ impl ParticlePass {
     /// A pass for `frames` frame slots in flight, drawing into attachments of `color_format` and `depth_format` (the frame loop's
     /// `OFFSCREEN_FORMAT` and `DEPTH_FORMAT`).
     pub fn new(device: &Arc<Device>, color_format: vk::Format, depth_format: vk::Format, frames: usize) -> Result<ParticlePass, VkError> {
+        Self::new_with(device, color_format, depth_format, frames, false)
+    }
+
+    /// [`ParticlePass::new`] for a forward-Z depth buffer (the World Studio's views: cleared to 1, nearer is smaller, tested `LESS_OR_EQUAL`).
+    pub fn new_forward(device: &Arc<Device>, color_format: vk::Format, depth_format: vk::Format, frames: usize) -> Result<ParticlePass, VkError> {
+        Self::new_with(device, color_format, depth_format, frames, true)
+    }
+
+    fn new_with(device: &Arc<Device>, color_format: vk::Format, depth_format: vk::Format, frames: usize, forward: bool) -> Result<ParticlePass, VkError> {
         assert!(frames > 0, "a pass needs at least one frame slot");
         let d = device.raw();
         let spirv = particle_spirv();
@@ -103,6 +114,7 @@ impl ParticlePass {
             layout: vk::PipelineLayout::null(),
             pipelines: std::collections::HashMap::new(),
             formats: (color_format, depth_format),
+            forward,
             pool: vk::DescriptorPool::null(),
             frame_set: vk::DescriptorSet::null(),
             uniform: HostBuffer::new(device, UNIFORM_STRIDE * frames as u64, vk::BufferUsageFlags::UNIFORM_BUFFER, MemoryLocation::CpuToGpu, "particle uniforms")?,
@@ -184,8 +196,9 @@ impl ParticlePass {
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .line_width(1.0);
         let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(samples);
-        // reverse-Z: GL's LEQUAL becomes GREATER_OR_EQUAL; glDepthMask(false)
-        let depth_state = vk::PipelineDepthStencilStateCreateInfo::default().depth_test_enable(true).depth_write_enable(false).depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
+        // reverse-Z: GL's LEQUAL becomes GREATER_OR_EQUAL; glDepthMask(false). The World Studio's forward-Z buffer keeps LEQUAL.
+        let compare = if self.forward { vk::CompareOp::LESS_OR_EQUAL } else { vk::CompareOp::GREATER_OR_EQUAL };
+        let depth_state = vk::PipelineDepthStencilStateCreateInfo::default().depth_test_enable(true).depth_write_enable(false).depth_compare_op(compare);
         // glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA) for colour and alpha; the additive pipeline (ATM-2) adds `src * a` and keeps the alpha
         let (dst_color, src_alpha, dst_alpha) = if additive {
             (vk::BlendFactor::ONE, vk::BlendFactor::ZERO, vk::BlendFactor::ONE)
@@ -353,7 +366,11 @@ impl ParticlePass {
             }
             None => return Err(VkError::Alloc("no instance buffer".into())),
         };
-        self.uniform.write(slot as u64 * UNIFORM_STRIDE, &state.uniform_bytes())?;
+        let mut block = state.uniform_bytes();
+        if self.forward {
+            block[data::UNIFORM_OFF_FORWARD..data::UNIFORM_OFF_FORWARD + 4].copy_from_slice(&1u32.to_le_bytes());
+        }
+        self.uniform.write(slot as u64 * UNIFORM_STRIDE, &block)?;
         let any_additive = batch.runs.iter().any(|r| r.blend == RunBlend::Additive);
         for additive in [false, true] {
             if (additive && !any_additive) || self.pipelines.contains_key(&(samples.as_raw(), additive)) {
@@ -441,6 +458,24 @@ mod tests {
         let bytes: Vec<u8> = w.iter().flat_map(|x| x.to_le_bytes()).collect();
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("vs_main") && text.contains("fs_main"));
+    }
+
+    #[test]
+    fn the_forward_flag_sits_in_the_third_word_of_the_flags() {
+        // modelview, projection, fog colour, fog, two view vectors = 192 bytes; the flags follow: radial fog, current light, forward
+        assert_eq!(data::UNIFORM_OFF_FORWARD, 192 + 8);
+        let mut state = FrameState {
+            modelview: [0.0; 16],
+            projection: [0.0; 16],
+            view: View { dx: 0.0, dy: 0.0, dz: 0.0, forwards: 0.0, sideways: 0.0 },
+            fog: Fog::OFF,
+            lightmap: [0; 256],
+            current_light: 7,
+        };
+        state.fog.radial = true;
+        let b = state.uniform_bytes();
+        let word = |i: usize| u32::from_le_bytes(b[192 + i * 4..192 + i * 4 + 4].try_into().unwrap());
+        assert_eq!((word(0), word(1), word(2)), (1, 7, 0), "the frame state leaves the forward word to the pass");
     }
 
     #[test]

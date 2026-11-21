@@ -9,19 +9,19 @@
 //! `AtmosFog` replaces the Studio's smoothstep haze while a profile applies. The volumetric tier (ATM-4's `atmos.wgsl`) is not built yet:
 //! [`FogTier`] is the hook for it.
 
-use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use egui::{Color32, Pos2, Rect};
 use mc_content::atmos::blend::{target_weights, BlendState};
 use mc_content::atmos::def::{SpriteRef, Tint, Weather};
 use mc_content::atmos::fog::{lerp_params, simple_tier, FogBlender, FogParams};
 use mc_content::atmos::sim::{shared_wind, AtmosSim, AtmosWorld, Cell, Env, Instance, Quality};
 use mc_content::atmos::AtmosSet;
 use mc_core::atmos_world::{cell_of_block, cold_temperature};
-use render_vk::studio::AtmosFog;
+use render_vk::particles::{Batch, Instance as PInstance, RunBlend, Shape, TextureSlot, View as PView};
+use render_vk::studio::{AtmosFog, ParticleTextures, StudioParticles};
 
-use crate::camera::{self, CamMode, Camera, Mat4};
+use crate::camera::{CamMode, Camera};
 use crate::voxel::{ChunkBlocks, Region};
 
 /// The preview's own seed: the same picture every time (the game seeds per client).
@@ -152,7 +152,7 @@ pub struct Run {
     clock: i64,
     last_cam: Option<[f64; 3]>,
     pub env: Env,
-    textures: Textures,
+    atlas: Option<Atlas>,
 }
 
 impl Default for Run {
@@ -170,7 +170,7 @@ impl Default for Run {
             clock: 0,
             last_cam: None,
             env: Env::default(),
-            textures: Textures::default(),
+            atlas: None,
         }
     }
 }
@@ -303,49 +303,16 @@ pub fn fog_of(p: &FogParams, cam: &Camera, bias: i32) -> Option<AtmosFog> {
 
 // -------------------------------------------------------------------------------------------------------------------------- the picture
 
-/// The sprites as egui textures: the strips of the set's emitters and the game's `particles.png` (when the user's jar is there).
-#[derive(Default)]
-struct Textures {
-    strips: HashMap<usize, Option<(egui::TextureHandle, u32)>>,
-    /// `Some(None)`: looked for and not found.
-    sheet: Option<Option<egui::TextureHandle>>,
-}
-
-fn decode_rgba(png: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
-    crate::atlas3d::decode(png)
-}
-
-impl Textures {
-    fn strip(&mut self, ctx: &egui::Context, set: &AtmosSet, emitter: usize) -> Option<(egui::TextureId, u32)> {
-        let entry = self.strips.entry(emitter).or_insert_with(|| {
-            let png = set.emitters.get(emitter)?.texture.as_ref()?;
-            let (w, h, rgba) = decode_rgba(png)?;
-            let frames = (w / h.max(1)).max(1) as u32;
-            Some((ctx.load_texture(format!("atmos-strip-{emitter}"), egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba), egui::TextureOptions::NEAREST), frames))
-        });
-        entry.as_ref().map(|(t, f)| (t.id(), *f))
+/// How dark the picture is at `time` (0 = day, 1 = night): one minus the game's sky brightness for the clock (the celestial angle of 1.6.4, the same
+/// `cos * 2 + 0.5` clamp as the sky light), so dusk and dawn go through the middle as they do in the game.
+pub fn darkness(time: u32) -> f32 {
+    let mut f = (time % 24000) as f32 / 24000.0 - 0.25;
+    if f < 0.0 {
+        f += 1.0;
     }
-
-    fn sheet(&mut self, ctx: &egui::Context) -> Option<egui::TextureId> {
-        let entry = self.sheet.get_or_insert_with(|| {
-            let jar = crate::atlas3d::find_jar()?;
-            let (w, h, rgba) = crate::atlas3d::jar_png(&jar, "textures/particle/particles.png").or_else(|| crate::atlas3d::jar_png(&jar, "particles.png"))?;
-            Some(ctx.load_texture("atmos-particles-sheet", egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba), egui::TextureOptions::NEAREST))
-        });
-        entry.as_ref().map(|t| t.id())
-    }
-}
-
-/// One particle ready to paint.
-struct Quad {
-    depth: f32,
-    additive: bool,
-    corners: [Pos2; 4],
-    uv: [Pos2; 4],
-    color: Color32,
-    texture: Option<egui::TextureId>,
-    radius: f32,
-    center: Pos2,
+    let angle = f + (1.0 - (((f * std::f32::consts::PI).cos() + 1.0) / 2.0) - f) / 3.0;
+    let daylight = ((angle * std::f32::consts::TAU).cos() * 2.0 + 0.5).clamp(0.0, 1.0);
+    1.0 - daylight
 }
 
 /// The colour a tint multiplies a sprite with (approximate: the Studio has no per-biome colour maps in the preview).
@@ -358,141 +325,172 @@ pub fn tint_rgb(tint: Tint, biome_fog: [f32; 3]) -> [f32; 3] {
     }
 }
 
-/// Whether a solid block lies between `from` and `to` (render space; the two end blocks do not count): a voxel walk.
-pub fn blocked(region: &Region, from: [f32; 3], to: [f32; 3]) -> bool {
-    let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
-    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-    if len < 1.5 {
-        return false;
+/// Where a pack emitter's strip is in the content atlas: `[u0, v0, u1, v1]` of the whole strip and the number of frames in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StripUv {
+    pub rect: [f32; 4],
+    pub frames: u32,
+}
+
+/// The atlas the pass uploads, and where each emitter's strip is in it.
+struct Atlas {
+    textures: Arc<ParticleTextures>,
+    strips: Vec<Option<StripUv>>,
+}
+
+/// The tallest content atlas (the strips are 8 to 32 px high, a pack holds at most 1 MiB of them).
+const ATLAS_MAX_H: usize = 8192;
+
+/// The strips of the set's emitters stacked into one picture (each at the left edge of its own rows): the picture and each emitter's place in it. An
+/// emitter whose strip does not decode, or does not fit, has none (its particles are left out).
+pub fn build_atlas(set: &AtmosSet) -> (Option<(u32, u32, Vec<u8>)>, Vec<Option<StripUv>>) {
+    let mut decoded: Vec<Option<(usize, usize, Vec<u8>)>> = Vec::new();
+    for e in &set.emitters {
+        decoded.push(e.texture.as_ref().and_then(|png| crate::atlas3d::decode(png)));
     }
-    let mut cell = [from[0].floor() as i32, from[1].floor() as i32, from[2].floor() as i32];
-    let end = [to[0].floor() as i32, to[1].floor() as i32, to[2].floor() as i32];
-    let step = [if d[0] > 0.0 { 1 } else { -1 }, if d[1] > 0.0 { 1 } else { -1 }, if d[2] > 0.0 { 1 } else { -1 }];
-    let mut tmax = [f32::INFINITY; 3];
-    let mut tdelta = [f32::INFINITY; 3];
-    for k in 0..3 {
-        if d[k].abs() > 1e-9 {
-            let next = if step[k] > 0 { cell[k] as f32 + 1.0 } else { cell[k] as f32 };
-            tmax[k] = (next - from[k]) / d[k];
-            tdelta[k] = 1.0 / d[k].abs();
+    let width = decoded.iter().flatten().map(|d| d.0).max().unwrap_or(0);
+    let mut rows = 0usize;
+    let mut at: Vec<Option<usize>> = Vec::new();
+    for d in &decoded {
+        match d {
+            Some((_, h, _)) if rows + h <= ATLAS_MAX_H => {
+                at.push(Some(rows));
+                rows += h;
+            }
+            _ => at.push(None),
         }
     }
-    // (at most the box's own size in steps: the walk ends at the particle's block)
-    for _ in 0..(len as usize * 3 + 8) {
-        let k = if tmax[0] <= tmax[1] && tmax[0] <= tmax[2] {
-            0
-        } else if tmax[1] <= tmax[2] {
-            1
-        } else {
-            2
+    if width == 0 || rows == 0 {
+        return (None, vec![None; set.emitters.len()]);
+    }
+    let mut rgba = vec![0u8; width * rows * 4];
+    let mut strips = Vec::new();
+    for (d, y) in decoded.iter().zip(&at) {
+        let (Some((w, h, px)), Some(y)) = (d, y) else {
+            strips.push(None);
+            continue;
         };
-        if tmax[k] >= 1.0 {
-            return false;
+        for row in 0..*h {
+            let dst = ((y + row) * width) * 4;
+            rgba[dst..dst + w * 4].copy_from_slice(&px[row * w * 4..(row + 1) * w * 4]);
         }
-        cell[k] += step[k];
-        tmax[k] += tdelta[k];
-        if cell == end {
-            return false;
-        }
-        if matches!(cell_of_block(i32::from(region.id_rel(cell[0], cell[1], cell[2]))), Cell::Solid) {
-            return true;
+        let frames = ((w / (*h).max(1)).max(1)) as u32;
+        strips.push(Some(StripUv { rect: [0.0, *y as f32 / rows as f32, *w as f32 / width as f32, (y + h) as f32 / rows as f32], frames }));
+    }
+    (Some((width as u32, rows as u32, rgba)), strips)
+}
+
+/// A 256 x 256 stand-in for `particles.png` when the user's jar is not there: a soft white disc in every 16 px cell.
+fn fallback_sheet() -> (u32, u32, Vec<u8>) {
+    let mut rgba = vec![255u8; 256 * 256 * 4];
+    for y in 0..256usize {
+        for x in 0..256usize {
+            let (dx, dy) = ((x % 16) as f32 + 0.5 - 8.0, (y % 16) as f32 + 0.5 - 8.0);
+            let r = (dx * dx + dy * dy).sqrt() / 7.5;
+            rgba[(y * 256 + x) * 4 + 3] = ((1.0 - r * r).clamp(0.0, 1.0) * 255.0) as u8;
         }
     }
-    false
+    (256, 256, rgba)
+}
+
+/// The game's `particles.png` from the user's jar (or the stand-in), read once.
+fn sheet() -> (u32, u32, Vec<u8>) {
+    static SHEET: std::sync::OnceLock<(u32, u32, Vec<u8>)> = std::sync::OnceLock::new();
+    SHEET
+        .get_or_init(|| {
+            let from_jar = crate::atlas3d::find_jar().and_then(|jar| crate::atlas3d::jar_png(&jar, "textures/particle/particles.png").or_else(|| crate::atlas3d::jar_png(&jar, "particles.png")));
+            match from_jar {
+                Some((w, h, rgba)) => (w as u32, h as u32, rgba),
+                None => fallback_sheet(),
+            }
+        })
+        .clone()
+}
+
+static TEX_REV: AtomicU64 = AtomicU64::new(1);
+
+fn make_atlas(set: &AtmosSet) -> Atlas {
+    let (content, strips) = build_atlas(set);
+    Atlas { textures: Arc::new(ParticleTextures { rev: TEX_REV.fetch_add(1, Ordering::Relaxed), sheet: Some(sheet()), content }), strips }
+}
+
+/// The camera's billboard vectors as the particle shader takes them (`ActiveRenderInfo`'s: the screen's left in `dx`, `dz`, its up in `forwards`, `dy`, `sideways`).
+pub fn billboard(cam: &Camera) -> PView {
+    let (_, yaw, pitch) = cam.view();
+    let f = Camera::fwd(yaw, pitch);
+    // right = f x (0, 1, 0), up = right x f
+    let r = [-f[2], 0.0, f[0]];
+    let l = (r[0] * r[0] + r[2] * r[2]).sqrt().max(1e-6);
+    let r = [r[0] / l, 0.0, r[2] / l];
+    let u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
+    PView { dx: -r[0], dy: u[1], dz: -r[2], forwards: u[0], sideways: u[2] }
+}
+
+/// The particles of a frame as the game's particle pass takes them: far to near, the alpha sprites first, then the additive ones. A particle's texture is
+/// the sheet (`vanilla:<n>` frames) or the content atlas (strips); light is the pass's (full sky) except an emissive particle, which has full block light.
+pub fn build_batch(instances: &[Instance], set: &AtmosSet, strips: &[Option<StripUv>], eye: [f32; 3], anchor: (i32, i32), bias: i32, biome_fog: [f32; 3]) -> Batch {
+    struct Item {
+        dist: f32,
+        slot: TextureSlot,
+        additive: bool,
+        inst: PInstance,
+    }
+    let mut items: Vec<Item> = Vec::with_capacity(instances.len());
+    for inst in instances {
+        let Some(entry) = set.emitters.get(inst.emitter) else { continue };
+        let (slot, uv) = match entry.def.sprite_ref() {
+            Ok(SpriteRef::Pack(_)) => match strips.get(inst.emitter).copied().flatten() {
+                Some(s) => {
+                    let f = (inst.frame % s.frames.max(1)) as f32;
+                    let w = s.rect[2] - s.rect[0];
+                    (TextureSlot::Content, [s.rect[0] + w * f / s.frames as f32, s.rect[0] + w * (f + 1.0) / s.frames as f32, s.rect[1], s.rect[3]])
+                }
+                None => continue,
+            },
+            Ok(SpriteRef::Vanilla(n)) => {
+                let cell = (n + inst.frame).min(255);
+                let (col, row) = ((cell % 16) as f32, (cell / 16) as f32);
+                (TextureSlot::Sheet, [col / 16.0, (col + 1.0) / 16.0, row / 16.0, (row + 1.0) / 16.0])
+            }
+            Err(_) => continue,
+        };
+        let pos = [(inst.pos[0] - f64::from(anchor.0)) as f32, (inst.pos[1] + f64::from(bias)) as f32, (inst.pos[2] - f64::from(anchor.1)) as f32];
+        let tint = tint_rgb(inst.tint, biome_fog);
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        let color = [byte(inst.color[0] * tint[0]), byte(inst.color[1] * tint[1]), byte(inst.color[2] * tint[2]), byte(inst.color[3])];
+        let light = inst.emissive.then_some(15 << 4);
+        let d = [pos[0] - eye[0], pos[1] - eye[1], pos[2] - eye[2]];
+        items.push(Item { dist: d[0] * d[0] + d[1] * d[1] + d[2] * d[2], slot, additive: inst.additive, inst: PInstance::new(pos, inst.half_size, uv, color, light, Shape::Billboard).with_rotation(inst.rot) });
+    }
+    // (alpha before additive, each far to near: a stable order, so the picture does not flicker)
+    items.sort_by(|a, b| a.additive.cmp(&b.additive).then(b.dist.total_cmp(&a.dist)));
+    let mut batch = Batch::default();
+    for it in items {
+        batch.push_blend(it.slot, if it.additive { RunBlend::Additive } else { RunBlend::Alpha }, it.inst);
+    }
+    batch
 }
 
 impl Run {
-    /// Paints the particles over the 3D view `rect` (the view's `mvp`, in render space: world x and z minus the `anchor`, rows = world y + `bias`).
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw(&mut self, ctx: &egui::Context, painter: &egui::Painter, rect: Rect, mvp: &Mat4, cam: &Camera, region: &Region, anchor: (i32, i32), bias: i32) {
-        let Some(set) = self.set.clone() else { return };
+    /// The frame's particles for the GPU pass (None without particles), from the camera that draws the view: `aspect` and `far_min` are the ones its matrices
+    /// were made with, `anchor` / `bias` the render space's origin and the rows under world y 0.
+    pub fn particles(&mut self, cam: &Camera, aspect: f32, far_min: f32, anchor: (i32, i32), bias: i32) -> Option<Arc<StudioParticles>> {
+        let set = self.set.clone()?;
         if self.sim.quality() == Quality::Off {
-            return;
+            return None;
         }
+        let instances = self.instances();
+        let biome_fog = self.env.biome_fog;
+        let atlas = self.atlas.get_or_insert_with(|| make_atlas(&set));
         let (eye, _, _) = cam.view();
-        let px_per_block_at_1 = if cam.mode == CamMode::Iso { 0.0 } else { rect.height() * 0.5 / (30.0f32).to_radians().tan() };
-        let mut quads: Vec<Quad> = Vec::new();
-        for inst in self.instances() {
-            let p = [(inst.pos[0] - f64::from(anchor.0)) as f32, (inst.pos[1] + f64::from(bias)) as f32, (inst.pos[2] - f64::from(anchor.1)) as f32];
-            let c = camera::project(mvp, p);
-            if c[3] < 0.3 {
-                continue;
-            }
-            let (nx, ny) = (c[0] / c[3], c[1] / c[3]);
-            if nx.abs() > 1.2 || ny.abs() > 1.2 {
-                continue;
-            }
-            let center = Pos2::new(rect.min.x + (nx * 0.5 + 0.5) * rect.width(), rect.min.y + (0.5 - ny * 0.5) * rect.height());
-            if blocked(region, eye, p) {
-                continue;
-            }
-            let half_px = if cam.mode == CamMode::Iso { inst.half_size * rect.height() * 0.5 / cam.iso_half.max(4.0) } else { inst.half_size * px_per_block_at_1 / c[3] };
-            let half_px = half_px.clamp(1.0, 160.0);
-            let (s, co) = inst.rot.sin_cos();
-            let corner = |dx: f32, dy: f32| center + egui::vec2(dx * co - dy * s, dx * s + dy * co) * half_px;
-            let corners = [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)];
-            let entry = set.emitters.get(inst.emitter);
-            let (texture, uv) = match entry.map(|e| e.def.sprite_ref()) {
-                Some(Ok(SpriteRef::Pack(_))) => match self.textures.strip(ctx, &set, inst.emitter) {
-                    Some((id, frames)) => {
-                        let f = (inst.frame % frames.max(1)) as f32;
-                        let (u0, u1) = (f / frames as f32, (f + 1.0) / frames as f32);
-                        (Some(id), [Pos2::new(u0, 0.0), Pos2::new(u1, 0.0), Pos2::new(u1, 1.0), Pos2::new(u0, 1.0)])
-                    }
-                    None => (None, [Pos2::ZERO; 4]),
-                },
-                Some(Ok(SpriteRef::Vanilla(n))) => match self.textures.sheet(ctx) {
-                    Some(id) => {
-                        let cell = n + inst.frame;
-                        let (col, row) = ((cell % 16) as f32, (cell / 16) as f32);
-                        let (u0, u1, v0, v1) = (col / 16.0, (col + 1.0) / 16.0, row / 16.0, (row + 1.0) / 16.0);
-                        (Some(id), [Pos2::new(u0, v0), Pos2::new(u1, v0), Pos2::new(u1, v1), Pos2::new(u0, v1)])
-                    }
-                    None => (None, [Pos2::ZERO; 4]),
-                },
-                _ => (None, [Pos2::ZERO; 4]),
-            };
-            let tint = tint_rgb(inst.tint, self.env.biome_fog);
-            let a = inst.color[3].clamp(0.0, 1.0);
-            let lit = if inst.emissive { 1.0 } else { 0.9 };
-            let (r, g, b) = ((inst.color[0] * tint[0] * lit).clamp(0.0, 1.0), (inst.color[1] * tint[1] * lit).clamp(0.0, 1.0), (inst.color[2] * tint[2] * lit).clamp(0.0, 1.0));
-            let u8_of = |v: f32| (v * 255.0 + 0.5) as u8;
-            // premultiplied: an alpha sprite keeps its alpha, an additive one has none (it only adds)
-            let color = if inst.additive { Color32::from_rgba_premultiplied(u8_of(r * a), u8_of(g * a), u8_of(b * a), 0) } else { Color32::from_rgba_premultiplied(u8_of(r * a), u8_of(g * a), u8_of(b * a), u8_of(a)) };
-            quads.push(Quad { depth: c[3], additive: inst.additive, corners, uv, color, texture, radius: half_px, center });
-        }
-        // alpha first, then additive; each far to near
-        for additive in [false, true] {
-            let mut list: Vec<&Quad> = quads.iter().filter(|q| q.additive == additive).collect();
-            list.sort_by(|a, b| b.depth.total_cmp(&a.depth));
-            let mut mesh: Option<(Option<egui::TextureId>, egui::Mesh)> = None;
-            for q in list {
-                let Some(tex) = q.texture else {
-                    // no sprite (the jar is missing): a soft disc
-                    if let Some((_, m)) = mesh.take() {
-                        painter.add(egui::Shape::mesh(m));
-                    }
-                    painter.circle_filled(q.center, q.radius, q.color);
-                    continue;
-                };
-                if mesh.as_ref().is_none_or(|(t, _)| *t != Some(tex)) {
-                    if let Some((_, m)) = mesh.take() {
-                        painter.add(egui::Shape::mesh(m));
-                    }
-                    mesh = Some((Some(tex), egui::Mesh::with_texture(tex)));
-                }
-                if let Some((_, m)) = mesh.as_mut() {
-                    let base = m.vertices.len() as u32;
-                    for i in 0..4 {
-                        m.vertices.push(egui::epaint::Vertex { pos: q.corners[i], uv: q.uv[i], color: q.color });
-                    }
-                    m.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-                }
-            }
-            if let Some((_, m)) = mesh.take() {
-                painter.add(egui::Shape::mesh(m));
-            }
-        }
+        let batch = build_batch(&instances, &set, &atlas.strips, eye, anchor, bias, biome_fog);
+        let (view, proj) = cam.view_proj_far(aspect, far_min);
+        Some(Arc::new(StudioParticles { batch, view, proj, billboard: billboard(cam), textures: Some(atlas.textures.clone()) }))
+    }
+
+    /// How dark the preview is at the clock of the controls (the Studio's picture follows the Time slider).
+    pub fn darkness(&self) -> f32 {
+        darkness(self.settings.time)
     }
 }
 
@@ -908,22 +906,157 @@ mod tests {
         assert_eq!(run.fog_for(&cam, 0), None);
     }
 
+    fn test_strip(frames: u32, h: u32, shade: u8) -> Vec<u8> {
+        let w = frames * h;
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, w, h);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut wr = enc.write_header().unwrap();
+            let px: Vec<u8> = (0..w * h).flat_map(|i| [shade, (i % w / h * 30) as u8, 9, 255]).collect();
+            wr.write_image_data(&px).unwrap();
+        }
+        out
+    }
+
+    /// A set of one profile with a strip emitter (4 frames of 8 px), a second strip emitter (2 frames of 16 px) and a vanilla-frame emitter.
+    fn strip_set() -> AtmosSet {
+        use mc_content::atmos::def::{Blend, EmitterDef, ProfileDef};
+        let a = EmitterDef { sprite: "a".into(), frames: 4, ..EmitterDef::default() };
+        let b = EmitterDef { sprite: "b".into(), frames: 2, blend: Blend::Additive, ..EmitterDef::default() };
+        let c = EmitterDef { sprite: "vanilla:17".into(), frames: 3, ..EmitterDef::default() };
+        let profile = ProfileDef { name: "S".into(), biomes: vec!["forest".into()], emitters: vec!["a".into(), "b".into(), "c".into()], ..ProfileDef::default() };
+        let (sa, sb) = (test_strip(4, 8, 10), test_strip(2, 16, 200));
+        let entries = mc_content::atmos::pack_entries("s", &profile, &[("a", &a), ("b", &b), ("c", &c)], &[("a", &sa), ("b", &sb)]).unwrap();
+        let set = AtmosSet::from_entries("t", &entries);
+        assert!(set.problems.is_empty(), "{:?}", set.problems);
+        set
+    }
+
+    fn inst(emitter: usize, pos: [f64; 3], frame: u32, additive: bool, emissive: bool) -> Instance {
+        Instance { pos, half_size: 0.1, color: [1.0, 0.5, 0.25, 0.8], frame, rot: 0.0, emitter, tint: Tint::None, additive, emissive }
+    }
+
     #[test]
-    fn a_solid_block_hides_a_particle_and_air_or_the_end_blocks_do_not() {
+    fn the_strips_are_stacked_into_one_atlas_with_their_places() {
+        let set = strip_set();
+        let (atlas, strips) = build_atlas(&set);
+        let (w, h, rgba) = atlas.expect("an atlas");
+        // a is 32 x 8, b is 32 x 16: 32 wide, 24 high; the vanilla emitter has no strip
+        assert_eq!((w, h, rgba.len()), (32, 24, 32 * 24 * 4));
+        assert_eq!(strips.len(), 3);
+        assert_eq!(strips[0], Some(StripUv { rect: [0.0, 0.0, 1.0, 8.0 / 24.0], frames: 4 }));
+        assert_eq!(strips[1], Some(StripUv { rect: [0.0, 8.0 / 24.0, 1.0, 1.0], frames: 2 }));
+        assert_eq!(strips[2], None);
+        // the pixels went where the rects say: a's red is 10, b's is 200
+        assert_eq!(rgba[0], 10);
+        assert_eq!(rgba[(8 * 32) * 4], 200);
+        // frame 3 of a (x 24..32) has green 90, frame 1 of b (x 16..32) has green 30
+        assert_eq!(rgba[(5 * 32 + 25) * 4 + 1], 90);
+        assert_eq!(rgba[((8 + 3) * 32 + 20) * 4 + 1], 30);
+        // no strips at all: no atlas
+        let none = AtmosSet::default();
+        assert_eq!(build_atlas(&none), (None, vec![]));
+    }
+
+    #[test]
+    fn the_batch_is_alpha_then_additive_far_to_near_with_the_right_textures_and_light() {
+        let set = strip_set();
+        let (_, strips) = build_atlas(&set);
+        let eye = [0.0, 0.0, 0.0];
+        // render space = world - anchor; anchor (10, 20), no bias
+        let instances = vec![
+            inst(0, [10.0 + 1.0, 0.0, 20.0], 1, false, false),  // alpha, near
+            inst(1, [10.0 + 2.0, 0.0, 20.0], 0, true, false),   // additive
+            inst(0, [10.0 + 5.0, 0.0, 20.0], 3, false, false),  // alpha, far
+            inst(2, [10.0 + 3.0, 0.0, 20.0], 1, false, true),   // vanilla frame 18, emissive, alpha, middle
+        ];
+        let batch = build_batch(&instances, &set, &strips, eye, (10, 20), 0, [0.7, 0.8, 1.0]);
+        assert_eq!(batch.len(), 4);
+        let xs: Vec<f32> = batch.instances.iter().map(|i| i.pos[0]).collect();
+        assert_eq!(xs, vec![5.0, 3.0, 1.0, 2.0], "alpha far to near, then the additive");
+        let runs: Vec<(TextureSlot, u32, RunBlend)> = batch.runs.iter().map(|r| (r.texture, r.count, r.blend)).collect();
+        assert_eq!(runs, vec![(TextureSlot::Content, 1, RunBlend::Alpha), (TextureSlot::Sheet, 1, RunBlend::Alpha), (TextureSlot::Content, 1, RunBlend::Alpha), (TextureSlot::Content, 1, RunBlend::Additive)]);
+        // vanilla:17 + frame 1 = cell 18: column 2, row 1 of the 16 x 16 sheet
+        assert_eq!(batch.instances[1].uv, [2.0 / 16.0, 3.0 / 16.0, 1.0 / 16.0, 2.0 / 16.0]);
+        assert_eq!(batch.instances[1].own_light(), Some(15 << 4), "emissive: full block light");
+        assert_eq!(batch.instances[0].own_light(), None);
+        // frame 3 of a 4-frame strip: the last quarter of its width; and the colour is the sprite's colour times its alpha as the fade left it
+        let u = batch.instances[0].uv;
+        assert!((u[0] - 0.75).abs() < 1e-6 && (u[1] - 1.0).abs() < 1e-6 && u[2] == 0.0);
+        assert_eq!(batch.instances[0].color, [255, 128, 64, 204]);
+        // the bias moves the rows (render y = world y + bias)
+        let b2 = build_batch(&instances[..1], &set, &strips, eye, (10, 20), 128, [0.0; 3]);
+        assert_eq!(b2.instances[0].pos[1], 128.0);
+        // an emitter whose strip is missing is left out, and an empty frame makes an empty batch
+        let b3 = build_batch(&instances[..1], &set, &[None, None, None], eye, (10, 20), 0, [0.0; 3]);
+        assert!(b3.is_empty());
+        assert!(build_batch(&[], &set, &strips, eye, (0, 0), 0, [0.0; 3]).is_empty());
+    }
+
+    #[test]
+    fn the_billboard_vectors_follow_the_camera() {
+        // looking north (yaw 0, pitch 0): the screen's left is -x... the shader's left vector is (-1, 0, 0) negated right = (-1, 0, 0), up is +y
+        let mut cam = Camera::framing(CamMode::Fly, 64.0);
+        cam.yaw = 0.0;
+        cam.pitch = 0.0;
+        let v = billboard(&cam);
+        assert!((v.dx + 1.0).abs() < 1e-6 && v.dz.abs() < 1e-6 && (v.dy - 1.0).abs() < 1e-6 && v.forwards.abs() < 1e-6 && v.sideways.abs() < 1e-6, "{v:?}");
+        // looking east: right is +z, so the left vector is -z
+        cam.yaw = std::f32::consts::FRAC_PI_2;
+        let v = billboard(&cam);
+        assert!(v.dx.abs() < 1e-6 && (v.dz + 1.0).abs() < 1e-6 && (v.dy - 1.0).abs() < 1e-6, "{v:?}");
+        // looking down the up vector leans forward (it has a horizontal part), the left vector stays horizontal
+        cam.yaw = 0.0;
+        cam.pitch = -std::f32::consts::FRAC_PI_4;
+        let v = billboard(&cam);
+        assert!(v.dy > 0.0 && v.dy < 1.0 && v.sideways.abs() > 0.1);
+    }
+
+    #[test]
+    fn the_picture_darkens_with_the_clock_like_the_game_sky() {
+        assert!(darkness(6000) < 1e-6, "noon is bright");
+        assert!(darkness(18000) > 0.99, "midnight is dark");
+        let dusk = darkness(12500);
+        assert!(dusk > 0.2 && dusk < 0.95, "dusk is in between ({dusk})");
+        // morning and evening mirror each other, and the clock wraps
+        assert!((darkness(1000) - darkness(11000)).abs() < 0.01);
+        assert_eq!(darkness(30000), darkness(6000));
+        assert!(darkness(0) < 0.2, "sunrise is nearly day");
+    }
+
+    #[test]
+    fn the_run_hands_the_gpu_a_batch_with_the_atlas_and_nothing_when_off() {
         let (region, _) = bed();
-        // the roof block at (5, 66, 5) in the middle chunk: render space x = world x + 16, z = world z + 16
-        let roof = [5.5 + 16.0, 66.5, 5.5 + 16.0];
-        let (above, beside) = ([roof[0], 70.0, roof[2]], [roof[0] + 6.0, 66.5, roof[2]]);
-        // from the other side of the block
-        assert!(blocked(&region, [roof[0] - 3.0, 66.5, roof[2]], [roof[0] + 3.0, 66.5, roof[2]]));
-        // over the top: clear
-        assert!(!blocked(&region, above, [above[0] + 6.0, 70.0, above[2]]));
-        // the particle sits in the block itself: it is not "behind" it
-        assert!(!blocked(&region, beside, [roof[0] + 0.2, 66.5, roof[2]]));
-        // the ground hides what is below it
-        assert!(blocked(&region, [20.0, 70.0, 20.0], [20.0, 40.0, 20.0]));
-        // too close to matter
-        assert!(!blocked(&region, [20.0, 70.0, 20.0], [20.5, 70.0, 20.0]));
+        let set = set_with(["forest", "ice_plains"]);
+        let mut run = Run::default();
+        let cam = Camera::framing(CamMode::Fly, 64.0);
+        assert!(run.particles(&cam, 1.5, 0.0, (-16, -16), 0).is_none(), "no set, no particles");
+        run.configure(Some(Feed { set: set.clone(), rev: 1, settings: Settings::default() }));
+        let world = StudioAtmosWorld { region: &region, bands: &[] };
+        for _ in 0..120 {
+            run.tick(&world, [4.0, 66.0, 8.0]);
+        }
+        let sp = run.particles(&cam, 1.5, 0.0, (-16, -16), 0).expect("particles");
+        assert!(sp.batch.len() > 20, "{}", sp.batch.len());
+        let tex = sp.textures.as_ref().unwrap();
+        assert!(tex.sheet.is_some());
+        // the same set keeps the same textures revision; a new set gets a new one
+        let again = run.particles(&cam, 1.5, 0.0, (-16, -16), 0).unwrap();
+        assert_eq!(again.textures.as_ref().unwrap().rev, tex.rev);
+        run.configure(Some(Feed { set, rev: 2, settings: Settings::default() }));
+        run.tick(&world, [4.0, 66.0, 8.0]);
+        let fresh = run.particles(&cam, 1.5, 0.0, (-16, -16), 0).unwrap();
+        assert!(fresh.textures.as_ref().unwrap().rev > tex.rev);
+        // quality Off: nothing
+        run.configure(Some(Feed { set: run.set.clone().unwrap(), rev: 2, settings: Settings { particles: false, ..Settings::default() } }));
+        run.tick(&world, [4.0, 66.0, 8.0]);
+        assert!(run.particles(&cam, 1.5, 0.0, (-16, -16), 0).is_none());
+        // the stand-in sheet has a soft disc in every cell
+        let (w, h, px) = fallback_sheet();
+        assert_eq!((w, h), (256, 256));
+        assert!(px[(8 * 256 + 8) * 4 + 3] > 240 && px[3] < 40, "opaque in the middle of a cell, clear at its corner");
     }
 
     #[test]
