@@ -11,7 +11,7 @@ User decisions of 2026-11-21 are in `docs/extensions/villagers/GUARDS-DESIGN.md`
   Repairs cost no materials (the existing machinery's rule), 16 blocks per mason per day. Needs `village_life` and `guards`.
   A shot creeper does not explode in 1.6.4, so "shot and blows up" has no case apart from the fuse running out.
 - **D3, hostile in a house.** Infested = monster (not an enderman) within 4.5 blocks of the point 2.5 inside a village door, or 2.5 of the door. Villagers' picks into the house (3 blocks around that point + 5.5) go to the bell,
-  `StayIndoors` skips the door, the guards get an alert at the monster every 100 ticks and the house's monsters count as at a child for the choice. Villagers already inside are not moved (they flee the zombie as before).
+  `StayIndoors` skips the door, the guards get an alert at the monster every 100 ticks and the house's monsters count as at a child for the choice. A villager already inside gets the bell as its pick (it comes out when it can); the zombie flee goal still runs first. A flee that runs for the door was tried (villagers shut in with a zombie) and dropped: a closed door made the paths stop at it and villagers died in the doorway, no better than the vanilla corner flight.
 - **Cost**: one box query per loaded village every 10 ticks, and a `vox_pick` wrapper that checks an empty list. Nothing runs for a village without creepers or infested houses.
 - **A/B switch**: `rt.menace.off` (tests only, env `DEFEND_OFF=1` in the report tests) makes every rule above behave as before.
 - Numbers: see the report (`U:/mcwt/reports/agent-aea1862eae9f5b514.md`).
