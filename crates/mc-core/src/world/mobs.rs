@@ -2893,7 +2893,12 @@ impl World {
                         // VOX-THREATS hook 4: a siege's sapper blows its planned, recorded breach; any other creeper is vanilla
                         if !(self.vox.is_some() && self.vox_sapper_blast_by(id, x, y, z)) {
                             self.explosion_drop_all_next = self.backports.is(mc_backports::Feature::ExplosionDrops);
+                            // VOX-GUARD-DEFEND-2 hook 2: a creeper blowing in a village with a guard near records the blocks it destroys (the masons rebuild them)
+                            let recording = griefing && self.vox.is_some() && self.vox_menace_blast_begin(x, y, z);
                             self.explode_ext(Some(id), x, y, z, power, griefing);
+                            if recording {
+                                self.vox_menace_blast_end();
+                            }
                         }
                         c.base.removed = true;
                     }

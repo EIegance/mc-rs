@@ -701,8 +701,10 @@ impl World {
         for p in blocks {
             let id = self.get_block(p.x, p.y, p.z);
             if id > 0 {
-                if id != 46 {
-                    let meta = self.get_block_metadata(p.x, p.y, p.z);
+                // (VOX-GUARD-DEFEND-2: a block the village's ledger took drops nothing, the ledger is where it is; `self.vox` is `None` otherwise)
+                let meta = self.get_block_metadata(p.x, p.y, p.z);
+                let recorded = self.vox.is_some() && self.vox_menace_blast_record(p.x, p.y, p.z, id, meta);
+                if id != 46 && !recorded {
                     self.drop_items_luck(p.x, p.y, p.z, id, meta, crate::bp_ext::explosion::drop_chance(drop_all, power));
                 }
                 self.set_block_with_metadata(p.x, p.y, p.z, 0, 0, 3);

@@ -287,7 +287,7 @@ impl World {
     }
 
     /// The ledgers changed: the block-write hook's cell set is rebuilt at its next look.
-    fn vox_threat_dirty(&mut self) {
+    pub(in crate::world) fn vox_threat_dirty(&mut self) {
         if let Some(v) = self.vox.as_mut() {
             v.rt.threat.cells = None;
         }
@@ -1559,7 +1559,7 @@ impl World {
     }
 
     /// The bell, a bed or a VOX workstation: never broken by a threat (their stores are not items).
-    fn vox_threat_station(&self, id: i32, x: i32, y: i32, z: i32) -> bool {
+    pub(in crate::world) fn vox_threat_station(&self, id: i32, x: i32, y: i32, z: i32) -> bool {
         id == BED || super::poi::is_poi_id(id) || self.vox.as_ref().is_some_and(|v| v.stores.contains_key(&[x, y, z]))
     }
 

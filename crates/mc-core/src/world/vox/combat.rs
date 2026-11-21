@@ -99,6 +99,10 @@ pub fn threat_of(kind: MobKind) -> u32 {
 
 /// The share of one monster: (melee guards, archers).
 pub fn caps(kind: MobKind) -> (u32, u32) {
+    // (VOX-GUARD-DEFEND-2: a creeper is shot, never fought in melee: two archers on it)
+    if kind == MobKind::Creeper {
+        return (0, 2);
+    }
     let t = threat_of(kind);
     (2 * t, t)
 }
@@ -301,7 +305,7 @@ impl World {
         nav_flag: &mut i32,
         nav_cooldown: &mut i32,
     ) -> Option<u64> {
-        let mut cands = self.vox_guard_cands(e, l)?;
+        let mut cands = self.vox_guard_cands(e, l, self.vox_menace_shoots_creepers(ax))?;
         let archer = is_archer(l);
         order(&mut cands, archer);
         // (each candidate has its own path verdict - one unreachable monster must not turn the reachable ones down - and a pick makes at most MAX_PATH_CHECKS searches)
@@ -361,9 +365,9 @@ impl World {
         }
     }
 
-    /// The candidates of guard `e`: the monsters (not creepers, not endermen) in its detection box with the guards already on each and the villagers near each.
+    /// The candidates of guard `e`: the monsters (creepers only for an archer, not endermen) in its detection box with the guards already on each and the villagers near each.
     /// One entity query. `None`: no monster at all.
-    fn vox_guard_cands(&self, e: &EntityBase, l: &LivingBase) -> Option<Vec<Cand>> {
+    fn vox_guard_cands(&self, e: &EntityBase, l: &LivingBase, creepers: bool) -> Option<Vec<Cand>> {
         let range = l.follow_range();
         let b = e.shape.grown(range, detect_vertical(range), range);
         let now = self.time;
@@ -384,7 +388,7 @@ impl World {
                 return;
             }
             if super::super::targets::is_monster_kind(o.kind) {
-                if matches!(o.kind, MobKind::Creeper | MobKind::Enderman) || shun.is_some_and(|s| s.get(&(e.id, id)).is_some_and(|t| *t > now)) || unreach.is_some_and(|s| s.get(&(e.id, id)).is_some_and(|c| c.0 > now && d2(c.1, [o.base.x, o.base.y, o.base.z]) <= UNREACH_MON_MOVE * UNREACH_MON_MOVE && d2(c.2, [e.x, e.y, e.z]) <= UNREACH_GUARD_MOVE * UNREACH_GUARD_MOVE)) {
+                if matches!(o.kind, MobKind::Enderman) || (o.kind == MobKind::Creeper && !creepers) || shun.is_some_and(|s| s.get(&(e.id, id)).is_some_and(|t| *t > now)) || unreach.is_some_and(|s| s.get(&(e.id, id)).is_some_and(|c| c.0 > now && d2(c.1, [o.base.x, o.base.y, o.base.z]) <= UNREACH_MON_MOVE * UNREACH_MON_MOVE && d2(c.2, [e.x, e.y, e.z]) <= UNREACH_GUARD_MOVE * UNREACH_GUARD_MOVE)) {
                     return;
                 }
                 mons.push((id, (o.base.x, o.base.y, o.base.z), o.kind, o.mob.attack_target));
@@ -416,7 +420,7 @@ impl World {
                     // (near a villager, or after one: its target)
                     let near = |child: bool| folk.iter().any(|(f, q, c)| (!child || *c) && (Some(*f) == hunts || ((q.0 - p.0).powi(2) + (q.2 - p.2).powi(2) <= r2 && (q.1 - p.1).abs() < 3.0)));
                     let (melee, archers) = on.get(&id).copied().unwrap_or_default();
-                    Cand { id, dist: (dx * dx + dy * dy + dz * dz).sqrt(), melee, archers, caps: caps(kind), near_villager: near(false) || pulled.is_some_and(|h| h.get(&id).is_some_and(|u| *u > now)), near_child: near(true) }
+                    Cand { id, dist: (dx * dx + dy * dy + dz * dz).sqrt(), melee, archers, caps: caps(kind), near_villager: near(false) || pulled.is_some_and(|h| h.get(&id).is_some_and(|u| *u > now)), near_child: near(true) || self.vox_menace_house_mob(id) }
                 })
                 .collect(),
         )
@@ -469,7 +473,7 @@ impl World {
         if let Some(v) = self.vox.as_mut() {
             v.rt.combat.checks += 1;
         }
-        let Some(cands) = self.vox_guard_cands(e, l) else { return true };
+        let Some(cands) = self.vox_guard_cands(e, l, self.vox_menace_shoots_creepers(ax)) else { return true };
         let archer = is_archer(l);
         let Some(mine) = cands.iter().find(|c| c.id == t) else { return true };
         // (the counts are the other guards': the guard itself is not in the query. Over the share: the others fill it already)

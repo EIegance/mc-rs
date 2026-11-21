@@ -30,6 +30,8 @@ pub(super) enum Scn {
     Complex,
     /// The real director's siege (`/village siege start`).
     Siege,
+    /// Three creepers that hunt the villagers from three sides, with zombies, beside two houses (VOX-GUARD-DEFEND-2).
+    Creeper,
 }
 
 #[derive(Debug, Default)]
@@ -49,16 +51,18 @@ pub(super) struct Out {
     /// Idle / stuck guard-ticks by cause (`idle <nearest monster>` / `stuck <goals> <target kind>`), and the deaths (who, where, the nearest monster and guard).
     pub causes: std::collections::BTreeMap<String, u64>,
     pub deaths: Vec<String>,
+    /// Blocks the creeper blasts recorded for the masons.
+    pub crater: u64,
 }
 
-fn monster(w: &mut World, kind: MobKind, x: f64, y: f64, z: f64, raid_skeletons: bool) -> u64 {
+pub(super) fn monster(w: &mut World, kind: MobKind, x: f64, y: f64, z: f64, raid_skeletons: bool) -> u64 {
     let mut m = w.new_animal(kind, x, y, z);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 0.0, 0.0);
     if kind == MobKind::Zombie {
         m.living.equipment[4] = Some(ItemStack::new(298, 1, 0));
     }
     // (a raider, as the siege makes it: it goes for the villagers; a creeper, a spider and a regular night's skeleton are vanilla: players only)
-    if kind == MobKind::Zombie || (raid_skeletons && kind == MobKind::Skeleton) {
+    if kind == MobKind::Zombie || (raid_skeletons && matches!(kind, MobKind::Skeleton | MobKind::Creeper)) {
         let has = m.targets.goals.iter().any(|(_, g)| matches!(g, TargetGoal::ActiveTarget { kind: TargetKind::Villager, .. }));
         if !has {
             m.targets.goals.push((2, TargetGoal::ActiveTarget { kind: TargetKind::Villager, chance: 0, check_visibility: true, target: None, time_without_visibility: 0 }));
@@ -68,7 +72,7 @@ fn monster(w: &mut World, kind: MobKind, x: f64, y: f64, z: f64, raid_skeletons:
     w.next_entity_id
 }
 
-fn mob(w: &World, id: u64) -> Option<&PathMob> {
+pub(super) fn mob(w: &World, id: u64) -> Option<&PathMob> {
     match w.entity_map.get(&id) {
         Some(Entity::PathMob(m)) if !m.base.removed && m.living.health > 0.0 => Some(m),
         _ => None,
@@ -149,6 +153,13 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
     if scn == Scn::Complex {
         complex_terrain(&mut w);
     }
+    if scn == Scn::Creeper {
+        creeper_terrain(&mut w);
+    }
+    // (`DEFEND_OFF=1`: the A/B run, every rule of vox-guard-defend-2 off)
+    if std::env::var("DEFEND_OFF").is_ok() {
+        w.vox.as_mut().unwrap().rt.menace.off = true;
+    }
     let (gids, vids) = populate(&mut w, if scn == Scn::Siege { 4 + (seed as usize) % 4 } else { 7 });
     w.ambient_darkness = 11;
     let start = if scn == Scn::Siege { 13990 } else { 13490 };
@@ -175,6 +186,16 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
             spawns.push((60, MobKind::Skeleton, -12.0 + j(&mut rng), 61.0, 25.0));
             spawns.push((100, MobKind::Spider, -30.0, 61.0, 4.0 + j(&mut rng)));
             spawns.push((200, MobKind::Creeper, 4.0 + j(&mut rng), 61.0, -30.0));
+        }
+        Scn::Creeper => {
+            let j = |r: &mut Lcg| r.range(-4.0, 4.0);
+            spawns.push((0, MobKind::Creeper, 30.0, 61.0, j(&mut rng)));
+            spawns.push((40, MobKind::Creeper, -28.0, 61.0, j(&mut rng)));
+            spawns.push((120, MobKind::Creeper, j(&mut rng), 61.0, -30.0));
+            spawns.push((0, MobKind::Zombie, 33.0, 61.0, j(&mut rng)));
+            spawns.push((60, MobKind::Zombie, -33.0, 61.0, j(&mut rng)));
+            spawns.push((200, MobKind::Zombie, j(&mut rng), 61.0, 33.0));
+            spawns.push((0, MobKind::Zombie, 23.5, 61.0, 0.5));
         }
         Scn::Siege => {}
     }
@@ -308,6 +329,7 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
             break;
         }
     }
+    out.crater = w.vox.as_ref().map_or(0, |v| v.rt.menace.recorded);
     out.villagers_dead = vids.iter().filter(|&&v| !alive(&w, v)).count();
     out.guards_dead = gids.iter().filter(|&&g| !alive(&w, g)).count();
     out.near_dead = low.len();
@@ -318,7 +340,7 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
 
 fn line(name: &str, seed: u64, o: &Out) -> String {
     format!(
-        "{name} seed {seed}: villagers dead {} guards dead {} near-dead {} cleared {:?} left {} idle {} stuck {} | {}",
+        "{name} seed {seed}: villagers dead {} guards dead {} near-dead {} cleared {:?} left {} idle {} stuck {} crater {} | {}",
         o.villagers_dead,
         o.guards_dead,
         o.near_dead,
@@ -326,6 +348,7 @@ fn line(name: &str, seed: u64, o: &Out) -> String {
         o.left.len(),
         o.idle_no_target,
         o.stuck_target,
+        o.crater,
         o.deaths.iter().take(3).map(|d| d.replace(" died @", "@").replace("nearest monster ", "m ").replace("nearest guard ", "g ").replace(" away", "")).collect::<Vec<_>>().join(" | ")
     )
 }
@@ -378,10 +401,34 @@ fn voxdefend_report_siege() {
     report("siege", Scn::Siege, 5000);
 }
 
+#[test]
+fn voxdefend_report_creeper() {
+    report("creeper", Scn::Creeper, 4500);
+}
+
+/// The creeper scenario's terrain: the plank house (interior x 20..26) and a second one west of the village, both with a registered door (the structures a blast is recorded for).
+fn creeper_terrain(w: &mut World) {
+    house(w);
+    for x in -27..=-19 {
+        for z in -4..=4 {
+            for y in 61..=64 {
+                if y == 64 || x == -19 || x == -27 || z == -4 || z == 4 {
+                    put(w, x, y, z, 5, 0);
+                }
+            }
+        }
+    }
+    put(w, -19, 61, 0, 64, 0);
+    put(w, -19, 62, 0, 64, 8);
+    let a = w.villages.list[0];
+    let d = w.villages.new_door(crate::village::VillageDoor::new(-19, 61, 0, -1, 0, 0));
+    w.villages.village_add_door(a, d);
+}
+
 // ---- the rules ---------------------------------------------------------------------------------------------------------------------------------------
 
 /// An armed guard of level 3 on duty at `(x, z)` (the village around the origin, alerted by nothing).
-fn armed_guard(w: &mut World, x: f64, z: f64) -> u64 {
+pub(super) fn armed_guard(w: &mut World, x: f64, z: f64) -> u64 {
     let g = guard_at(w, [6, 61, -6], x, z, 3, None);
     if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&g) {
         let v = std::sync::Arc::make_mut(m.vil.vox.as_mut().unwrap());
@@ -394,7 +441,7 @@ fn armed_guard(w: &mut World, x: f64, z: f64) -> u64 {
 }
 
 /// Holds a monster in place (no move, no health change).
-fn hold(w: &mut World, id: u64, x: f64, z: f64) {
+pub(super) fn hold(w: &mut World, id: u64, x: f64, z: f64) {
     if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
         World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
         (m.base.velocity_x, m.base.velocity_y, m.base.velocity_z) = (0.0, 0.0, 0.0);
@@ -408,7 +455,7 @@ fn blow(w: &mut World, g: u64, by: u64) {
     m.living.last_attacked_time = m.base.ticks + 1;
 }
 
-fn target_of(w: &World, g: u64) -> Option<u64> {
+pub(super) fn target_of(w: &World, g: u64) -> Option<u64> {
     mob(w, g).and_then(|m| m.mob.attack_target)
 }
 
