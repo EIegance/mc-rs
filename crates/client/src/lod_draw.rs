@@ -234,7 +234,7 @@ mod real {
     }
 
     pub fn mask_key(a: &DrawArgs<'_>, player: (i32, i32)) -> MaskKey {
-        (a.mesh_epoch, a.compile_gen, player, a.window, a.served_radius, a.ring_chunks)
+        (a.mesh_epoch, compile_gen(a), player, a.window, a.served_radius, a.ring_chunks)
     }
 
 
@@ -247,6 +247,21 @@ mod real {
         let (x0, x1) = (x0.max(player.0 - served), x1.min(player.0 + served));
         let (z0, z1) = (z0.max(player.1 - served), z1.min(player.1 + served));
         (x0 <= x1 && z0 <= z1).then(|| (x0 as i64 * 16, z0 as i64 * 16, (x1 as i64 + 1) * 16, (z1 as i64 + 1) * 16))
+    }
+
+    /// LOD-SEAM-HOLD: on unless `MC_LOD_HOLD=0` (the A/B of the picture metrics: the cover of before, the mask made again only when a column flips).
+    fn hold_on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("MC_LOD_HOLD").ok().as_deref() != Some("0"))
+    }
+
+    /// What the cover mask and the plan cover follow of the mesh queue (0 with the hold rule off: the key of before).
+    fn compile_gen(a: &DrawArgs<'_>) -> u64 {
+        if hold_on() {
+            a.compile_gen
+        } else {
+            0
+        }
     }
 
     fn window_columns(w: Option<(i32, i32, i32, i32)>) -> i64 {
@@ -347,7 +362,8 @@ mod real {
             let player = ((a.pos.0.floor() as i32) >> 4, (a.pos.2.floor() as i32) >> 4);
             let cover = match a.ring_chunks {
                 Some(n) => crate::lod_ring::plan_cover(a.window, player, a.served_radius, n),
-                None => self.hold_cover(a, player),
+                None if hold_on() => self.hold_cover(a, player),
+                None => cover_rect(a.window, player, a.served_radius),
             };
             let p = ViewParams { dim: a.dim, max_distance: a.distance_chunks as f64 * 16.0, quality_px: a.quality_px, cover };
             self.view.set_look(a.pos, a.yaw);
@@ -515,7 +531,7 @@ mod real {
         fn cover(&mut self, a: &DrawArgs<'_>, player: (i32, i32)) {
             // (RD80-1: without the ring the mask is a function of the meshed columns, the window and the player's column: not made again for the same ones; 26 000 columns every 5 ticks)
             // (LOD-SEAM-HOLD: a section that compiles later does not flip `column_meshed` but does flip `meshed` (`column_compiled_to`): the compile generation is in the key)
-            let key = (a.meshed_gen, a.compile_gen, a.window, player);
+            let key = (a.meshed_gen, compile_gen(a), a.window, player);
             if self.ring.is_none() {
                 if self.cover_key == Some(key) {
                     return;

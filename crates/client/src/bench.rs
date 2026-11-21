@@ -34,6 +34,9 @@ struct State {
     /// `zoom=1`: the zoom key counts as held from path tick `zoom_at` on (the zoom amount is the option's).
     zoom: bool,
     zoom_at: i32,
+    /// LOD-SEAM-HOLD (a teleport): from path tick `jump_at` on (0: never) the whole path is shifted by `jump_dx` / `jump_dz` blocks.
+    jump_at: i32,
+    jump: (f64, f64),
     /// Ticks the player has stood in the world.
     ticks: i32,
     done: bool,
@@ -76,6 +79,8 @@ fn parse(text: &str) -> State {
         clear: get("clear", 0.0) != 0.0,
         zoom: get("zoom", 0.0) != 0.0,
         zoom_at: get("zoom_at", 0.0) as i32,
+        jump_at: get("jump_at", 0.0) as i32,
+        jump: (get("jump_dx", 0.0), get("jump_dz", 0.0)),
         ticks: 0,
         done: false,
         synced: false,
@@ -109,6 +114,10 @@ fn pose_at(s: &State, bt: i32) -> Pose {
             yaw = (s.fly_yaw + 25.0 * (2.0 * std::f64::consts::PI * k / 200.0).sin()) as f32;
             pitch = (5.0 + 8.0 * (2.0 * std::f64::consts::PI * k / 130.0).sin()) as f32;
         }
+    }
+    if s.jump_at > 0 && bt >= s.jump_at {
+        x += s.jump.0;
+        z += s.jump.1;
     }
     Pose { x, y, z, yaw, pitch }
 }
