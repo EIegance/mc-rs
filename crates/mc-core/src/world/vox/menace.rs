@@ -42,8 +42,14 @@ pub const HOUSE_INSIDE: f64 = 4.5;
 pub const HOUSE_DOOR: f64 = 2.5;
 pub const HOUSE_ZONE: f64 = 5.5;
 pub const HOUSE_DY: f64 = 3.0;
+/// How far past the door plane (toward the inside, blocks) a monster must be to count: in the doorway itself (`HOUSE_DOORWAY`) or in the room (`HOUSE_SIDE`).
+pub const HOUSE_SIDE: f64 = 0.3;
+pub const HOUSE_DOORWAY: f64 = -0.3;
 /// Ticks between two alerts for one infested house.
 pub const HOUSE_ALERT_EVERY: i64 = 100;
+
+/// A village door: (its block, the interior point, the indoors offset).
+type DoorPoint = ([i32; 3], [f64; 3], (f64, f64));
 
 /// An infested house's alert: (the vanilla village, its door, the cell of the monster).
 type Alert = (usize, [i32; 3], (i32, i32, i32));
@@ -134,7 +140,7 @@ impl World {
                 continue;
             }
             let (cx, cy, cz, rr) = (f64::from(c.0), f64::from(c.1), f64::from(c.2), r + 24.0);
-            let doors: Vec<([i32; 3], [f64; 3])> = v.doors.iter().filter_map(|&d| self.villages.doors.get(d)).map(|d| ([d.x, d.y, d.z], inside_of(d.x, d.y, d.z, d.indoors_offset_x, d.indoors_offset_z))).collect();
+            let doors: Vec<DoorPoint> = v.doors.iter().filter_map(|&d| self.villages.doors.get(d)).map(|d| ([d.x, d.y, d.z], inside_of(d.x, d.y, d.z, d.indoors_offset_x, d.indoors_offset_z), (f64::from(d.indoors_offset_x), f64::from(d.indoors_offset_z)))).collect();
             let b = Aabb::new(cx - rr, cy - 24.0, cz - rr, cx + rr, cy + 24.0, cz + rr);
             let em = &self.entity_map;
             self.for_each_in_box_of(&b, section_class::MOB, |id, en| {
@@ -148,10 +154,12 @@ impl World {
                     let hunts = m.mob.attack_target.is_some_and(|t| matches!(em.get(&t), Some(Entity::PathMob(o)) if o.kind == MobKind::Villager));
                     creepers.push(Creeper { id, pos: p, hiss, hunts });
                 }
-                for (door, inside) in &doors {
-                    let near_inside = horiz(p, *inside) <= HOUSE_INSIDE && (p[1] - inside[1]).abs() <= HOUSE_DY;
+                for (door, inside, off) in &doors {
+                    // (only a monster on the inside of the door plane: one outside a closed door or on an outer wall is no infestation, the villagers stay in their beds)
                     let dc = [f64::from(door[0]) + 0.5, f64::from(door[1]), f64::from(door[2]) + 0.5];
-                    let at_door = horiz(p, dc) <= HOUSE_DOOR && (p[1] - dc[1]).abs() <= HOUSE_DY;
+                    let side = (p[0] - dc[0]) * off.0 + (p[2] - dc[2]) * off.1;
+                    let near_inside = side > HOUSE_SIDE && horiz(p, *inside) <= HOUSE_INSIDE && (p[1] - inside[1]).abs() <= HOUSE_DY;
+                    let at_door = side > HOUSE_DOORWAY && horiz(p, dc) <= HOUSE_DOOR && (p[1] - dc[1]).abs() <= HOUSE_DY;
                     if near_inside || at_door {
                         if !houses.iter().any(|h| h.door == *door) {
                             houses.push(House { door: *door, inside: *inside });
@@ -307,10 +315,28 @@ impl World {
         if !guard {
             return false;
         }
+        // (nobody repairs without a mason: the blast is vanilla, its blocks drop)
+        if !self.vox_menace_has_mason(vi) {
+            return false;
+        }
         if let Some(v) = self.vox.as_mut() {
             v.rt.menace.blast = Some(Blast { vi, doors });
         }
         true
+    }
+
+    /// Whether the village record `vi` has a mason: one alive within its radius (+8, as the dawn count), or the dawn count says so.
+    fn vox_menace_has_mason(&self, vi: usize) -> bool {
+        let Some(rec) = self.vox.as_ref().and_then(|v| v.villages.get(vi)) else { return false };
+        if rec.threat.masons > 0 {
+            return true;
+        }
+        let (c, r) = (rec.center, f64::from(rec.radius.max(16) + 8));
+        self.entity_map.values().any(|e| {
+            let Entity::PathMob(m) = e else { return false };
+            let (dx, dz) = (m.base.x - f64::from(c.0), m.base.z - f64::from(c.2));
+            m.kind == MobKind::Villager && !m.base.removed && m.living.health > 0.0 && m.age >= 0 && dx * dx + dz * dz <= r * r && m.vil.vox.as_deref().is_some_and(|v| v.prof == Prof::Mason)
+        })
     }
 
     pub(in crate::world) fn vox_menace_blast_end(&mut self) {
@@ -324,12 +350,16 @@ impl World {
     pub(in crate::world) fn vox_menace_blast_record(&mut self, x: i32, y: i32, z: i32, id: i32, meta: i32) -> bool {
         let Some(bl) = self.vox.as_ref().and_then(|v| v.rt.menace.blast.as_ref()) else { return false };
         let (vi, near) = (bl.vi, bl.doors.iter().any(|d| ((x - d[0]).pow(2) + (z - d[2]).pow(2)) as f64 <= STRUCT_RADIUS * STRUCT_RADIUS && (y - d[1]).abs() <= STRUCT_DY));
-        if !near || damage::upper_door(id, meta) || damage::junk(id) || damage::protected(id, self.vox_threat_station(id, x, y, z)) {
+        if !near || damage::upper_door(id, meta) || matches!(id, 46 | 52) || damage::junk(id) || damage::protected(id, self.vox_threat_station(id, x, y, z)) {
             return false;
         }
         let hinge = matches!(id, 64 | 71) && self.get_block(x, y + 1, z) == id && self.get_block_metadata(x, y + 1, z) & 9 == 9;
         let (now, day) = (self.time, self.day_time / 24000);
         let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(vi)) else { return false };
+        // (a cell still waiting for its repair keeps its first entry; what stands there now is not the original and drops as usual)
+        if let Some(old) = rec.threat.ledger.entries.iter().find(|o| o.pos == [x, y, z]) {
+            return old.id == id && old.meta == meta && !old.added;
+        }
         let event = if rec.threat.act == crate::vox_ext::threat::Act::Idle { day } else { rec.threat.day };
         let mut e = damage::Entry::broken([x, y, z], id, meta, damage::Cause::Blast);
         e.hinge = hinge;

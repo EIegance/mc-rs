@@ -354,3 +354,85 @@ fn a_clear_house_is_not_blocked() {
     assert!(!w.vox_menace_house_blocked((22, 61, 2)));
     assert!(mob(&w, z).is_none());
 }
+
+// ---------------------------------------------------------------- PREBUILD-0719-FIX
+
+/// M1: a monster outside the closed door or on an outer wall is no infestation: a villager asleep in its bed stays there all night. A zombie inside is (the control).
+#[test]
+fn a_sleeping_villager_stays_in_bed_with_a_zombie_outside_the_door_or_on_the_wall() {
+    for (zx, zz, infested) in [(17.5, 0.5, false), (18.5, 0.5, false), (28.5, 0.5, false), (23.5, -5.5, false), (23.5, 0.5, true)] {
+        let mut w = village_world();
+        house(&mut w);
+        w.ambient_darkness = 11;
+        let v = villager_at(&mut w, 22.5, 2.5, false, [22, 61, 2]);
+        let z = monster(&mut w, MobKind::Zombie, zx, 61.0, zz, false);
+        let mut min_x = f64::MAX;
+        let mut any = false;
+        for t in 0..300 {
+            hold(&mut w, z, zx, zz);
+            if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&z) {
+                m.living.health = 20.0;
+            }
+            run(&mut w, NIGHT + t, 1);
+            min_x = min_x.min(at(&w, v).0);
+            any |= !rt(&w).houses.is_empty();
+        }
+        assert_eq!(any, infested, "zombie at ({zx}, {zz}): the house is infested only by one inside");
+        if !infested {
+            assert_eq!(rt(&w).diverted, 0, "zombie at ({zx}, {zz}): nobody was sent out");
+            assert!(!w.vox_menace_house_blocked((22, 61, 2)));
+            assert!(min_x > 19.5, "zombie at ({zx}, {zz}): the villager never left the house: {min_x:.1}");
+            assert!(alive(&w, v));
+        }
+    }
+}
+
+/// L1: TNT and a spawner in a blast are never recorded (they prime / drop as in vanilla, the masons would duplicate them).
+#[test]
+fn a_creeper_blast_never_records_tnt_or_a_spawner() {
+    let (mut w, _) = crater_world();
+    put(&mut w, 22, 61, 1, 46, 0);
+    put(&mut w, 22, 61, 2, 52, 0);
+    run(&mut w, MORNING, 40);
+    assert!(w.vox_menace_blast_begin(22.5, 61.0, 0.5));
+    assert!(!w.vox_menace_blast_record(22, 61, 1, 46, 0), "TNT: vanilla");
+    assert!(!w.vox_menace_blast_record(22, 61, 2, 52, 0), "a spawner: vanilla");
+    assert!(w.vox_menace_blast_record(22, 62, 1, 5, 0), "(planks are)");
+    w.vox_menace_blast_end();
+    assert!(ledger(&w).iter().all(|e| e.id != 46 && e.id != 52));
+}
+
+/// L2: a village with a guard but no mason records nothing: the blast drops its items as in vanilla.
+#[test]
+fn a_village_without_a_mason_does_not_record_the_crater_and_its_blocks_drop() {
+    let (mut w, masons) = crater_world();
+    for id in masons {
+        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+            m.living.health = 0.0;
+            m.base.removed = true;
+        }
+    }
+    run(&mut w, MORNING, 40);
+    creeper_blows_at(&mut w, 22.5, 0.5);
+    run(&mut w, MORNING + 40, 3);
+    assert!(ledger(&w).is_empty(), "no mason: nothing is recorded");
+    assert_eq!(rt(&w).recorded, 0);
+    assert!(items(&w) > 0, "the destroyed planks dropped");
+}
+
+/// L3: a cell still waiting for its repair keeps the original entry, but a different block the player put there is not recorded: it drops as usual.
+#[test]
+fn a_blast_over_a_cell_waiting_for_repair_keeps_the_entry_and_the_players_block_drops() {
+    let (mut w, _) = crater_world();
+    run(&mut w, MORNING, 40);
+    let e = damage::Entry::broken([21, 61, 1], 5, 0, damage::Cause::Blast);
+    assert!(w.vox.as_mut().unwrap().villages[0].threat.ledger.record(e, 20, 0));
+    put(&mut w, 21, 61, 1, 4, 0);
+    assert!(w.vox_menace_blast_begin(22.5, 61.0, 0.5));
+    assert!(!w.vox_menace_blast_record(21, 61, 1, 4, 0), "the player's cobblestone drops");
+    assert!(w.vox_menace_blast_record(21, 61, 1, 5, 0), "(the original block is covered by its entry)");
+    w.vox_menace_blast_end();
+    let l = ledger(&w);
+    assert_eq!(l.iter().filter(|e| e.pos == [21, 61, 1]).count(), 1);
+    assert_eq!(l.iter().find(|e| e.pos == [21, 61, 1]).unwrap().id, 5, "the original entry is kept");
+}
