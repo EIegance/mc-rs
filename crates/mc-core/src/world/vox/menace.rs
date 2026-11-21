@@ -65,6 +65,8 @@ pub struct House {
     pub door: [i32; 3],
     /// The interior point (2.5 blocks inside the door) the zone is measured from.
     pub inside: [f64; 3],
+    /// The cell two blocks outside the door (where a villager runs to).
+    pub out: [i32; 3],
 }
 
 /// The blast being recorded: the village record, and its doors (the structures).
@@ -134,7 +136,7 @@ impl World {
                 continue;
             }
             let (cx, cy, cz, rr) = (f64::from(c.0), f64::from(c.1), f64::from(c.2), r + 24.0);
-            let doors: Vec<([i32; 3], [f64; 3])> = v.doors.iter().filter_map(|&d| self.villages.doors.get(d)).map(|d| ([d.x, d.y, d.z], inside_of(d.x, d.y, d.z, d.indoors_offset_x, d.indoors_offset_z))).collect();
+            let doors: Vec<([i32; 3], [f64; 3], [i32; 3])> = v.doors.iter().filter_map(|&d| self.villages.doors.get(d)).map(|d| ([d.x, d.y, d.z], inside_of(d.x, d.y, d.z, d.indoors_offset_x, d.indoors_offset_z), [d.x - 2 * d.indoors_offset_x, d.y, d.z - 2 * d.indoors_offset_z])).collect();
             let b = Aabb::new(cx - rr, cy - 24.0, cz - rr, cx + rr, cy + 24.0, cz + rr);
             let em = &self.entity_map;
             self.for_each_in_box_of(&b, section_class::MOB, |id, en| {
@@ -148,13 +150,13 @@ impl World {
                     let hunts = m.mob.attack_target.is_some_and(|t| matches!(em.get(&t), Some(Entity::PathMob(o)) if o.kind == MobKind::Villager));
                     creepers.push(Creeper { id, pos: p, hiss, hunts });
                 }
-                for (door, inside) in &doors {
+                for (door, inside, out) in &doors {
                     let near_inside = horiz(p, *inside) <= HOUSE_INSIDE && (p[1] - inside[1]).abs() <= HOUSE_DY;
                     let dc = [f64::from(door[0]) + 0.5, f64::from(door[1]), f64::from(door[2]) + 0.5];
                     let at_door = horiz(p, dc) <= HOUSE_DOOR && (p[1] - dc[1]).abs() <= HOUSE_DY;
                     if near_inside || at_door {
                         if !houses.iter().any(|h| h.door == *door) {
-                            houses.push(House { door: *door, inside: *inside });
+                            houses.push(House { door: *door, inside: *inside, out: *out });
                             alerts.push((a, *door, (floor_d(p[0]), floor_d(p[1]), floor_d(p[2]))));
                         }
                         mobs.insert(id);
@@ -358,6 +360,20 @@ impl World {
         }
         let Some(dr) = self.villages.doors.get(d) else { return false };
         self.vox.as_ref().is_some_and(|v| v.rt.menace.houses.iter().any(|h| h.door == [dr.x, dr.y, dr.z]))
+    }
+
+    /// The cell a villager inside an infested house runs to, away from the monster `from` (the vanilla flee goal picks a spot at random away from it, which in a closed
+    /// room is a corner): the door's outside, when the villager is nearer to the door than the monster is. `None`: not inside an infested house, or the monster is at the door.
+    pub(in crate::world) fn vox_menace_exit_cell(&self, e: &EntityBase, from: [f64; 3]) -> Option<(i32, i32, i32)> {
+        if !self.vox_menace_on() {
+            return None;
+        }
+        let me = [e.x, e.y, e.z];
+        self.vox.as_ref()?.rt.menace.houses.iter().find_map(|h| {
+            let inside = horiz(h.inside, me) <= HOUSE_ZONE && (h.inside[1] - me[1]).abs() <= HOUSE_DY;
+            let door = [f64::from(h.door[0]) + 0.5, f64::from(h.door[1]), f64::from(h.door[2]) + 0.5];
+            (inside && horiz(door, me) + 1.0 < horiz(door, from)).then_some((h.out[0], h.out[1], h.out[2]))
+        })
     }
 
     /// The monsters of an infested house come first in a guard's choice.

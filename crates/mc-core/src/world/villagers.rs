@@ -150,10 +150,14 @@ impl World {
                 let kind = ax.kind;
                 // (`getVec3dPool().create(target.x, target.y, target.z)`)
                 self.vec3_pool.create_n(1);
-                let Some((x, y, z)) = self.target_finder_ext(e, l, Some(&ax.vil), 16, 7, Some(so), move |w, x, y, z| match kind {
-                    MobKind::Creeper => w.monster_pathfinding_favor(x, y, z),
-                    MobKind::Ocelot => w.animal_pathfinding_favor(x, y, z),
-                    _ => 0.0f32,
+                // (VOX-GUARD-DEFEND-2: a villager shut in a house with a monster runs for the door, not into a corner)
+                let exit = if self.vox.is_some() && *class == crate::entity::FleeClass::Zombie { self.vox_menace_exit_cell(e, [tx, ty, tz]) } else { None };
+                let Some((x, y, z)) = exit.or_else(|| {
+                    self.target_finder_ext(e, l, Some(&ax.vil), 16, 7, Some(so), move |w, x, y, z| match kind {
+                        MobKind::Creeper => w.monster_pathfinding_favor(x, y, z),
+                        MobKind::Ocelot => w.animal_pathfinding_favor(x, y, z),
+                        _ => 0.0f32,
+                    })
                 }) else {
                     return false;
                 };
