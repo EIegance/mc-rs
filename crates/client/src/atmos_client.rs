@@ -31,7 +31,7 @@ use crate::gfx_options::parse_bool;
 
 /// The keys in the order of the file.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const KEYS: &[&str] = &["biome_atmosphere", "atmos_particles"];
+pub const KEYS: &[&str] = &["biome_atmosphere", "atmos_particles", "atmos_fog"];
 
 /// `atmos_particles`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -67,17 +67,53 @@ impl ParticleSetting {
     }
 }
 
+/// `atmos_fog` (ATM-3): the fog tier of the profiles' haze. `Auto` is the best tier the card handles: Simple (the game's own linear fog, tinted and
+/// shortened), until a later tier exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FogSetting {
+    #[default]
+    Auto,
+    Off,
+    Simple,
+}
+
+impl FogSetting {
+    pub fn key(self) -> &'static str {
+        match self {
+            FogSetting::Auto => "auto",
+            FogSetting::Off => "off",
+            FogSetting::Simple => "simple",
+        }
+    }
+
+    pub fn parse(v: &str) -> Option<FogSetting> {
+        Some(match v.trim().to_ascii_lowercase().as_str() {
+            "auto" => FogSetting::Auto,
+            "off" => FogSetting::Off,
+            "simple" => FogSetting::Simple,
+            _ => return None,
+        })
+    }
+
+    /// Whether the Simple tier runs.
+    pub fn simple(self) -> bool {
+        self != FogSetting::Off
+    }
+}
+
 /// The options.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AtmosOptions {
     /// `biome_atmosphere`: the master switch.
     pub on: bool,
     pub particles: ParticleSetting,
+    /// `atmos_fog`: read only while the master is on.
+    pub fog: FogSetting,
 }
 
 impl Default for AtmosOptions {
     fn default() -> Self {
-        AtmosOptions { on: false, particles: ParticleSetting::Auto }
+        AtmosOptions { on: false, particles: ParticleSetting::Auto, fog: FogSetting::Auto }
     }
 }
 
@@ -96,12 +132,18 @@ pub fn resolve(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String
             None => warnings.push(format!("atmos_particles '{v}' is not auto, off, low, medium or high, using auto")),
         }
     }
+    if let Some(v) = value("atmos_fog") {
+        match FogSetting::parse(&v) {
+            Some(f) => o.fog = f,
+            None => warnings.push(format!("atmos_fog '{v}' is not auto, off or simple, using auto")),
+        }
+    }
     o
 }
 
 /// The file's text of every key, in the order of [`KEYS`].
 pub fn entries(o: &AtmosOptions) -> Vec<(String, String)> {
-    vec![("biome_atmosphere".into(), if o.on { "on" } else { "off" }.into()), ("atmos_particles".into(), o.particles.key().into())]
+    vec![("biome_atmosphere".into(), if o.on { "on" } else { "off" }.into()), ("atmos_particles".into(), o.particles.key().into()), ("atmos_fog".into(), o.fog.key().into())]
 }
 
 /// The coarse class of a Vulkan `device_type` string (`DISCRETE_GPU`, `IntegratedGpu`, ...).
@@ -521,8 +563,10 @@ pub struct AtmosClient {
     dust_published: bool,
     /// The last line the client log got about running / not running (each state once).
     logged: Option<bool>,
-    /// The fog the profiles around the camera ask for (nothing reads it before ATM-3).
+    /// The fog the profiles around the camera ask for this tick and the tick before (ATM-3: the Simple tier reads them, `fog_params` is `None` while
+    /// `atmos_fog` is off).
     pub fog_params: Option<FogParams>,
+    prev_fog_params: Option<FogParams>,
 }
 
 impl Default for AtmosClient {
@@ -542,6 +586,7 @@ impl Default for AtmosClient {
             dust_published: false,
             logged: None,
             fog_params: None,
+            prev_fog_params: None,
         }
     }
 }
@@ -581,6 +626,7 @@ impl AtmosClient {
             self.blend = BlendState::default();
             self.fog = FogBlender::default();
             self.fog_params = None;
+            self.prev_fog_params = None;
             self.started = false;
             set_f3(String::new());
         }
@@ -611,17 +657,19 @@ impl AtmosClient {
     /// One client tick (20 Hz), after the vanilla particles'. Off (the default) it is one comparison and returns.
     pub fn tick(&mut self, opts: AtmosOptions, native: bool, input: &TickInput) {
         let quality = if opts.on { quality_for(opts.particles, &device_type(), native) } else { Quality::Off };
-        if opts.on && quality == Quality::Off && self.logged != Some(false) && self::loaded().is_some() {
+        let fog_on = opts.on && opts.fog.simple();
+        if opts.on && quality == Quality::Off && !fog_on && self.logged != Some(false) && self::loaded().is_some() {
             self.logged = Some(false);
             eprintln!("[client] atmosphere: not drawn ({})", if native { "atmos_particles is off, or auto on a device without a GPU class" } else { "it needs the Vulkan renderer's native particle pass" });
         }
-        let loaded = if quality == Quality::Off { None } else { loaded() };
-        self.tick_with(quality, loaded, input);
+        let loaded = if quality == Quality::Off && !fog_on { None } else { loaded() };
+        self.tick_with(quality, fog_on, loaded, input);
     }
 
-    /// [`tick`](Self::tick) with the quality and the loaded packs given (the registry is a process-wide static; the tests hand theirs in).
-    fn tick_with(&mut self, quality: Quality, loaded: Option<Arc<Loaded>>, input: &TickInput) {
-        let Some(loaded) = loaded.filter(|_| quality != Quality::Off) else {
+    /// [`tick`](Self::tick) with the quality, the fog switch and the loaded packs given (the registry is a process-wide static; the tests hand theirs in).
+    fn tick_with(&mut self, quality: Quality, fog_on: bool, loaded: Option<Arc<Loaded>>, input: &TickInput) {
+        let particles = quality != Quality::Off;
+        let Some(loaded) = loaded.filter(|_| particles || fog_on) else {
             self.deactivate();
             return;
         };
@@ -640,7 +688,12 @@ impl AtmosClient {
             }
         }
         // the Deep's dust: replaced only in the biomes of a profile that says so, and only while the particles are drawn
-        if !self.dust_published {
+        if !particles {
+            if self.dust_published {
+                DUST_ON.store(false, Ordering::Relaxed);
+                self.dust_published = false;
+            }
+        } else if !self.dust_published {
             let ids = dust_ids(&set);
             let on = !ids.is_empty();
             *DUST_BIOMES.write().unwrap_or_else(|e| e.into_inner()) = ids;
@@ -670,29 +723,39 @@ impl AtmosClient {
         self.started = true;
         self.last_cam = cam;
         self.last_dim = w.dimension;
-        let t0 = Instant::now();
-        self.sim.tick(&set, self.blend.weights(), &self.env, &adapter, cam);
-        let ms = t0.elapsed().as_secs_f32() * 1000.0;
-        self.sim.set_rate_scale(self.guard.observe(ms));
-        self.fog_params = self.fog.update(&set, self.blend.weights(), &self.env, 0.05);
-        set_f3(self.f3_text(&set));
+        if particles {
+            let t0 = Instant::now();
+            self.sim.tick(&set, self.blend.weights(), &self.env, &adapter, cam);
+            let ms = t0.elapsed().as_secs_f32() * 1000.0;
+            self.sim.set_rate_scale(self.guard.observe(ms));
+        }
+        self.prev_fog_params = self.fog_params;
+        self.fog_params = if fog_on { self.fog.update(&set, self.blend.weights(), &self.env, 0.05) } else { None };
+        if snap {
+            self.prev_fog_params = self.fog_params;
+        }
+        set_f3(self.f3_text(&set, particles));
     }
 
-    fn f3_text(&self, set: &AtmosSet) -> String {
+    fn f3_text(&self, set: &AtmosSet, particles: bool) -> String {
         if set.is_empty() {
             return String::new();
         }
         let weights: Vec<String> = self.blend.weights().iter().filter_map(|&(pi, w)| set.profiles.get(pi).map(|p| format!("{} {w:.2}", p.key))).collect();
+        let weights = if weights.is_empty() { "none".to_string() } else { weights.join(" / ") };
+        let fog = self.fog_params.as_ref().map_or(String::new(), |f| format!(" | fog {:.3}", f.density));
+        if !particles {
+            return format!("Atmos: {weights}{fog}");
+        }
         let s = self.sim.stats;
-        format!(
-            "Atmos: {} | {}/{} (+{} -{}) x{:.2}",
-            if weights.is_empty() { "none".to_string() } else { weights.join(" / ") },
-            s.alive_cost,
-            self.sim.quality().budget().alive,
-            s.spawned_last,
-            s.refused_last,
-            self.guard.scale()
-        )
+        format!("Atmos: {weights} | {}/{} (+{} -{}) x{:.2}{fog}", s.alive_cost, self.sim.quality().budget().alive, s.spawned_last, s.refused_last, self.guard.scale())
+    }
+
+    /// The Simple fog tier for the camera at height `cam_y` on top of the game's fog end `far` (ATM-3), between two ticks at `partial`. `None`: no
+    /// profile fog here (the master or `atmos_fog` off, no pack, no fog block at the camera): the game's fog is then untouched.
+    pub fn simple_fog(&self, partial: f32, cam_y: f64, far: f32) -> Option<mc_content::atmos::fog::SimpleFog> {
+        let p = mc_content::atmos::fog::lerp_params(self.prev_fog_params.as_ref(), self.fog_params.as_ref(), partial)?;
+        Some(mc_content::atmos::fog::simple_tier(&p, cam_y as f32, far))
     }
 
     /// The frame's draw list: the simulation's particles at `partial`, tinted and lit, alpha ones first. Nothing while the atmosphere is not

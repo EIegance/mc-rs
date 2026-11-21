@@ -118,6 +118,7 @@
 //!   HUD leaves out (`zoom.rs`). The defaults are the zoom of EXT-ZOOM. Apply at once.
 //! - `depth_fog=0..100` (EXT-DEPTHFOG, default 100 = vanilla): how far the fog colour darkens towards the void at low Y, and how far the void fog pulls the fog distance in (`depth_fog.rs`).
 //!   Applies at once.
+//! - `atmos_fog=auto|off|simple` (ATM-3, default auto): the profiles' haze on the game's own fog, read while `biome_atmosphere` is on.
 //! - `biome_atmosphere=on|off` (ATM-2, `atmos_client.rs`, default off) and `atmos_particles=auto|off|low|medium|high` (default auto): the particles
 //!   (and later the haze) the world's packs bring for a biome; Vulkan only. Applies at once.
 //! - `light_overlay=on|off`, `light_overlay_mode`, `light_overlay_radius`, `light_overlay_red`, `light_overlay_source`, `light_overlay_hide_safe`
