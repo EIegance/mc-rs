@@ -246,11 +246,11 @@ impl World {
         }
         let now = self.time;
         let under = [floor_d(e.x), floor_d(e.y + 1e-3) - 1, floor_d(e.z)];
-        let vox = self.vox.as_ref()?;
-        let rec = vox.villages.iter().find(|r| r.threat.scaffold.has(under))?;
         if !sc::is_scaffold_block(self.vox_block(under[0], under[1], under[2])) {
             return None;
         }
+        let vox = self.vox.as_ref()?;
+        let rec = vox.villages.iter().find(|r| r.threat.scaffold.has(under))?;
         // (the column: the listed cells down to the lowest, the ground feet cell of the pillar)
         let mut low = under[1];
         while rec.threat.scaffold.has([under[0], low - 1, under[2]]) {
