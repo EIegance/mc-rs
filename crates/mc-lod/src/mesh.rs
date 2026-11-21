@@ -1441,20 +1441,17 @@ mod tests {
         assert!(m.solid.iter().map(|&q| unpack_quad(q)).filter(|q| q.5 == FACE_UP).all(|q| q.7 == 0xA7), "a uniform light field has nothing to smooth");
         // a step in the sky light across x = 16 over flat ground: the face at x = 15 (sky 4) takes a share of the 15 beside it at level 0 and 1, not at level 2
         let step = |x: usize, y: usize, _z: usize| if y < 8 { v(STONE) } else { voxel::pack(0, 0, (if x >= 16 { 15 } else { 4 }) << 4) };
-        let light_at = |level: u8| {
+        // (the top face of the column x: sky of the quad that holds (x, 10); the rows at the section's border have unknown cells beside them: not looked at)
+        let sky_of = |level: u8, x: u32| {
             let m = mesh_section(&section_at(level, step), &Neighbors::default(), &table(), &|_, _| false);
-            m.solid.iter().map(|&q| unpack_quad(q)).find(|&(x, y, z, w, _, f, ..)| f == FACE_UP && y == 7 && (x..x + w).contains(&15) && z <= 10 && x <= 15).map(|q| q.7)
+            let q: Vec<_> = m.solid.iter().map(|&q| unpack_quad(q)).filter(|&(qx, qy, qz, w, h, f, ..)| f == FACE_UP && qy == 7 && (qx..qx + w).contains(&x) && (qz..qz + h).contains(&10)).collect();
+            assert_eq!(q.len(), 1);
+            q[0].7 >> 4
         };
-        // (top faces of x = 14, 15 at level 0: the one at 15 has 4 / 15 / 15 columns' worth: (1 * 4 + 2 * 4 + 1 * 15) over 4 columns... : sky 7)
-        assert_eq!(light_at(0).map(|l| l >> 4), Some(4), "x = 15 is the last cell of the quad that starts further west");
-        let at_15 = |level: u8| {
-            let m = mesh_section(&section_at(level, step), &Neighbors::default(), &table(), &|_, _| false);
-            m.solid.iter().map(|&q| unpack_quad(q)).filter(|&(x, y, _, w, _, f, ..)| f == FACE_UP && y == 7 && x + w == 16).map(|q| q.7 >> 4).collect::<Vec<_>>()
-        };
-        let l0 = at_15(0);
-        assert!(l0.iter().all(|&s| s == 7), "level 0: the quad of x = 15 has sky 7, not 4: {l0:?}");
-        let l2 = at_15(2);
-        assert!(l2.iter().all(|&s| s == 4), "level 2 keeps the one cell in front: {l2:?}");
+        // (x = 14: 4 4 4; x = 15: (1 * 4 + 2 * 4 + 1 * 15) / 4 = 6.75; x = 16: (4 + 2 * 15 + 15) / 4 = 12.25; x = 17: 15)
+        assert_eq!([sky_of(0, 14), sky_of(0, 15), sky_of(0, 16), sky_of(0, 17)], [4, 7, 12, 15]);
+        assert_eq!([sky_of(1, 14), sky_of(1, 15), sky_of(1, 16), sky_of(1, 17)], [4, 7, 12, 15], "level 1 as well");
+        assert_eq!([sky_of(2, 14), sky_of(2, 15), sky_of(2, 16), sky_of(2, 17)], [4, 4, 15, 15], "level 2 keeps the one cell in front");
     }
 
     #[test]
