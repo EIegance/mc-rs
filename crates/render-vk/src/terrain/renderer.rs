@@ -2432,7 +2432,7 @@ impl Inner {
                     if dp {
                         let m = self.pal.mapped().ok_or(VkError::Missing("a mapped palette buffer"))?;
                         let at = *first as usize * 4;
-                        for (c, w) in m[at..at + n as usize].chunks_exact_mut(4).zip(form.values.iter()) {
+                        for (c, w) in m[at..at + n as usize].as_chunks_mut::<4>().0.iter_mut().zip(form.values.iter()) {
                             c.copy_from_slice(&w.to_le_bytes());
                         }
                         direct_bytes += n;
