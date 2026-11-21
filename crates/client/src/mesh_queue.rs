@@ -1862,6 +1862,7 @@ impl MeshQueue {
     /// LOD-PT0718-A (L-a): whether every section of the column from the lowest one up to section row `top_sy` (a section index, `y >> 4`) has been compiled. The distant terrain's cover
     /// mask hides its fragments over a column once the exact renderer has a mesh there; a column whose ground spans two section rows (a shore at sea level, a river bank, a dune
     /// on the 64-block row boundary) has a mesh as soon as one of them is compiled, and the other's half of the ground was a hole (the LOD hidden, the real mesh not there yet).
+    #[cfg(any(feature = "vulkan", test))]
     pub fn column_compiled_to(&self, x: i32, z: i32, top_sy: i32) -> bool {
         let Some(st) = self.state.get(&(x, z)) else { return false };
         let n = (top_sy - self.sy_min + 1).clamp(0, self.sy_count) as usize;
