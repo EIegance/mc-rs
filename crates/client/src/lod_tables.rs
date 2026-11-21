@@ -326,7 +326,7 @@ pub fn build(atlas: &Atlas, colors: &Colormaps, max_tiles: usize, fancy: bool) -
                     _ => atlas.table_sprite(idx),
                 };
                 let post = thin_post(id);
-                let mask = post.map_or(0, |(lo, hi)| 1 + u32::from(face < 2) | (lo as u32) << 4 | (hi as u32) << 12);
+                let mask = post.map_or(0, |(lo, hi)| (1 + u32::from(face < 2)) | ((lo as u32) << 4) | ((hi as u32) << 12));
                 let slot = *slot_of.entry((spr.x, spr.y, mask)).or_insert_with(|| {
                     if tiles.len() >= max_tiles {
                         return 0;
