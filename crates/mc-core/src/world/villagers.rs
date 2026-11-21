@@ -270,7 +270,8 @@ impl World {
                         let od = &self.villages.doors[o];
                         od.x == door.x && od.y == door.y && od.z == door.z
                     });
-                    if sq < best_d && !seen {
+                    // (VOX-GUARD-DEFEND-2: not to the door of a house with a monster in it)
+                    if sq < best_d && !seen && !(self.vox.is_some() && self.vox_menace_door_infested(d)) {
                         best = Some(d);
                         best_d = sq;
                     }
