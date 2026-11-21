@@ -1455,6 +1455,36 @@ mod tests {
     }
 
     #[test]
+    fn random_sections_with_random_neighbours_mesh_at_every_level_without_a_panic() {
+        // L-f / L-g reach into the neighbours (the light's 3 x 3, the canopy's four layers): every level, every mix of present and absent sides
+        let palette = [0, STONE, LEAVES, LEAVES, WATER, GLASS, GRASS, TALLGRASS];
+        let make = |level: u8, k: u64| {
+            section_at(level, |x, y, z| {
+                let h = hash3(x, y, z, k);
+                let id = palette[(h % 8) as usize];
+                let l = ((h >> 8) % 256) as u8;
+                if id == 0 { voxel::pack(0, 0, l) } else { (v(id) & 0x00FF_FFFF) | u32::from(l) << 24 }
+            })
+        };
+        for level in 0..5u8 {
+            for round in 0..3u64 {
+                let a = make(level, 100 + round);
+                let sides_owned: Vec<Section> = (0..6).map(|i| make(level, 200 + i)).collect();
+                let mut sides = [None; 6];
+                for (i, s) in sides_owned.iter().enumerate() {
+                    if (round + i as u64) % 3 != 0 {
+                        sides[i] = Some(s);
+                    }
+                }
+                let n = Neighbors { sides };
+                for m in [mesh_section(&a, &n, &table(), &|_, _| false), mesh_section_cut(&a, &n, &table(), &|_, _| false), mesh_section_morph(&a, &n, &table(), &|_, _| false)] {
+                    assert!(!m.solid.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_fill_meta_round_trips() {
         for n in 1..=16u8 {
             assert_eq!(water_fill(water_fill_meta(n)), n);
