@@ -79,6 +79,28 @@ impl SurfaceLoss {
     }
 }
 
+/// What a swapchain rebuild's result means for the frame: `Ok(true)` it worked; `Ok(false)` it failed for a reason that may pass (skip the
+/// frame, retry after the backoff in `loss`); `Err` the surface was lost (the caller drops it), the device is gone, or the failure lasted
+/// too long.
+fn rebuild_outcome(loss: &mut SurfaceLoss, result: Result<(), VkError>, now: std::time::Instant) -> Result<bool, VkError> {
+    match result {
+        Ok(()) => {
+            loss.recovered();
+            Ok(true)
+        }
+        Err(e) if e.is_surface_lost() || e.is_fatal_for_device() => Err(e),
+        Err(e) => {
+            loss.lose(now);
+            loss.tried(now);
+            if loss.gave_up(now) {
+                return Err(e);
+            }
+            eprintln!("[render-vk] the swapchain could not be rebuilt ({e}): skipping the frame, trying again");
+            Ok(false)
+        }
+    }
+}
+
 /// The clear colour, shared between the GL stub (`glClearColor`) and the renderer. Lock-free: the stub is called from the game thread
 /// only, but the type must be `Sync`.
 pub struct ClearColor {
@@ -274,6 +296,8 @@ pub struct Renderer {
     /// The window handles (windowed): the surface is made again from them.
     handles: Option<WindowHandles>,
     surface_loss: SurfaceLoss,
+    /// Failed swapchain rebuilds that are not a lost surface or device: retried with [`SURFACE_RETRY`] backoff, given up after [`SURFACE_GIVE_UP`].
+    rebuild_fail: SurfaceLoss,
     /// The device was lost (or a fence wait timed out): nothing is submitted any more, every `begin_frame` says so.
     lost: bool,
     /// `(serial, frames in flight)` of a skipped frame's idle release the detached caller must hand to the client ([`Renderer::take_idle_release`]).
@@ -364,6 +388,7 @@ impl Renderer {
             clear_override: None,
             handles: None,
             surface_loss: SurfaceLoss::default(),
+            rebuild_fail: SurfaceLoss::default(),
             lost: false,
             idle_pending: None,
             fake_surface_lost_at: std::env::var("MC_VK_FAKE_SURFACE_LOST").ok().and_then(|v| v.parse().ok()),
@@ -917,15 +942,20 @@ impl Renderer {
         Ok(true)
     }
 
-    /// `rebuild`, with a lost surface turned into the state "no surface" (`Ok(false)`: skip the frame).
+    /// `rebuild`, with a lost surface turned into the state "no surface" (`Ok(false)`: skip the frame). Any other failure that is not a
+    /// lost / hung device (`NATIVE_WINDOW_IN_USE`, `INITIALIZATION_FAILED`, out of memory during a resize ...) also skips the frame; `dirty`
+    /// stays set, so the rebuild is tried again after a short backoff, and only a failure that lasts [`SURFACE_GIVE_UP`] is given up.
     fn rebuild_or_lose_surface(&mut self) -> Result<bool, VkError> {
-        match self.rebuild() {
-            Ok(()) => Ok(true),
+        let now = std::time::Instant::now();
+        if self.rebuild_fail.since.is_some() && !self.rebuild_fail.due(now) {
+            return Ok(false);
+        }
+        match rebuild_outcome(&mut self.rebuild_fail, self.rebuild(), now) {
             Err(e) if e.is_surface_lost() => {
                 self.drop_surface();
                 Ok(false)
             }
-            Err(e) => Err(e),
+            r => r,
         }
     }
 
@@ -1652,6 +1682,25 @@ mod tests {
         assert!(l.gave_up(t0 + SURFACE_GIVE_UP));
         l.recovered();
         assert!(l.since.is_none() && !l.gave_up(t0 + Duration::from_secs(3600)));
+    }
+
+    #[test]
+    fn a_failed_rebuild_skips_the_frame_and_retries_but_a_lost_device_still_errs() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut l = SurfaceLoss::default();
+        let in_use = || Err(VkError::Vk("vkCreateSwapchainKHR", vk::Result::ERROR_NATIVE_WINDOW_IN_USE_KHR));
+        assert!(matches!(rebuild_outcome(&mut l, in_use(), t0), Ok(false)), "skip the frame");
+        assert!(l.since.is_some() && !l.due(t0 + Duration::from_millis(100)) && l.due(t0 + SURFACE_RETRY), "backoff");
+        assert!(matches!(rebuild_outcome(&mut l, Ok(()), t0 + SURFACE_RETRY), Ok(true)), "then a normal frame");
+        assert!(l.since.is_none(), "recovered");
+        let lost = Err(VkError::Vk("vkCreateSwapchainKHR", vk::Result::ERROR_DEVICE_LOST));
+        assert!(rebuild_outcome(&mut l, lost, t0).is_err_and(|e| e.is_device_lost()));
+        let sl = Err(VkError::Vk("vkCreateSwapchainKHR", vk::Result::ERROR_SURFACE_LOST_KHR));
+        assert!(rebuild_outcome(&mut l, sl, t0).is_err_and(|e| e.is_surface_lost()));
+        // a failure that never passes is given up after the give-up time
+        assert!(matches!(rebuild_outcome(&mut l, in_use(), t0), Ok(false)));
+        assert!(rebuild_outcome(&mut l, in_use(), t0 + SURFACE_GIVE_UP).is_err());
     }
 
     #[test]

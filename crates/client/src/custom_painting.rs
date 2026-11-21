@@ -535,7 +535,15 @@ pub fn wanted(art: &mut ArtClient, hash: Hash) {
 
 /// The painting file `hash` is in the cache (verified): decoded for the renderer.
 pub fn on_ready(art: &ArtClient, hash: Hash) {
-    let img = art.cache().get(&hash, Kind::Painting).and_then(|bytes| mc_art_image::decode_canonical(&bytes));
+    let img = art.cache().get(&hash, Kind::Painting).and_then(|bytes| {
+        let img = mc_art_image::decode_canonical(&bytes);
+        if img.is_none() {
+            // not a picture we can show (corrupt, or a header over the size limit): the file is dropped, so it is not tried again by every server
+            eprintln!("[custom-art] the cached painting {} cannot be decoded: dropped", &ch::hex(&hash)[..8]);
+            art.cache().remove(&hash);
+        }
+        img
+    });
     pictures(|p| match img {
         Some(i) => {
             let gl = Arc::new(to_gl(&i));
