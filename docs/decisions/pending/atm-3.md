@@ -3,7 +3,7 @@
 Spec: `docs/extensions/studio/BIOME-ATMOSPHERE-PLAN.md` ATM-3 + `ATM-IMPL.md` section 5. Code: `mc_content::atmos::fog` (`simple_tier`, `lerp_params`),
 `client/src/atmos_client.rs` (`FogSetting`, `simple_fog`), `sky.rs` (`AtmosSky`), `game.rs` (`setup_fog`, `sky_env`).
 
-1. **Setting key `atmos_fog`** (the brief), not ATM-IMPL's `atmos_fog_quality`: `auto` (default) / `off` / `simple`, Live, Particles page, category
+1. **Setting key `atmos_fog`** (the brief), not ATM-IMPL's `atmos_fog_quality`: `auto` (default) / `off` / `simple`, Live, its own hub page Atmosphere (`PageId::Atmosphere`; Particles holds twelve controls already), category
    Atmosphere, `needs biome_atmosphere` (still default off, so a world looks vanilla until the player turns the master on). `auto` = `simple` until
    ATM-4 adds a fuller tier (it then adds `analytic`). The master `biome_atmosphere` lost its `.vk()` tag (the haze also runs on OpenGL); its hint now
    says particles are Vulkan only.

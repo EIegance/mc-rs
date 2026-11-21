@@ -37,6 +37,7 @@ pub static PAGES: &[Page] = &[
     page(Fixes, "Fixes", Some(Video), "Fixes..."),
     page(DistantTerrain, "Distant Terrain", None, "Distant Terrain..."),
     page(Shine, "Shine", None, "Shine..."),
+    page(Atmosphere, "Atmosphere", None, "Atmosphere..."),
     // (Frame Rate is a button of the hub, two clicks from Options: the cap, the limiter and the Video Settings slider)
     page(FrameRate, "Frame Rate", None, "Frame Rate..."),
     page(Performance, "Performance", None, "Performance..."),
@@ -325,20 +326,20 @@ pub static SETTINGS: &[Setting] = &[
         .hint("How strongly dynamic lights shine; 100% is full strength, lower reaches less far and fades out quickly.")
         .at(U::Graphics, "Lighting").cost(C::NoCost),
     // ---- ATM-2: the biome atmosphere (the packs' particles; Vulkan only) ----
-    tog("biome_atmosphere", Particles, "Biome Atmosphere", "off", Live)
+    tog("biome_atmosphere", Atmosphere, "Biome Atmosphere", "off", Live)
         .env(&["MC_GFX_BIOME_ATMOSPHERE"])
-        .hint("A world's packs may bring drifting particles (Vulkan only) and haze for their biomes, such as mist, spores or falling leaves; off draws none.")
+        .hint("A world's packs may bring drifting particles (Vulkan only) and haze for their biomes; off draws none.")
         .at(U::Graphics, "Atmosphere").cost(C::LowCost),
-    choice("atmos_particles", Particles, "Atmosphere Particles", ATMOS_PARTICLES, "auto", Live)
+    choice("atmos_particles", Atmosphere, "Atmosphere Particles", ATMOS_PARTICLES, "auto", Live)
         .vk()
         .needs("biome_atmosphere")
         .env(&["MC_GFX_ATMOS_PARTICLES"])
         .hint("The most atmosphere particles alive at once; Auto picks by your graphics card.")
         .at(U::Graphics, "Atmosphere").cost(C::MediumCost),
-    choice("atmos_fog", Particles, "Atmosphere Fog", ATMOS_FOG, "auto", Live)
+    choice("atmos_fog", Atmosphere, "Atmosphere Fog", ATMOS_FOG, "auto", Live)
         .needs("biome_atmosphere")
         .env(&["MC_GFX_ATMOS_FOG"])
-        .hint("The haze a biome's profile brings: a tint of the fog and sky and a nearer fog end. Auto picks the best the card handles; Off keeps the game's fog.")
+        .hint("The haze a biome's profile brings: a tint of the fog and sky and a nearer fog end; Off keeps the game's fog.")
         .at(U::Graphics, "Atmosphere").cost(C::NoCost),
     // ---- Video > Fog, Sky & Clouds (one page: the fog rows, then the sky and the clouds) ----
     choice("fog_mode", FogSkyClouds, "Fog Mode", FOG_MODES, "vanilla", Live)
