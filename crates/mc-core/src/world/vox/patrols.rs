@@ -786,7 +786,7 @@ impl World {
         // the hostiles inside the leash that nobody has yet
         let r = range.max(f64::from(cfg.patrol_leash));
         let b = Aabb::new(pos.0 - r, pos.1 - 6.0, pos.2 - r, pos.0 + r, pos.1 + 6.0, pos.2 + r);
-        let ids = self.entities_in_box_of_by(None, &b, section_class::MOB, |en| {
+        let ids = self.entities_in_box_of_by(None, &b, section_class::MONSTER, |en| {
             matches!(en, Entity::PathMob(m) if super::super::targets::is_monster_kind(m.kind) && !matches!(m.kind, MobKind::Creeper | MobKind::Enderman) && m.living.health > 0.0)
         });
         let mut hostiles: Vec<(u64, (f64, f64, f64))> = Vec::new();

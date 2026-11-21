@@ -214,7 +214,7 @@ impl World {
 
     fn vox_hostile_id_near(&self, p: (f64, f64, f64), r: f64) -> Option<(u64, (f64, f64, f64))> {
         let b = Aabb::new(p.0 - r, p.1 - 4.0, p.2 - r, p.0 + r, p.1 + 4.0, p.2 + r);
-        let ids = self.entities_in_box_of_by(None, &b, section_class::MOB, |e| matches!(e, Entity::PathMob(m) if super::super::targets::is_monster_kind(m.kind)));
+        let ids = self.entities_in_box_of_by(None, &b, section_class::MONSTER, |e| matches!(e, Entity::PathMob(m) if super::super::targets::is_monster_kind(m.kind)));
         ids.into_iter()
             .filter_map(|id| match self.entity_map.get(&id) {
                 Some(Entity::PathMob(m)) if m.living.health > 0.0 => Some((id, (m.base.x, m.base.y, m.base.z))),

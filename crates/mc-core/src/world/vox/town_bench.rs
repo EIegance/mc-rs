@@ -331,7 +331,7 @@ fn the_claim_view_answers_like_the_box_scan() {
     }
     let mut asked = 0;
     for me in [0u64, ids[0], ids[5]] {
-        let mut view = ClaimView { at: (0, 61, 0), rh: 48, rv: 16, rows: None };
+        let mut view = ClaimView::new((0, 61, 0), 48, 16);
         for p in &probes {
             for job in [false, true] {
                 assert_eq!(w.vox_claimed(&mut view, job, *p, me), w.vox_claimed_by_other(job, *p, me), "job {job} at {p:?} asked by {me}");
@@ -432,7 +432,7 @@ fn village_state_after_n_ticks_is_unchanged_by_the_perf_rewrites() {
 // (VOX-GUARD fix, playtest 0.7.16: re-recorded on purpose: the guards' night rounds, the alert and the combat speed change what a village decides; integ-b23: re-recorded again on the merge with life-fix, scaffold and the review fixes, on purpose; vox-guard-shifts: the day states (the first two) re-recorded on purpose: the day watch alone stands the day, the night watch rests; vox-balcony: a walk stuck 100 ticks 8+ blocks from its target takes the detour of `detour.rs` and remembers the dead end, on purpose; integ-b27: on the merge the day states are vox-guard-shifts' and the night-raid state is vox-balcony's; vox-guard-combat: all three re-recorded on purpose: detection by level, target spreading, the patrol answering the alert; integ-b28: re-recorded on the merge of vox-guard-combat and vox-life-2 on top of vox-balcony (the day state and the night-raid state moved; the night-rest state is unchanged; vox-audit-fix: the night-raid state re-recorded on purpose: a guard takes monsters up to the village radius + 16, not 0.6 x the radius; vox-guard-defend: the night-raid state re-recorded on purpose: a hit guard turns on its attacker))
 const EXPECTED_STATE: [u64; 3] = [0xf2b3_9953_6ab1_786f, 0x435f_b631_205e_4e2b, 0xcdda_d6f6_a953_21fb];
 
-/// VOX-PERF-2: the flee bit is on zombies, pigmen and ocelots (and still `MOB`), not on villagers; a column with a zombie has it, one without does not.
+/// VOX-PERF-2: the flee bit is on zombies, pigmen and ocelots (and still `MOB`; a zombie is a monster too: SRV-PERF-4), not on villagers; a column with a zombie has it, one without does not.
 #[test]
 fn only_the_flee_mobs_carry_the_flee_class_bit() {
     use super::super::entities::section_class as sc;
@@ -442,7 +442,7 @@ fn only_the_flee_mobs_carry_the_flee_class_bit() {
     zombies(&mut w, 2);
     assert!(flee(&w), "a zombie is one");
     let z = w.entity_map.values().find(|e| matches!(e, Entity::PathMob(m) if m.kind == MobKind::Zombie)).expect("a zombie");
-    assert_eq!(sc::of(z), sc::MOB | sc::FLEE);
+    assert_eq!(sc::of(z), sc::MOB | sc::FLEE | sc::MONSTER);
     let v = w.entity_map.values().find(|e| matches!(e, Entity::PathMob(m) if m.kind == MobKind::Villager)).expect("a villager");
     assert_eq!(sc::of(v), sc::MOB);
 }

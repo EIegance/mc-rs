@@ -215,14 +215,14 @@ impl World {
     /// swapped: a tool's or weapon's attack damage).
     pub(super) fn living_sync_equipment(&mut self, e: &EntityBase, l: &mut LivingBase, zombie: bool) {
         for slot in 0..5 {
-            let cur = l.equipment[slot].clone();
-            let prev = &l.last_equipment[slot];
-            let same = match (&cur, prev) {
+            let same = match (&l.equipment[slot], &l.last_equipment[slot]) {
                 (None, None) => true,
                 (Some(a), Some(b)) => a.size == b.size && a.id == b.id && a.metadata == b.metadata && super::monsters::nbt_matches(a.nbt.as_ref(), b.nbt.as_ref()),
                 _ => false,
             };
+            // (SRV-PERF-4: the stack is copied only for a change, not every tick of every mob)
             if !same {
+                let cur = l.equipment[slot].clone();
                 let tag = cur.as_ref().and_then(|c| c.nbt.clone());
                 let has_tag = tag.is_some();
                 if let Some(t) = tag {

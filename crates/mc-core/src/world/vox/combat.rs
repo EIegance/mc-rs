@@ -377,7 +377,26 @@ impl World {
         let unreach = self.vox.as_ref().map(|v| &v.rt.combat.unreach);
         let d2 = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2);
         let mut mons: Vec<Mon> = Vec::new();
-        let mut on: HashMap<u64, (u32, u32)> = HashMap::new();
+        // (SRV-PERF-4: the monsters first, by the monster bit of the section lists alone: a box without one - most of the time - ends here, without a walk of the villagers in it.
+        // The villagers are walked by a second query; each query keeps the list order of its own entries, which is all either result depends on)
+        self.for_each_in_box_of(&b, section_class::MONSTER, |id, en| {
+            if id == e.id {
+                return;
+            }
+            let Entity::PathMob(o) = en else { return };
+            if o.base.removed || o.living.health <= 0.0 || !super::super::targets::is_monster_kind(o.kind) {
+                return;
+            }
+            if matches!(o.kind, MobKind::Enderman) || (o.kind == MobKind::Creeper && !creepers) || shun.is_some_and(|s| s.get(&(e.id, id)).is_some_and(|t| *t > now)) || unreach.is_some_and(|s| s.get(&(e.id, id)).is_some_and(|c| c.0 > now && d2(c.1, [o.base.x, o.base.y, o.base.z]) <= UNREACH_MON_MOVE * UNREACH_MON_MOVE && d2(c.2, [e.x, e.y, e.z]) <= UNREACH_GUARD_MOVE * UNREACH_GUARD_MOVE)) {
+                return;
+            }
+            mons.push((id, (o.base.x, o.base.y, o.base.z), o.kind, o.mob.attack_target));
+        });
+        if mons.is_empty() {
+            return None;
+        }
+        // (the guards already on each target: a handful of targets, so a list, not a hash map)
+        let mut on: Vec<(u64, (u32, u32))> = Vec::new();
         let mut folk: Vec<(u64, (f64, f64, f64), bool)> = Vec::new();
         // (`entities_in_box_of` without the list of ids and the lookup of each: the same entities in the same order; only mobs are looked at, no spectator is one)
         self.for_each_in_box_of(&b, section_class::MOB, |id, en| {
@@ -385,34 +404,31 @@ impl World {
                 return;
             }
             let Entity::PathMob(o) = en else { return };
-            if o.base.removed || o.living.health <= 0.0 {
+            if o.base.removed || o.living.health <= 0.0 || o.kind != MobKind::Villager {
                 return;
             }
-            if super::super::targets::is_monster_kind(o.kind) {
-                if matches!(o.kind, MobKind::Enderman) || (o.kind == MobKind::Creeper && !creepers) || shun.is_some_and(|s| s.get(&(e.id, id)).is_some_and(|t| *t > now)) || unreach.is_some_and(|s| s.get(&(e.id, id)).is_some_and(|c| c.0 > now && d2(c.1, [o.base.x, o.base.y, o.base.z]) <= UNREACH_MON_MOVE * UNREACH_MON_MOVE && d2(c.2, [e.x, e.y, e.z]) <= UNREACH_GUARD_MOVE * UNREACH_GUARD_MOVE)) {
-                    return;
-                }
-                mons.push((id, (o.base.x, o.base.y, o.base.z), o.kind, o.mob.attack_target));
-            } else if o.kind == MobKind::Villager {
-                match o.vil.vox.as_deref() {
-                    Some(v) if v.prof == Prof::Guard && !v.bandit => {
-                        if let Some(t) = o.mob.attack_target {
-                            let c = on.entry(t).or_default();
-                            if is_archer(&o.living) {
-                                c.1 += 1;
-                            } else {
-                                c.0 += 1;
+            match o.vil.vox.as_deref() {
+                Some(v) if v.prof == Prof::Guard && !v.bandit => {
+                    if let Some(t) = o.mob.attack_target {
+                        let i = match on.iter().position(|(k, _)| *k == t) {
+                            Some(i) => i,
+                            None => {
+                                on.push((t, (0, 0)));
+                                on.len() - 1
                             }
+                        };
+                        let c = &mut on[i].1;
+                        if is_archer(&o.living) {
+                            c.1 += 1;
+                        } else {
+                            c.0 += 1;
                         }
                     }
-                    Some(v) if v.bandit => {}
-                    _ => folk.push((id, (o.base.x, o.base.y, o.base.z), o.age < 0)),
                 }
+                Some(v) if v.bandit => {}
+                _ => folk.push((id, (o.base.x, o.base.y, o.base.z), o.age < 0)),
             }
         });
-        if mons.is_empty() {
-            return None;
-        }
         let r2 = GUARD_RADIUS * GUARD_RADIUS;
         Some(
             mons.into_iter()
@@ -420,7 +436,7 @@ impl World {
                     let (dx, dy, dz) = (p.0 - e.x, p.1 - e.y, p.2 - e.z);
                     // (near a villager, or after one: its target)
                     let near = |child: bool| folk.iter().any(|(f, q, c)| (!child || *c) && (Some(*f) == hunts || ((q.0 - p.0).powi(2) + (q.2 - p.2).powi(2) <= r2 && (q.1 - p.1).abs() < 3.0)));
-                    let (melee, archers) = on.get(&id).copied().unwrap_or_default();
+                    let (melee, archers) = on.iter().find(|(k, _)| *k == id).map(|(_, c)| *c).unwrap_or_default();
                     Cand { id, dist: (dx * dx + dy * dy + dz * dz).sqrt(), melee, archers, caps: caps(kind), near_villager: near(false) || pulled.is_some_and(|h| h.get(&id).is_some_and(|u| *u > now)), near_child: near(true) || self.vox_menace_house_mob(id) }
                 })
                 .collect(),

@@ -108,13 +108,18 @@ pub mod section_class {
     /// A second bit of the mobs a villager (or a creeper) flees from: zombies, zombie pigmen and ocelots (their kind never changes). Such an entry is `MOB | FLEE`, so every
     /// `MOB` query sees it as before; the flee goals scan with this bit alone and skip the sections that hold none (a village without a zombie: no scan).
     pub const FLEE: u8 = 64;
+    /// A third bit of the hostile mobs (`targets::is_monster_kind`; their kind never changes either; SRV-PERF-4): such an entry is `MOB | MONSTER` (a zombie `MOB | FLEE | MONSTER`), so every
+    /// `MOB` query sees it as before; the guards' and the village's monster scans use this bit alone and skip the lists of villagers and animals (a village without a monster: no walk).
+    pub const MONSTER: u8 = 128;
     pub const ALL: u8 = 0xFF;
 
     /// The group of an entity.
     pub fn of(e: &Entity) -> u8 {
         match e {
             Entity::Player(_) => PLAYER,
-            Entity::PathMob(m) if matches!(m.kind, crate::entity::MobKind::Zombie | crate::entity::MobKind::ZombiePigman | crate::entity::MobKind::Ocelot) => MOB | FLEE,
+            Entity::PathMob(m) if matches!(m.kind, crate::entity::MobKind::Zombie | crate::entity::MobKind::ZombiePigman) => MOB | FLEE | MONSTER,
+            Entity::PathMob(m) if matches!(m.kind, crate::entity::MobKind::Ocelot) => MOB | FLEE,
+            Entity::PathMob(m) if crate::world::targets::is_monster_kind(m.kind) => MOB | MONSTER,
             Entity::PathMob(_) | Entity::Bat(_) => MOB,
             Entity::Boat(_) => BOAT,
             Entity::Minecart(_) => MINECART,
