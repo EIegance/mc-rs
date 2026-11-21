@@ -63,6 +63,17 @@ pub fn is_skirt(q: &Quad) -> bool {
 /// shader turns it into the layers of foliage a ray crosses (hashed alpha, the fill behind the holes). It is part of the merge key; 0 on every other face.
 pub const LEAF_DEPTH_SHIFT: u32 = 30;
 pub const LEAF_DEPTH_MAX: u32 = 4;
+/// LOD-PT0718-B (L-g, user 2026-11-21): how many voxel layers of a canopy a section draws as real faces (fancy-leaves style: the faces between leaf voxels that a ray through
+/// a hole of the outer leaves can reach), by the section's level: 4 at level 0, then 3, 2 and 1 (the plain shell) from level 3 on. The faces on the last layer carry the leaf depth
+/// behind them ([`leaf_depth`]); the faces in front of it carry 0 (the shader counts them as one layer: the geometry behind the hole is there).
+pub const fn leaf_layers(level: u8) -> u32 {
+    match level {
+        0 => 4,
+        1 => 3,
+        2 => 2,
+        _ => 1,
+    }
+}
 /// The still water surface sits this far below the top of its block (1/9, as the `f32` the fluid renderer computes).
 pub const WATER_DROP: f32 = 1.0 / 9.0;
 
@@ -378,6 +389,34 @@ fn leaf_depth(s: &Section, n: &Neighbors<'_>, p: [usize; 3], face: u8, table: &C
     depth
 }
 
+/// LOD-PT0718-B (L-g): from the voxel in front of a face of the leaf voxel at `p` outward: `(run, open)` = the leaf voxels in a row (counted up to `limit`) and whether the row
+/// ends in something a ray can pass (air, water, glass, a section that is not there) rather than a solid block. A face between two leaf voxels is drawn when `run < limit` and `open`.
+fn leaf_run_ahead(s: &Section, n: &Neighbors<'_>, table: &ClassTable, p: [usize; 3], face: u8, limit: u32) -> (u32, bool) {
+    let (.., an) = face_axes(face);
+    let step = if face_positive(face) { 1i32 } else { -1 };
+    let mut cur = Some(s);
+    let mut c = p[an] as i32;
+    let mut run = 0;
+    loop {
+        c += step;
+        if !(0..SECTION_DIM as i32).contains(&c) {
+            cur = n.sides[face as usize];
+            c = c.rem_euclid(SECTION_DIM as i32);
+        }
+        let Some(sec) = cur else { return (run, true) };
+        let mut q = p;
+        q[an] = c as usize;
+        let v = sec.get(q[0], q[1], q[2]);
+        if !table.is_leaves(v) {
+            return (run, !table.is_opaque(v));
+        }
+        if run >= limit {
+            return (run, false);
+        }
+        run += 1;
+    }
+}
+
 /// Meshes `s`. `tinted(state, face)` says whether a face is coloured by its biome (grass tops, leaves, water): only then does the biome take part
 /// in the merge and in the quad.
 pub fn mesh_section(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool) -> SectionMesh {
@@ -477,6 +516,8 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
     }
     // (V2-4: surface-true tops and step walls where a fill plane is in reach; such a section is not morphed, the morph aims at the mip's rounded-up top)
     let surf = crate::surf::enabled(s, n);
+    // (L-g: the real layers of a canopy at this level; 1 = the plain shell, also without leaf depths in the quads (the quad-count test))
+    let leaf_layers = if leaf_depths { leaf_layers(s.key.level()) } else { 1 };
     // (the level morph: the rise of every column top, None when it is off or nothing of the section rises)
     let rises = if morph && !surf { crate::morph::rise_map(s, n, table) } else { None };
     // (cell: 0 = no face, else bit 32 | biome << 24 | light << 16 | state, bit 33 marks water and bit 34 a water surface face, bits 35..37 the leaf depth - 1, bit 37 a cut wall or a skirt,
@@ -504,7 +545,15 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
                         None if face != FACE_UP && table.is_water(a) => continue,
                         None => (0, OPEN_LIGHT),
                     };
-                    if !visible(a, b, table) {
+                    // (L-g: a face between two leaf voxels of the same block that a ray through the outer leaves reaches: within `leaf_layers` of the canopy's surface, open behind)
+                    let mut leaf_run = 0;
+                    let mut inner = false;
+                    if leaf_layers > 1 && table.is_leaves(a) {
+                        let (run, open) = leaf_run_ahead(s, n, table, p, face, leaf_layers);
+                        leaf_run = run;
+                        inner = open && run < leaf_layers && table.is_leaves(b) && voxel::block_id(a) == voxel::block_id(b);
+                    }
+                    if !inner && !visible(a, b, table) {
                         if surf && face >= FACE_NORTH && table.is_opaque(a) && table.is_opaque(b) {
                             if let Some(c) = step_wall(s, n, table, p, face) {
                                 *cell = c;
@@ -554,7 +603,8 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
                     }
                     // (the voxel above, if it is in a section that is not there, counts as open)
                     let top = water && face != FACE_DOWN && !beside(s, n, p, FACE_UP).is_some_and(|up| table.is_water(up));
-                    let depth = if leaf_depths && table.is_leaves(a) { leaf_depth(s, n, p, face, table) - 1 } else { 0 };
+                    // (L-g: with `leaf_layers` > 1 only the last real layer stands for the leaves behind it; the layers in front of it have the geometry behind their holes)
+                    let depth = if leaf_depths && table.is_leaves(a) && !(leaf_layers > 1 && leaf_run + 1 < leaf_layers) { leaf_depth(s, n, p, face, table) - 1 } else { 0 };
                     *cell = 1 << 32 | surf_bit | (water as u64) << 33 | (top as u64) << 34 | (depth as u64) << 35 | (biome as u64) << 24 | (light as u64) << 16 | st as u64;
                     any = true;
                 }
@@ -1135,7 +1185,7 @@ mod tests {
     #[test]
     fn a_leaf_face_stores_the_leaves_behind_it_up_to_four_and_other_faces_none() {
         // a 3-deep canopy slab over stone: the top sees 3, a side sees the width (capped at 4), the underside 3 as well
-        let s = section(|x, y, z| match (x, y, z) {
+        let s = section_at(3, |x, y, z| match (x, y, z) {
             (_, 0, _) => v(STONE),
             (4..=9, 1..=3, 4..=5) => v(LEAVES),
             _ => 0,
@@ -1153,14 +1203,16 @@ mod tests {
         // stone and every other face carry no depth, the other flag bits stay clear
         assert!(m.solid.iter().filter(|q| (q[1] as u16 >> 4) == STONE).all(|q| q[0] >> 28 == 0));
         // a single leaf: depth 1
-        let one = mesh(&section(|x, y, z| if (x, y, z) == (3, 3, 3) { v(LEAVES) } else { 0 }));
+        let one = mesh(&section_at(3, |x, y, z| if (x, y, z) == (3, 3, 3) { v(LEAVES) } else { 0 }));
+        let one0 = mesh(&section(|x, y, z| if (x, y, z) == (3, 3, 3) { v(LEAVES) } else { 0 }));
+        assert!(one0.solid.iter().all(|&q| depth_of(q) == 1), "level 0: a lone leaf has nothing behind it either");
         assert!(one.solid.iter().all(|&q| depth_of(q) == 1));
     }
 
     #[test]
     fn the_leaf_depth_runs_on_into_the_neighbour_section_and_stops_at_an_absent_one() {
         // leaves in the two west-most columns of a section: the east face of x = 1 sees x = 1 and 0 inside, and then the neighbour behind the section
-        let a = section(|x, _, _| if x <= 1 { v(LEAVES) } else { 0 });
+        let a = section_at(3, |x, _, _| if x <= 1 { v(LEAVES) } else { 0 });
         let east = |m: &SectionMesh| m.solid.iter().filter(|&&q| unpack_quad(q).5 == FACE_EAST).map(|&q| depth_of(q)).collect::<Vec<_>>();
         assert_eq!(east(&mesh(&a)), vec![2], "no section behind: the run ends at the edge");
         let c = section(|x, _, _| if x >= 28 { v(LEAVES) } else { 0 });
@@ -1185,10 +1237,75 @@ mod tests {
                 dx * dx + dy * dy + dz * dz <= r * r
             })
         };
-        let s = section(|x, y, z| if y == 0 { v(STONE) } else if blob(x, y, z) { v(LEAVES) } else if x % 16 == 8 && z % 16 == 8 && y < 12 { v(STONE) } else { 0 });
+        let s = section_at(3, |x, y, z| if y == 0 { v(STONE) } else if blob(x, y, z) { v(LEAVES) } else if x % 16 == 8 && z % 16 == 8 && y < 12 { v(STONE) } else { 0 });
         let (with, without) = (mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, true, false, false), mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, false, false, false));
         assert!(with.solid.len() >= without.solid.len());
         assert!(with.solid.len() * 100 <= without.solid.len() * 110, "{} quads with the depth, {} without", with.solid.len(), without.solid.len());
+    }
+
+    /// The quads of leaves (state id LEAVES) of one face of a mesh: (voxel y or x of the plane along the face's axis, depth field + 1).
+    fn leaf_planes(m: &SectionMesh, face: u8) -> Vec<(u32, u32)> {
+        let mut v: Vec<_> = m.solid.iter().filter(|&&q| (q[1] as u16 >> 4) == LEAVES && unpack_quad(q).5 == face).map(|&q| {
+            let (x, y, z, ..) = unpack_quad(q);
+            (match face { FACE_UP | FACE_DOWN => y, FACE_NORTH | FACE_SOUTH => z, _ => x }, depth_of(q))
+        }).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_canopy_draws_four_three_two_one_layers_of_real_faces_by_level() {
+        // L-g (user 2026-11-21): an 8 x 8 x 8 block of leaves in the open (stone floor far below): the faces between leaf voxels that a hole of the outer leaves shows
+        let canopy = |x: usize, y: usize, z: usize| if (8..16).contains(&x) && (8..16).contains(&y) && (8..16).contains(&z) { v(LEAVES) } else if y == 0 { v(STONE) } else { 0 };
+        for (level, layers) in [(0u8, 4usize), (1, 3), (2, 2), (3, 1), (5, 1)] {
+            let m = mesh(&section_at(level, canopy));
+            let up = leaf_planes(&m, FACE_UP);
+            assert_eq!(up.len(), layers, "level {level}: the top faces {up:?}");
+            // (the outer layer first: y = 15, 14, ...; only the last drawn layer carries the leaves behind it: capped at 4 here, 1 where the shell is plain)
+            let ys: Vec<u32> = up.iter().map(|p| p.0).collect();
+            assert_eq!(ys, (16 - layers as u32..16).collect::<Vec<_>>(), "level {level}");
+            for &(y, d) in &up {
+                let last = y == 16 - layers as u32;
+                let expect = if layers == 1 { 4 } else if last { 4 } else { 1 };
+                assert_eq!(d, expect, "level {level}, plane {y}: depth + 1");
+            }
+            for face in [FACE_DOWN, FACE_NORTH, FACE_SOUTH, FACE_WEST, FACE_EAST] {
+                assert_eq!(leaf_planes(&m, face).len(), layers, "level {level}, face {face}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_thin_canopy_and_one_against_the_ground_draw_only_what_a_ray_can_reach() {
+        // a 2-thick slab in the air: both layers show their top and bottom (level 0), the depth field is 0 on both (neither is the last of four layers)
+        let slab = section(|x, y, z| if (8..16).contains(&x) && (4..6).contains(&y) && (8..16).contains(&z) { v(LEAVES) } else if y == 0 { v(STONE) } else { 0 });
+        let m = mesh(&slab);
+        assert_eq!(leaf_planes(&m, FACE_UP), vec![(4, 1), (5, 1)]);
+        assert_eq!(leaf_planes(&m, FACE_DOWN), vec![(4, 1), (5, 1)]);
+        // 3 thick on the stone floor: no down faces (the stone hides the lowest, and a ray cannot reach the ones above it)
+        let low = section(|x, y, z| if (8..16).contains(&x) && (1..4).contains(&y) && (8..16).contains(&z) { v(LEAVES) } else if y == 0 { v(STONE) } else { 0 });
+        let m = mesh(&low);
+        assert!(leaf_planes(&m, FACE_DOWN).is_empty(), "{:?}", leaf_planes(&m, FACE_DOWN));
+        assert_eq!(leaf_planes(&m, FACE_UP).len(), 3);
+        // a leaf row two blocks wide against a wall of stone: the face toward the wall is hidden all the way
+        let wall = section(|x, y, z| if x == 12 && y >= 1 { v(STONE) } else if (10..12).contains(&x) && (1..5).contains(&y) && (8..16).contains(&z) { v(LEAVES) } else if y == 0 { v(STONE) } else { 0 });
+        assert!(leaf_planes(&mesh(&wall), FACE_EAST).is_empty());
+    }
+
+    #[test]
+    fn the_real_layers_read_into_the_neighbour_section_and_treat_an_absent_one_as_open() {
+        // leaves fill x = 28..31 and the east neighbour holds more leaves in x = 0..1: the east faces of x = 28..30 are inside, they show (layers 4 at level 0) up to the run's end
+        let a = section(|x, y, z| if x >= 28 && (8..12).contains(&y) && (8..12).contains(&z) { v(LEAVES) } else { 0 });
+        let east_of = section(|x, y, z| if x <= 1 && (8..12).contains(&y) && (8..12).contains(&z) { v(LEAVES) } else { 0 });
+        let mut sides = [None; 6];
+        sides[FACE_EAST as usize] = Some(&east_of);
+        let m = mesh_section(&a, &Neighbors { sides }, &table(), &|_, _| false);
+        let east = leaf_planes(&m, FACE_EAST);
+        // (x = 31 sees the 2 leaves of the neighbour then air: drawn; x = 30 has 3 ahead: drawn; x = 29 has 4: too deep; the outer face, x = 1, is the neighbour's)
+        assert_eq!(east.iter().map(|p| p.0).collect::<Vec<_>>(), vec![30, 31]);
+        // the neighbour is not there: the run ends in the open
+        let m = mesh(&a);
+        assert_eq!(leaf_planes(&m, FACE_EAST).iter().map(|p| p.0).collect::<Vec<_>>(), vec![28, 29, 30, 31]);
     }
 
     #[test]
