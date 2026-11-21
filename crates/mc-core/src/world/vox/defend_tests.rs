@@ -8,7 +8,7 @@ use super::threat::debug::Variant;
 use super::walk_tests::{at, put};
 use super::*;
 use crate::entity::{Goal, PathMob, TargetGoal, TargetKind};
-use crate::vox_ext::threat::Kind;
+use crate::vox_ext::threat::{self as th, Entry, Kind};
 use crate::vox_ext::types::{duty, flag};
 
 struct Lcg(u64);
@@ -46,6 +46,9 @@ pub(super) struct Out {
     pub stuck_target: u64,
     pub examples: Vec<String>,
     pub timeline: Vec<String>,
+    /// Idle / stuck guard-ticks by cause (`idle <nearest monster>` / `stuck <goals> <target kind>`), and the deaths (who, where, the nearest monster and guard).
+    pub causes: std::collections::BTreeMap<String, u64>,
+    pub deaths: Vec<String>,
 }
 
 fn monster(w: &mut World, kind: MobKind, x: f64, y: f64, z: f64) -> u64 {
@@ -182,12 +185,22 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
     let mut low: std::collections::HashSet<u64> = Default::default();
     let mut ex_seen: std::collections::HashSet<(u64, u8)> = Default::default();
     let mut siege_started = false;
+    let mut last_pos: std::collections::HashMap<u64, (f64, f64, f64)> = Default::default();
     for t in 0..limit {
         if scn == Scn::Siege && !siege_started && t == 5 {
             siege_started = true;
             match w.vox_debug_start(0, Kind::Siege, Variant::Auto) {
                 Err(e) => out.examples.push(format!("siege start refused: {e}")),
                 Ok(m) => out.examples.push(m),
+            }
+            // (a horde the village's size would not send on day 0: a bigger and mixed one, differing per seed)
+            let k = seed as i32;
+            if let Some(v) = w.vox.as_mut() {
+                let t = &mut v.villages[0].threat;
+                let a = th::Assault { zombies: 6 + k, skeletons: 2 + k % 3, spiders: k % 2 + 1, creepers: i32::from(k % 2 == 0), witches: i32::from(k >= 4), live: 16, entry: Entry::Open, ..t.assault };
+                t.assault = a;
+                t.points = a.points();
+                t.points_left = a.points();
             }
         }
         for s in spawns.iter().filter(|s| s.0 == t) {
@@ -200,9 +213,20 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
         }
         let live: Vec<u64> = mons.iter().copied().filter(|&i| mob(&w, i).is_some()).collect();
         for &i in vids.iter().chain(gids.iter()) {
-            if let Some(m) = mob(&w, i) {
-                if m.living.health <= 1.0 {
-                    low.insert(i);
+            match mob(&w, i) {
+                Some(m) => {
+                    if m.living.health <= 1.0 {
+                        low.insert(i);
+                    }
+                    last_pos.insert(i, (m.base.x, m.base.y, m.base.z));
+                }
+                None => {
+                    if let Some(p) = last_pos.remove(&i) {
+                        let kind = if gids.contains(&i) { "GUARD" } else { "villager" };
+                        let near_m = live.iter().filter_map(|&k| mob(&w, k)).map(|o| ((o.base.x - p.0).powi(2) + (o.base.z - p.2).powi(2), o)).min_by(|a, b| a.0.total_cmp(&b.0));
+                        let near_g = gids.iter().filter(|&&g| g != i).filter_map(|&g| mob(&w, g)).map(|o| ((o.base.x - p.0).powi(2) + (o.base.z - p.2).powi(2)).sqrt()).fold(f64::MAX, f64::min);
+                        out.deaths.push(format!("t{t} {kind} died @{:.0},{:.0},{:.0}; nearest monster {:?}; nearest guard {:.0} away", p.0, p.1, p.2, near_m.map(|(d, o)| format!("{:?}@{:.0} away", o.kind, d.sqrt())), near_g));
+                    }
                 }
             }
         }
@@ -250,8 +274,9 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
                 )
             };
             match (m.mob.attack_target, near) {
-                (None, Some(_)) => {
+                (None, Some((_, o))) => {
                     out.idle_no_target += 1;
+                    *out.causes.entry(format!("idle near {:?} {}", o.kind, goals_of(m))).or_default() += 1;
                     if ex_seen.insert((g, 0)) {
                         out.examples.push(desc("IDLE"));
                     }
@@ -260,8 +285,9 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
                     if let Some(o) = mob(&w, tg) {
                         let d = ((o.base.x - m.base.x).powi(2) + (o.base.z - m.base.z).powi(2)).sqrt();
                         let archer = v.is_some_and(|v| v.flags & flag::ARCHER != 0);
-                        if d > 3.5 && !(archer && d <= 20.0) {
+                        if d > 3.5 && !(archer && d <= 20.0) && d <= 30.0 {
                             out.stuck_target += 1;
+                            *out.causes.entry(format!("stuck [{}] on {:?}", goals_of(m), o.kind)).or_default() += 1;
                             if ex_seen.insert((g, 1)) {
                                 out.examples.push(desc("STUCK"));
                             }
@@ -328,13 +354,17 @@ fn report(name: &str, scn: Scn, limit: i64) {
         stuck += o.stuck_target;
         lines.push(line(name, seed, &o));
         if rep == "2" && seed == want {
-            extra.extend(o.examples.iter().map(|e| format!("  {e}")));
+            let mut cs: Vec<_> = o.causes.iter().collect();
+            cs.sort_by(|a, b| b.1.cmp(a.1));
+            extra.extend(cs.iter().take(8).map(|(k, v)| format!("  cause {v} {k}")));
+            extra.extend(o.deaths.iter().take(6).map(|e| format!("  {e}")));
+            extra.extend(o.examples.iter().take(4).map(|e| format!("  {e}")));
             extra.extend(o.left.iter().map(|e| format!("  left {e}")));
-            extra.extend(o.timeline.iter().map(|e| format!("  {e}")));
+            extra.extend(o.timeline.iter().step_by(2).map(|e| format!("  {e}")));
         }
     }
     lines.push(format!("TOTAL {name}: villagers dead {vd} guards dead {gd} near-dead {nd} idle {idle} stuck {stuck}"));
-    extra.truncate(26);
+    extra.truncate(30);
     lines.extend(extra);
     let text: Vec<String> = lines.iter().map(|l| l.chars().take(260).collect()).collect();
     panic!("REPORT\n{}", text.join("\n"));
