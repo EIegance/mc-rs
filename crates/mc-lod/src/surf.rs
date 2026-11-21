@@ -489,9 +489,19 @@ mod tests {
             assert_eq!(s.fill_at(index(0, 0, 0), &t), 255, "stone is full");
             assert!(enabled(&s, &Neighbors::default()));
             let m = snow_mesh(&s, &Neighbors::default());
-            assert_eq!(drawn_top(&m, 3, 4), Some(2.0 + 2.0 / 16.0), "over_leaves {over_leaves}: one eighth");
-            assert_eq!(drawn_top(&m, 12, 4), Some(2.0 + 8.0 / 16.0));
-            assert_eq!(drawn_top(&m, 20, 4), Some(3.0), "a full layer is a block");
+            // (the highest top face over a column: under the leaves the stone's top is drawn too, through the see-through leaves)
+            let top = |x: u32, z: u32| {
+                m.solid
+                    .iter()
+                    .filter_map(|q| {
+                        let (qx, qy, qz, w, h, face, ..) = unpack_quad(*q);
+                        (face == FACE_UP && (qx..qx + w).contains(&x) && (qz..qz + h).contains(&z)).then(|| qy as f32 + 1.0 - quad_surf(q).map_or(0, |d| d.0) as f32 / 16.0)
+                    })
+                    .fold(f32::MIN, f32::max)
+            };
+            assert_eq!(top(3, 4), 2.0 + 2.0 / 16.0, "over_leaves {over_leaves}: one eighth");
+            assert_eq!(top(12, 4), 2.0 + 8.0 / 16.0);
+            assert_eq!(top(20, 4), 3.0, "a full layer is a block");
         }
     }
 

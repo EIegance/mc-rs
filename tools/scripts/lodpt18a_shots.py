@@ -17,6 +17,7 @@ POSES = {
     "RV2": (40.5, 125.0, 310.5, -90.0, 16.0),
     "SN": (270.5, 112.0, -90.5, -90.0, 14.0),
     "DE": (300.5, 110.0, 200.5, -90.0, 14.0),
+    "SN2": (330.5, 105.0, -90.5, -90.0, 12.0),
 }
 
 
@@ -32,6 +33,7 @@ def main():
     ap.add_argument("--out", default="U:/mcwt/reports/lod-pt0718a-shots")
     ap.add_argument("--size", default="1280x720")
     ap.add_argument("--no-prime", action="store_true")
+    ap.add_argument("--flight", action="store_true", help="fly 1 block/tick sideways after the warm-up, a picture every 30 ticks")
     a = ap.parse_args()
     a.size = tuple(int(v) for v in a.size.split("x"))
     a.timeout = 900
@@ -60,6 +62,10 @@ def main():
         lk.run(a, a.tag, "prime", scenes[0], [(2300, str(a.out / "_prime.png"))], True, a.n)
         a.warm = keep
     for sc in scenes:
+        if a.flight:
+            files = [(a.warm + 15 + 30 * k, str(out / f"{sc}-{a.label}-f{k}.png")) for k in range(8)]
+            lk.run(a, a.tag, "F", sc, files, True, a.n, fly=260)
+            continue
         lk.take(a, a.tag, "L", sc, out / f"{sc}-{a.label}.png", True, a.n)
 
 
