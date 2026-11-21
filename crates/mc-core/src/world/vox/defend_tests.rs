@@ -137,6 +137,12 @@ fn complex_terrain(w: &mut World) {
 pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
     let mut rng = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32_D192_ED03);
     let mut w = village_world();
+    if scn == Scn::Siege {
+        // (a smaller village: the horde musters outside the radius, inside the flat world's ground)
+        w.vox.as_mut().unwrap().villages[0].radius = 20;
+        let a = w.villages.list[0];
+        w.villages.arena[a].radius = 20;
+    }
     if scn == Scn::Complex {
         complex_terrain(&mut w);
     }
@@ -179,8 +185,9 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
     for t in 0..limit {
         if scn == Scn::Siege && !siege_started && t == 5 {
             siege_started = true;
-            if let Err(e) = w.vox_debug_start(0, Kind::Siege, Variant::Auto) {
-                out.examples.push(format!("siege start refused: {e}"));
+            match w.vox_debug_start(0, Kind::Siege, Variant::Auto) {
+                Err(e) => out.examples.push(format!("siege start refused: {e}")),
+                Ok(m) => out.examples.push(m),
             }
         }
         for s in spawns.iter().filter(|s| s.0 == t) {
@@ -263,6 +270,10 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
                 }
                 _ => {}
             }
+        }
+        if scn == Scn::Siege && t % 300 == 100 {
+            let act = w.vox.as_ref().map(|v| (v.villages[0].threat.act, v.villages[0].threat.points_left, v.rt.threat.live.contains_key(&1)));
+            out.examples.push(format!("t{t} threat {act:?} day_time {}", w.day_time));
         }
         if t % 300 == 0 {
             let gs: Vec<String> = gids
