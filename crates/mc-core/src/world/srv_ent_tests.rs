@@ -96,3 +96,48 @@ fn registered_answers_the_same_for_every_id() {
     assert!(std::panic::catch_unwind(|| crate::block::registered(-1)).is_err(), "a negative id panics like Java");
     assert!(std::panic::catch_unwind(|| crate::block::registered(4096)).is_err(), "an id past the table panics like Java");
 }
+
+/// SRV-PERF-3: `compute_value` (no `Vec` per operation, the base itself for no modifier) gives the bits of the old three `of_operation` loops, for lists of 0..30
+/// modifiers of any mix of operations (the big sets take the sorted path).
+#[test]
+fn compute_value_matches_the_of_operation_loops() {
+    use crate::entity::{compute_value, AttrMod, ModList};
+    let old = |base: f64, mods: &ModList| {
+        let mut base = base;
+        for m in mods.of_operation(0) {
+            base += m.amount;
+        }
+        let mut r = base;
+        for m in mods.of_operation(1) {
+            r += base * m.amount;
+        }
+        for m in mods.of_operation(2) {
+            r *= 1.0 + m.amount;
+        }
+        r
+    };
+    let mut s = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
+    };
+    let mut cases = 0;
+    for n in 0..30usize {
+        for _ in 0..40 {
+            let mut l = ModList::new();
+            for _ in 0..n {
+                let amount = (next() % 20001) as f64 / 1000.0 - 10.0;
+                let operation = (next() % 4) as i32; // 3 = an operation no sum visits
+                l.push(AttrMod { name: mc_jvm::JString::from("t"), amount, operation, id: (next() as i64, next() as i64) });
+            }
+            for base in [0.0, 0.1, 0.7, -3.5, f64::NAN, f64::INFINITY] {
+                let (a, b) = (compute_value(base, &l), old(base, &l));
+                assert!(a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()), "n {n} base {base}: {a} vs {b}");
+                cases += 1;
+            }
+        }
+    }
+    assert!(cases > 7000);
+}

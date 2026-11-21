@@ -2833,6 +2833,21 @@ impl ModList {
         table_size(self.peak[op])
     }
 
+    /// `of_operation(op)` visited without the `Vec` when the set holds at most one modifier (one element has only one order): the same elements in the same order.
+    #[inline]
+    pub fn for_each_of_operation<'a, F: FnMut(&'a AttrMod)>(&'a self, op: i32, mut f: F) {
+        let mut it = self.list.iter().filter(|m| m.operation == op);
+        match (it.next(), it.next()) {
+            (None, _) => {}
+            (Some(m), None) => f(m),
+            (Some(_), Some(_)) => {
+                for m in self.of_operation(op) {
+                    f(m);
+                }
+            }
+        }
+    }
+
     /// `getModifiers(operation)` in the iteration order of its `HashSet`: by bucket of its table (`HashMap.hash` of the UUID's
     /// hash), a bucket in insertion order (a resize splits a bucket without reordering it).
     pub fn of_operation(&self, op: i32) -> Vec<&AttrMod> {
@@ -2909,17 +2924,15 @@ pub fn attribute_value(base: f64, mods: &ModList) -> f64 {
 
 /// `computeValue()` before the attribute's clamp.
 pub fn compute_value(base: f64, mods: &ModList) -> f64 {
+    // (no modifier: every loop below is empty and the answer is the base as it is; the common case of a mob tick, which asks for the movement speed)
+    if mods.is_empty() {
+        return base;
+    }
     let mut base = base;
-    for m in mods.of_operation(0) {
-        base += m.amount;
-    }
+    mods.for_each_of_operation(0, |m| base += m.amount);
     let mut r = base;
-    for m in mods.of_operation(1) {
-        r += base * m.amount;
-    }
-    for m in mods.of_operation(2) {
-        r *= 1.0 + m.amount;
-    }
+    mods.for_each_of_operation(1, |m| r += base * m.amount);
+    mods.for_each_of_operation(2, |m| r *= 1.0 + m.amount);
     r
 }
 

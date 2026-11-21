@@ -300,23 +300,23 @@ impl World {
     fn vox_guard_cands(&self, e: &EntityBase, l: &LivingBase) -> Option<Vec<Cand>> {
         let range = l.follow_range();
         let b = e.shape.grown(range, detect_vertical(range), range);
-        let ids = self.entities_in_box_of(None, &b, section_class::MOB);
         let now = self.time;
         let shun = self.vox.as_ref().map(|v| &v.rt.combat.shun);
         let mut mons: Vec<Mon> = Vec::new();
         let mut on: HashMap<u64, (u32, u32)> = HashMap::new();
         let mut folk: Vec<(u64, (f64, f64, f64), bool)> = Vec::new();
-        for id in ids {
+        // (`entities_in_box_of` without the list of ids and the lookup of each: the same entities in the same order; only mobs are looked at, no spectator is one)
+        self.for_each_in_box_of(&b, section_class::MOB, |id, en| {
             if id == e.id {
-                continue;
+                return;
             }
-            let Some(Entity::PathMob(o)) = self.entity_map.get(&id) else { continue };
+            let Entity::PathMob(o) = en else { return };
             if o.base.removed || o.living.health <= 0.0 {
-                continue;
+                return;
             }
             if super::super::targets::is_monster_kind(o.kind) {
                 if matches!(o.kind, MobKind::Creeper | MobKind::Enderman) || shun.is_some_and(|s| s.get(&(e.id, id)).is_some_and(|t| *t > now)) {
-                    continue;
+                    return;
                 }
                 mons.push((id, (o.base.x, o.base.y, o.base.z), o.kind, o.mob.attack_target));
             } else if o.kind == MobKind::Villager {
@@ -335,7 +335,7 @@ impl World {
                     _ => folk.push((id, (o.base.x, o.base.y, o.base.z), o.age < 0)),
                 }
             }
-        }
+        });
         if mons.is_empty() {
             return None;
         }
