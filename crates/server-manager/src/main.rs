@@ -25,6 +25,7 @@ mod log_view;
 mod profiles;
 mod prop_tree;
 mod props;
+mod single;
 mod ui_art;
 mod ui_builds;
 mod ui_content;
@@ -64,7 +65,19 @@ fn main() -> eframe::Result {
     // (a test window: MC_NO_FOCUS=1, as bgproc.py sets it, opens the window without taking the focus)
     let viewport = if std::env::var_os("MC_NO_FOCUS").is_some() { viewport.with_active(false) } else { viewport };
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    eframe::run_native("mc-server-manager", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))))
+    // one manager per data folder (a second window would show every server as stopped); test windows (screenshots, MC_MANAGER_MULTI) skip it
+    let layout = Layout::discover();
+    let data_dir = layout.servers_dir.parent().map(PathBuf::from).unwrap_or_else(|| layout.app_dir.clone());
+    let lock = if std::env::var_os("MC_MANAGER_SHOT").is_some() || std::env::var_os("MC_MANAGER_MULTI").is_some() {
+        single::Lock::Unavailable
+    } else {
+        single::acquire(&data_dir)
+    };
+    if matches!(lock, single::Lock::Taken) {
+        single::request_focus(&data_dir);
+        return Ok(());
+    }
+    eframe::run_native("mc-server-manager", options, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, layout, lock, data_dir)))))
 }
 
 /// The window icon: the build's own art when the build had the icon directory (build-support/icon.rs), 256x256 RGBA8.
@@ -129,7 +142,12 @@ struct App {
     tasks: Vec<Task>,
     message: Option<(bool, String)>,
     report: Option<ImportReport>,
-    confirm: Option<Confirm>,
+    /// A question waiting for the answer, with the profile it was asked for: the answer applies to that profile whatever is selected then.
+    confirm: Option<(String, Confirm)>,
+    /// A click on another server while the shown one has unsaved edits: the profile to switch to once the user has answered.
+    switch_to: Option<String>,
+    /// A stop that has been silent too long: the profile whose process the user is asked to keep waiting for or to kill.
+    kill_ask: Option<String>,
     new_server: NewServer,
     input: String,
     history: Vec<String>,
@@ -144,12 +162,17 @@ struct App {
     log_view: log_view::LogView,
     /// MC_MANAGER_SHOT=file.png: save a screenshot of the window after a moment and close (for checking the layout).
     shot: Option<(PathBuf, u32)>,
+    /// The single-instance lock (held until the program ends) and the folder a second program leaves its "come to the front" request in.
+    _lock: single::Lock,
+    data_dir: PathBuf,
+    focus_polled: f64,
 }
 
 impl App {
-    fn new(ctx: &egui::Context) -> Self {
-        let layout = Layout::discover();
+    fn new(ctx: &egui::Context, layout: Layout, lock: single::Lock, data_dir: PathBuf) -> Self {
         let _ = std::fs::create_dir_all(&layout.servers_dir);
+        // (half-done imports of an earlier run that was closed or crashed)
+        profiles::sweep_tmp(&layout.servers_dir);
         let profiles = profiles::list(&layout.servers_dir);
         let mut firewall = firewall::Firewall::new(layout.mc_serve.clone(), &layout.app_dir);
         firewall.begin_check();
@@ -173,6 +196,11 @@ impl App {
             message: None,
             report: None,
             confirm: None,
+            switch_to: None,
+            kill_ask: None,
+            _lock: lock,
+            data_dir,
+            focus_polled: 0.0,
             new_server: NewServer::default(),
             input: String::new(),
             history: Vec::new(),
@@ -216,6 +244,18 @@ impl App {
         self.selected = Some(name.to_string());
         self.view = Some(ProfileView::load(&self.layout, name));
         self.history_pos = None;
+    }
+
+    /// A click on a server in the list: when the shown server has unsaved edits (server.properties, extension pages) the user is asked first.
+    fn request_select(&mut self, name: &str) {
+        if self.selected.as_deref() == Some(name) {
+            return;
+        }
+        if self.view.as_ref().is_some_and(|v| v.edits_pending()) {
+            self.switch_to = Some(name.to_string());
+        } else {
+            self.select(name);
+        }
     }
 
     fn refresh_profiles(&mut self) {
@@ -294,10 +334,16 @@ impl App {
         let mut ended = Vec::new();
         for n in names {
             let p = self.procs.get_mut(&n).unwrap();
-            p.check_stop_timeout();
+            // (a stop that went silent: the user decides, a kill in the middle of the save tears the world)
+            if p.stop_overdue() && self.kill_ask.is_none() {
+                self.kill_ask = Some(n.clone());
+            }
             if !p.is_running() {
                 ended.push(n);
             }
+        }
+        if self.kill_ask.as_ref().is_some_and(|k| !self.procs.contains_key(k)) {
+            self.kill_ask = None;
         }
         for n in ended {
             if let Some(mut p) = self.procs.remove(&n) {
@@ -320,7 +366,8 @@ impl App {
                 }
             }
         }
-        if self.closing && self.procs.is_empty() {
+        // (closing waits for the servers' saves and for a running import / restore: the window closing under them leaves a half world)
+        if self.closing && self.procs.is_empty() && self.tasks.is_empty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -339,15 +386,20 @@ impl App {
             match o {
                 Outcome::Import(Ok(report)) => {
                     self.refresh_profiles();
-                    self.select(&report.profile.clone());
-                    self.note(true, format!("Imported as '{}'.", report.profile));
+                    if self.view.as_ref().is_some_and(|v| v.edits_pending()) {
+                        // (the shown server has unsaved edits: the import does not take the view away from them)
+                        self.note(true, format!("Imported as '{}': pick it in the list (the unsaved edits of the shown server are kept).", report.profile));
+                    } else {
+                        self.select(&report.profile.clone());
+                        self.note(true, format!("Imported as '{}'.", report.profile));
+                    }
                     self.report = Some(report);
                 }
                 Outcome::Import(Err(e)) => self.note(false, format!("Import failed: {e}")),
                 Outcome::Done { select, result } => {
                     self.refresh_profiles();
                     if let Some(s) = select {
-                        self.select(&s);
+                        self.request_select(&s);
                     }
                     if let Some(v) = self.view.as_mut() {
                         v.reload_worlds();
@@ -391,6 +443,10 @@ impl App {
 
     fn do_action(&mut self, ctx: &egui::Context, action: Action) {
         let Some(name) = self.selected.clone() else { return };
+        if self.closing && !matches!(action, Action::Send(_) | Action::Explorer(_)) {
+            self.note(false, "The manager is closing: wait for it.");
+            return;
+        }
         match action {
             Action::Send(cmd) => {
                 if let Some(p) = self.procs.get(&name) {
@@ -399,7 +455,7 @@ impl App {
                     self.note(false, "The server is not running.");
                 }
             }
-            Action::Ask(c) => self.confirm = Some(c),
+            Action::Ask(c) => self.confirm = Some((name, c)),
             Action::OpenProperties => self.tab = Tab::Properties,
             Action::OpenWorldStudio => match launch::studio_command(&self.layout, &self.layout.profile_dir(&name)) {
                 Ok(mut cmd) => {
@@ -445,42 +501,45 @@ impl App {
             }
             Action::BackupWorld(world) => {
                 let (dir, backups) = (self.layout.profile_dir(&name), self.layout.backups_dir.join(&name));
-                let sender = self.procs.get(&name).map(|p| (p.sender(), Arc::clone(&p.console)));
+                let sender = self.procs.get(&name).map(|p| p.sender());
                 self.spawn_task_for(ctx, Some(name.clone()), format!("Backing up {world}"), move || {
                     // a running server writes its world: save everything, stop saving, copy, switch saving on again
-                    if let Some((s, console)) = &sender {
-                        let before = console.lock().unwrap().saves_done;
-                        s.send("save-off");
-                        s.send("save-all");
-                        // the server prints a line when the save has written the world (a big world takes longer than any fixed pause)
-                        console::wait_saved(console, before, std::time::Duration::from_secs(120));
-                    }
+                    let saved = sender.as_ref().map(|s| console::save_for_backup(s, std::time::Duration::from_secs(120)));
                     let r = worlds::backup(&dir, &world, &backups, &worlds::now_stamp());
-                    if let Some((s, _)) = &sender {
+                    if let Some(s) = &sender {
                         s.send("save-on");
                     }
-                    Outcome::Done { select: None, result: r.map(|p| format!("Backup written: {}", p.display())) }
+                    Outcome::Done { select: None, result: backup_result(r, saved) }
                 });
             }
         }
     }
 
-    fn do_confirmed(&mut self, ctx: &egui::Context, c: Confirm) {
-        let Some(name) = self.selected.clone() else { return };
+    /// The answer "Yes" to a question asked for `name` (the profile it was opened for, not the one selected now).
+    fn do_confirmed(&mut self, ctx: &egui::Context, name: String, c: Confirm) {
+        if self.closing {
+            self.note(false, "The manager is closing: wait for it.");
+            return;
+        }
         let dir = self.layout.profile_dir(&name);
+        let shown = self.view.as_ref().is_some_and(|v| v.name == name);
         match c {
             Confirm::DeleteProfile(n) => {
                 if self.procs.contains_key(&n) {
                     self.note(false, "Stop the server first.");
                     return;
                 }
-                let r = profiles::delete(&self.layout.servers_dir, &n);
-                self.finished.remove(&n);
-                self.refresh_profiles();
-                match r {
-                    Ok(()) => self.note(true, format!("Deleted '{n}' (its backups stay in {}).", self.layout.backups_dir.join(&n).display())),
-                    Err(e) => self.note(false, e),
+                if self.world_busy(&n) {
+                    self.note(false, "A world task (restore, upgrade, backup or copy) is still running on this server: wait for it to finish.");
+                    return;
                 }
+                self.finished.remove(&n);
+                let servers = self.layout.servers_dir.clone();
+                let backups = self.layout.backups_dir.join(&n);
+                self.spawn_task_for(ctx, Some(n.clone()), format!("Deleting {n}"), move || Outcome::Done {
+                    select: None,
+                    result: profiles::delete(&servers, &n).map(|()| format!("Deleted '{n}' (its backups stay in {}).", backups.display())),
+                });
             }
             Confirm::DeleteWorld(w) => {
                 // (the confirm window stays open while the header's Start can be pressed: check again here)
@@ -488,19 +547,14 @@ impl App {
                     self.note(false, "Stop the server first (and wait for any world task to finish).");
                     return;
                 }
-                let r = worlds::delete(&dir, &w);
-                if let Some(v) = self.view.as_mut() {
-                    v.reload_worlds();
-                    v.reload_files();
-                }
-                match r {
-                    Ok(()) => self.note(true, format!("Deleted the world folder '{w}'.")),
-                    Err(e) => self.note(false, e),
-                }
+                self.spawn_task_for(ctx, Some(name.clone()), format!("Deleting the world {w}"), move || Outcome::Done {
+                    select: None,
+                    result: worlds::delete(&dir, &w).map(|()| format!("Deleted the world folder '{w}'.")),
+                });
             }
             Confirm::DeleteBackup(p) => {
                 let r = std::fs::remove_file(&p);
-                if let Some(v) = self.view.as_mut() {
+                if let Some(v) = self.view.as_mut().filter(|_| shown) {
                     v.reload_worlds();
                 }
                 match r {
@@ -513,7 +567,11 @@ impl App {
                     self.note(false, "Stop the server first.");
                     return;
                 }
-                let preset = self.view.as_ref().and_then(|v| v.props.get("worldgen-preset").map(String::from)).unwrap_or_default();
+                // (the preset of the profile the question was for: its own file when another profile is shown now)
+                let preset = match self.view.as_ref().filter(|_| shown) {
+                    Some(v) => v.props.get("worldgen-preset").map(String::from).unwrap_or_default(),
+                    None => props::PropsFile::load(&dir.join("server.properties")).ok().and_then(|p| p.get("worldgen-preset").map(String::from)).unwrap_or_default(),
+                };
                 match launch::upgrade_command(&self.layout, &dir, &w, &preset) {
                     Err(e) => self.note(false, e),
                     Ok(mut cmd) => {
@@ -546,13 +604,13 @@ impl App {
         }
     }
 
-    fn confirm_text(&self, c: &Confirm) -> String {
+    fn confirm_text(&self, profile: &str, c: &Confirm) -> String {
         match c {
             Confirm::DeleteProfile(n) => format!("Delete the server profile '{n}' with its world, settings and logs? Backups in the backups folder stay. This cannot be undone."),
-            Confirm::DeleteWorld(w) => format!("Delete the world folder '{w}' for good? Make a backup first if you may want it back."),
+            Confirm::DeleteWorld(w) => format!("Delete the world folder '{w}' of the server '{profile}' for good? Make a backup first if you may want it back."),
             Confirm::DeleteBackup(p) => format!("Delete the backup {}?", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
-            Confirm::UpgradeWorld(w) => format!("Upgrade the world '{w}' to the deep & tall range (y -128 to 512)? This cannot be undone: the world gets a deeper floor and a taller sky, and the extra rows exist only in this game, not in the original. A backup of the whole world folder is made first (a .zip next to it); keep it if you may want the old world back. Existing chunks keep their blocks."),
-            Confirm::Restore(p) => format!("Restore {}? A world folder with the same name is kept as <name>.before-restore-<time>.", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+            Confirm::UpgradeWorld(w) => format!("Upgrade the world '{w}' of the server '{profile}' to the deep & tall range (y -128 to 512)? This cannot be undone: the world gets a deeper floor and a taller sky, and the extra rows exist only in this game, not in the original. A backup of the whole world folder is made first (a .zip next to it); keep it if you may want the old world back. Existing chunks keep their blocks."),
+            Confirm::Restore(p) => format!("Restore {} into the server '{profile}'? A world folder with the same name is kept as <name>.before-restore-<time>.", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
         }
     }
 
@@ -580,7 +638,7 @@ impl App {
             });
         }
         if let Some(n) = pick {
-            self.select(&n);
+            self.request_select(&n);
             self.show_builds = false;
         }
         if names.is_empty() {
@@ -643,7 +701,7 @@ impl App {
             }
             ui.separator();
             if ui.button("Delete server...").clicked() {
-                self.confirm = Some(Confirm::DeleteProfile(name.to_string()));
+                self.confirm = Some((name.to_string(), Confirm::DeleteProfile(name.to_string())));
             }
         });
         if let Some(v) = &self.view {
@@ -861,7 +919,8 @@ impl eframe::App for App {
         let now = ctx.input(|i| i.time);
 
         // closing the window stops the servers first (they save), then the window closes
-        if ctx.input(|i| i.viewport().close_requested()) && !self.procs.is_empty() && !self.closing {
+        // (a running import / restore / copy is waited for too: the process ending under it leaves a half-copied world or profile)
+        if ctx.input(|i| i.viewport().close_requested()) && (!self.procs.is_empty() || !self.tasks.is_empty()) && !self.closing {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.closing = true;
             self.restart.clear();
@@ -870,8 +929,21 @@ impl eframe::App for App {
                 self.stop(&n);
             }
         }
-        self.poll_processes(ctx);
         self.poll_tasks();
+        self.poll_processes(ctx);
+        // a second program asked for the front (single instance)
+        if now - self.focus_polled > 0.5 {
+            self.focus_polled = now;
+            if single::take_focus_request(&self.data_dir) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+        }
+        if let Some(v) = self.view.as_mut() {
+            if v.poll_sizes() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        }
         if self.firewall.poll() || self.firewall.busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
@@ -884,7 +956,11 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 if self.closing {
                     ui.spinner();
-                    ui.colored_label(WARN, "Stopping the servers (they save their worlds); the window closes when they are done.");
+                    if let (true, Some(t)) = (self.procs.is_empty(), self.tasks.first()) {
+                        ui.colored_label(WARN, format!("{}: the window closes when it is done (closing now would leave a half-done world).", t.label));
+                    } else {
+                        ui.colored_label(WARN, "Stopping the servers (they save their worlds); the window closes when they are done.");
+                    }
                 } else if let Some(t) = self.tasks.first() {
                     ui.spinner();
                     ui.label(&t.label);
@@ -936,6 +1012,7 @@ impl eframe::App for App {
             };
             let console = if running { self.console_of(&name) } else { None };
             let busy = !self.tasks.is_empty();
+            let world_busy = self.world_busy(&name);
             let mut actions = Vec::new();
             match self.tab {
                 Tab::Console => self.console_tab(ui, &name),
@@ -963,7 +1040,7 @@ impl eframe::App for App {
                 }
                 Tab::Content => {
                     if let Some(v) = self.view.as_mut() {
-                        ui_content::content_tab(ui, v, &self.layout.app_dir, running);
+                        ui_content::content_tab(ui, v, &self.layout.app_dir, running, world_busy);
                     }
                 }
                 Tab::Files => {
@@ -982,6 +1059,9 @@ impl eframe::App for App {
         ui_builds::firewall_dialog(ctx, &mut self.builds.firewall);
         if !self.procs.is_empty() || !self.tasks.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        } else {
+            // (the look for a second program's "come to the front" request)
+            ctx.request_repaint_after(std::time::Duration::from_millis(700));
         }
     }
 
@@ -1046,7 +1126,7 @@ impl App {
                 match profiles::create_empty(&self.layout.servers_dir, &name) {
                     Ok(_) => {
                         self.refresh_profiles();
-                        self.select(&name);
+                        self.request_select(&name);
                         self.note(true, format!("Created '{name}'. Edit its properties, then press Start."));
                         self.new_server.open = false;
                     }
@@ -1091,12 +1171,13 @@ impl App {
                 self.report = None;
             }
         }
-        // confirmations
-        if self.confirm.is_some() {
-            let text = self.confirm_text(self.confirm.as_ref().unwrap());
+        // confirmations: modal (nothing behind it can be clicked while it is open), bound to the profile it was opened for
+        if let Some((profile, c)) = self.confirm.clone() {
+            let text = self.confirm_text(&profile, &c);
             let mut answer = None;
-            egui::Window::new("Are you sure?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            let modal = egui::Modal::new(egui::Id::new("confirm")).show(ctx, |ui| {
                 ui.set_max_width(420.0);
+                ui.heading("Are you sure?");
                 ui.label(text);
                 ui.horizontal(|ui| {
                     if ui.button("Yes").clicked() {
@@ -1107,16 +1188,96 @@ impl App {
                     }
                 });
             });
+            if modal.should_close() {
+                answer = answer.or(Some(false));
+            }
             match answer {
                 Some(true) => {
-                    if let Some(c) = self.confirm.take() {
-                        self.do_confirmed(ctx, c);
-                    }
+                    self.confirm = None;
+                    self.do_confirmed(ctx, profile, c);
                 }
                 Some(false) => self.confirm = None,
                 None => {}
             }
         }
+        // unsaved edits and a click on another server
+        if let Some(target) = self.switch_to.clone() {
+            let shown = self.selected.clone().unwrap_or_default();
+            let mut answer = None;
+            let modal = egui::Modal::new(egui::Id::new("unsaved-edits")).show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.heading("Unsaved changes");
+                ui.label(format!("'{shown}' has unsaved changes (server.properties or an extension page). Switch to '{target}' anyway?"));
+                ui.horizontal(|ui| {
+                    if ui.button("Save and switch").clicked() {
+                        answer = Some(Some(true));
+                    }
+                    if ui.button("Discard and switch").clicked() {
+                        answer = Some(Some(false));
+                    }
+                    if ui.button("Stay").clicked() {
+                        answer = Some(None);
+                    }
+                });
+            });
+            if modal.should_close() {
+                answer = answer.or(Some(None));
+            }
+            if let Some(a) = answer {
+                self.switch_to = None;
+                match a {
+                    Some(save) => {
+                        let saved = match (save, self.view.as_mut()) {
+                            (true, Some(v)) => v.save_edits(),
+                            _ => Ok(()),
+                        };
+                        match saved {
+                            Ok(()) => self.select(&target),
+                            Err(e) => self.note(false, format!("Not switched, {e}")),
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        // a stop that went silent
+        if let Some(n) = self.kill_ask.clone() {
+            let mut answer = None;
+            egui::Modal::new(egui::Id::new("kill-ask")).show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.heading("The server is still stopping");
+                ui.label(format!("'{n}' has printed nothing for {} seconds since it was told to stop. A big world on a slow disk can take longer to save; killing it in the middle of the save can damage the world.", console::STOP_TIMEOUT.as_secs()));
+                ui.horizontal(|ui| {
+                    if ui.button("Keep waiting").clicked() {
+                        answer = Some(false);
+                    }
+                    if ui.button("Kill it").clicked() {
+                        answer = Some(true);
+                    }
+                });
+            });
+            if let Some(kill) = answer {
+                self.kill_ask = None;
+                if let Some(p) = self.procs.get_mut(&n) {
+                    if kill {
+                        p.console.lock().unwrap().push("Killed at the user's request (the stop did not finish).", Some(Level::System));
+                        p.kill();
+                    } else {
+                        p.keep_waiting();
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The text of a finished backup task: written, and whether the server's save was confirmed (a copy of a world the server was still writing may
+/// be inconsistent).
+fn backup_result(r: Result<PathBuf, String>, saved: Option<console::SaveState>) -> Result<String, String> {
+    let p = r?;
+    match saved {
+        Some(console::SaveState::Unconfirmed) => Err(format!("Backup written to {}, but the server did not confirm that its save finished: this backup may be inconsistent (take another one when the server is quiet).", p.display())),
+        _ => Ok(format!("Backup written: {}", p.display())),
     }
 }
 
@@ -1127,12 +1288,155 @@ fn world_task_running<'a>(mut profiles: impl Iterator<Item = Option<&'a str>>, n
 
 #[cfg(test)]
 mod world_task_tests {
-    use super::world_task_running;
+    use super::{backup_result, world_task_running};
+    use crate::console::SaveState;
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_backup_is_only_reported_written_when_the_save_was_confirmed() {
+        let p = || Ok(PathBuf::from("b.zip"));
+        assert!(backup_result(p(), None).is_ok(), "a stopped server");
+        assert!(backup_result(p(), Some(SaveState::Confirmed)).is_ok());
+        assert!(backup_result(p(), Some(SaveState::ServerGone)).is_ok());
+        assert!(backup_result(p(), Some(SaveState::Unconfirmed)).unwrap_err().contains("inconsistent"));
+        assert!(backup_result(Err("x".into()), Some(SaveState::Confirmed)).is_err());
+    }
 
     #[test]
     fn start_waits_only_for_a_task_of_its_own_profile() {
         assert!(!world_task_running(std::iter::empty(), "a"));
         assert!(!world_task_running([None, Some("b")].into_iter(), "a"));
         assert!(world_task_running([Some("b"), Some("a")].into_iter(), "a"));
+    }
+}
+
+#[cfg(test)]
+mod manager_fix_tests {
+    //! MANAGER-FIX-1122: the app's rules, on a manager over a temporary folder (no window, no server process).
+    use super::*;
+
+    fn write(p: &std::path::Path, text: &str) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    /// Two profiles A and B, each with a world folder `world`; A is selected.
+    fn app_over(root: &std::path::Path) -> (App, egui::Context) {
+        for p in ["a", "b"] {
+            write(&root.join("servers").join(p).join("world/level.dat"), p);
+            write(&root.join("servers").join(p).join("server.properties"), "level-name=world\n");
+        }
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Layout::at(root.to_path_buf()), single::Lock::Unavailable, root.to_path_buf());
+        app.select("a");
+        (app, ctx)
+    }
+
+    fn wait_tasks(app: &mut App) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !app.tasks.is_empty() {
+            assert!(std::time::Instant::now() < end, "the task did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            app.poll_tasks();
+        }
+    }
+
+    #[test]
+    fn a_question_applies_to_the_profile_it_was_asked_for_not_the_selected_one() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut app, ctx) = app_over(t.path());
+        // "Delete world" asked on B, then A is clicked in the list: A's world must stay
+        app.select("b");
+        app.do_action(&ctx, Action::Ask(Confirm::DeleteWorld("world".into())));
+        let (profile, c) = app.confirm.clone().expect("the question is open");
+        assert_eq!(profile, "b", "the question carries its profile");
+        app.select("a");
+        app.confirm = None;
+        app.do_confirmed(&ctx, profile, c);
+        wait_tasks(&mut app);
+        assert!(!t.path().join("servers/b/world").exists(), "B's world is deleted");
+        assert!(t.path().join("servers/a/world/level.dat").is_file(), "A's world is untouched");
+    }
+
+    #[test]
+    fn restore_goes_into_the_profile_it_was_asked_for() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut app, ctx) = app_over(t.path());
+        let zip = worlds::backup(&t.path().join("servers/a"), "world", &t.path().join("backups/a"), "20261122-100000").unwrap();
+        write(&t.path().join("servers/b/world/level.dat"), "B-OLD");
+        app.select("a");
+        app.do_confirmed(&ctx, "b".to_string(), Confirm::Restore(zip));
+        wait_tasks(&mut app);
+        assert_eq!(std::fs::read_to_string(t.path().join("servers/b/world/level.dat")).unwrap(), "a", "B got the backup of A");
+        assert_eq!(std::fs::read_to_string(t.path().join("servers/a/world/level.dat")).unwrap(), "a");
+        assert!(std::fs::read_dir(t.path().join("servers/b")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("world.before-restore-")));
+    }
+
+    #[test]
+    fn delete_server_is_refused_while_a_world_task_runs() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut app, ctx) = app_over(t.path());
+        let (_tx, rx) = channel();
+        app.tasks.push(Task { label: "Restoring".into(), profile: Some("b".into()), rx });
+        app.do_confirmed(&ctx, "b".to_string(), Confirm::DeleteProfile("b".to_string()));
+        assert!(t.path().join("servers/b/world/level.dat").is_file(), "the profile is still there");
+        assert_eq!(app.tasks.len(), 1, "no delete task was started");
+        assert!(app.message.as_ref().is_some_and(|(ok, _)| !ok));
+        // when the task is gone the delete goes through (as a task)
+        app.tasks.clear();
+        app.do_confirmed(&ctx, "b".to_string(), Confirm::DeleteProfile("b".to_string()));
+        wait_tasks(&mut app);
+        assert!(!t.path().join("servers/b").exists());
+        assert_eq!(app.profiles, ["a"]);
+    }
+
+    #[test]
+    fn an_import_that_finishes_does_not_take_the_view_from_unsaved_edits() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut app, _ctx) = app_over(t.path());
+        app.view.as_mut().unwrap().props.set("motd", "unsaved");
+        assert!(app.view.as_ref().unwrap().edits_pending());
+        write(&t.path().join("servers/c/server.properties"), "level-name=world\n");
+        let (tx, rx) = channel();
+        tx.send(Outcome::Import(Ok(ImportReport { profile: "c".into(), ..Default::default() }))).unwrap();
+        app.tasks.push(Task { label: "Importing".into(), profile: None, rx });
+        app.poll_tasks();
+        assert_eq!(app.selected.as_deref(), Some("a"), "still on A");
+        assert!(app.view.as_ref().unwrap().props_dirty(), "the edits are kept");
+        assert!(app.profiles.contains(&"c".to_string()), "the new profile is listed");
+        // a click on another server asks first, a clean view switches at once
+        app.request_select("b");
+        assert_eq!(app.switch_to.as_deref(), Some("b"));
+        assert_eq!(app.selected.as_deref(), Some("a"));
+        app.view.as_mut().unwrap().reload_props();
+        app.switch_to = None;
+        app.request_select("b");
+        assert_eq!(app.selected.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn saving_the_edits_writes_the_properties_atomically() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut app, _ctx) = app_over(t.path());
+        let v = app.view.as_mut().unwrap();
+        v.props.set("motd", "kept");
+        v.save_edits().unwrap();
+        assert!(!v.edits_pending());
+        assert!(std::fs::read_to_string(t.path().join("servers/a/server.properties")).unwrap().contains("motd=kept"));
+    }
+
+    #[test]
+    fn closing_waits_for_a_running_import_or_restore() {
+        let t = tempfile::tempdir().unwrap();
+        let (mut app, ctx) = app_over(t.path());
+        let (tx, rx) = channel();
+        app.tasks.push(Task { label: "Restoring".into(), profile: Some("a".into()), rx });
+        app.closing = true;
+        // (no process, one task: the window does not close yet; the check is the same condition poll_processes sends Close under)
+        assert!(!(app.procs.is_empty() && app.tasks.is_empty()));
+        app.poll_processes(&ctx);
+        tx.send(Outcome::Done { select: None, result: Ok("done".into()) }).unwrap();
+        app.poll_tasks();
+        assert!(app.procs.is_empty() && app.tasks.is_empty(), "now it may close");
     }
 }
