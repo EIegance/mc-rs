@@ -2062,6 +2062,10 @@ impl Game {
         // `MC_BENCH_SPEC` (perf tests, not vanilla): the scripted camera path pins the flying body at the start of every tick
         if r.started {
             if let Some((p, first)) = crate::bench::next_pose() {
+                // (LOD-FIX-B: the rig's render distance drop)
+                if let Some(n) = crate::bench::render_distance_due() {
+                    crate::gfx_options::set_render_distance(n);
+                }
                 if first {
                     self.walk.ability_syncs.push(true);
                 }
