@@ -494,3 +494,31 @@ fn with_messages_off_the_table_says_nothing() {
         assert!(chats(&packets).is_empty() && ench_messages(&packets).is_empty(), "player {idx}: silently");
     }
 }
+
+#[test]
+fn refuse_tells_a_vanilla_client_why_even_with_hints_off() {
+    // E3 (ENCH-FIX-1122)
+    let cfg = EnchConfig { table_vanilla_clients: VanillaClients::Refuse, ..EnchConfig::default() };
+    assert!(!cfg.messages_hints);
+    let mut server = server(Some(cfg));
+    let (van, table) = join(&mut server, "van", false);
+    let from = sent(&mut server, van);
+    open_table(&mut server, van, table);
+    let packets = since(&mut server, van, from);
+    assert!(opens(&packets).is_empty());
+    assert_eq!(chats(&packets).len(), 1, "the refusal is said");
+}
+
+#[test]
+fn replacing_the_table_window_returns_the_lapis_of_the_extra_slot() {
+    // E5 (ENCH-FIX-1122)
+    let mut server = server(Some(EnchConfig::default()));
+    let (rust, table) = join(&mut server, "rust", true);
+    open_table(&mut server, rust, table);
+    with_player(&mut server, rust, |p| p.open_menu.as_mut().unwrap().lapis = Some(lapis(5)));
+    assert_eq!(inv_lapis(&mut server, rust), 0);
+    // a second window replaces the first one without closing it
+    open_table(&mut server, rust, table);
+    assert_eq!(inv_lapis(&mut server, rust), 5, "the lapis is back in the inventory");
+    assert!(with_player(&mut server, rust, |p| p.open_menu.as_ref().unwrap().lapis.is_none()));
+}

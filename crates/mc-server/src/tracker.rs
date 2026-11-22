@@ -1811,6 +1811,7 @@ impl Net {
         }
         // (`entity-net-smooth`: this tick's exact positions follow its position packets)
         self.prec_flush();
+        self.ench_quote_flush();
     }
 
     /// The entry of `nid` out of its slot (the slot stays, empty, so the table's structure and order do not change); see

@@ -89,7 +89,7 @@ Same convention as `MCRS|Skin` (`crates/mc-net/src/skin_channel.rs`): a new `cra
 | Direction | Message | Payload |
 |---|---|---|
 | C -> S | `REGISTER` (NUL-separated list) | includes `MCRS|Ench` (sent at login together with `MCRS|Skin`) |
-| S -> C | `MCRS|Ench` kind 0 `Config` | `[VERSION=1][0][u16 len][to_text() UTF-8]`, sent once in reply to the REGISTER, only when the extension is on |
+| S -> C | `MCRS|Ench` kind 0 `Config` | `[VERSION=2][0][u16 len][to_text() UTF-8]`, sent once in reply to the REGISTER, only when the extension is on |
 | S -> C | `MCRS|Ench` kind 1 `Notice` | `[1][u8 code][u16 len][UTF-8 text]`: a refused operation's reason (book on exceptional item, not enough lapis ...) for the Rust UI; vanilla clients get the same text as chat |
 
 - Size: the canonical text is about 3 KB (Packet 250 carries up to 32 767 bytes); refuse > 16 KB on receipt.
@@ -101,6 +101,8 @@ Same convention as `MCRS|Skin` (`crates/mc-net/src/skin_channel.rs`): a new `cra
   lapis, no quote panel); the server sees no difference, so it must treat that player as vanilla: the client answers
   the Config with a one-byte `MCRS|Ench` kind 2 `Ack [VERSION]`, and only an acked player is ext-capable. (The window
   decision uses "acked", which arrives before any later click of that client.)
+  VERSION 2 (ENCH-FIX-1122, E7) marks the rule changes of the flat rename cost, hoe repair, `table.unbreaking-any` and the
+  merge's carried debt: an older Rust client ignores the Config, never acks and is served as a vanilla client.
 
 ---
 
@@ -539,8 +541,10 @@ Notes:
 - Book / merge operations keep vanilla prior work (`RepairCost` += 2 per operation, the naming discount included):
   spec 6.1 "do not remove existing prior-work increases". Material and item durability repairs do not add prior work:
   their history is `RepairDebt`.
-- No operation lowers `RepairDebt`, `MergeDebt` or `MergeCount`; the result always starts from a copy of L's tag
-  (R's `RustEnch` is discarded with R).
+- No operation lowers `RepairDebt`, `MergeDebt` or `MergeCount`; the result always starts from a copy of L's tag.
+  In an enchantment merge (row 4) R's history is carried over: `RepairDebt`, `MergeDebt` and `MergeCount` of the result are the
+  component-wise maximum of L's and R's (before the quote and before the merge is recorded), so a fresh tool on the left never
+  launders a worn donor's debt (spec 5.5 / 8; ENCH-FIX-1122 E1). Other rows discard R's `RustEnch` with R.
 - Merge detection is "the resulting enchantment map differs from L's": combining two identical-enchantment items for
   durability is #3, never a merge (spec 8: "solely to restore durability must not count").
 - Exceptional check on both inputs for 4, on L for 5; computed from the levels at quote time and again at take time.

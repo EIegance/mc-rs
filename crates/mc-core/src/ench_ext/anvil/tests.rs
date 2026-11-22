@@ -819,3 +819,25 @@ fn a_hoe_takes_the_digger_books_at_the_anvil() {
         assert!(!ench_of(&r).iter().any(|e| e.0 == SHARPNESS), "Sharpness stays off a hoe");
     }
 }
+
+#[test]
+fn row4_a_fresh_left_tool_inherits_the_worn_donors_debt_and_never_launders_it() {
+    // E1 (ENCH-FIX-1122): fresh pick on the left, a worn heavy pick with a long repair history on the right
+    let c = cfg();
+    let l = tool(DIAMOND_PICKAXE, 0, &[]);
+    let r = with_state(heavy(0), 7_000_000, 2_000_000, 3);
+    let (op, out) = run(&c, &l, Some(&r), None, false, 1000);
+    assert_eq!(op.kind, OpKind::ItemMerge);
+    let res = out.result.as_ref().unwrap();
+    assert_eq!(ench_of(res), ench_of(&r));
+    let s = state(res);
+    assert_eq!(s.repair_debt, 7_000_000, "the donor's repair debt is kept");
+    assert_eq!(s.merge_debt, 2_000_000 + 1_000_000, "the donor's merge debt plus this merge");
+    assert_eq!(s.merge_count, 4);
+    // the other way round (worn left, fresh donor) keeps the left's history as before
+    let (_, out2) = run(&c, &with_state(tool(DIAMOND_PICKAXE, 0, &[(EFFICIENCY, 1)]), 5_000_000, 0, 0), Some(&heavy(0)), None, false, 1000);
+    assert_eq!(state(out2.result.as_ref().unwrap()).repair_debt, 5_000_000);
+    // two items with no history: unchanged (one merge bar)
+    let (_, out3) = run(&c, &l, Some(&heavy(0)), None, false, 1000);
+    assert_eq!(state(out3.result.as_ref().unwrap()), RepairState { repair_debt: 0, merge_debt: 1_000_000, merge_count: 1 });
+}

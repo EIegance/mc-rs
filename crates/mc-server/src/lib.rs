@@ -317,6 +317,8 @@ pub struct ServerPlayer {
     /// ENCH-5: the last anvil quote line sent to a vanilla client as chat and the tick it was sent (at most one line a second).
     pub ench_quote_text: String,
     pub ench_quote_tick: i32,
+    /// The newest quote line held back by that limit with the window it belongs to; sent once the window is over (`ench_quote_flush`).
+    pub ench_quote_pending: Option<(i32, String)>,
     pub skin: Option<Vec<u8>>,
     pub skin_uploads: u8,
     /// `MCRS|Proto2` (WG-D5): the protocol v2 negotiation and the band sections this client has (see `proto2_net`).
@@ -434,6 +436,7 @@ impl ServerPlayer {
             fb_hidden: Default::default(),
             ench_quote_text: String::new(),
             ench_quote_tick: i32::MIN,
+            ench_quote_pending: None,
             skin: None,
             skin_uploads: 0,
             v2: Default::default(),

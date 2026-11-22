@@ -407,6 +407,8 @@ fn item_merge(cfg: &EnchConfig, op: &AnvilOp) -> AnvilOutcome {
     let Some(mut result) = v.result else { return AnvilOutcome::none(v.end) };
     let restored = item_repair_amount(l, r);
     let (mut state, p) = state_of(cfg, l);
+    // The donor's history counts too (spec 5.5 / 8): the higher of the two items' debts, so a fresh left tool never launders it.
+    state = state.max_each(&RepairState::read(r));
     let mut levels = i64::from(v.levels) + i64::from(rename_charge(cfg, op));
     let mut delta = 0;
     if restored > 0 {

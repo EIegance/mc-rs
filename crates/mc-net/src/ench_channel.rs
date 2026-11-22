@@ -18,8 +18,10 @@
 pub const CHANNEL: &str = "MCRS|Ench";
 /// The channel a client uses to announce the channels it listens on.
 pub const REGISTER: &str = "REGISTER";
-/// The payload format.
-pub const VERSION: u8 = 1;
+/// The payload format. Bumped whenever a rule the client previews changes (2: the flat `anvil.rename-cost`, hoe repair,
+/// `table.unbreaking-any`, the merge's carried repair debt): an older client ignores the Config, does not acknowledge, and is
+/// treated as a vanilla client, so it never shows a wrong preview.
+pub const VERSION: u8 = 2;
 /// A payload over this is refused before it is looked at (the real Config is about 3 KB).
 pub const MAX_PAYLOAD: usize = 16 * 1024;
 /// The longest text a message carries (packet 250 holds 32 767 bytes).
@@ -156,6 +158,14 @@ mod tests {
         assert_eq!(encode_ack(), vec![1, 2]);
         assert_eq!(decode(&encode_ack()), Ok(Message::Ack { version: VERSION }));
         assert_eq!(decode(&[VERSION, KIND_ACK, 0]), Err(EnchError::Length));
+    }
+
+    #[test]
+    fn a_version_1_client_and_a_version_2_server_part_as_vanilla_peers() {
+        // the three rule changes of version 2: a v1 payload is an unknown version here (a v1 client ignores ours the same way)
+        assert_eq!(VERSION, 2);
+        assert_eq!(decode(&[1, KIND_CONFIG, 0, 0]), Err(EnchError::Version(1)));
+        assert_eq!(decode(&[1, KIND_ACK]), Err(EnchError::Version(1)));
     }
 
     #[test]
