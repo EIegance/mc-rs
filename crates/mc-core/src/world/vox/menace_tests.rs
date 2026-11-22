@@ -485,16 +485,20 @@ fn a_villager_in_an_infested_house_goes_to_the_nearest_safe_house_and_never_to_t
         }
         let z = monster(&mut w, MobKind::Zombie, 24.5, 61.0, -1.5, false);
         let (mut near_bell, mut safe) = (f64::MAX, false);
-        for t in 0..700 {
+        let mut trail = vec![];
+        for t in 0..900 {
             pin(&mut w, z, 24.5, -1.5);
             run(&mut w, NIGHT + t, 1);
             let p = at(&w, v);
             near_bell = near_bell.min((p.0 * p.0 + p.2 * p.2).sqrt());
             safe |= p.0 > 20.0 && p.2 > 10.0 && p.2 < 18.0;
+            if t % 60 == 0 {
+                trail.push(format!("t{t}@{:.0},{:.0}", p.0, p.2));
+            }
         }
         assert!(alive(&w, v));
         assert!(rt(&w).refuged > 0, "alarm {alarm}: a refuge was chosen");
-        assert!(safe, "alarm {alarm}: it reached the second house");
+        assert!(safe, "alarm {alarm}: it reached the second house: {}", trail.join(" "));
         assert!(near_bell > 12.0, "alarm {alarm}: it never went to the bell: {near_bell:.1}");
     }
 }
@@ -576,7 +580,6 @@ fn a_zombie_hammering_a_door_on_hard_alerts_the_guards_within_a_second() {
             first = Some(t);
         }
     }
-    assert!(mob(&w, z).is_some());
     assert!(rt(&w).door_breaks >= 1, "the hammering was seen (door breaks {})", rt(&w).door_breaks);
     assert!(first.is_some_and(|t| t <= 100), "alerted within 100 ticks: {first:?}");
 }

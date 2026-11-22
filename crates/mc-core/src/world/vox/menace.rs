@@ -544,6 +544,31 @@ impl World {
         None
     }
 
+    /// Whether the vanilla flight from a zombie (`villagers.rs` `FleeZombie`, a higher priority than the schedule goal: while it runs the pick is never made) gives way to the
+    /// house's own answer for a villager standing in an infested house: an adult with the way out free (the monster is not nearer the door than it is) that has a safe house to
+    /// go to, a child that has a far side to go to. With the monster between it and the door, or nowhere to go, the villager flees as in vanilla.
+    pub(in crate::world) fn vox_menace_flee_yields(&mut self, e: &EntityBase, ax: &AnimalCtx) -> bool {
+        if !self.vox.as_ref().is_some_and(|v| !v.rt.menace.houses.is_empty() && !v.rt.menace.house_mobs.is_empty()) || !self.vox_menace_on() {
+            return false;
+        }
+        let Some(v) = ax.vil.vox.as_deref() else { return false };
+        if matches!(v.prof, Prof::Guard | Prof::Bandit) {
+            return false;
+        }
+        let here = (floor_d(e.x), floor_d(e.y), floor_d(e.z));
+        if !self.vox_menace_house_blocked(here) {
+            return false;
+        }
+        if ax.age < 0 {
+            return self.vox_menace_far_cell(e).is_some();
+        }
+        let p = [e.x, e.y, e.z];
+        let Some((_, mp, _)) = self.vox_menace_house_mob_near(p, 12.0) else { return false };
+        let Some(h) = self.vox.as_ref().and_then(|v| v.rt.menace.houses.iter().filter(|h| horiz(h.inside, p) <= HOUSE_ZONE && (h.inside[1] - p[1]).abs() <= HOUSE_DY).min_by(|a, b| horiz(a.inside, p).total_cmp(&horiz(b.inside, p))).copied()) else { return false };
+        let dc = [f64::from(h.door[0]) + 0.5, f64::from(h.door[1]), f64::from(h.door[2]) + 0.5];
+        horiz(p, dc) <= horiz(mp, dc) && self.vox_menace_refuge(e, ax).is_some()
+    }
+
     /// The nearest monster of an infested house to `p` (horizontal distance), if one is within `r`.
     fn vox_menace_house_mob_near(&self, p: [f64; 3], r: f64) -> Option<(u64, [f64; 3], f64)> {
         let m = &self.vox.as_ref()?.rt.menace;
@@ -594,7 +619,7 @@ impl World {
             }
         }
         cands.sort_by(|a, b| b.0.total_cmp(&a.0).then((a.1, a.2, a.3).cmp(&(b.1, b.2, b.3))));
-        for (_, x, y, z) in cands.into_iter().take(24) {
+        for (_, x, y, z) in cands.into_iter().take(200) {
             if self.vox_step_cell_ok(x, y, z) {
                 if let Some(v) = self.vox.as_mut() {
                     v.rt.menace.far.insert(e.id, ([x, y, z], now + FAR_KEEP));
