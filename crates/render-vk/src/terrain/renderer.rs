@@ -3173,6 +3173,9 @@ impl Inner {
                 }
                 pass::set_glow_lanes(&mut block, self.glow, emis_levels);
                 pass::set_seam_lane(&mut block, self.seam_rect);
+                if self.seam_rect.is_some() && variant(p.params.layer, p.params.depth_only, p.solid) == 1 {
+                    pass::set_water_seam(&mut block);
+                }
                 pass::set_fade_lanes(&mut block, self.fade_seconds, clock, variant(p.params.layer, p.params.depth_only, p.solid) == 1);
                 if target.a2c && variant(p.params.layer, p.params.depth_only, p.solid) == 0 {
                     pass::set_a2c(&mut block, target.samples.as_raw() as u8);
