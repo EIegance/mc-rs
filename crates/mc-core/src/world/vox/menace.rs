@@ -115,6 +115,9 @@ pub struct Blast {
 pub struct MenaceRt {
     /// The A/B switch of the tests: everything here behaves as before the change.
     pub off: bool,
+    /// Tests only (the A/B of VOX-HOUSE-SAFETY's parts): no first answer of the two nearest guards / no refuge (the vanilla flight and the bell instead).
+    pub no_answer: bool,
+    pub no_refuge: bool,
     pub creepers: Vec<Creeper>,
     pub houses: Vec<House>,
     /// The monsters inside or at an infested house.
@@ -497,6 +500,9 @@ impl World {
     /// within [`REFUGE_MONSTER`] of its inside point or [`REFUGE_DOOR`] of the door itself. `None`: there is none in reach.
     pub(in crate::world) fn vox_menace_refuge(&mut self, e: &EntityBase, ax: &AnimalCtx) -> Option<(i32, i32, i32)> {
         let now = self.time;
+        if self.vox.as_ref()?.rt.menace.no_refuge {
+            return None;
+        }
         if let Some(&(c, until)) = self.vox.as_ref()?.rt.menace.refuge.get(&e.id) {
             let cell = (c[0], c[1], c[2]);
             if until > now && !self.vox_menace_house_blocked(cell) {
@@ -718,6 +724,9 @@ impl World {
     pub(in crate::world) fn vox_menace_dispatch(&mut self, arena: usize, cell: (i32, i32, i32)) {
         let now = self.time;
         let Some(vox) = self.vox.as_ref() else { return };
+        if vox.rt.menace.no_answer {
+            return;
+        }
         let cfg = &vox.cfg;
         let Some(vil) = self.villages.arena.get(arena) else { return };
         let (c, r) = (vil.center, f64::from(vil.radius.max(16)) + 24.0);

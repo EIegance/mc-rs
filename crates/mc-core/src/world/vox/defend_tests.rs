@@ -153,6 +153,11 @@ thread_local! {
     static HOUSE2: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+thread_local! {
+    /// (no first answer, no refuge) of VOX-HOUSE-SAFETY for the scenarios of this thread (the A/B of its parts).
+    static VARIANT: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
+}
+
 /// A second plank house (interior x -26..-20, z -3..3) with a registered door at (-19, 61, 0) that opens east, to the village (VOX-HOUSE-SAFETY, `DEFEND_HOUSE2=1`).
 fn house_west(w: &mut World) {
     for x in -27..=-19 {
@@ -193,6 +198,11 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
     if std::env::var("DEFEND_HOUSE2").is_ok() || HOUSE2.with(std::cell::Cell::get) {
         house_west(&mut w);
     }
+    VARIANT.with(|v| {
+        let (na, nr) = v.get();
+        let m = &mut w.vox.as_mut().unwrap().rt.menace;
+        (m.no_answer, m.no_refuge) = (na, nr);
+    });
     // (`DEFEND_OFF=1`: the A/B run, every rule of vox-guard-defend-2 off)
     if std::env::var("DEFEND_OFF").is_ok() {
         w.vox.as_mut().unwrap().rt.menace.off = true;
@@ -524,6 +534,27 @@ fn voxdefend_report_house_with_a_refuge() {
 fn voxdefend_report_complex_with_a_refuge() {
     HOUSE2.with(|c| c.set(true));
     report("complex+refuge", Scn::Complex, 4500);
+}
+
+/// VOX-HOUSE-SAFETY: which part of it moves the numbers: the scenarios with the first answer off, the refuge off, both off (5 seeds each).
+#[test]
+fn voxdefend_report_house_safety_parts() {
+    let Ok(_) = std::env::var("DEFEND_REPORT") else { return };
+    let mut lines = vec![];
+    for (scn_name, scn, limit) in [("creeper", Scn::Creeper, 4500), ("complex", Scn::Complex, 4500), ("house", Scn::House, 3000)] {
+        for (name, na, nr) in [("no-answer", true, false), ("no-refuge", false, true), ("neither", true, true)] {
+            VARIANT.with(|v| v.set((na, nr)));
+            let (mut vd, mut left, mut boom) = (0, 0, 0);
+            for seed in 1..=5u64 {
+                let o = scenario(scn, seed, limit);
+                vd += o.villagers_dead;
+                left += o.left.len();
+                boom += o.exploded;
+            }
+            lines.push(format!("{scn_name} {name}: villagers dead {vd} left {left} boom {boom}"));
+        }
+    }
+    panic!("REPORT\n{}", lines.join("\n"));
 }
 
 #[test]
