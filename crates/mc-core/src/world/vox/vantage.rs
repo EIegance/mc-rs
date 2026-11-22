@@ -73,6 +73,17 @@ pub struct VantageRt {
     pub cover_taken: u64,
 }
 
+/// The cell `STANDOFF` blocks from a monster at `pos` on the side of the village's heart `ce` (the heart itself when the monster is closer): where the guards gather for its alert.
+fn standoff(ce: (i32, i32, i32), pos: [f64; 3], y: i32) -> (i32, i32, i32) {
+    let (dx, dz) = (f64::from(ce.0) - pos[0], f64::from(ce.2) - pos[2]);
+    let d = dx.hypot(dz);
+    if d <= STANDOFF {
+        (ce.0, y, ce.2)
+    } else {
+        (floor_d(pos[0] + dx / d * STANDOFF), y, floor_d(pos[2] + dz / d * STANDOFF))
+    }
+}
+
 fn horiz(a: (f64, f64), b: (f64, f64)) -> f64 {
     ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
 }
@@ -101,11 +112,7 @@ impl World {
             let (x, y, z) = (floor_d(c.pos[0]), floor_d(c.pos[1]), floor_d(c.pos[2]));
             if let Some(a) = self.villages.nearest_village(x, y, z, ALERT_MARGIN) {
                 // (the guards gather `STANDOFF` blocks from the creeper on the side of the village's heart: out of its blast range, the archers see it from there)
-                let ce = self.villages.arena[a].center;
-                let (dx, dz) = (f64::from(ce.0) - c.pos[0], f64::from(ce.2) - c.pos[2]);
-                let d = dx.hypot(dz);
-                let cell = if d <= STANDOFF { (ce.0, y, ce.2) } else { (floor_d(c.pos[0] + dx / d * STANDOFF), y, floor_d(c.pos[2] + dz / d * STANDOFF)) };
-                due.push((a, cell));
+                due.push((a, standoff(self.villages.arena[a].center, c.pos, y)));
                 if let Some(v) = self.vox.as_mut() {
                     let m = &mut v.rt.vantage.alerted;
                     if m.len() > 64 {
@@ -122,7 +129,7 @@ impl World {
 
     /// A monster that has stayed within a village's radius (+ `ALERT_MARGIN`) for `LINGER` ticks alerts its guards (every `ALERT_EVERY` ticks, looked at every 100th tick): a patrol
     /// out holds to its leash and leaves a monster standing at the village's edge to nobody (a spider outside the leader's reach stayed alive for the whole night). Ranged monsters
-    /// (a skeleton on a hill: a swordsman has no way to it, `cover` and the archers are its answer), endermen and creepers (above) are left out.
+    /// (a ranged monster is gathered against `STANDOFF` blocks off, on the side of the heart), endermen and creepers (above) are left out.
     pub(in crate::world) fn vox_vantage_linger_alert(&mut self) {
         let now = self.time;
         if now % 100 != 0 || !self.vox_menace_on() || self.villages.list.is_empty() {
@@ -140,7 +147,7 @@ impl World {
             let prev = self.vox.as_ref().map(|v| &v.rt.vantage.lingering);
             self.for_each_in_box_of(&b, section_class::MONSTER, |id, en| {
                 let Entity::PathMob(m) = en else { return };
-                if m.base.removed || m.living.health <= 0.0 || !super::super::targets::is_monster_kind(m.kind) || matches!(m.kind, MobKind::Enderman | MobKind::Creeper | MobKind::Skeleton | MobKind::Witch) {
+                if m.base.removed || m.living.health <= 0.0 || !super::super::targets::is_monster_kind(m.kind) || matches!(m.kind, MobKind::Enderman | MobKind::Creeper) {
                     return;
                 }
                 if (m.base.x - f64::from(c.0)).hypot(m.base.z - f64::from(c.2)) > r {
@@ -149,7 +156,8 @@ impl World {
                 let first = prev.and_then(|p| p.get(&id)).copied().unwrap_or(now);
                 seen.insert(id, first);
                 if now - first >= LINGER {
-                    due.push((a, (floor_d(m.base.x), floor_d(m.base.y), floor_d(m.base.z))));
+                    let y = floor_d(m.base.y);
+                    due.push((a, if matches!(m.kind, MobKind::Skeleton | MobKind::Witch) { standoff(c, [m.base.x, m.base.y, m.base.z], y) } else { (floor_d(m.base.x), y, floor_d(m.base.z)) }));
                 }
             });
         }
