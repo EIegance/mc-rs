@@ -9,8 +9,9 @@ use super::state::{GlState, VertexInputs, VERTEX_STRIDE};
 
 /// The uniform block `Ub` of `emu.wgsl`: `proj`, `mv`, `tex0`, `tex1` (4 x 64 bytes), `fog_color` (vec4), `fog` (start, end, density, 1 / (end - start)),
 /// then the lighting block (`nrm` 3 x vec4 with the rescale factor in `nrm[0].w`, `lit_amb`, `mat_amb`, `mat_dif`, `mat_emis`, two lights of
-/// position + diffuse) and the texgen planes (4 object, 4 eye), then the custom fog curve's 16 points (VK-FOG; zero unless the fog mode is the curve).
-pub const UB_SIZE: usize = 720;
+/// position + diffuse) and the texgen planes (4 object, 4 eye), then the custom fog curve's 16 points (VK-FOG; zero unless the fog mode is the curve),
+/// then the biome atmosphere's block (ATM-4, `crate::atmos`; zero unless GL_FOG is on and a haze is set).
+pub const UB_SIZE: usize = UB_OFF_ATMOS + crate::atmos::BYTES;
 pub const UB_OFF_PROJ: usize = 0;
 pub const UB_OFF_MV: usize = 64;
 pub const UB_OFF_TEX0: usize = 128;
@@ -26,6 +27,7 @@ pub const UB_OFF_LIGHTS: usize = 400;
 pub const UB_OFF_TG_OBJ: usize = 464;
 pub const UB_OFF_TG_EYE: usize = 528;
 pub const UB_OFF_FOG_CURVE: usize = 592;
+pub const UB_OFF_ATMOS: usize = UB_OFF_FOG_CURVE + crate::fog_curve::PACKED_BYTES;
 
 /// The push-constant block `Pc` of `emu.wgsl`: `color` vec4 @ 0, `uv0` vec2 @ 16, `uv1` vec2 @ 24, `normal` vec4 @ 32, `flags` u32 @ 48,
 /// `alpha_ref` f32 @ 52 (the struct is 64 bytes).
@@ -81,6 +83,10 @@ pub fn build_uniform_curve(st: &GlState, matrices: [Mat4; 4], curve: Option<&cra
     }
     if let Some(c) = curve.filter(|_| st.fog_enabled() && st.fog.mode == g::FOG_CURVE) {
         put_f32s(&mut out, UB_OFF_FOG_CURVE, &c.pack());
+    }
+    // ATM-4: the biome atmosphere's haze, on every draw that is fogged (the interface and the draws with GL_FOG off keep the zeros the shader skips on)
+    if st.fog_enabled() {
+        crate::atmos::put_current(&mut out, UB_OFF_ATMOS);
     }
     out
 }
@@ -346,7 +352,8 @@ mod tests {
         assert_eq!(UB_OFF_LIGHTS + 64, UB_OFF_TG_OBJ);
         assert_eq!(UB_OFF_TG_OBJ + 64, UB_OFF_TG_EYE);
         assert_eq!(UB_OFF_TG_EYE + 64, UB_OFF_FOG_CURVE);
-        assert_eq!(UB_OFF_FOG_CURVE + crate::fog_curve::PACKED_BYTES, UB_SIZE);
+        assert_eq!(UB_OFF_FOG_CURVE + crate::fog_curve::PACKED_BYTES, UB_OFF_ATMOS);
+        assert_eq!((UB_OFF_ATMOS, UB_SIZE), (720, 720 + 128), "the atmosphere's eight vec4 end the block (ATM-4)");
         // nothing is lit or generated: those blocks are zero
         assert!(b[UB_OFF_NRM..].iter().all(|x| *x == 0));
     }
@@ -362,7 +369,7 @@ mod tests {
         st.set_cap(g::FOG, true);
         let b = build_uniform_curve(&st, st.matrices(), Some(&curve));
         let want = curve.pack_bytes();
-        assert_eq!(&b[UB_OFF_FOG_CURVE..], &want[..]);
+        assert_eq!(&b[UB_OFF_FOG_CURVE..UB_OFF_ATMOS], &want[..]);
         assert_eq!(f32_at(&b, UB_OFF_FOG_CURVE + 4), 0.25);
         assert_eq!(f32_at(&b, UB_OFF_FOG_CURVE + 8), 0.5);
         // another mode: nothing, and the fog block is the linear one (start, end, density, 1 / range)

@@ -52,6 +52,63 @@ pub fn simple_tier(p: &FogParams, cam_y: f32, far: f32) -> SimpleFog {
     SimpleFog { color: p.color, mix, far: end, sky_tint: p.sky_tint }
 }
 
+// ------------------------------------------------------------------------------------------------------------------------ the Full tier (ATM-4)
+// The CPU mirror of `crates/render-vk/shaders/parts/atmos.wgsl`: the same operations in f32 and the same clamps, so a test can hold the closed
+// form against a numeric integral and the client can ask the shader's question (how much haze at the horizon) without a GPU.
+
+/// The optical depth is capped here (the shader's `min`), so `exp(-tau)` and every product stay finite.
+pub const TAU_MAX: f32 = 1000.0;
+
+/// The exponent clamp of the shader (`exp(clamp(x, -30, 30))`): a layer far below the camera saturates instead of overflowing f32 (`e^30` squared times a
+/// few hundred blocks stays under `f32::MAX`, so no GPU ever sees an infinity).
+const EXP_CLAMP: f32 = 30.0;
+
+/// `atmos_tau` of `parts/atmos.wgsl`: the optical depth of the exponential height fog along a ray from the eye, `rel` = the camera-relative end point in world
+/// axes, `cam_y` the eye's height. The density is `density x exp(-falloff x (y - base_y))`, the first `start` blocks are clear, and the integral along the
+/// straight ray is closed (`d0 e^{-f (ya - b)} L (1 - e^{-x}) / x` with `x = f dy L`; a third-order series where `|x| <= 0.01`).
+pub fn optical_depth(p: &FogParams, cam_y: f32, rel: [f32; 3]) -> f32 {
+    let len = (rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]).sqrt();
+    let s0 = p.start.min(len);
+    let l = len - s0;
+    if l <= 0.0 {
+        return 0.0;
+    }
+    let dy = rel[1] / len.max(1e-4);
+    let ya = cam_y + dy * s0;
+    let ea = (-p.falloff * (ya - p.base_y)).clamp(-EXP_CLAMP, EXP_CLAMP).exp();
+    let x = p.falloff * dy * l;
+    let g = if x.abs() > 0.01 { (1.0 - (-x).clamp(-EXP_CLAMP, EXP_CLAMP).exp()) / x } else { 1.0 - 0.5 * x + x * x * (1.0 / 6.0) };
+    (p.density * l * ea * g).clamp(0.0, TAU_MAX)
+}
+
+/// `atmos_noise` of the shader: a cheap smooth field in 0..1 (three warped sine lattices, no table and no hash), periodic in every axis with `2 pi`, which is
+/// why the CPU can wrap the camera's position and keep f32 precision for good. `p` is in noise units (`pi / 2 / scale` per block).
+pub fn noise(p: [f32; 3]) -> f32 {
+    let a = (p[0] * 2.0 + 1.4 * (p[1] + 0.5).sin()).sin();
+    let b = (p[1] * 2.0 + 1.4 * (p[2] + 2.1).sin()).sin();
+    let c = (p[2] * 2.0 + 1.4 * (p[0] + 4.2).sin()).sin();
+    (0.5 + (a + b + c) * 0.3).clamp(0.0, 1.0)
+}
+
+/// The share of the colour that is left (`atmos_t`): `exp(-tau)`, with the noise `n` (0..1, `None` = off) scaling `tau` by `1 + amount (2 n - 1)`, never
+/// below `1 - max_opacity`.
+pub fn transmittance(p: &FogParams, cam_y: f32, rel: [f32; 3], n: Option<f32>) -> f32 {
+    let mut tau = optical_depth(p, cam_y, rel);
+    if let (Some(n), true) = (n, p.noise_amount > 0.0) {
+        tau *= (1.0 + p.noise_amount * (2.0 * n - 1.0)).max(0.0);
+    }
+    (-tau).exp().max(1.0 - p.max_opacity.clamp(0.0, 1.0))
+}
+
+/// What the Full tier asks of the game's own fog colour and the sky: the shader fogs every fragment toward the haze, and the game's linear fog then takes the
+/// result toward its own fog colour at the fog's end, so that colour has to carry the haze too, or a ring of the old colour shows where the terrain ends.
+/// `mix` is the haze share at the end of the game's fog (`far`) along a level ray (the horizon). The fog end itself is **not** shortened (the shader
+/// does the haze's own falloff): `far` comes back unchanged.
+pub fn full_tint(p: &FogParams, cam_y: f32, far: f32) -> SimpleFog {
+    let t = transmittance(p, cam_y, [far.max(0.0), 0.0, 0.0], None);
+    SimpleFog { color: p.color, mix: (1.0 - t).clamp(0.0, p.max_opacity.clamp(0.0, 1.0)), far, sky_tint: p.sky_tint }
+}
+
 /// Between two ticks' fog at `t` (0..1). `None` is "no fog": it fades the other side's density and sky tint to zero, keeping its shape.
 pub fn lerp_params(a: Option<&FogParams>, b: Option<&FogParams>, t: f32) -> Option<FogParams> {
     let t = t.clamp(0.0, 1.0);
@@ -287,5 +344,190 @@ mod tests {
         // a fade of 0 switches at once
         let s0 = set(vec![FogDef { when: When { time: TimeCond::Night, ..When::default() }, fade: 0.0, ..FogDef::default() }]);
         assert!(near(FogBlender::default().update(&s0, &[(0, 1.0)], &night, 0.05).unwrap().density, 0.02));
+    }
+
+    // ---- the Full tier's mirror of the shader ----
+
+    /// The reference: the integral of `density x exp(-falloff x (y - base_y))` along the ray from `start` to the end, midpoint rule in f64.
+    fn numeric_tau(p: &FogParams, cam_y: f64, rel: [f64; 3], steps: usize) -> f64 {
+        let len = (rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]).sqrt();
+        let s0 = f64::from(p.start).min(len);
+        let l = len - s0;
+        if l <= 0.0 {
+            return 0.0;
+        }
+        let dy = rel[1] / len;
+        let h = l / steps as f64;
+        let mut sum = 0.0;
+        for i in 0..steps {
+            let s = s0 + (i as f64 + 0.5) * h;
+            let y = cam_y + dy * s;
+            sum += f64::from(p.density) * (-f64::from(p.falloff) * (y - f64::from(p.base_y))).exp() * h;
+        }
+        sum
+    }
+
+    fn ray(len: f32, dy: f32) -> [f32; 3] {
+        [len * (1.0 - dy * dy).max(0.0).sqrt(), len * dy, 0.0]
+    }
+
+    #[test]
+    fn the_closed_form_matches_the_numeric_integral() {
+        let mut p = params();
+        p.density = 0.02;
+        p.base_y = 64.0;
+        let mut checked = 0;
+        for falloff in [0.0f32, 0.01, 0.25, 2.0] {
+            for start in [0.0f32, 8.0, 500.0] {
+                for cam_y in [-20.0f32, 64.0, 70.0, 300.0] {
+                    for len in [5.0f32, 40.0, 300.0] {
+                        // (the last two dy put |x| at 0.0099 and 0.0101 where the length allows: the series and the closed form meet)
+                        let eps = 0.01 / (falloff.max(1e-6) * (len - start.min(len)).max(1.0));
+                        for dy in [-1.0f32, -0.99, -0.5, -0.1, -0.001, 0.0, 0.0001, 0.001, 0.1, 0.5, 0.99, 1.0, 0.99 * eps.min(1.0), 1.01 * eps.min(1.0)] {
+                            let r = ray(len, dy);
+                            // (inside the shader's exponent clamp at both ends of the ray: the clamp has its own test)
+                            let y1 = cam_y + r[1];
+                            if falloff * (cam_y - p.base_y).abs() > 25.0 || falloff * (y1 - p.base_y).abs() > 25.0 {
+                                continue;
+                            }
+                            p.falloff = falloff;
+                            p.start = start;
+                            let got = f64::from(optical_depth(&p, cam_y, r));
+                            let want = numeric_tau(&p, f64::from(cam_y), [f64::from(r[0]), f64::from(r[1]), f64::from(r[2])], 100_000);
+                            if want > 500.0 {
+                                continue; // (the cap, see the clamp test)
+                            }
+                            assert!((got - want).abs() <= 1e-3 * want + 1e-6, "falloff {falloff} start {start} cam_y {cam_y} len {len} dy {dy}: got {got} want {want}");
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 200, "the grid ran: {checked}");
+    }
+
+    #[test]
+    fn the_series_and_the_closed_form_meet_at_the_switch() {
+        // x = falloff x dy x l = 0.0099 and 0.0101, the two sides of the shader's `abs(x) > 0.01`
+        let mut p = params();
+        p.falloff = 0.5;
+        p.density = 0.05;
+        p.start = 0.0;
+        let l = 100.0f32;
+        let tau = |x: f32| optical_depth(&p, 70.0, ray(l, x / (p.falloff * l)));
+        let (a, b) = (tau(0.0099), tau(0.0101));
+        assert!((a - b).abs() / a < 3e-4, "{a} {b}");
+        let (c, d) = (tau(-0.0099), tau(-0.0101));
+        assert!((c - d).abs() / c < 3e-4, "{c} {d}");
+        // a level ray is the plain product: density x length x the density factor at the camera
+        p.falloff = 0.25;
+        let level = optical_depth(&p, 70.0, [50.0, 0.0, 0.0]);
+        assert!((level - 0.05 * 50.0).abs() < 1e-5, "{level}"); // (base_y 70 = the camera: the factor is 1)
+    }
+
+    #[test]
+    fn the_exponent_clamp_keeps_a_deep_camera_finite() {
+        let mut p = params();
+        p.falloff = 2.0;
+        p.density = 0.5;
+        p.start = 0.0;
+        // 600 blocks under the layer, looking up and down and along: finite, in [0, TAU_MAX], never NaN
+        for dy in [-1.0f32, -0.3, 0.0, 0.3, 1.0] {
+            let t = optical_depth(&p, p.base_y - 600.0, ray(200.0, dy));
+            assert!(t.is_finite() && (0.0..=TAU_MAX).contains(&t), "dy {dy}: {t}");
+            let k = transmittance(&p, p.base_y - 600.0, ray(200.0, dy), None);
+            assert!(k.is_finite() && k >= 1.0 - p.max_opacity - 1e-6 && k <= 1.0, "dy {dy}: {k}");
+        }
+        // far above the layer (falloff 2): no haze at all, not even a NaN
+        let up = optical_depth(&p, p.base_y + 900.0, ray(200.0, 0.2));
+        assert!(up.is_finite() && up < 1e-6, "{up}");
+    }
+
+    #[test]
+    fn the_start_and_the_ray_length_bound_the_depth() {
+        let mut p = params();
+        p.start = 30.0;
+        // a fragment inside the clear start, and a zero-length ray: no haze
+        assert_eq!(optical_depth(&p, 70.0, [20.0, 0.0, 0.0]), 0.0);
+        assert_eq!(optical_depth(&p, 70.0, [0.0; 3]), 0.0);
+        // beyond it only the part past `start` counts
+        let t = optical_depth(&p, 70.0, [80.0, 0.0, 0.0]);
+        assert!((t - 0.05 * 50.0).abs() < 1e-5, "{t}");
+    }
+
+    #[test]
+    fn the_transmittance_falls_with_distance_and_stops_at_the_floor() {
+        let p = params();
+        let mut last = 1.0;
+        for d in [0.0f32, 10.0, 20.0, 50.0, 100.0, 400.0, 4000.0] {
+            let k = transmittance(&p, 70.0, [d, 0.0, 0.0], None);
+            assert!(k <= last + 1e-7 && k >= 1.0 - p.max_opacity - 1e-6, "{d}: {k}");
+            last = k;
+        }
+        assert!((last - (1.0 - p.max_opacity)).abs() < 1e-6, "the floor is max_opacity: {last}");
+        // the noise scales the depth, around 1 at n = 0.5, and `None` (or amount 0) leaves it alone
+        let mut q = p;
+        q.noise_amount = 0.5;
+        let base = transmittance(&q, 70.0, [30.0, 0.0, 0.0], None);
+        assert!((transmittance(&q, 70.0, [30.0, 0.0, 0.0], Some(0.5)) - base).abs() < 1e-7);
+        assert!(transmittance(&q, 70.0, [30.0, 0.0, 0.0], Some(1.0)) < base);
+        assert!(transmittance(&q, 70.0, [30.0, 0.0, 0.0], Some(0.0)) > base);
+        q.noise_amount = 0.0;
+        assert_eq!(transmittance(&q, 70.0, [30.0, 0.0, 0.0], Some(1.0)), base);
+    }
+
+    #[test]
+    fn the_noise_is_smooth_bounded_periodic_and_not_flat() {
+        let (mut lo, mut hi, mut sum, mut sq, mut n) = (1.0f32, 0.0f32, 0.0f64, 0.0f64, 0u32);
+        for i in 0..24 {
+            for j in 0..24 {
+                for k in 0..24 {
+                    let p = [i as f32 * 0.263, j as f32 * 0.271, k as f32 * 0.257];
+                    let v = noise(p);
+                    assert!((0.0..=1.0).contains(&v));
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                    sum += f64::from(v);
+                    sq += f64::from(v) * f64::from(v);
+                    n += 1;
+                    // the period: 2 pi in every axis
+                    let q = noise([p[0] + std::f32::consts::TAU, p[1] - std::f32::consts::TAU, p[2] + 2.0 * std::f32::consts::TAU]);
+                    assert!((v - q).abs() < 2e-3, "{p:?}: {v} {q}");
+                    // smooth: a small step moves it a little
+                    assert!((noise([p[0] + 0.01, p[1], p[2]]) - v).abs() < 0.06);
+                }
+            }
+        }
+        let mean = sum / f64::from(n);
+        let sd = (sq / f64::from(n) - mean * mean).sqrt();
+        assert!((mean - 0.5).abs() < 0.05, "mean {mean}");
+        assert!(sd > 0.15 && sd < 0.45, "sd {sd}");
+        assert!(lo < 0.15 && hi > 0.85, "range {lo}..{hi}");
+    }
+
+    #[test]
+    fn the_full_tint_is_the_haze_at_the_horizon_and_leaves_the_fog_end() {
+        let p = params();
+        let s = full_tint(&p, 70.0, 128.0);
+        assert_eq!(s.far, 128.0);
+        assert_eq!((s.color, s.sky_tint), (p.color, 0.5));
+        // 0.05 x (128 - 8) = 6 optical depths: the haze has taken max_opacity
+        assert!((s.mix - 0.9).abs() < 1e-6, "{s:?}");
+        // a thin haze: the share is the optical depth's
+        let mut thin = p;
+        thin.density = 0.001;
+        let s = full_tint(&thin, 70.0, 128.0);
+        assert!((s.mix - (1.0 - (-0.001f32 * 120.0).exp())).abs() < 1e-6, "{s:?}");
+        // a fog end inside the clear start: nothing; no density: nothing
+        assert_eq!(full_tint(&p, 70.0, 5.0).mix, 0.0);
+        thin.density = 0.0;
+        assert_eq!(full_tint(&thin, 70.0, 128.0).mix, 0.0);
+        // a layer under the camera with falloff: the horizon ray at the eye's height sees the density there
+        let mut layer = p;
+        layer.falloff = 0.5;
+        layer.base_y = 40.0;
+        let low = full_tint(&layer, 90.0, 128.0).mix;
+        assert!(low < 0.01, "{low}");
     }
 }

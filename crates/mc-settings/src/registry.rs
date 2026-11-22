@@ -226,7 +226,7 @@ const BIOME_BLEND: &[(&str, &str)] = &[("0", "Off"), ("1", "3x3"), ("2", "5x5"),
 /// ATM-2: the biome atmosphere's particle quality (`auto` follows the graphics card until the micro-bench exists).
 const ATMOS_PARTICLES: &[(&str, &str)] = &[("auto", "Auto"), ("off", "Off"), ("low", "Low"), ("medium", "Medium"), ("high", "High")];
 /// ATM-3: the tier of a biome profile's haze (`auto` is the best one the card handles: Simple until a fuller tier exists).
-const ATMOS_FOG: &[(&str, &str)] = &[("auto", "Auto"), ("off", "Off"), ("simple", "Simple")];
+const ATMOS_FOG: &[(&str, &str)] = &[("auto", "Auto"), ("off", "Off"), ("simple", "Simple"), ("full", "Full")];
 const DYNAMIC_LIGHTS: &[(&str, &str)] = &[("off", "Off"), ("fast", "Fast"), ("fancy", "Fancy")];
 const CULL_LEAVES: &[(&str, &str)] = &[("off", "Off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
 /// The letters F3 + letter does not already use in 1.6.4 (`ext_rows::FLIGHT_LETTERS`).
@@ -339,7 +339,7 @@ pub static SETTINGS: &[Setting] = &[
     choice("atmos_fog", Atmosphere, "Atmosphere Fog", ATMOS_FOG, "auto", Live)
         .needs("biome_atmosphere")
         .env(&["MC_GFX_ATMOS_FOG"])
-        .hint("The haze a biome's profile brings: a tint of the fog and sky and a nearer fog end; Off keeps the game's fog.")
+        .hint("A biome's haze: Simple tints the fog and brings it nearer; Full (Vulkan) is a drifting height fog.")
         .at(U::Graphics, "Atmosphere").cost(C::NoCost),
     // ---- Video > Fog, Sky & Clouds (one page: the fog rows, then the sky and the clouds) ----
     choice("fog_mode", FogSkyClouds, "Fog Mode", FOG_MODES, "vanilla", Live)
