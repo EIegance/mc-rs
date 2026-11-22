@@ -92,7 +92,7 @@ VMS = {
     "gcp": {"user": "mc-rs-gcp", "host": "136.87.183.194", "key": "~/.ssh/gcp_build", "slots": 2, "jobs": 8, "floor_gb": 40},  # mcrs-build, us-west1-b, 16 vCPU / 47 GB / 377 GB, Ubuntu 24.04 (2026-11-06)
     "oracle": {"user": "ubuntu", "host": "147.224.55.70", "key": "~/.ssh/oracle_build.key", "slots": 2, "jobs": 10, "floor_gb": 25},  # 193 GB and cannot grow: a smaller floor, and out of AUTO_VMS
     "civo": {"user": "ubuntu", "host": "212.2.243.132", "key": "~/.ssh/civo_build", "slots": 1, "jobs": 14, "floor_gb": 40},  # Civo, 16 vCPU / 29 GB, Ubuntu 24.04, 73 GB root + 296 GB /data (/home and /tmp are bind mounts of it) (2026-11-19)
-    "aws": {"user": "ubuntu", "host": "18.119.11.132", "key": "~/.ssh/mcrs-aws.pem"},
+    "aws": {"user": "ubuntu", "host": "3.144.251.75", "key": "~/.ssh/aws_build", "slots": 1, "jobs": 6, "floor_gb": 40},  # EC2 c7i.2xlarge-class 8 vCPU / 15 GB, us-east-2, 968 GB root, Ubuntu 24.04, temporary (credit): 2026-11-22..11-27
     "azure": {"user": "azureuser", "host": "20.3.145.205", "key": "~/.ssh/mcrs-build_key.pem"},  # D16as_v6, x86_64, 16 vCPU / 62 GB (2026-10-28)
     "ibm": {"user": "ubuntu", "host": "174.37.175.82", "key": "~/.ssh/ibm_build", "slots": 2, "jobs": 8, "floor_gb": 40},  # IBM VPC bx2d-16x64, Dallas 1, 16 vCPU / 62 GB, 559 GB local NVMe (/home, /tmp; wiped on a STOP), Ubuntu 24.04 (2026-11-12, $200 credit). RETIRED 2026-11-19: see RETIRED_VMS
 }
@@ -116,11 +116,11 @@ GZ_RATIO = 8  # a shared golden kept as <name>.golden.gz is recaptured plain (ab
 GB = 1 << 30
 LOW_FREE_GB = 50  # `status` / `clean` flag a VM below this
 AUTO = "auto"
-AUTO_VMS = ("gcp", "civo")  # the candidates of `--vm auto`. civo in 2026-11-19 (16 vCPU / 29 GB, 1 slot x 14, the full golden set; docs/CLOUD.md "Civo build VM"). oracle out since 2026-11-12 (193 GB: goldens 68 GB + one agent target fill it; jobs died ENOSPC; still a --vm name, perf PMU); ibm out 2026-11-19 (retired, RETIRED_VMS); GCP mcrs-build since 2026-11-06; Azure gone 2026-11-05
+AUTO_VMS = ("gcp", "civo", "aws")  # the candidates of `--vm auto`. aws 2026-11-22 (8 vCPU / 15 GB, 1 slot x 6, temporary until ~11-27; docs/CLOUD.md "AWS build VM aws"). civo in 2026-11-19 (16 vCPU / 29 GB, 1 slot x 14, the full golden set; docs/CLOUD.md "Civo build VM"). oracle out since 2026-11-12 (193 GB: goldens 68 GB + one agent target fill it; jobs died ENOSPC; still a --vm name, perf PMU); ibm out 2026-11-19 (retired, RETIRED_VMS); GCP mcrs-build since 2026-11-06; Azure gone 2026-11-05
 # the VMs whose golden dir is complete (the oracle_* tests need every suite). Measured 2026-10-25: aws 666 entries (all
 # suites); oracle 544 entries, 542 of the suites (124 world suites missing, e.g. worldbonus*, worldcov3*). Set this when
 # oracle is filled; `remote.py status` shows the counts.
-GOLDENS_VMS = ("gcp", "oracle", "civo")  # civo: goldens streamed GCP -> PC -> civo 2026-11-19 (docs/CLOUD.md); goldens copied Oracle -> GCP (+ the PC-only ones) on 2026-11-06 (docs/CLOUD.md); ibm (1120 entries, 2026-11-12) left the list on 2026-11-19 with its retirement
+GOLDENS_VMS = ("gcp", "oracle", "civo", "aws")  # aws: goldens streamed civo -> PC -> aws 2026-11-22 (docs/CLOUD.md); civo: goldens streamed GCP -> PC -> civo 2026-11-19 (docs/CLOUD.md); goldens copied Oracle -> GCP (+ the PC-only ones) on 2026-11-06 (docs/CLOUD.md); ibm (1120 entries, 2026-11-12) left the list on 2026-11-19 with its retirement
 NEW_TARGET_GB = {"test": 70, "clippy": 7}  # room a NEW agent target dir books, GB (2^30). Measured 2026-11-10: the three dirs of one
 # agent (test + clippy + clippy-perf) reach ~70 GB (the 2026-10-26 figure, 31.2 GiB, predates the perf layer)
 TARGET_MEASURE_FACTOR = 1.3  # a new test target dir books this times the biggest live agent target dir on its VM (new_target_gb)
@@ -997,7 +997,7 @@ def _backoff(n, cap=2.0):
     >>> all(0.05 <= _backoff(0) <= 0.15 for _ in range(20)), all(_backoff(50) <= 3.0 for _ in range(20))
     (True, True)
     """
-    return min(cap, 0.1 * 1.5 ** n) * random.uniform(0.5, 1.5)
+    return min(cap, 0.1 * 1.5 ** min(n, 60)) * random.uniform(0.5, 1.5)  # min(n, 60): 1.5 ** n overflows a float near n = 1750 (a lock wait of an hour died of it, 2026-11-21)
 
 
 def load_cache():

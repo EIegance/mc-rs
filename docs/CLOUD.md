@@ -284,6 +284,17 @@ Set-up, as done (every step on the VM unless noted):
 
 Caution: the root disk is small; keep nothing big outside `/data`. Never rebuild the instance without redoing steps 2-4.
 
+## AWS build VM `aws` (2026-11-22): third auto VM, temporary
+
+| | |
+|---|---|
+| Machine | AWS EC2 (c7i.2xlarge-class), us-east-2 Ohio, 8 vCPU, 15 GB RAM, 968 GB root disk (no separate data volume), Ubuntu 24.04 |
+| Login | `ssh -i ~/.ssh/aws_build ubuntu@3.144.251.75`; `remote.py` name `aws`: 1 heavy slot x 6 jobs, floor 40 GB, in `AUTO_VMS` and `GOLDENS_VMS` |
+| Lifetime | the user's credit, about 5 days to 2026-11-27. A bigger 32-vCPU type may replace it (same disk, maybe a new IP): change `host` (and `slots` / `jobs`) in `VMS["aws"]` and `golden_diff.py` only. Afterwards drop the row and the two list entries |
+| Why 1 x 6 | 15 GB RAM: testpar keeps 3 GB free, 6 rustc jobs at 1.5-2 GB stay inside that |
+
+Set-up, as done: the Civo steps 1, 3, 4, 5 (no step 2: the root disk is big): the apt list incl. clang lld, `git init ~/mc-rs`, `remote.py sync HEAD --vm aws`, `cloud_setup.sh -j 8`, `mkdir -p ~/mcwt/reports`; goldens streamed civo -> PC -> aws (`ssh civo 'nice tar ... -cf - .' | ssh aws 'tar ... -xf -'`, no key copied anywhere). The 1165-entry set is identical to Civo's. The cross build uses the same llvm-mingw that `cross_build.py` downloads on first use.
+
 ## Rust version (one pin, 2026-11-20)
 The project compiles with ONE Rust version: `channel` in the repo's `rust-toolchain.toml` (now 1.99.1, minimal profile +
 clippy). rustup honours that file for every cargo / rustc run in the repo, so `testpar`, `remote.py clippy` / `test`, the

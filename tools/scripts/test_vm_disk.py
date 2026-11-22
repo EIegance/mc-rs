@@ -347,7 +347,7 @@ class Admission(unittest.TestCase):
 
     def test_dead_vm_does_not_wait(self):
         self.probe["gcp"] = None
-        with mock.patch.object(remote.time, "sleep", lambda s: self.fail("waited")), redirect_stdout(io.StringIO()):
+        with mock.patch.object(remote.time, "sleep", lambda s: self.fail("waited")), redirect_stdout(io.StringIO()),                 mock.patch.object(remote, "disk_guard"):  # no real ssh to the named VM (gcp is shut down: its ssh retries slept)
             with self.assertRaises(SystemExit):
                 remote.resolve_vm("gcp", "s-agent-n", "test", 10, True, False, False, wait_s=3600)
 
