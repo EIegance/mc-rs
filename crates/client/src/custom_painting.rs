@@ -15,9 +15,9 @@
 
 use mc_art_image::{Background, Filter, Fit, Frame, Image as ArtImage, Options, Palette, View};
 use mc_net::art_channel::{self as ch, Code, Hash, Hello, Kind, Meta, PaintingFallback};
-use mc_net::art_client::{ArtClient, ArtEvent};
+use mc_net::art_client::{ArtCache, ArtClient, ArtEvent};
 use render_gl::Image as GlImage;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -432,6 +432,7 @@ pub fn easel_output(stack: Option<&mc_core::item::ItemStack>) {
 
 /// The connection's part, each tick: a write that was asked for starts its upload; the upload's progress shows.
 pub fn pump(art: &mut ArtClient) {
+    trim_pictures(Instant::now());
     easel(|e| {
         let Some((window, title)) = e.write.clone() else { return };
         if e.hash.is_none() {
@@ -466,6 +467,8 @@ enum Art {
     Loading,
     /// Decoded, ready for the renderer.
     Ready(Arc<GlImage>),
+    /// Decoded before and dropped from memory (nothing drew it for a while, see [`trim_pictures`]): decoded again from the cache file when drawn.
+    Cached,
     /// The fetch timeout passed: the fallback shows; the picture is still on its way and replaces it.
     Slow,
     /// The server does not have it, it was removed, or the file is damaged: the fallback shows.
@@ -483,10 +486,25 @@ struct Pictures {
     fallback_img: Option<(String, Arc<GlImage>)>,
     /// Removed pictures the server says to show another file for (kept for paintings that come into view later).
     instead: BTreeMap<Hash, Hash>,
+    /// When each decoded picture was last drawn (or decoded): the least recently drawn go first (A1, audit 1122).
+    used: BTreeMap<Hash, Instant>,
+    /// The pictures of a visual scene (no file in the cache): never dropped.
+    scene: BTreeSet<Hash>,
+    /// The cache the pictures came from, to decode a `Cached` one again.
+    cache: Option<ArtCache>,
 }
 
 static PICTURES: Mutex<Pictures> =
-    Mutex::new(Pictures { by_hash: BTreeMap::new(), preview: None, fallback: PaintingFallback::Canvas, fallback_img: None, instead: BTreeMap::new() });
+    Mutex::new(Pictures {
+        by_hash: BTreeMap::new(),
+        preview: None,
+        fallback: PaintingFallback::Canvas,
+        fallback_img: None,
+        instead: BTreeMap::new(),
+        used: BTreeMap::new(),
+        scene: BTreeSet::new(),
+        cache: None,
+    });
 
 fn pictures<R>(f: impl FnOnce(&mut Pictures) -> R) -> R {
     f(&mut PICTURES.lock().unwrap_or_else(|e| e.into_inner()))
@@ -510,12 +528,12 @@ pub fn preview_key() -> Option<String> {
 pub fn wanted(art: &mut ArtClient, hash: Hash) {
     let ask = pictures(|p| match p.by_hash.get(&hash) {
         // (asked already, or here: keep what it is)
-        Some(Art::Loading | Art::Slow | Art::Ready(_) | Art::Instead(_)) => None,
+        Some(Art::Loading | Art::Slow | Art::Ready(_) | Art::Cached | Art::Instead(_)) => None,
         _ => match p.instead.get(&hash).copied() {
             // (removed with another file to show: that one is asked for)
             Some(i) => {
                 p.by_hash.insert(hash, Art::Instead(i));
-                if matches!(p.by_hash.get(&i), Some(Art::Loading | Art::Slow | Art::Ready(_))) {
+                if matches!(p.by_hash.get(&i), Some(Art::Loading | Art::Slow | Art::Ready(_) | Art::Cached)) {
                     None
                 } else {
                     p.by_hash.insert(i, Art::Loading);
@@ -551,6 +569,8 @@ pub fn on_ready(art: &ArtClient, hash: Hash) {
                 p.fallback_img = Some((ch::hex(&hash)[..8].to_string(), gl.clone()));
             }
             p.by_hash.insert(hash, Art::Ready(gl));
+            p.used.insert(hash, Instant::now());
+            p.cache.get_or_insert_with(|| art.cache().clone());
         }
         None => {
             p.by_hash.insert(hash, Art::Gone);
@@ -595,7 +615,7 @@ fn revoked(art: &mut ArtClient, hash: Hash, instead: Option<Hash>) {
         match instead {
             Some(i) => {
                 p.by_hash.insert(hash, Art::Instead(i));
-                if matches!(p.by_hash.get(&i), Some(Art::Loading | Art::Slow | Art::Ready(_))) {
+                if matches!(p.by_hash.get(&i), Some(Art::Loading | Art::Slow | Art::Ready(_) | Art::Cached)) {
                     None
                 } else {
                     p.by_hash.insert(i, Art::Loading);
@@ -667,10 +687,16 @@ fn fallback_front(p: &Pictures, hash: &Hash, w: i32, h: i32) -> Front {
     }
 }
 
-fn front_of(p: &Pictures, hash: &Hash, w: i32, h: i32, depth: u8) -> Front {
+fn front_of(p: &mut Pictures, hash: &Hash, w: i32, h: i32, depth: u8) -> Front {
     match p.by_hash.get(hash) {
-        Some(Art::Ready(_)) => Front::Picture(format!("ca:{}", ch::hex(hash))),
-        Some(Art::Instead(i)) if depth == 0 => front_of(p, i, w, h, 1),
+        Some(Art::Ready(_) | Art::Cached) => {
+            p.used.insert(*hash, Instant::now());
+            Front::Picture(format!("ca:{}", ch::hex(hash)))
+        }
+        Some(Art::Instead(i)) if depth == 0 => {
+            let i = *i;
+            front_of(p, &i, w, h, 1)
+        }
         Some(Art::Slow | Art::Gone | Art::Instead(_)) => fallback_front(p, hash, w, h),
         Some(Art::Loading) | None => Front::Loading,
     }
@@ -734,7 +760,7 @@ fn parse_dims(s: &str) -> Option<(u32, u32)> {
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn texture_key(hash_hex: &str) -> Option<String> {
     let hash = ch::unhex(hash_hex)?;
-    pictures(|p| matches!(p.by_hash.get(&hash), Some(Art::Ready(_)))).then(|| format!("ca:{hash_hex}"))
+    pictures(|p| matches!(p.by_hash.get(&hash), Some(Art::Ready(_) | Art::Cached))).then(|| format!("ca:{hash_hex}"))
 }
 
 /// The image behind a `ca:` texture key (the part after `ca:`): a painting's picture by hash, or the Easel's preview.
@@ -754,9 +780,33 @@ pub fn texture_image(rest: &str) -> Option<Arc<GlImage>> {
         return Some(Arc::new(cover_crop(&src, w * 16, h * 16)));
     }
     let hash = ch::unhex(rest)?;
-    pictures(|p| match p.by_hash.get(&hash) {
-        Some(Art::Ready(i)) => Some(i.clone()),
-        _ => None,
+    let (ready, cache) = pictures(|p| {
+        let ready = match p.by_hash.get(&hash) {
+            Some(Art::Ready(i)) => Some(i.clone()),
+            _ => None,
+        };
+        if ready.is_some() {
+            p.used.insert(hash, Instant::now());
+        }
+        let cache = if matches!(p.by_hash.get(&hash), Some(Art::Cached)) { p.cache.clone() } else { None };
+        (ready, cache)
+    });
+    if ready.is_some() {
+        return ready;
+    }
+    // (dropped from memory: decoded again from the cache file, outside the lock)
+    let img = cache?.get(&hash, Kind::Painting).and_then(|bytes| mc_art_image::decode_canonical(&bytes));
+    pictures(|p| match img {
+        Some(i) => {
+            let gl = Arc::new(to_gl(&i));
+            p.by_hash.insert(hash, Art::Ready(gl.clone()));
+            p.used.insert(hash, Instant::now());
+            Some(gl)
+        }
+        None => {
+            p.by_hash.insert(hash, Art::Gone);
+            None
+        }
     })
 }
 
@@ -770,8 +820,44 @@ pub fn scene_picture(path: &Path, size: (i32, i32), clear: bool) -> Option<Strin
     for (i, b) in path.to_string_lossy().bytes().chain(size.0.to_le_bytes()).chain(size.1.to_le_bytes()).enumerate() {
         hash[i % 32] = hash[i % 32].wrapping_mul(31).wrapping_add(b).wrapping_add(i as u8);
     }
-    pictures(|p| p.by_hash.insert(hash, Art::Ready(Arc::new(to_gl(&img)))));
+    pictures(|p| {
+        p.scene.insert(hash);
+        p.by_hash.insert(hash, Art::Ready(Arc::new(to_gl(&img))));
+    });
     Some(ch::hex(&hash))
+}
+
+/// A decoded picture nobody drew for this long leaves memory (it is decoded again from the cache when drawn).
+const PICTURE_IDLE: Duration = Duration::from_secs(60);
+/// The decoded pictures kept in memory at most: 64 MB (about 256 pictures of 4 x 4 blocks at 64 pixels).
+const PICTURE_CACHE_BYTES: usize = 64 << 20;
+
+/// Drops the decoded pictures nobody drew for [`PICTURE_IDLE`], then the least recently drawn while they are over [`PICTURE_CACHE_BYTES`] (A1, audit 1122).
+/// Called each tick by [`pump`]; the file stays in the cache, so the picture comes back when drawn. Scene pictures stay.
+pub fn trim_pictures(now: Instant) {
+    pictures(|p| trim_with(p, now, PICTURE_IDLE, PICTURE_CACHE_BYTES));
+}
+
+fn trim_with(p: &mut Pictures, now: Instant, idle: Duration, cap: usize) {
+    let mut ready: Vec<(Instant, Hash, usize)> = {
+        let (scene, used) = (&p.scene, &p.used);
+        p.by_hash
+            .iter()
+            .filter_map(|(h, a)| match a {
+                Art::Ready(i) if !scene.contains(h) => Some((used.get(h).copied().unwrap_or(now), *h, i.rgba.len())),
+                _ => None,
+            })
+            .collect()
+    };
+    ready.sort();
+    let mut total: usize = ready.iter().map(|r| r.2).sum();
+    for (used, hash, len) in ready {
+        if now.saturating_duration_since(used) > idle || total > cap {
+            total -= len;
+            p.by_hash.insert(hash, Art::Cached);
+            p.used.remove(&hash);
+        }
+    }
 }
 
 static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -786,6 +872,8 @@ pub fn new_connection() {
     EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     pictures(|p| {
         p.by_hash.clear();
+        p.used.clear();
+        p.scene.clear();
         p.fallback = PaintingFallback::Canvas;
         p.fallback_img = None;
         p.instead.clear();
