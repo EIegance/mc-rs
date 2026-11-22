@@ -276,11 +276,12 @@ pub fn update_result(st: &mut AnvilState, in0: &Option<ItemStack>, in1: &Option<
 /// costing 40 levels or more (`!creative`); everything else, the order of every branch included, is the same code. `cap == true`
 /// is vanilla's `updateResult` exactly.
 pub fn update_result_cap(st: &mut AnvilState, in0: &Option<ItemStack>, in1: &Option<ItemStack>, creative: bool, cap: bool) -> (Option<ItemStack>, bool) {
-    update_result_with(st, in0, in1, creative, cap, can_enchant)
+    update_result_with(st, in0, in1, creative, cap, can_enchant, false)
 }
 
 /// [`update_result_cap`] with the enchantment applicability given (the rework's hoes: `ench_ext::hoes::can_enchant`; vanilla passes
-/// [`can_enchant`]).
+/// [`can_enchant`]) and `keep_levels` (the rework's bonus books: a level above the vanilla maximum is not clamped, only never raised
+/// further by combining equal levels).
 pub(crate) fn update_result_with(
     st: &mut AnvilState,
     in0: &Option<ItemStack>,
@@ -288,6 +289,7 @@ pub(crate) fn update_result_with(
     creative: bool,
     cap: bool,
     applicable: fn(i32, &ItemStack) -> bool,
+    keep_levels: bool,
 ) -> (Option<ItemStack>, bool) {
     st.repair_cost = 0;
     let mut var2 = 0;
@@ -355,8 +357,10 @@ pub(crate) fn update_result_with(
                     }
                 }
                 if var16 {
-                    if var36 > enchant::max_level(var28) {
-                        var36 = enchant::max_level(var28);
+                    // (the rework, `keep_levels`: a level above the vanilla maximum that an input already holds is kept, never raised)
+                    let limit = if keep_levels { enchant::max_level(var28).max(var33).max(var14_start) } else { enchant::max_level(var28) };
+                    if var36 > limit {
+                        var36 = limit;
                     }
                     map_put(&mut var7, var28, var36);
                     let mut var38 = weight_cost(var28);

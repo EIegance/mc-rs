@@ -11,4 +11,7 @@
   The item slot keeps vanilla's loss.
 - E7: MCRS|Ench VERSION 1 -> 2 (rename cost, hoe repair, table.unbreaking-any, carried merge debt). An older Rust client ignores the
   v2 Config, does not ack and is served as a vanilla client (table.vanilla-clients policy). mc_update::COMPAT 47 -> 48 (changed channel).
-- Not changed: E6 (bonus-book clamp), DMD arrow stacking (waiting for the user).
+- E6 (user 2026-11-22): a bonus book above the vanilla max keeps its level at the anvil (BookToItem / BookToBook / merges):
+  the result level is limited to max(vanilla max, left's level, donor's level) (`update_result_with(.., keep_levels)`, the
+  rework passes true, vanilla false), so equal levels never climb. Exceptional-item refusals stay. Design 2.4 changed.
+- DMD arrow stacking (user 2026-11-22): kept as designed; config + design docs now say damage.max is the damage bonus alone.

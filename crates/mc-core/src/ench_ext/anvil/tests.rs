@@ -841,3 +841,28 @@ fn row4_a_fresh_left_tool_inherits_the_worn_donors_debt_and_never_launders_it() 
     let (_, out3) = run(&c, &l, Some(&heavy(0)), None, false, 1000);
     assert_eq!(state(out3.result.as_ref().unwrap()), RepairState { repair_debt: 0, merge_debt: 1_000_000, merge_count: 1 });
 }
+
+#[test]
+fn a_bonus_book_above_the_vanilla_maximum_keeps_its_level_when_used() {
+    // E6 (user 2026-11-22): the table's bonus book is not clamped at the anvil; combining equal levels never raises it further
+    let c = cfg();
+    let bonus = book(&[(UNBREAKING, 5)]);
+    // BookToItem
+    let l = tool(DIAMOND_PICKAXE, 0, &[(EFFICIENCY, 3)]);
+    let (op, out) = run(&c, &l, Some(&bonus), None, false, 100);
+    assert_eq!(op.kind, OpKind::BookToItem);
+    assert_eq!(ench_of(out.result.as_ref().unwrap()), vec![(EFFICIENCY, 3), (UNBREAKING, 5)]);
+    // BookToBook: the bonus level survives next to another enchantment, and two equal bonus books stay at 5
+    let other = book(&[(EFFICIENCY, 2)]);
+    let (_, out) = run(&c, &bonus, Some(&other), None, false, 100);
+    let mut m = anvil::get_enchantments(out.result.as_ref().unwrap());
+    m.sort();
+    assert_eq!(m, vec![(EFFICIENCY, 2), (UNBREAKING, 5)]);
+    let (_, out) = run(&c, &bonus, Some(&bonus.copy()), None, false, 100);
+    let mut m = anvil::get_enchantments(out.result.as_ref().unwrap());
+    m.sort();
+    assert_eq!(m, vec![(UNBREAKING, 5)], "equal exceptional levels are not raised");
+    // vanilla-range levels still stop at the vanilla maximum
+    let (_, out) = run(&c, &book(&[(UNBREAKING, 3)]), Some(&book(&[(UNBREAKING, 3)])), None, false, 100);
+    assert_eq!(anvil::get_enchantments(out.result.as_ref().unwrap()), vec![(UNBREAKING, 3)]);
+}

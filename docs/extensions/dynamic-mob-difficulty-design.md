@@ -437,7 +437,7 @@ tooltip). Units: levels = experience levels, ticks = 1/20 s, blocks, speeds in b
 | Key | Default | Tooltip |
 |---|---|---|
 | `damage.enabled` | `true` | Melee mobs hit harder against higher-level players (health is never scaled). |
-| `damage.max` | `0.50` | The damage bonus the curve approaches, as a fraction of the mob's attack damage. |
+| `damage.max` | `0.50` | The damage bonus the curve approaches, as a fraction of the mob's attack damage (the damage bonus alone, not a cap on the total: arrow speed and bursts stack on top, ~1.7x per arrow at level 60; decision 2026-11-22, kept as designed). |
 | `damage.half-level` | `30` | Levels above damage.start-level at which half of damage.max is reached. |
 | `damage.start-level` | `0` | The level at which the damage bonus starts growing from 0. |
 | `damage.arrows` | `true` | Skeleton arrows get the same damage bonus. |

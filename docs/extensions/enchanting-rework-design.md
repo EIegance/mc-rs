@@ -189,6 +189,12 @@ Click (Packet108, server, both kinds of client), in this order (nothing is consu
 (vanilla's "not enchantable" path), so both kinds of client show no offers and no click can succeed. Enchanted books
 stay in the game (villagers, chests, existing items) and the anvil keeps using them.
 
+With `table.books=true` the table's bonus roll (4.3) may leave a book above the vanilla maximum. User decision 2026-11-22
+(E6): such a book KEEPS its level, no clamp, when it is applied (row 5) or combined (row 6): the anvil limits a result level
+to `max(vanilla max, the level the left item holds, the level the book holds)`, so a level an input already has is never lost
+and combining two equal levels never raises it further (an equal vanilla-range pair still stops at the vanilla maximum). The
+other anvil rules still apply: an item that became exceptional refuses further books and merges (rows 4 and 5).
+
 ### 2.5 Single player and LAN
 
 The integrated server + the Rust client are always ext-capable (the client sends the REGISTER to its own integrated
