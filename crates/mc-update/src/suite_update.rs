@@ -23,6 +23,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Tries per blob (each resumes where the last stopped).
 const ATTEMPTS: u32 = 4;
 
+/// The port of the build host (the Server Manager's) when an address has none.
+pub const DEFAULT_PORT: u16 = 25580;
+
 /// What an update would do.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
@@ -101,9 +104,9 @@ fn parse_base(base: &str) -> Result<Base, UpdateError> {
     if hp.is_empty() {
         return Err(UpdateError::Server("no update address".into()));
     }
-    // (addr::split_address defaults to the game port; an http host defaults to 80)
+    // (a host without a port means the build host's port, the same as the launcher's `base_url` and the setup: installer audit 2026-11-22, finding 5)
     let has_port = if hp.starts_with('[') { hp.contains("]:") } else { hp.matches(':').count() == 1 };
-    let hostport = if has_port { hp.to_string() } else { format!("{hp}:80") };
+    let hostport = if has_port { hp.to_string() } else { format!("{hp}:{DEFAULT_PORT}") };
     Ok(Base { hostport, prefix: prefix.to_string() })
 }
 
@@ -288,6 +291,8 @@ pub struct Report {
     /// Files to remove that could not be deleted.
     pub undeleted: Vec<String>,
     pub bytes_downloaded: u64,
+    /// The files are installed but the install record could not be written (why); the launcher says so and writes it at its next start.
+    pub record_error: Option<String>,
 }
 
 fn cancelled(c: &AtomicBool) -> Result<(), UpdateError> {
@@ -458,6 +463,69 @@ pub(crate) fn update_with(
     r
 }
 
+/// Steps 2 and 3 of an update: lays the staged blobs out under their paths in `files_dir` (a blob used by one path is moved, by several is copied) and
+/// swaps the files that are not deferred into the install (all or nothing). Returns (installed now, deferred).
+#[allow(clippy::too_many_arguments)]
+fn lay_out_and_swap(
+    install: &Path,
+    p: &Plan,
+    blobs_dir: &Path,
+    files_dir: &Path,
+    defer: &[String],
+    cancel: &AtomicBool,
+    in_use: &dyn Fn(&Path) -> bool,
+    place_file: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(Vec<SuiteFile>, Vec<SuiteFile>), UpdateError> {
+    let _ = std::fs::remove_dir_all(files_dir);
+    let mut uses: BTreeMap<&str, usize> = BTreeMap::new();
+    for f in &p.changed {
+        *uses.entry(f.sha256.as_str()).or_default() += 1;
+    }
+    for f in &p.changed {
+        let dst = local_path(files_dir, &f.path);
+        if let Some(dir) = dst.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let blob = blobs_dir.join(&f.sha256);
+        let n = uses.get_mut(f.sha256.as_str()).expect("counted");
+        *n -= 1;
+        if *n == 0 {
+            std::fs::rename(&blob, &dst).or_else(|_| std::fs::copy(&blob, &dst).map(|_| ()))?;
+        } else {
+            std::fs::copy(&blob, &dst)?;
+        }
+    }
+    // (checked again right before the swap: laying the files out took a moment too)
+    cancelled(cancel)?;
+    refuse_if_running(install, in_use)?;
+    let defer_lc: BTreeSet<String> = defer.iter().map(|d| d.to_ascii_lowercase()).collect();
+    let (now, later): (Vec<&SuiteFile>, Vec<&SuiteFile>) = p.changed.iter().partition(|f| !defer_lc.contains(&f.path.to_ascii_lowercase()));
+    for f in &now {
+        if let Some(dir) = local_path(install, &f.path).parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+    }
+    let names: Vec<String> = now.iter().map(|f| f.path.clone()).collect();
+    swap::apply_files(install, files_dir, &names, place_file)?;
+    Ok((now.into_iter().cloned().collect(), later.into_iter().cloned().collect()))
+}
+
+/// Moves laid-out files of `files_dir` back to `blobs_dir/<sha256>` where the blob is missing (the size must match; the hash is checked when the blob
+/// is used). Used after a failed swap and for what an earlier run (a crash) left laid out, so the download is not repeated.
+fn restage(files_dir: &Path, blobs_dir: &Path, changed: &[SuiteFile]) {
+    for f in changed {
+        let blob = blobs_dir.join(&f.sha256);
+        let laid = local_path(files_dir, &f.path);
+        if blob.exists() || !std::fs::metadata(&laid).is_ok_and(|m| m.is_file() && m.len() == f.size) {
+            continue;
+        }
+        let _ = std::fs::create_dir_all(blobs_dir);
+        if std::fs::rename(&laid, &blob).is_err() {
+            let _ = std::fs::copy(&laid, &blob).and_then(|_| std::fs::remove_file(&laid));
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_locked(
     install: &Path,
@@ -483,6 +551,9 @@ fn run_locked(
     };
     if !p.changed.is_empty() {
         std::fs::create_dir_all(&blobs_dir)?;
+        // (files an earlier failed or killed run had laid out are blobs again, and the stale copy is deleted before it is counted)
+        restage(&files_dir, &blobs_dir, &p.changed);
+        let _ = std::fs::remove_dir_all(&files_dir);
         // (what is already staged does not count again: a resumed download needs only the rest)
         let staged = dir_bytes(&blobs_dir);
         check_space(total.saturating_sub(staged), crate::sysutil::free_space(install), install)?;
@@ -522,39 +593,17 @@ fn run_locked(
     // that fails with "access denied"). Nothing is changed yet when this refuses, and the blobs stay staged for the next try.
     cancelled(cancel)?;
     refuse_if_running(install, in_use)?;
-    // 2. lay the blobs out under their paths (a blob used by one path is moved, by several is copied)
+    // 2. + 3. lay the blobs out and swap them in. A failure from here on (a locked file, an app started meanwhile, a cancel) leaves the old install, and
+    // the downloaded files go back into blobs/ so the next try downloads nothing again (installer audit 2026-11-22, finding 2).
     emit(Phase::Installing, total, &cur, progress);
-    let _ = std::fs::remove_dir_all(&files_dir);
-    let mut uses: BTreeMap<&str, usize> = BTreeMap::new();
-    for f in &p.changed {
-        *uses.entry(f.sha256.as_str()).or_default() += 1;
-    }
-    for f in &p.changed {
-        let dst = local_path(&files_dir, &f.path);
-        if let Some(dir) = dst.parent() {
-            std::fs::create_dir_all(dir)?;
+    let (now, later) = match lay_out_and_swap(install, &p, &blobs_dir, &files_dir, defer, cancel, in_use, place_file) {
+        Ok(x) => x,
+        Err(e) => {
+            restage(&files_dir, &blobs_dir, &p.changed);
+            let _ = std::fs::remove_dir_all(&files_dir);
+            return Err(e);
         }
-        let blob = blobs_dir.join(&f.sha256);
-        let n = uses.get_mut(f.sha256.as_str()).expect("counted");
-        *n -= 1;
-        if *n == 0 {
-            std::fs::rename(&blob, &dst).or_else(|_| std::fs::copy(&blob, &dst).map(|_| ()))?;
-        } else {
-            std::fs::copy(&blob, &dst)?;
-        }
-    }
-    // 3. swap in (all or nothing). Checked again right before: laying the files out took a moment too.
-    cancelled(cancel)?;
-    refuse_if_running(install, in_use)?;
-    let defer_lc: BTreeSet<String> = defer.iter().map(|d| d.to_ascii_lowercase()).collect();
-    let (now, later): (Vec<&SuiteFile>, Vec<&SuiteFile>) = p.changed.iter().partition(|f| !defer_lc.contains(&f.path.to_ascii_lowercase()));
-    for f in &now {
-        if let Some(dir) = local_path(install, &f.path).parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-    }
-    let names: Vec<String> = now.iter().map(|f| f.path.clone()).collect();
-    swap::apply_files(install, &files_dir, &names, place_file)?;
+    };
     report.installed = now.len();
     report.deferred = later.iter().map(|f| f.path.clone()).collect();
     for f in &now {
@@ -588,7 +637,11 @@ fn run_locked(
             Err(_) => report.undeleted.push(rel.clone()),
         }
     }
-    suite::write_installed(install, v)?;
+    // The files are new now. A record that cannot be written (disk full right after the swap) is no failure of the update: it is reported, and the next
+    // start writes it again ([`suite::write_installed`] is idempotent), installer audit 2026-11-22, finding 7.
+    if let Err(e) = suite::write_installed(install, v) {
+        report.record_error = Some(e.to_string());
+    }
     emit(Phase::Done, total, "", progress);
     Ok(report)
 }
@@ -874,6 +927,102 @@ mod tests {
         assert_eq!(suite::read_installed(&inst, Some(&key())).unwrap().manifest.version, "1");
     }
 
+    /// An update whose swap fails at the second file (after the first was placed).
+    fn failed_swap(inst: &Path, host: &Host, m: &SuiteManifest) -> UpdateError {
+        let calls = AtomicUsize::new(0);
+        update_with(inst, &host.base, &signed(&SEED, m), Some(&key()), &[], &AtomicBool::new(false), &mut |_| {}, &|_| false, &mut |src, dst| {
+            if calls.fetch_add(1, Ordering::Relaxed) == 1 {
+                return Err(std::io::Error::other("access denied"));
+            }
+            swap::place(src, dst)
+        })
+        .unwrap_err()
+    }
+
+    #[test]
+    fn a_swap_that_failed_after_the_layout_keeps_the_download_for_the_retry() {
+        let d = tempfile::tempdir().unwrap();
+        let inst = install_v1(d.path());
+        let m = manifest_for("2", &V2);
+        write_host_dir(&d.path().join("host"), &SEED, &m, &V2);
+        let host = Host::start(d.path().join("host"), vec![]);
+        assert!(matches!(failed_swap(&inst, &host, &m), UpdateError::Io(_)));
+        let first = host.blob_requests().len();
+        assert_eq!(first, 2, "both changed files were downloaded once");
+        // the downloaded files are staged blobs again, not gone with the rolled-back files
+        let blobs = inst.join(STAGING_DIR).join("blobs");
+        assert_eq!(std::fs::read_dir(&blobs).unwrap().count(), 2, "both blobs are back in blobs/");
+        assert!(!inst.join(STAGING_DIR).join("files").exists(), "no stale laid-out copy");
+        assert_eq!(read(&inst, "mc-client.exe").unwrap(), b"client v1");
+        // the retry downloads nothing
+        let r = run(&inst, &host, &signed(&SEED, &m), &[]).unwrap();
+        assert_eq!(host.blob_requests().len(), first, "the retry fetched 0 blobs");
+        assert_eq!(r.bytes_downloaded, 0);
+        assert_eq!(read(&inst, "mc-client.exe").unwrap(), b"client v2 NEW");
+        assert_eq!(read(&inst, "docs/new.txt").unwrap(), b"brand new file");
+        assert!(!inst.join(STAGING_DIR).exists());
+    }
+
+    #[test]
+    fn an_app_started_after_the_layout_keeps_the_download_too() {
+        let d = tempfile::tempdir().unwrap();
+        let inst = install_v1(d.path());
+        let m = manifest_for("2", &V2);
+        write_host_dir(&d.path().join("host"), &SEED, &m, &V2);
+        let host = Host::start(d.path().join("host"), vec![]);
+        // (the guard says "not running" for the first look, "running" for the one after the layout)
+        let looks = AtomicUsize::new(0);
+        let e = update_with(&inst, &host.base, &signed(&SEED, &m), Some(&key()), &[], &AtomicBool::new(false), &mut |_| {}, &|p| p.ends_with("mc-client.exe") && looks.fetch_add(1, Ordering::Relaxed) >= 1, &mut swap::place).unwrap_err();
+        assert!(matches!(e, UpdateError::Refused(_)), "{e}");
+        let blobs = inst.join(STAGING_DIR).join("blobs");
+        assert_eq!(std::fs::read_dir(&blobs).unwrap().count(), 2);
+        run(&inst, &host, &signed(&SEED, &m), &[]).unwrap();
+        assert_eq!(host.blob_requests().len(), 2, "no second download");
+    }
+
+    #[test]
+    fn a_killed_update_is_resumed_without_downloading_and_the_swap_is_undone_first() {
+        let d = tempfile::tempdir().unwrap();
+        let inst = install_v1(d.path());
+        let m = manifest_for("2", &V2);
+        write_host_dir(&d.path().join("host"), &SEED, &m, &V2);
+        let host = Host::start(d.path().join("host"), vec![]);
+        // the process dies while the second file is being placed (the first is new, the second is moved aside and missing)
+        let calls = AtomicUsize::new(0);
+        let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = update_with(&inst, &host.base, &signed(&SEED, &m), Some(&key()), &[], &AtomicBool::new(false), &mut |_| {}, &|_| false, &mut |src, dst| {
+                if calls.fetch_add(1, Ordering::Relaxed) == 1 {
+                    panic!("power loss");
+                }
+                swap::place(src, dst)
+            });
+        }));
+        assert!(died.is_err());
+        assert_eq!(host.blob_requests().len(), 2);
+        // (the files that were laid out stay in .staging/files; the journal says what the swap had done)
+        assert!(inst.join(STAGING_DIR).join(swap::JOURNAL_FILE).is_file());
+        run(&inst, &host, &signed(&SEED, &m), &[]).unwrap();
+        assert_eq!(host.blob_requests().len(), 2, "the laid-out files are reused: 0 bytes downloaded");
+        assert_eq!(read(&inst, "mc-client.exe").unwrap(), b"client v2 NEW");
+        assert_eq!(read(&inst, "docs/new.txt").unwrap(), b"brand new file");
+        assert!(read(&inst, "old/gone.txt").is_none());
+        assert!(!inst.join(STAGING_DIR).exists());
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_written_after_the_swap_is_a_warning_not_a_failed_update() {
+        let d = tempfile::tempdir().unwrap();
+        let inst = install_v1(d.path());
+        let m = manifest_for("2", &V2);
+        write_host_dir(&d.path().join("host"), &SEED, &m, &V2);
+        let host = Host::start(d.path().join("host"), vec![]);
+        // a folder where the record's temp file goes: the write fails like a full disk would
+        std::fs::create_dir_all(inst.join(format!("{}.tmp", suite::INSTALLED_MANIFEST))).unwrap();
+        let r = run(&inst, &host, &signed(&SEED, &m), &[]).unwrap();
+        assert!(r.record_error.is_some());
+        assert_eq!(read(&inst, "mc-client.exe").unwrap(), b"client v2 NEW", "the files are installed");
+    }
+
     #[test]
     fn deferred_files_stay_staged_for_the_self_update_step() {
         let d = tempfile::tempdir().unwrap();
@@ -934,7 +1083,8 @@ mod tests {
         let b = parse_base("minecraft.boak.website:25580").unwrap();
         assert_eq!((b.hostport.as_str(), b.prefix.as_str()), ("minecraft.boak.website:25580", ""));
         let b = parse_base("http://localhost/suite/").unwrap();
-        assert_eq!((b.hostport.as_str(), b.prefix.as_str()), ("localhost:80", "/suite"));
+        assert_eq!((b.hostport.as_str(), b.prefix.as_str()), ("localhost:25580", "/suite"));
+        assert_eq!(parse_base("example.org").unwrap().hostport, "example.org:25580", "no port: the host's default, as in the launcher");
         assert_eq!(parse_base("http://[::1]:25580").unwrap().hostport, "[::1]:25580");
         assert!(parse_base("").is_err());
     }
