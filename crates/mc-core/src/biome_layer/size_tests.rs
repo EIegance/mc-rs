@@ -164,3 +164,69 @@ fn sizes_leave_the_ocean_alone() {
         assert!(moved * 100 < vanilla.len() * 3, "size {size}: {moved} ocean cells became land");
     }
 }
+
+/// 4-connected patches of the biome family in a window: (cells, patches, patches under 16 cells).
+fn patches(grid: &[i32], w: i32, h: i32, fam: &[i32]) -> (usize, usize, usize) {
+    let mut seen = vec![false; grid.len()];
+    let (mut cells, mut count, mut tiny) = (0, 0, 0);
+    let mut stack = Vec::new();
+    for s in 0..grid.len() {
+        if seen[s] || !fam.contains(&grid[s]) {
+            continue;
+        }
+        seen[s] = true;
+        stack.push(s);
+        let mut n = 0;
+        while let Some(k) = stack.pop() {
+            n += 1;
+            let (i, j) = ((k as i32) % w, (k as i32) / w);
+            for (di, dj) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (a, b) = (i + di, j + dj);
+                if a < 0 || b < 0 || a >= w || b >= h {
+                    continue;
+                }
+                let q = (a + b * w) as usize;
+                if !seen[q] && fam.contains(&grid[q]) {
+                    seen[q] = true;
+                    stack.push(q);
+                }
+            }
+        }
+        cells += n;
+        count += 1;
+        tiny += usize::from(n < 16);
+    }
+    (cells, count, tiny)
+}
+
+/// Per size over many seeds: (cells of the biome, patches, patches under 16 cells, seeds without the biome).
+fn size_numbers(id: i32, size: f64, seeds: i64) -> (usize, usize, usize, usize) {
+    let fam = family(id);
+    let cfg = if size == 1.0 { LayerConfig::vanilla(WorldGeneratorType::Default) } else { with_size(id, size) };
+    let (mut cells, mut count, mut tiny, mut empty) = (0usize, 0usize, 0usize, 0usize);
+    for seed in 0..seeds {
+        let g = area(&cfg, seed * 7919 + 1, -N / 2, -N / 2, N, N);
+        let (c, n, t) = patches(&g, N, N, &fam);
+        cells += c;
+        count += n;
+        tiny += t;
+        empty += usize::from(n == 0);
+    }
+    (cells, count, tiny, empty)
+}
+
+/// WGFIXB measurement table: `-- --nocapture` prints, per biome and size, the cells (share of the land), the patch count and the mean patch area.
+#[test]
+fn wgfixb_size_measure() {
+    for id in [DESERT, FOREST] {
+        let base = size_numbers(id, 1.0, 24).0;
+        for size in [1.0, 2.0, 4.0] {
+            let (cells, count, tiny, empty) = size_numbers(id, size, 24);
+            eprintln!(
+                "WGFIXB biome {id} size {size}: cells {cells} ({:.2}x of size 1), patches {count}, mean area {:.1}, tiny (<16) {tiny}, seeds without it {empty}/24",
+                cells as f64 / base.max(1) as f64,
+                cells as f64 / count.max(1) as f64
+            );
+        }
+    }
+}
