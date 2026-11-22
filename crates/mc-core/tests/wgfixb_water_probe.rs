@@ -128,3 +128,81 @@ fn the_flag_is_off_by_default_and_not_in_the_file() {
     assert!(g.gen.carvers.extra.iter().all(|e| !e.dry_sides));
     assert!(!g.canonical_json().contains("dry_sides"));
 }
+
+type View = (i32, i32, usize, usize, usize);
+
+/// The worst chunk of the sample (most air cells beside water) of a config, and a side view of it: three chunks wide along x, at the z row of
+/// its worst cell, 44 rows tall around it (`at` fixes the view, to show the same place of another config). `.` air, `~` water, `#` anything else.
+fn shot(seed: i64, g: &GenConfig, at: Option<View>) -> (View, Vec<String>, usize) {
+    let (g, list) = (g.clone(), sample());
+    big(move || {
+        let mut gen = OverworldGenerator::with_config(seed, Arc::new(g));
+        let h = gen.column_height();
+        let wet = |c: &mc_core::overworld::RawChunk, x: usize, z: usize, y: usize| matches!(c.blocks[(x * 16 + z) * h + y], WATER | FLOWING);
+        let walls = |c: &mc_core::overworld::RawChunk, x: usize, z: usize, y: usize| {
+            c.blocks[(x * 16 + z) * h + y] == 0 && ((x > 0 && wet(c, x - 1, z, y)) || (x < 15 && wet(c, x + 1, z, y)) || (z > 0 && wet(c, x, z - 1, y)) || (z < 15 && wet(c, x, z + 1, y)))
+        };
+        let view = match at {
+            Some(v) => v,
+            None => {
+                let mut best = (0usize, (0, 0, 0, 0, 0));
+                for &(cx, cz) in &list {
+                    let c = gen.generate(cx, cz);
+                    let mut n = 0;
+                    let mut worst = (0, 0, 0);
+                    for x in 0..16 {
+                        for z in 0..16 {
+                            for y in 1..h {
+                                if walls(&c, x, z, y) {
+                                    n += 1;
+                                    worst = (x, z, y);
+                                }
+                            }
+                        }
+                    }
+                    if n > best.0 {
+                        best = (n, (cx, cz, worst.0, worst.1, worst.2));
+                    }
+                }
+                best.1
+            }
+        };
+        let (cx, cz, _, wz, wy) = view;
+        let chunks: Vec<_> = (-1..=1).map(|d| gen.generate(cx + d, cz)).collect();
+        let y0 = wy.saturating_sub(22);
+        let mut rows = Vec::new();
+        let mut shown = 0;
+        for y in (y0..(y0 + 44).min(h)).rev() {
+            let mut r = String::new();
+            for c in &chunks {
+                for x in 0..16 {
+                    let b = c.blocks[(x * 16 + wz) * h + y];
+                    r.push(if matches!(b, WATER | FLOWING) { '~' } else if b == 0 { '.' } else { '#' });
+                    shown += usize::from(walls(c, x, wz, y));
+                }
+            }
+            rows.push(r);
+        }
+        (view, rows, shown)
+    })
+}
+
+/// A side view of the worst place before and after the flag, for a few cave presets (`WGFIXB_PANIC=1`: the views are the failure message).
+#[test]
+fn wgfixb_water_shots() {
+    let mut out = Vec::new();
+    for id in ["echoing-chasms", "cheese-hollows", "lush-grottos"] {
+        let g = mc_worldgen_config::preset(id).unwrap().gen;
+        let d = dry(&g);
+        let (at, before, nb) = shot(1, &g, None);
+        let (_, after, na) = shot(1, &d, Some(at));
+        out.push(format!("SHOT {id} chunk {:?} z {} y {} walls in view {nb} -> {na}", (at.0, at.1), at.3, at.4));
+        out.push("BEFORE".into());
+        out.extend(before);
+        out.push("AFTER".into());
+        out.extend(after);
+    }
+    let text = out.join("\n");
+    assert!(std::env::var("WGFIXB_PANIC").is_err(), "\n{text}");
+    eprintln!("{text}");
+}
