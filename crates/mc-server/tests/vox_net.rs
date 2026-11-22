@@ -629,7 +629,8 @@ fn a_patrol_edit_flood_is_one_answer_to_the_sender_alone_and_normal_edits_still_
     let (fs, fa) = (sent(&mut s, steve), sent(&mut s, alex));
     let t = s.net().ticks + 1;
     for _ in 0..300 {
-        s.queue_incoming(alex, t, raw(&CustomPayload { channel: JString::from(ch::CHANNEL), size: 0, data: Some(ch::encode(&edit).unwrap()) }));
+        let data = ch::encode(&edit).unwrap();
+        s.queue_incoming(alex, t, raw(&CustomPayload { channel: JString::from(ch::CHANNEL), size: data.len() as i32, data: Some(data) }));
     }
     s.tick();
     assert_eq!(guards(&messages(&mut s, alex, fa)), 1, "one refusal answered to the flooder");
