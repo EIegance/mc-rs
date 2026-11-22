@@ -8,7 +8,7 @@ with llvm-mingw (UCRT; open source; no Microsoft SDK, no licence to accept: carg
 profile, with the features package_personal.py ships. The result lands in target/cross/<profile>/ on the PC, and
 `package_personal.py --cross --no-build` packs those.
 
-  python -I tools/scripts/cross_build.py [--vm gcp] [--rev REV] [--fast] [--keep-debug] [--no-sccache] [--no-icons] [--out DIR]
+  python -I tools/scripts/cross_build.py [--vm civo] [--rev REV] [--fast] [--keep-debug] [--no-sccache] [--no-icons] [--out DIR]
                                          [--pgo PROFILE.profdata | --no-pgo | --pgo-gen]
 
 PGO (profile-guided optimisation, build-level performance; docs/decisions/pending/build-perf.md): `--pgo-gen` builds the instrumented client + server
@@ -262,7 +262,7 @@ def read_info(profile):
     return json.loads(p.read_text()) if p.is_file() else None
 
 
-def run(vm="gcp", rev=None, fast=False, keep_debug=False, no_sccache=False, icons=True, dest=None, only=None, env_extra=None, tag="", pgo="auto", pgo_gen=False):
+def run(vm=remote.DEFAULT_VM, rev=None, fast=False, keep_debug=False, no_sccache=False, icons=True, dest=None, only=None, env_extra=None, tag="", pgo="auto", pgo_gen=False):
     """The whole cross build; returns (exit code, info dict or None). Experiments (FPS-GNULLVM-GAP): `only` = a subset of PACKAGES,
     `env_extra` = more job environment (RUSTFLAGS, CARGO_PROFILE_DIST_LTO ...), `tag` = a separate snapshot and target dir.
     `pgo` = a .profdata file on the PC to build with (-Cprofile-use), None = no profile, "auto" (the default, what package_personal.py gets) =
