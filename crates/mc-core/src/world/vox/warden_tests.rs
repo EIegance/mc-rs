@@ -316,6 +316,16 @@ fn no_rally_without_villagers_near_the_monster_or_without_a_stand() {
 }
 
 #[test]
+fn nobody_is_called_to_a_stand_against_a_creeper() {
+    // (an archer stands against a creeper: the side cells would be inside its blast)
+    let (mut w, leader, _z, _gs) = stand_scene(true);
+    let c = monster(&mut w, MobKind::Creeper, 10.5, 61.0, 0.5, false);
+    set_stand(&mut w, leader, c, Stance::StandGround);
+    w.vox_rally_tick();
+    assert!(joined(&w).is_empty());
+}
+
+#[test]
 fn busy_guards_and_door_wardens_are_not_called() {
     let (mut w, _leader, z, gs) = stand_scene(true);
     if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&gs[1]) {

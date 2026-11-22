@@ -2,7 +2,7 @@
 //! setting of its own (`self.vox` is `None` with the overhaul off, nothing here is reached; no Random draw: the rolls are hashes, `beats::mix`).
 //!
 //! 1. **Rally.** A guard that takes `Stance::StandGround` (`tactics.rs`) against a monster with a villager within [`RALLY_VILLAGERS`] of it: up to [`RALLY_MAX`] free guards of
-//!    the same village within [`RALLY_RANGE`] of it walk to a cell at its side ([`side_offsets`]: beside it, a step behind) and stand there until the stand ends (at most
+//!    the same village within [`RALLY_RANGE`] of it (never against a creeper: the side cells are inside its blast) walk to a cell at its side ([`side_offsets`]: beside it, a step behind) and stand there until the stand ends (at most
 //!    [`RALLY_TICKS`]); their own target goals take the monster when it comes. One rally per stand. A guard that is no free guard (a target, a stand or wall of its own, a
 //!    door warden, a retreat from a creeper, a patrol out at night) is never called.
 //! 2. **Victory pose.** A guard kills a monster (`mobs.rs` -> `guards.rs` `vox_guard_kill_by`): [`SALUTE_WAIT`] ticks later, when no monster is within [`SALUTE_CLEAR`] of it,
@@ -199,6 +199,10 @@ impl World {
         let tod = (self.day_time % 24000) as i32;
         for (lid, t) in leaders {
             let (Some(lm), Some(tm)) = (self.vox_rally_mob(lid), self.vox_rally_mob(t.target)) else { continue };
+            // (an archer stands against a creeper: nobody is called to stand two blocks from it, inside its blast)
+            if tm.kind == MobKind::Creeper {
+                continue;
+            }
             let lpos = [lm.base.x, lm.base.y, lm.base.z];
             let tpos = [tm.base.x, tm.base.y, tm.base.z];
             let lvil = lm.vil.village;

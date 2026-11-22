@@ -427,9 +427,9 @@ impl World {
         if self.vox_menace_backoff(e, l, nav, ax) {
             return true;
         }
-        // VOX-DOOR-WARDEN hook: a guard holding a door does not chase a monster far from it
-        if self.vox_warden_leash(e, l, nav, ax) {
-            return true;
+        // VOX-DOOR-WARDEN hook: a guard holding a door does not chase a monster far from it, and no stance moves it off its door
+        if self.vox_is_warden(e.id) {
+            return self.vox_warden_leash(e, l, nav, ax);
         }
         let Some(t) = self.vox.as_ref().and_then(|v| v.rt.tactics.of.get(&e.id)).copied() else { return false };
         if !t.stance.pins() || ax.attack_target != Some(t.target) {

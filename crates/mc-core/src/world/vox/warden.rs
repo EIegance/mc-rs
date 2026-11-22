@@ -8,7 +8,8 @@
 //! - **Where.** The door cell itself when a guard can stand there (solid below, a door or free air in the two cells), else the cell inside it; a guard that gave its walk
 //!   to the door cell up (`unreach::OTHER`) stands inside it. The guard's pick is that cell (`PHASE_POST`), its head looks out ([`gaze_point`]).
 //! - **Fight.** The attack goals run as before while the monster is within [`LEASH_TARGET`] of the door cell and the guard within [`LEASH_SELF`] of it; beyond that the guard
-//!   goes back to (or holds) its cell instead of chasing ([`leash_pulls`]; a skeleton or a witch is not leashed: standing in front of it is no plan).
+//!   goes back to (or holds) its cell instead of chasing ([`leash_pulls`]; a skeleton or a witch is not leashed: standing in front of it is no plan). A warden takes no
+//!   stance of `tactics.rs` (no wall, no fall-back away from its door); the creeper step-out of `menace.rs` still comes first.
 //! - **End.** The alarm ends, the village goes, or the guard is gone for [`LOST_TICKS`]: the warden is dropped and the guard's pick is its own again.
 //!
 //! Cost: with no alarm ringing and no warden: two emptiness checks every tick. While an alarm rings: two box queries (villagers, monsters) per ringing village every
@@ -186,7 +187,8 @@ impl World {
                 break;
             }
             let free: Vec<(u64, [f64; 3])> = scan.guards.iter().filter(|g| g.2 && !taken.contains(&g.0) && self.vox_warden_free(g.0)).map(|g| (g.0, g.1)).collect();
-            let Some(guard) = pick_guard(&free, door) else { break };
+            // (no free guard within range of this door: a farther house may still have one)
+            let Some(guard) = pick_guard(&free, door) else { continue };
             let Some((cell, alt)) = self.vox_warden_cells(door, off) else { continue };
             let w = Warden { guard, vid, door, cell, alt, out: (-f64::from(off.0), -f64::from(off.1)), since: now, seen: now };
             if let Some(vox) = self.vox.as_mut() {
