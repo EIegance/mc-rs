@@ -456,6 +456,9 @@ pub struct MeshQueue {
     /// CLIENT-PERF-6 A: moves with every write of `state` that is not the cull's own (a section compiled, recycled, emptied, a column dropped, the window
     /// made again): what `cull_memo` reads to know the flags may have another input than at the last cull.
     state_rev: u64,
+    /// LOD-SEAM-HOLD: moves whenever a section's `compiled` flag may have changed (compiled, emptied, recycled, a column dropped, the window made again): the distant terrain's
+    /// plan cover and cover mask are made again from it (`column_compiled_to` answers differently only after one of those).
+    compile_gen: u64,
     /// PT10-FOV-FIRST: a section that was never compiled is tested against the frustum every frame (not only every 16th while its flag says
     /// visible), so a column that just arrived is not "visible" for up to 16 frames and a turn re-sorts the waiting sections at once. Off: vanilla's
     /// culling. Only the flag the queue sorts by changes (a never-compiled section draws nothing), never which sections are compiled.
@@ -573,6 +576,7 @@ impl MeshQueue {
             vis: VisTable::new(chunk_count),
             cull_step: 0,
             state_rev: 0,
+            compile_gen: 0,
             pending_cull: false,
             touched: None,
             gate: None,
@@ -803,6 +807,12 @@ impl MeshQueue {
         (self.sy_min..self.sy_min + self.sy_count).contains(&sy)
     }
 
+    /// LOD-SEAM-HOLD: see the field.
+    #[cfg(any(feature = "vulkan", test))]
+    pub fn compile_generation(&self) -> u64 {
+        self.compile_gen
+    }
+
     /// `WorldRenderer.reload()`: no render chunk is dirty or compiled; the caller marks the ones that exist.
     pub fn reload(&mut self, chunk_count: i32) {
         self.count = chunk_count;
@@ -812,6 +822,7 @@ impl MeshQueue {
         self.state.clear();
         self.state_keys += 1;
         self.state_rev += 1;
+        self.compile_gen += 1;
         self.vis.resize(chunk_count);
         if let Some(g) = self.gate.as_mut() {
             g.held.clear();
@@ -1086,8 +1097,10 @@ impl MeshQueue {
         }
         let st = &mut Self::col_entry(&mut self.state, &mut self.state_keys, (key.0, key.2))[sy];
         changed |= !(st.compiled && st.layers_empty);
+        let was = st.compiled;
         st.compiled = true;
         st.layers_empty = true;
+        self.compile_gen += !was as u64;
         self.sync_col(key.0, key.2);
         // (counted once: a notice's boxes mark a section from several sides)
         self.stats.air += changed as u64;
@@ -1466,6 +1479,7 @@ impl MeshQueue {
         self.state.retain(|&(x, z), _| !gone(x, z));
         self.state_keys += 1;
         self.state_rev += 1;
+        self.compile_gen += 1;
         self.ringed.retain(|&(x, z), _| !gone(x, z));
         if let Some(g) = self.gate.as_mut() {
             let before = g.held.len();
@@ -1847,6 +1861,7 @@ impl MeshQueue {
         if loaded || self.state.contains_key(&(key.0, key.2)) {
             let iy = self.iy(key.1);
             Self::col_entry(&mut self.state, &mut self.state_keys, (key.0, key.2))[iy] = State { visible: false, compiled: false, layers_empty: true };
+            self.compile_gen += 1;
             self.sync_col(key.0, key.2);
         }
         if loaded {
@@ -1900,6 +1915,7 @@ impl MeshQueue {
         let st = &mut Self::col_entry(&mut self.state, &mut self.state_keys, (key.0, key.2))[iy];
         st.compiled = true;
         st.layers_empty = layers_empty;
+        self.compile_gen += 1;
         self.stats.empty += layers_empty as u64;
         self.sync_col(key.0, key.2);
     }
@@ -2312,6 +2328,27 @@ mod tests {
         assert!(!m.column_compiled_to(3, 5, 5), "row 5 is not");
         assert!(m.column_compiled_to(3, 5, lo - 3), "nothing is asked below the lowest row");
         assert!(!m.column_compiled_to(4, 5, 4), "another column");
+    }
+
+    /// LOD-SEAM-HOLD: the compile generation moves whenever `column_compiled_to` may answer differently (a section compiled, recycled, a column dropped), not when nothing changed.
+    #[test]
+    fn the_compile_generation_moves_with_every_change_of_what_is_compiled() {
+        let mut m = q();
+        let g0 = m.compile_generation();
+        assert_eq!(m.compile_generation(), g0, "reading it changes nothing");
+        m.compiled((3, 3, 5), false);
+        let g1 = m.compile_generation();
+        assert_ne!(g1, g0);
+        m.recycle_section((3, 3, 5), true);
+        let g2 = m.compile_generation();
+        assert_ne!(g2, g1, "a recycled slot is not compiled any more");
+        m.compiled((3, 3, 5), true);
+        let g3 = m.compile_generation();
+        m.prune_columns(|x, _| x == 99);
+        assert_ne!(m.compile_generation(), g3, "a column dropped");
+        let g4 = m.compile_generation();
+        m.reload(2);
+        assert_ne!(m.compile_generation(), g4, "the window made again");
     }
 
     #[test]
