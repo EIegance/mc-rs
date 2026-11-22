@@ -477,7 +477,8 @@ impl SoundEngine {
                 None => eprintln!("[sound] {name} -> {file} volume={volume:.3} pitch={pitch:.3}"),
             }
         }
-        if self.log.len() < 100_000 {
+        // (SND-FIX S6: only the tests read the log; a release build does not keep it)
+        if cfg!(test) && self.log.len() < 100_000 {
             self.log.push(Played { name: name.into(), file: file.into(), volume, pitch, pos });
         }
     }
@@ -675,15 +676,16 @@ impl SoundEngine {
 
     /// `update(listener, tickDelta)`: the listener from the interpolated position and angles of the player.
     pub fn update(&mut self, pos: (f64, f64, f64), yaw: f32, pitch: f32) {
-        if self.sound_volume == 0.0 {
-            return;
-        }
         use mc_core::math_helper::{cos, sin};
         let rad = std::f32::consts::PI / 180.0;
         let c = cos(-yaw * rad - std::f32::consts::PI);
         let s = sin(-yaw * rad - std::f32::consts::PI);
         let at = [-s, -sin(-pitch * rad - std::f32::consts::PI), -c];
+        // (SND-FIX S2: the listener also moves at Sound 0: the voice chat is placed by it; no sound effect plays then, so nothing else changes)
         self.out.set_listener(Listener { pos: [pos.0 as f32, pos.1 as f32, pos.2 as f32], at, up: [0.0, 1.0, 0.0] });
+        if self.sound_volume == 0.0 {
+            return;
+        }
         self.records_frame([pos.0 as f32, pos.1 as f32, pos.2 as f32]);
     }
 
@@ -843,6 +845,8 @@ impl SoundEngine {
     pub fn reload(&mut self, packs: Vec<PathBuf>) {
         self.stop_loops();
         self.out.reload(packs);
+        // (SND-FIX S9: a Custom Disc is not a pack file: it goes on from where it is, and the next song of the music waits for it as before)
+        self.custom_refresh();
     }
 
     /// `SoundEngine.stop()`: every looping source ends (a world is left).
@@ -1240,10 +1244,11 @@ pub fn init(jar: &Path, game_dir: &Path, options: &crate::options::GameOptions) 
     if std::env::var("MC_SOUND").is_ok_and(|v| v == "off") {
         return;
     }
-    let Some(root) = find_assets(jar, game_dir) else {
-        eprintln!("sound: no assets/virtual/legacy/sound found; the game is silent");
-        return;
-    };
+    // (SND-FIX S5: without the Mojang sound files the engine still runs over empty lists: voice chat, Custom Discs and the Lathe preview need none)
+    let root = find_assets(jar, game_dir).unwrap_or_else(|| {
+        eprintln!("sound: no assets/virtual/legacy/sound found; only voice chat and Custom Discs make sound");
+        game_dir.join("assets/virtual/legacy")
+    });
     let silent = std::env::var("MC_SOUND").is_ok_and(|v| v == "null");
     let out: Box<dyn Output> = if silent {
         Box::new(NullOutput::default())
@@ -1656,6 +1661,7 @@ mod tests {
         keyed_stops: Vec<RecKey>,
         mutes: Vec<(RecKey, bool)>,
         keyed_gains: Vec<(RecKey, f32)>,
+        listeners: Vec<[f32; 3]>,
     }
 
     struct Spy {
@@ -1678,7 +1684,11 @@ mod tests {
         fn set_gain(&mut self, kind: Kind, gain: f32) {
             self.seen.lock().unwrap().gains.push((kind, gain));
         }
+        fn reload(&mut self, packs: Vec<PathBuf>) {
+            self.inner.reload(packs);
+        }
         fn set_listener(&mut self, l: Listener) {
+            self.seen.lock().unwrap().listeners.push(l.pos);
             self.inner.set_listener(l);
         }
         fn set_directional_records(&mut self, on: bool) {
@@ -1978,6 +1988,49 @@ mod tests {
         e.sound_volume = 0.8;
         e.custom_refresh();
         assert!(e.out.playing(Kind::Record));
+    }
+
+    /// SND-FIX S2: the listener follows the player at Sound 0 (the voice chat is placed by it), while nothing else plays.
+    #[test]
+    fn the_listener_moves_while_the_sound_slider_is_at_zero() {
+        let (mut e, seen) = spy_engine(SFX);
+        e.sound_volume = 0.0;
+        e.update((10.0, 64.0, -5.0), 90.0, 0.0);
+        e.update((11.0, 64.0, -5.0), 90.0, 0.0);
+        assert_eq!(seen.lock().unwrap().listeners, [[10.0, 64.0, -5.0], [11.0, 64.0, -5.0]]);
+        e.play("random.click", 0.0, 0.0, 0.0, 1.0, 1.0);
+        assert!(seen.lock().unwrap().voices.is_empty(), "no sound effect at Sound 0");
+    }
+
+    /// SND-FIX S9: a resource reload stops what plays, but a Custom Disc goes on from where it is (it is no pack file).
+    #[test]
+    fn a_resource_reload_keeps_a_custom_disc_playing() {
+        let (mut e, seen) = custom_engine();
+        assert!(e.out.playing(Kind::Record));
+        let before = seen.lock().unwrap().voices.len();
+        e.reload(Vec::new());
+        assert!(e.custom_active() && e.out.playing(Kind::Record), "the disc started again");
+        let v = seen.lock().unwrap().voices.last().cloned().unwrap();
+        assert!(seen.lock().unwrap().voices.len() == before + 1 && v.kind == Kind::Record && v.start >= 10.0 && v.start < 11.0, "from its position: {}", v.start);
+        // without a Custom Disc a reload is what it was
+        let (mut e, seen) = spy_engine(&[]);
+        e.reload(Vec::new());
+        assert!(seen.lock().unwrap().voices.is_empty());
+    }
+
+    /// SND-FIX S5: an assets folder that is not there: the engine runs over empty lists (no sound file plays), and a Custom Disc still plays.
+    #[test]
+    fn an_engine_without_the_mojang_sound_files_still_plays_a_custom_disc() {
+        let missing = tempfile::tempdir().unwrap().path().join("no/such/assets");
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Spied::default()));
+        let mut e = SoundEngine::scan(&missing, Box::new(Spy { inner: NullOutput::default(), seen: seen.clone() }), 3);
+        e.play("random.click", 0.0, 0.0, 0.0, 1.0, 1.0);
+        e.play_gui("random.click", 1.0, 1.0);
+        e.tick_music();
+        e.play_record(Some("cat"), 1.0, 2.0, 3.0);
+        assert!(seen.lock().unwrap().voices.is_empty(), "no Mojang file, no sound");
+        e.play_custom_record(Path::new("cache/x.ogg"), 1.0, 2.0, 3.0, 0.0, 60.0, "Song");
+        assert_eq!(seen.lock().unwrap().voices.len(), 1);
     }
 
     /// The Sound slider reaches a Custom Disc through `set_volumes`: a disc stopped at Sound 0 starts when the slider is raised.

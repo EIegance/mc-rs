@@ -172,6 +172,18 @@ struct State {
     /// DIRECTIONAL-MUSIC: the record stream is positioned in 3D (a stereo record is mixed down to mono and panned by its direction); off, a
     /// stereo record plays as it is, with the distance gain only (OpenAL does not position a stereo buffer).
     directional_records: bool,
+    /// SND-FIX S7: the looping sources whose file is still being read and decoded (by entity key): what they will start with, and the number of the
+    /// request (a loop that was stopped or asked for again meanwhile is not started when the file is ready).
+    loop_pending: HashMap<i32, LoopWait>,
+    loop_ticket: u32,
+}
+
+/// A looping source waiting for its file (see [`State::loop_pending`]).
+struct LoopWait {
+    ticket: u32,
+    pitch: f32,
+    gain: f32,
+    spatial: Option<([f32; 3], f32)>,
 }
 
 /// The shared mixer: the audio callback and the game thread both reach it.
@@ -280,7 +292,7 @@ fn kind_index(k: Kind) -> usize {
 
 impl Mixer {
     pub(crate) fn new(rate: u32) -> Arc<Self> {
-        Arc::new(Self { state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3], stopped: [0; 3], rec_pending: HashMap::new(), rec_ctr: 0, rec_muted: HashSet::new(), loops_paused: false, streams: Vec::new(), reverb: None, reverb_left: 0, stream_wet: Vec::with_capacity(8192), stream_scratch: Vec::with_capacity(16_384), stream_before: Vec::with_capacity(16_384), last_voice: [0.0; 2], directional_records: false }), rate: std::sync::atomic::AtomicU32::new(rate), stats: Default::default() })
+        Arc::new(Self { state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3], stopped: [0; 3], rec_pending: HashMap::new(), rec_ctr: 0, rec_muted: HashSet::new(), loops_paused: false, streams: Vec::new(), reverb: None, reverb_left: 0, stream_wet: Vec::with_capacity(8192), stream_scratch: Vec::with_capacity(16_384), stream_before: Vec::with_capacity(16_384), last_voice: [0.0; 2], directional_records: false, loop_pending: HashMap::new(), loop_ticket: 0 }), rate: std::sync::atomic::AtomicU32::new(rate), stats: Default::default() })
     }
 
     /// The device the mixer plays to has another sample rate now (the default output was opened again): what depends on the rate is rebuilt.
@@ -393,13 +405,45 @@ impl Mixer {
         }
     }
 
+    #[cfg(test)]
     fn add_loop(&self, key: i32, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) {
-        let mut s = self.st();
+        Self::add_loop_locked(&mut self.st(), key, data, pitch, gain, spatial);
+    }
+
+    fn add_loop_locked(s: &mut State, key: i32, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) {
         // (the loop it replaces fades out beside it)
         for v in s.voices.iter_mut().filter(|v| v.key == Some(key)) {
             v.stopping = true;
         }
         s.voices.push(Voice::new(Some(key), Kind::Sfx, data, pitch, gain, spatial));
+    }
+
+    /// SND-FIX S7: a loop is asked for and its file is not ready: it is remembered (it counts as playing; gain, pitch and place changes reach it) and
+    /// started by [`Mixer::finish_loop`]. Gives the request's number.
+    fn begin_loop(&self, key: i32, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) -> u32 {
+        let mut s = self.st();
+        s.loop_ticket = s.loop_ticket.wrapping_add(1);
+        let ticket = s.loop_ticket;
+        s.loop_pending.insert(key, LoopWait { ticket, pitch, gain, spatial });
+        ticket
+    }
+
+    /// The file of a waiting loop is ready: it starts, unless it was stopped or asked for again since.
+    fn finish_loop(&self, key: i32, ticket: u32, data: Arc<Decoded>) {
+        let mut s = self.st();
+        if s.loop_pending.get(&key).is_some_and(|w| w.ticket == ticket) {
+            if let Some(w) = s.loop_pending.remove(&key) {
+                Self::add_loop_locked(&mut s, key, data, w.pitch, w.gain, w.spatial);
+            }
+        }
+    }
+
+    /// The file of a waiting loop could not be read: it is forgotten.
+    fn cancel_loop(&self, key: i32, ticket: u32) {
+        let mut s = self.st();
+        if s.loop_pending.get(&key).is_some_and(|w| w.ticket == ticket) {
+            s.loop_pending.remove(&key);
+        }
     }
 
     /// VOICE: starts a stream of `key` that pulls from `ring` (a stream of the same key is replaced).
@@ -719,7 +763,55 @@ pub struct MixerOutput {
     packs: Vec<PathBuf>,
     /// `vendor-private/backports` (BP-1): the files a name starting with [`crate::sound::BACKPORT_DIR`] is read from.
     backport_root: Option<PathBuf>,
-    cache: HashMap<PathBuf, Arc<Decoded>>,
+    /// The decoded sound files (SND-FIX S7: read and decoded on a worker thread; a file that failed stays failed until the next `reload`).
+    cache: Arc<Mutex<SfxCache>>,
+    /// The audio thread ends when this is set (the output is dropped).
+    quit: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// One entry of the sound file cache.
+enum Slot {
+    Ready(Arc<Decoded>),
+    /// The file could not be read or decoded: not tried again until a `reload`.
+    Failed,
+    /// A worker reads it now; what waits for it.
+    Loading(Vec<Waiter>),
+}
+
+/// A sound that waits for its file.
+enum Waiter {
+    Sfx { pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)> },
+    Loop { key: i32, ticket: u32 },
+}
+
+#[derive(Default)]
+struct SfxCache {
+    /// Bumped by `reload`: a worker that started before it drops its result.
+    epoch: u32,
+    map: HashMap<PathBuf, Slot>,
+}
+
+/// The answer of [`MixerOutput::lookup`].
+enum Lookup {
+    Ready(Arc<Decoded>),
+    /// A worker has it (the sound starts when it is done).
+    Queued,
+    Failed,
+}
+
+fn lock_cache(c: &Mutex<SfxCache>) -> std::sync::MutexGuard<'_, SfxCache> {
+    c.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A sound file of the voice: the backports' folder for a `backports/...` name, else [`read_sound`].
+fn read_voice_file(root: &Path, packs: &[PathBuf], backport_root: Option<&Path>, rel: &str) -> Result<Vec<u8>, String> {
+    match rel.strip_prefix(crate::sound::BACKPORT_DIR) {
+        Some(path) => match backport_root {
+            Some(root) => std::fs::read(root.join(path)).map_err(|e| e.to_string()),
+            None => Err("no backports folder".to_string()),
+        },
+        None => read_sound(root, packs, rel),
+    }
 }
 
 /// A sound file by its path under the assets folder (`sound/mob/pig/say1.ogg`): `Sounds.getSoundUrl` reads it through the
@@ -748,41 +840,83 @@ fn recv_open_answer(rx: &std::sync::mpsc::Receiver<Result<Arc<Mixer>, String>>, 
 }
 
 impl MixerOutput {
-    /// A sound file of the voice: the backports' folder for a `backports/...` name, else [`read_sound`].
-    fn read(&self, rel: &str) -> Result<Vec<u8>, String> {
-        match rel.strip_prefix(crate::sound::BACKPORT_DIR) {
-            Some(path) => match &self.backport_root {
-                Some(root) => std::fs::read(root.join(path)).map_err(|e| e.to_string()),
-                None => Err("no backports folder".to_string()),
-            },
-            None => read_sound(&self.root, &self.packs, rel),
-        }
+    /// SND-FIX S7: the decoded file of a sound effect or a loop. A miss is read and decoded on a worker thread (the game thread never waits for a
+    /// multi-second file), and `waiter` starts when it is done; a file that failed once is not tried again until `reload`.
+    fn lookup(&self, file: &str, waiter: Waiter) -> Lookup {
+        let path = self.root.join(file);
+        let epoch = {
+            let mut c = lock_cache(&self.cache);
+            match c.map.get_mut(&path) {
+                Some(Slot::Ready(d)) => return Lookup::Ready(d.clone()),
+                Some(Slot::Failed) => return Lookup::Failed,
+                Some(Slot::Loading(w)) => {
+                    w.push(waiter);
+                    return Lookup::Queued;
+                }
+                None => {}
+            }
+            c.map.insert(path.clone(), Slot::Loading(vec![waiter]));
+            c.epoch
+        };
+        let (cache, mixer) = (self.cache.clone(), self.mixer.clone());
+        let (root, packs, backport, rel) = (self.root.clone(), self.packs.clone(), self.backport_root.clone(), file.to_string());
+        std::thread::spawn(move || {
+            let r = read_voice_file(&root, &packs, backport.as_deref(), &rel).and_then(|b| decode_ogg(&b));
+            let (data, err) = match r {
+                Ok(d) => (Some(Arc::new(d)), None),
+                Err(e) => (None, Some(e)),
+            };
+            let waiters = {
+                let mut c = lock_cache(&cache);
+                if c.epoch != epoch {
+                    return;
+                }
+                let slot = data.as_ref().map_or(Slot::Failed, |d| Slot::Ready(d.clone()));
+                match c.map.insert(path, slot) {
+                    Some(Slot::Loading(w)) => w,
+                    _ => Vec::new(),
+                }
+            };
+            if let Some(e) = err {
+                eprintln!("sound {rel}: {e}");
+            }
+            for w in waiters {
+                match (w, &data) {
+                    (Waiter::Sfx { pitch, gain, spatial }, Some(d)) => mixer.add(Kind::Sfx, d.clone(), pitch, gain, spatial),
+                    (Waiter::Loop { key, ticket }, Some(d)) => mixer.finish_loop(key, ticket, d.clone()),
+                    (Waiter::Loop { key, ticket }, None) => mixer.cancel_loop(key, ticket),
+                    (Waiter::Sfx { .. }, None) => {}
+                }
+            }
+        });
+        Lookup::Queued
     }
 
     /// Opens the default output device; the stream lives on its own thread (it is not `Send`), which also opens the default device again when the
-    /// stream fails (headphones unplugged, a dock left): the same [`Mixer`] plays on, so nothing that holds it (the voice engine) must be told.
+    /// stream fails (headphones unplugged, a dock left) or when the system's default output is another device now (a headset plugged in): the same
+    /// [`Mixer`] plays on, so nothing that holds it (the voice engine) must be told. SND-FIX S4: with no device at the start (or one that is slow to
+    /// answer) the mixer is there all the same and the thread opens the device when it can.
     pub fn open(root: &Path) -> Result<Self, String> {
         let (tx, rx) = std::sync::mpsc::channel::<Result<Arc<Mixer>, String>>();
+        let mixer = Mixer::new(48_000);
+        let quit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (thread_mixer, thread_quit) = (mixer.clone(), quit.clone());
         std::thread::Builder::new()
             .name("audio".into())
             .spawn(move || {
                 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+                let mixer = thread_mixer;
                 let dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let setup = |existing: Option<&Arc<Mixer>>| -> Result<(Arc<Mixer>, cpal::Stream), String> {
+                let setup = || -> Result<(cpal::Stream, Option<String>), String> {
                     let host = cpal::default_host();
                     let device = host.default_output_device().ok_or("no audio output device")?;
+                    let name = device.name().ok();
                     let cfg = device.default_output_config().map_err(|e| e.to_string())?;
                     let rate = cfg.sample_rate().0;
                     let channels = cfg.channels() as usize;
                     let format = cfg.sample_format();
                     let config: cpal::StreamConfig = cfg.into();
-                    let mixer = match existing {
-                        Some(m) => {
-                            m.set_rate(rate);
-                            m.clone()
-                        }
-                        None => Mixer::new(rate),
-                    };
+                    mixer.set_rate(rate);
                     let m = mixer.clone();
                     let dead2 = dead.clone();
                     let err = move |e| {
@@ -800,55 +934,107 @@ impl MixerOutput {
                     stream.play().map_err(|e| e.to_string())?;
                     crate::audio_stats::global().out_opens.fetch_add(1, Relaxed);
                     mixer.stats.rate.store(rate, Relaxed);
-                    Ok((mixer, stream))
+                    Ok((stream, name))
                 };
-                match setup(None) {
-                    Ok((mixer, stream)) => {
+                let default_name = || cpal::default_host().default_output_device().and_then(|d| d.name().ok());
+                let mut stream: Option<cpal::Stream> = None;
+                let mut opened: Option<String> = None;
+                let mut watch = OutputWatch::new();
+                let mut poll = DevicePoll::new(std::time::Instant::now());
+                let mut drain = Drain::new();
+                match setup() {
+                    Ok((s, name)) => {
+                        stream = Some(s);
+                        opened = name;
                         let _ = tx.send(Ok(mixer.clone()));
-                        let mut stream = Some(stream);
-                        let mut watch = OutputWatch::new();
-                        let mut drain = Drain::new();
-                        loop {
-                            let now = std::time::Instant::now();
-                            if stream.is_some() && dead.load(Relaxed) {
-                                eprintln!("audio output lost: opening the default device again");
-                                crate::flight::event("audio", format_args!("output lost"));
-                                stream = None;
-                                watch.lost(now);
-                                drain = Drain::new();
-                            }
-                            if stream.is_none() {
-                                // (the game's sounds go on in time without a device: songs end, voices finish, nothing piles up)
-                                drain.run(&mixer);
-                                if watch.due(now) {
-                                    dead.store(false, Relaxed);
-                                    match setup(Some(&mixer)) {
-                                        Ok((_, s)) => {
-                                            crate::flight::event("audio", format_args!("output opened again"));
-                                            watch.opened();
-                                            stream = Some(s);
-                                        }
-                                        Err(e) => {
-                                            eprintln!("audio output: {e}");
-                                            watch.failed(now);
-                                        }
-                                    }
-                                }
-                                std::thread::sleep(std::time::Duration::from_millis(10));
-                            } else {
-                                std::thread::park_timeout(std::time::Duration::from_millis(250));
-                            }
-                        }
                     }
                     Err(e) => {
+                        eprintln!("audio output: {e}");
+                        watch.lost(std::time::Instant::now());
                         let _ = tx.send(Err(e));
+                    }
+                }
+                drop(tx);
+                while !thread_quit.load(Relaxed) {
+                    let now = std::time::Instant::now();
+                    if stream.is_some() {
+                        if dead.load(Relaxed) {
+                            eprintln!("audio output lost: opening the default device again");
+                            crate::flight::event("audio", format_args!("output lost"));
+                            stream = None;
+                            watch.lost(now);
+                            drain = Drain::new();
+                        } else if poll.due(now) && device_changed(opened.as_deref(), default_name().as_deref()) {
+                            eprintln!("audio output: the default device changed, opening it");
+                            crate::flight::event("audio", format_args!("default output changed"));
+                            stream = None;
+                            watch = OutputWatch::new();
+                            drain = Drain::new();
+                        }
+                    }
+                    if stream.is_none() {
+                        // (the game's sounds go on in time without a device: songs end, voices finish, nothing piles up)
+                        drain.run(&mixer);
+                        if watch.due(now) {
+                            dead.store(false, Relaxed);
+                            match setup() {
+                                Ok((s, name)) => {
+                                    crate::flight::event("audio", format_args!("output opened again"));
+                                    watch.opened();
+                                    stream = Some(s);
+                                    opened = name;
+                                    poll = DevicePoll::new(now);
+                                }
+                                Err(e) => {
+                                    eprintln!("audio output: {e}");
+                                    watch.failed(now);
+                                }
+                            }
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    } else {
+                        std::thread::park_timeout(std::time::Duration::from_millis(250));
                     }
                 }
             })
             .map_err(|e| e.to_string())?;
-        // THREADS-AUDIT 4: a driver that never answers must not keep the first frame away; the caller falls back to the silent output
-        let mixer = recv_open_answer(&rx, OPEN_TIMEOUT)?;
-        Ok(Self { mixer, root: root.to_path_buf(), packs: Vec::new(), backport_root: None, cache: HashMap::new() })
+        // THREADS-AUDIT 4: a driver that never answers must not keep the first frame away; the thread goes on trying
+        if let Err(e) = recv_open_answer(&rx, OPEN_TIMEOUT) {
+            eprintln!("sound: {e}; the audio output is opened as soon as there is a device");
+        }
+        Ok(Self { mixer, root: root.to_path_buf(), packs: Vec::new(), backport_root: None, cache: Default::default(), quit })
+    }
+}
+
+impl Drop for MixerOutput {
+    fn drop(&mut self) {
+        self.quit.store(true, Relaxed);
+    }
+}
+
+/// SND-FIX S3: whether the system's default output device is another one than the stream plays to (both names known).
+pub(crate) fn device_changed(opened: Option<&str>, current: Option<&str>) -> bool {
+    matches!((opened, current), (Some(a), Some(b)) if a != b)
+}
+
+/// SND-FIX S3: when the default output device is looked at again (every [`DevicePoll::EVERY`]; a fake clock in the tests).
+pub(crate) struct DevicePoll {
+    next: std::time::Instant,
+}
+
+impl DevicePoll {
+    const EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+    pub(crate) fn new(now: std::time::Instant) -> DevicePoll {
+        DevicePoll { next: now + Self::EVERY }
+    }
+
+    pub(crate) fn due(&mut self, now: std::time::Instant) -> bool {
+        if now < self.next {
+            return false;
+        }
+        self.next = now + Self::EVERY;
+        true
     }
 }
 
@@ -963,7 +1149,7 @@ impl Output for MixerOutput {
         Some(self.mixer.clone())
     }
     fn cache_bytes(&self) -> usize {
-        self.cache.values().map(|d| d.data.len() * 2).sum()
+        lock_cache(&self.cache).map.values().map(|d| if let Slot::Ready(d) = d { d.data.len() * 2 } else { 0 }).sum()
     }
     fn set_backport_root(&mut self, root: PathBuf) {
         self.backport_root = Some(root);
@@ -971,33 +1157,32 @@ impl Output for MixerOutput {
     fn reload(&mut self, packs: Vec<PathBuf>) {
         {
             let mut s = self.mixer.st();
-            s.voices.clear();
+            // (SND-FIX S9: the voices fade out, not cut; a stream still decoding is not started after the reload)
+            for v in s.voices.iter_mut() {
+                v.stopping = true;
+            }
             s.pending = Default::default();
+            for g in s.stopped.iter_mut() {
+                *g = g.wrapping_add(1);
+            }
             s.rec_pending.clear();
             s.rec_muted.clear();
+            s.loop_pending.clear();
         }
-        self.cache.clear();
+        {
+            let mut c = lock_cache(&self.cache);
+            c.epoch = c.epoch.wrapping_add(1);
+            c.map.clear();
+        }
         self.packs = packs;
     }
     fn play(&mut self, v: NewVoice) {
         let path = self.root.join(&v.file);
         match v.kind {
             Kind::Sfx => {
-                let data = match self.cache.get(&path) {
-                    Some(d) => d.clone(),
-                    None => match self.read(&v.file).and_then(|b| decode_ogg(&b)) {
-                        Ok(d) => {
-                            let d = Arc::new(d);
-                            self.cache.insert(path, d.clone());
-                            d
-                        }
-                        Err(e) => {
-                            eprintln!("sound {}: {e}", v.file);
-                            return;
-                        }
-                    },
-                };
-                self.mixer.add(v.kind, data, v.pitch, v.gain, v.spatial);
+                if let Lookup::Ready(data) = self.lookup(&v.file, Waiter::Sfx { pitch: v.pitch, gain: v.gain, spatial: v.spatial }) {
+                    self.mixer.add(v.kind, data, v.pitch, v.gain, v.spatial);
+                }
             }
             Kind::Record => {
                 // a record: decoded in the background, a window of it at a time ([`crate::sound_stream`]), started when the first of it is ready
@@ -1107,52 +1292,61 @@ impl Output for MixerOutput {
     }
 
     fn sfx_voices(&self) -> usize {
-        self.mixer.st().voices.iter().filter(|v| v.kind == Kind::Sfx && v.key.is_none() && !v.stopping).count()
+        let playing = self.mixer.st().voices.iter().filter(|v| v.kind == Kind::Sfx && v.key.is_none() && !v.stopping).count();
+        // (SND-FIX S7: a sound whose file is being decoded already holds its channel)
+        let waiting: usize = lock_cache(&self.cache).map.values().map(|s| if let Slot::Loading(w) = s { w.iter().filter(|w| matches!(w, Waiter::Sfx { .. })).count() } else { 0 }).sum();
+        playing + waiting
     }
 
     fn play_loop(&mut self, key: i32, v: NewVoice) {
-        let path = self.root.join(&v.file);
-        let data = match self.cache.get(&path) {
-            Some(d) => d.clone(),
-            None => match read_sound(&self.root, &self.packs, &v.file).and_then(|b| decode_ogg(&b)) {
-                Ok(d) => {
-                    let d = Arc::new(d);
-                    self.cache.insert(path, d.clone());
-                    d
-                }
-                Err(e) => {
-                    eprintln!("sound {}: {e}", v.file);
-                    return;
-                }
-            },
-        };
-        self.mixer.add_loop(key, data, v.pitch, v.gain, v.spatial);
+        // (SND-FIX S7: a file that is not ready yet: the loop waits for it, and starts by itself)
+        let ticket = self.mixer.begin_loop(key, v.pitch, v.gain, v.spatial);
+        match self.lookup(&v.file, Waiter::Loop { key, ticket }) {
+            Lookup::Ready(data) => self.mixer.finish_loop(key, ticket, data),
+            Lookup::Failed => self.mixer.cancel_loop(key, ticket),
+            Lookup::Queued => {}
+        }
     }
 
     fn loop_playing(&self, key: i32) -> bool {
-        self.mixer.st().voices.iter().any(|v| v.key == Some(key) && !v.stopping)
+        let s = self.mixer.st();
+        s.loop_pending.contains_key(&key) || s.voices.iter().any(|v| v.key == Some(key) && !v.stopping)
     }
 
     fn stop_loop(&mut self, key: i32) {
-        for v in self.mixer.st().voices.iter_mut().filter(|v| v.key == Some(key)) {
+        let mut s = self.mixer.st();
+        s.loop_pending.remove(&key);
+        for v in s.voices.iter_mut().filter(|v| v.key == Some(key)) {
             v.stopping = true;
         }
     }
 
     fn set_loop_gain(&mut self, key: i32, gain: f32) {
-        for v in self.mixer.st().voices.iter_mut().filter(|v| v.key == Some(key) && !v.stopping) {
+        let mut s = self.mixer.st();
+        if let Some(w) = s.loop_pending.get_mut(&key) {
+            w.gain = gain;
+        }
+        for v in s.voices.iter_mut().filter(|v| v.key == Some(key) && !v.stopping) {
             v.gain = gain;
         }
     }
 
     fn set_loop_pitch(&mut self, key: i32, pitch: f32) {
-        for v in self.mixer.st().voices.iter_mut().filter(|v| v.key == Some(key) && !v.stopping) {
+        let mut s = self.mixer.st();
+        if let Some(w) = s.loop_pending.get_mut(&key) {
+            w.pitch = pitch;
+        }
+        for v in s.voices.iter_mut().filter(|v| v.key == Some(key) && !v.stopping) {
             v.pitch = pitch;
         }
     }
 
     fn set_loop_position(&mut self, key: i32, pos: [f32; 3]) {
-        for v in self.mixer.st().voices.iter_mut().filter(|v| v.key == Some(key) && !v.stopping) {
+        let mut s = self.mixer.st();
+        if let Some((p, _)) = s.loop_pending.get_mut(&key).and_then(|w| w.spatial.as_mut()) {
+            *p = pos;
+        }
+        for v in s.voices.iter_mut().filter(|v| v.key == Some(key) && !v.stopping) {
             if let Some((p, _)) = v.spatial.as_mut() {
                 *p = pos;
             }
@@ -1336,7 +1530,7 @@ mod tests {
 
     /// A mixer behind the `Output` trait without a device, at 48 kHz.
     fn output() -> MixerOutput {
-        MixerOutput { mixer: Mixer::new(48000), root: PathBuf::new(), packs: Vec::new(), backport_root: None, cache: HashMap::new() }
+        MixerOutput { mixer: Mixer::new(48000), root: PathBuf::new(), packs: Vec::new(), backport_root: None, cache: Default::default(), quit: Default::default() }
     }
 
     fn sine(amplitude: i16) -> Arc<Decoded> {
@@ -2000,5 +2194,157 @@ mod record_stream_tests {
         let mut out = vec![0.0f32; 1024];
         m.fill(&mut out);
         assert!(out.iter().any(|x| *x != 0.0), "the record plays at the new rate");
+    }
+
+    // ---- SND-FIX (sound audit 1122)
+
+    /// S3: the stream follows the system's default output device: another name is a change, an unknown one (no device, no name) is not; the poll is every 2 s.
+    #[test]
+    fn the_default_output_device_is_looked_at_every_two_seconds_and_a_new_name_is_a_change() {
+        assert!(device_changed(Some("Speakers"), Some("Headset")));
+        assert!(!device_changed(Some("Speakers"), Some("Speakers")));
+        assert!(!device_changed(Some("Speakers"), None), "no default device at the moment: the stream plays on");
+        assert!(!device_changed(None, Some("Headset")), "the opened device has no name: nothing to compare");
+        let t0 = Instant::now();
+        let mut p = DevicePoll::new(t0);
+        assert!(!p.due(t0 + Duration::from_millis(1900)));
+        assert!(p.due(t0 + Duration::from_millis(2000)));
+        assert!(!p.due(t0 + Duration::from_millis(3900)) && p.due(t0 + Duration::from_millis(4000)));
+    }
+
+    /// S4: no output device (a VM has none): the output and its mixer are there all the same, so the voice chat has its mixer, and the audio thread ends
+    /// with the output.
+    #[test]
+    fn an_output_without_a_device_still_has_a_mixer() {
+        let o = MixerOutput::open(Path::new("no/such/assets")).expect("an output even without a device");
+        assert!(o.voice_mixer().is_some());
+        let quit = o.quit.clone();
+        drop(o);
+        assert!(quit.load(Relaxed), "the audio thread is told to end");
+    }
+
+    fn out_at(root: &Path) -> MixerOutput {
+        MixerOutput { mixer: Mixer::new(48_000), root: root.to_path_buf(), packs: Vec::new(), backport_root: None, cache: Default::default(), quit: Default::default() }
+    }
+
+    fn sfx(file: &str) -> NewVoice {
+        NewVoice { kind: Kind::Sfx, file: file.into(), pitch: 1.0, gain: 1.0, spatial: None, start: 0.0 }
+    }
+
+    fn wait_for(what: &str, f: impl Fn() -> bool) {
+        for _ in 0..1000 {
+            if f() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("timed out: {what}");
+    }
+
+    fn test_ogg() -> Vec<u8> {
+        let chans = vec![(0..4800).map(|i| 0.4 * ((i as f32) * 0.05).sin()).collect::<Vec<f32>>()];
+        mc_disc_audio::encode_vorbis(&chans, 48_000, 0.3).expect("encodes")
+    }
+
+    fn voice_count(o: &MixerOutput) -> usize {
+        o.mixer.st().voices.len()
+    }
+
+    /// S7: the first play of a file is read and decoded off the calling thread and starts when it is ready; the next play of it is at once.
+    #[test]
+    fn a_sound_effect_is_decoded_on_a_worker_and_the_second_play_is_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("sound")).unwrap();
+        std::fs::write(dir.path().join("sound/a.ogg"), test_ogg()).unwrap();
+        let mut o = out_at(dir.path());
+        o.play(sfx("sound/a.ogg"));
+        assert_eq!(o.sfx_voices(), 1, "a sound that waits for its file holds its channel");
+        wait_for("the first play", || voice_count(&o) == 1);
+        o.play(sfx("sound/a.ogg"));
+        assert_eq!(voice_count(&o), 2, "cached: no waiting");
+    }
+
+    /// S7: a file that cannot be decoded is read once; it stays failed (even if the file changes) until a reload.
+    #[test]
+    fn a_file_that_fails_is_not_read_again_until_a_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("sound")).unwrap();
+        let file = dir.path().join("sound/bad.ogg");
+        std::fs::write(&file, b"not an ogg").unwrap();
+        let mut o = out_at(dir.path());
+        o.play(sfx("sound/bad.ogg"));
+        wait_for("the failure", || matches!(lock_cache(&o.cache).map.get(&dir.path().join("sound/bad.ogg")), Some(Slot::Failed)));
+        // the file is good now, but the failure is remembered
+        std::fs::write(&file, test_ogg()).unwrap();
+        o.play(sfx("sound/bad.ogg"));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(voice_count(&o), 0);
+        assert_eq!(o.sfx_voices(), 0, "nothing waits");
+        o.reload(Vec::new());
+        o.play(sfx("sound/bad.ogg"));
+        wait_for("the file after the reload", || voice_count(&o) == 1);
+    }
+
+    /// S7: a loop whose file is not ready counts as playing, takes the gain it is given meanwhile, and does not start when it was stopped meanwhile.
+    #[test]
+    fn a_loop_waiting_for_its_file_follows_the_calls_and_a_stopped_one_never_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut o = out_at(dir.path());
+        let m = o.mixer.clone();
+        let t = m.begin_loop(5, 1.0, 0.5, Some(([0.0; 3], 16.0)));
+        assert!(o.loop_playing(5));
+        o.set_loop_gain(5, 0.25);
+        o.set_loop_position(5, [1.0, 2.0, 3.0]);
+        m.finish_loop(5, t, sine_pcm());
+        assert!(o.loop_playing(5) && voice_count(&o) == 1);
+        {
+            let s = m.st();
+            let v = &s.voices[0];
+            assert_eq!((v.gain, v.spatial.unwrap().0), (0.25, [1.0, 2.0, 3.0]));
+        }
+        let t2 = m.begin_loop(6, 1.0, 1.0, None);
+        o.stop_loop(6);
+        assert!(!o.loop_playing(6));
+        m.finish_loop(6, t2, sine_pcm());
+        assert_eq!(voice_count(&o), 1, "the stopped loop did not start");
+        // asked again meanwhile: only the newest request starts
+        let a = m.begin_loop(7, 1.0, 1.0, None);
+        let b = m.begin_loop(7, 1.0, 1.0, None);
+        m.finish_loop(7, a, sine_pcm());
+        assert_eq!(voice_count(&o), 1);
+        m.finish_loop(7, b, sine_pcm());
+        assert_eq!(voice_count(&o), 2);
+        // a loop whose file is missing is forgotten
+        let c = m.begin_loop(8, 1.0, 1.0, None);
+        m.cancel_loop(8, c);
+        assert!(!o.loop_playing(8));
+        // a loop of a file that cannot be read never plays
+        o.play_loop(9, sfx("sound/none.ogg"));
+        wait_for("the failed loop is forgotten", || !o.loop_playing(9));
+        assert_eq!(voice_count(&o), 2);
+    }
+
+    fn sine_pcm() -> Arc<Decoded> {
+        Arc::new(Decoded { rate: 48_000, channels: 1, data: vec![1000; 4800] })
+    }
+
+    /// S9: a reload while a music track is still decoding: the track is not started after it; the voices fade out instead of being cut.
+    #[test]
+    fn a_reload_cancels_a_decoding_stream_and_fades_the_voices() {
+        let mut o = out_at(Path::new(""));
+        let gen = {
+            let mut s = o.mixer.st();
+            s.pending[kind_index(Kind::Music)] = true;
+            s.stopped[kind_index(Kind::Music)]
+        };
+        o.mixer.add(Kind::Sfx, sine_pcm(), 1.0, 1.0, None);
+        o.reload(Vec::new());
+        assert!(!o.playing(Kind::Music), "no music is pending after the reload");
+        o.mixer.add_stream(Kind::Music, sine_pcm(), 1.0, 1.0, None, 0.0, gen);
+        assert!(!o.playing(Kind::Music) && !o.mixer.st().voices.iter().any(|v| v.kind == Kind::Music), "the track that was decoding is not started");
+        assert!(o.mixer.st().voices.iter().all(|v| v.stopping), "the voice fades out");
+        let mut out = vec![0.0f32; 2 * 4800];
+        o.mixer.fill(&mut out);
+        assert_eq!(voice_count(&o), 0, "and is gone after the ramp");
     }
 }
