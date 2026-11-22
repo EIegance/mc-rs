@@ -522,6 +522,9 @@ mod real {
                 }
             }
             let rect = crate::lod_ring::hold_cover(a.window, player, a.served_radius, a.complete);
+            if std::env::var_os("MC_LOD_LOG").is_some() && self.hold.as_ref().is_none_or(|h| h.rect != rect) {
+                eprintln!("[lod-hold] player {player:?} window {:?} cover {rect:?}", a.window);
+            }
             self.hold = Some(HoldCover { shape, compile_gen: a.compile_gen, age: self.age, rect });
             rect
         }
