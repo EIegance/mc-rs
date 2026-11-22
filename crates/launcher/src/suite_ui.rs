@@ -302,7 +302,11 @@ impl SuiteUi {
 
     fn finish(&mut self, a: Available, out: Outcome) -> bool {
         if !out.launcher_staged {
-            self.state = State::Done(format!("Updated to version {} ({} file(s) installed).", a.version, out.report.installed));
+            let mut text = format!("Updated to version {} ({} file(s) installed).", a.version, out.report.installed);
+            if let Some(why) = &out.report.record_error {
+                text.push_str(&format!(" The install record could not be written ({why}); free some disk space and press Check now to finish."));
+            }
+            self.state = State::Done(text);
             return false;
         }
         let sha = self.own.as_deref().and_then(|o| a.verified.manifest.files.iter().find(|f| f.path.eq_ignore_ascii_case(o))).map(|f| (f.path.clone(), f.sha256.clone()));
