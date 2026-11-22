@@ -215,6 +215,34 @@ fn size_numbers(id: i32, size: f64, seeds: i64) -> (usize, usize, usize, usize) 
     (cells, count, tiny, empty)
 }
 
+/// WORLDGEN-FIX-B: a larger size is larger patches, never rarer ones. The coarse cell used to be the biome only if its first cell was (a coastal or
+/// foreign first cell dropped the whole cell), so size 4 held 0.80x of the size 1 cells of the desert over these seeds (and a seed in ten none).
+/// Now the cells follow the share draw: the biome's share of the land stays (a little above, as bigger patches survive the zooms' smoothing).
+#[test]
+fn a_larger_size_is_never_rarer_over_many_seeds() {
+    for id in [DESERT, FOREST] {
+        let (base, base_patches, ..) = size_numbers(id, 1.0, 24);
+        let mut last_area = base as f64 / base_patches as f64;
+        for size in [2.0, 4.0] {
+            let (cells, patches, ..) = size_numbers(id, size, 24);
+            let ratio = cells as f64 / base as f64;
+            assert!((0.9..1.4).contains(&ratio), "biome {id} size {size}: {ratio:.2}x of the size 1 cells");
+            let mean = cells as f64 / patches as f64;
+            assert!(mean > last_area * 1.2, "biome {id} size {size}: mean patch area {last_area:.0} -> {mean:.0}");
+            last_area = mean;
+        }
+    }
+}
+
+/// A growing biome that is not in the pick table (a rare variant) keeps the representative rule: no share to draw.
+#[test]
+fn a_growing_biome_without_a_share_still_grows_by_its_representative() {
+    let cfg = with_size(MUSHROOM_ISLAND, 2.0);
+    let (grow, shrink) = Layer::size_rules(&cfg);
+    assert!(shrink.is_empty());
+    assert!(grow.iter().all(|r| r.grow && r.share == 0));
+}
+
 /// Prints the measurement table; with `WGFIXB_PANIC=1` (`remote.py test ... --env WGFIXB_PANIC=1`, where a passing test's output is not shown) it fails with it.
 fn report(lines: &[String]) {
     let text = lines.join("\n");
