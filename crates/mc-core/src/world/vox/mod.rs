@@ -57,6 +57,8 @@ pub mod threat;
 pub mod tiers;
 pub mod village_data;
 pub mod walk;
+pub mod warden; // VOX-DOOR-WARDEN
+pub mod rally; // VOX-RALLY
 #[cfg(test)]
 mod a5_audit_tests;
 #[cfg(test)]
@@ -97,6 +99,8 @@ mod combat_tests;
 mod defend_tests;
 #[cfg(test)]
 mod menace_tests;
+#[cfg(test)]
+mod warden_tests; // VOX-DOOR-WARDEN, VOX-RALLY
 #[cfg(test)]
 mod menace_scene_tests;
 #[cfg(test)]

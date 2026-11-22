@@ -229,6 +229,10 @@ pub struct VoxRuntime {
     pub combat: crate::world::vox::combat::CombatRt,
     /// VOX-GUARD-DEFEND-2: the creepers and the infested houses of the villages, the retreats and the blast being recorded (`world/vox/menace.rs`; never saved).
     pub menace: crate::world::vox::menace::MenaceRt,
+    /// VOX-DOOR-WARDEN: the guards holding the doors of houses with children during an alarm (`world/vox/warden.rs`; never saved).
+    pub warden: crate::world::vox::warden::WardenRt,
+    /// VOX-RALLY: the guards that joined a standing guard, the victory poses and the kills waiting for one (`world/vox/rally.rs`; never saved).
+    pub rally: crate::world::vox::rally::RallyRt,
 }
 
 impl VoxRuntime {

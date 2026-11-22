@@ -47,6 +47,9 @@ impl World {
         self.vox_gates_close();
         // VOX-GUARD-DEFEND-2 hook 1: the creepers and the infested houses of the villages (every 10th tick)
         self.vox_menace_tick();
+        // VOX-DOOR-WARDEN hook: the doors of the houses with children while an alarm rings; VOX-RALLY hook: the joins, the victory poses (every 10th tick each)
+        self.vox_warden_tick();
+        self.vox_rally_tick();
         // VOX-THREATS hook 2: the threats' 20-tick step (live strikes, awareness, off-screen results, credited repairs)
         if self.time % 20 == 0 {
             self.vox_threat_tick();

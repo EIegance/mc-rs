@@ -78,7 +78,7 @@ impl World {
 
     /// The guard's target range (item 7: every tick, so a guard loaded from an older save is brought to the new ranges too) and whether it fights now (item 9: the
     /// runtime bit the clients draw the attacking arms from). Nothing for anyone else.
-    pub(in crate::world) fn vox_guard_range(&self, l: &mut LivingBase, ax: &mut AnimalCtx) {
+    pub(in crate::world) fn vox_guard_range(&self, e: &EntityBase, l: &mut LivingBase, ax: &mut AnimalCtx) {
         let (Some(v), Some(vox)) = (ax.vil.vox.as_deref(), self.vox.as_ref()) else { return };
         if v.prof != Prof::Guard || v.bandit {
             return;
@@ -88,7 +88,8 @@ impl World {
         if (l.follow_base - want).abs() > f64::EPSILON {
             l.follow_base = want;
         }
-        let fighting = ax.attack_target.is_some();
+        // (VOX-RALLY hook: the victory pose of a guard with no fight is the same arms)
+        let fighting = ax.attack_target.is_some() || self.vox_rally_posing(e.id);
         if (v.flags & crate::vox_ext::types::flag::FIGHTING_NOW != 0) != fighting {
             super::schedule::vox_mut(ax).flags ^= crate::vox_ext::types::flag::FIGHTING_NOW;
         }
@@ -201,6 +202,10 @@ impl World {
         if let Some(c) = self.vox_menace_guard_cell(e) {
             return Some((super::schedule::PHASE_POST, c));
         }
+        // VOX-DOOR-WARDEN hook: during an alarm a warden holds the doorway of a house with children; VOX-RALLY hook: a guard that joined a standing guard stands at its side
+        if let Some(c) = self.vox_warden_cell(e.id).or_else(|| self.vox_rally_cell(e.id)) {
+            return Some((super::schedule::PHASE_POST, c));
+        }
         // VOX-TACTICS hook: a guard that just held its wall or its ground watches from there a few seconds
         // (D2: a guard standing its watch answers an alert at once: the watch is for a quiet village)
         if let Some(c) = self.vox_tactics_watch_cell(e.id).filter(|_| self.vox_guard_alerted(ax).is_none()) {
@@ -295,6 +300,8 @@ impl World {
 
     /// The same, told whether the victim was a witch (E1: a witch kill earns 2 merit; counted as 1000 extra in the entry, which only `vox_patrols` reads back).
     pub(in crate::world) fn vox_guard_kill_by(&mut self, killer: u64, witch: bool) {
+        // VOX-RALLY hook: the victory pose of the guards, looked at a second later
+        self.vox_rally_kill(killer);
         let Some(vox) = self.vox.as_mut() else { return };
         let extra = if witch && vox.cfg.parts.patrols_on() { 1000 } else { 0 };
         *vox.kills.entry(killer).or_insert(0) += 1 + extra;
