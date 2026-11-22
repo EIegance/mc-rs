@@ -103,9 +103,11 @@ fn wgfixb_water_probe() {
             })
         })
         .collect();
-    for j in jobs {
-        eprintln!("{}", j.join().unwrap());
-    }
+    let lines: Vec<String> = jobs.into_iter().map(|j| j.join().unwrap()).collect();
+    let text = lines.join("\n");
+    // (with `WGFIXB_PANIC=1` the table is the failure message: `remote.py test` shows no output of a passing test)
+    assert!(std::env::var("WGFIXB_PANIC").is_err(), "\n{text}");
+    eprintln!("{text}");
 }
 
 /// A preset with extra carvers: the flag only removes air (never adds a block change elsewhere) and leaves none of the walls the carvers made.

@@ -215,18 +215,27 @@ fn size_numbers(id: i32, size: f64, seeds: i64) -> (usize, usize, usize, usize) 
     (cells, count, tiny, empty)
 }
 
-/// WGFIXB measurement table: `-- --nocapture` prints, per biome and size, the cells (share of the land), the patch count and the mean patch area.
+/// Prints the measurement table; with `WGFIXB_PANIC=1` (`remote.py test ... --env WGFIXB_PANIC=1`, where a passing test's output is not shown) it fails with it.
+fn report(lines: &[String]) {
+    let text = lines.join("\n");
+    assert!(std::env::var("WGFIXB_PANIC").is_err(), "\n{text}");
+    eprintln!("{text}");
+}
+
+/// WGFIXB measurement table: per biome and size, the cells (share of the land), the patch count and the mean patch area.
 #[test]
 fn wgfixb_size_measure() {
+    let mut lines = Vec::new();
     for id in [DESERT, FOREST] {
         let base = size_numbers(id, 1.0, 24).0;
         for size in [1.0, 2.0, 4.0] {
             let (cells, count, tiny, empty) = size_numbers(id, size, 24);
-            eprintln!(
+            lines.push(format!(
                 "WGFIXB biome {id} size {size}: cells {cells} ({:.2}x of size 1), patches {count}, mean area {:.1}, tiny (<16) {tiny}, seeds without it {empty}/24",
                 cells as f64 / base.max(1) as f64,
                 cells as f64 / count.max(1) as f64
-            );
+            ));
         }
     }
+    report(&lines);
 }
