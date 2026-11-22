@@ -1482,7 +1482,7 @@ impl<'a, V: BlockView> BlockRenderer<'a, V> {
             TintCache::GRASS => self.colors.grass_color(b),
             TintCache::FOLIAGE => self.colors.foliage_color(b),
             _ => {
-                if b.id == 6 { 0xE0FFAE } else { std::env::var("MC_LODWATER_TINT").ok().and_then(|v| i32::from_str_radix(&v, 16).ok()).unwrap_or(0xFFFFFF) }
+                if b.id == 6 { 0xE0FFAE } else { 0xFFFFFF }
             }
         }
     }
