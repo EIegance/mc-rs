@@ -13,8 +13,14 @@ Villagers show what they do only through behaviour (walking, the arm swing with 
 - **Cornered** (W2): an adult (no guard/bandit) with a monster of an infested house within 1.9 blocks for 8 ticks swings the held item of its trade (stick without one): arm swing, 1 damage, knockback,
   once per 30 ticks. "Cornered" = still in reach after 8 ticks (a villager with a way out is gone by then); no flee-cell search. A child never strikes: with the monster between it and the door it goes to the
   far side of the room (upstairs counts extra, 40-tick keep).
-- **Answer first**: with each house / door-break alert the 2 nearest free guards (adult, no target, on duty) get (PHASE_ALERT, that cell) before the alert's own (split) cell and the tactics watch; it ends
-  with the infestation. They do not take the gear visit (only already geared guards qualify).
-- **Measured** (5 seeds, `voxdefend_report_*`, villagers dead, before -> after): house (1 house) 5 -> 5, house + a second house (`*_with_a_refuge`) 5 -> 0; complex 7 -> 4, complex + refuge 7* -> 0; night 0 -> 0,
-  siege 0 -> 0 (identical lines), creeper 0 -> see report. (*the 7 of the 1-house harness; the 2-house harness was not run before.) The one-house case stays: nowhere to go, the villager is cornered.
+- **Answer first**: with each house / door-break alert, when a villager (no guard) is within 8 blocks of the monster's cell (an empty house is the ordinary alert), the 2 nearest free guards (adult, no
+  target, on duty) get (PHASE_ALERT, the doorstep 2 cells outside the nearest door) before the alert's own (split) cell and the tactics watch; at the doorstep their normal alert pick and target goals go
+  on. It ends with the infestation. (Going straight to the monster's cell inside made things worse in the harness: complex 1 -> 4 dead, creeper 0 -> 1.) The door-break alert needs a villager behind the door.
+- **Measured** (5 seeds, `voxdefend_report_*`, villagers dead, base 64569b136 -> now): house (one house) 5 -> 5 (nowhere to go; no swing happened in it, see below), complex 7 -> 1, creeper 0 -> 0 (cleared in 4 of 5, was 3 of 5;
+  booms 3 -> 5 only with the first answer on), night 0 -> 0 and siege 0 -> 0 (identical lines). With a second registered house (`*_with_a_refuge`, `DEFEND_HOUSE2`): house 0, complex 0 dead (no base for the 2-house
+  harness: a second door alone also changes the vanilla flight). `voxdefend_report_house_safety_parts`: the same with the first answer / the refuge switched off (`rt.menace.no_answer`, `no_refuge`, tests only).
+  The cornered swing is unit-tested (held villager: swings, 1 damage, tool in hand; free one, child, rules off: none) but never fired in the harness: a fleeing villager is not within reach for 8 ticks.
+- Town bench (oracle, `town_bench_one_town_of_200`, mean instructions per tick, base -> now): day 3,519,978 -> 3,509,011, dusk 2,941,518 -> 2,930,863, night 3,050,235 -> 3,038,806, siege 5,391,367 -> 5,378,566
+  (-0.2 .. -0.4 %: noise; the new code runs only with an infested house or a hammered door).
+- Screenshot: `tools/screens/scenes/voxhouse_cornered.txt` (Rust-only still of the poses: tool in hand, swing, child behind), `U:/mcwt/reports/vox-house-safety-shots/cornered_swing.png`.
 - Not done: a guard on the door cell (audit slice 6), unreachable archers (slice 5).
