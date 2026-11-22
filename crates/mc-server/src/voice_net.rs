@@ -768,7 +768,10 @@ mod tests {
         let a = messages(&mut n, 0);
         assert_eq!((a.len(), group_of(&a).flatten().map(|g| g.members)), (1, Some(vec![100, 102])), "A heard of the one join and of nothing else");
         assert!(messages(&mut n, 1).is_empty(), "B hears nothing of the flood");
-        assert_eq!(messages(&mut n, 2).len(), 1, "the flooder is answered once");
+        // the flooder gets the one join, then a TooFast notice for every request the gate refused (voice-fix-1122: a gated group request is not met with silence)
+        let own = messages(&mut n, 2);
+        assert!(own.len() > 1 && !matches!(own[0], Message::Notice(_)), "the flooder is answered by the one join first");
+        assert!(own[1..].iter().all(|m| *m == Message::Notice(Notice::TooFast)), "and by nothing but TooFast after it");
         // a second later the next join (a normal player changing groups) is taken
         n.ticks += crate::hardening::VOICE_GAP;
         n.voice_message(2, Some(&control::encode_group_join("B", "")));
