@@ -710,11 +710,11 @@ class OracleOnly(unittest.TestCase):
 
     def test_defaults_name_gcp(self):
         self.assertEqual(remote.DEFAULT_VM, "gcp")
-        self.assertEqual(remote.AUTO_VMS, ("gcp", "civo"))
-        self.assertEqual(remote.GOLDENS_VMS, ("gcp", "oracle", "civo"))
+        self.assertEqual(remote.AUTO_VMS, ("gcp", "civo", "aws"))
+        self.assertEqual(remote.GOLDENS_VMS, ("gcp", "oracle", "civo", "aws"))
         self.assertEqual((remote.vm_slots("civo"), remote.vm_jobs("civo"), remote.vm_floor_gb("civo")), (1, 14, 40))
+        self.assertEqual((remote.vm_slots("aws"), remote.vm_jobs("aws"), remote.vm_floor_gb("aws")), (1, 6, 40))
         self.assertEqual(remote.VMS["gcp"]["user"], "mc-rs-gcp")
-        self.assertIn("aws", remote.VMS)  # still an explicit --vm name
 
     def test_ibm_is_retired_from_auto_and_refuses_from_its_deletion_day(self):
         self.assertNotIn("ibm", remote.AUTO_VMS)
