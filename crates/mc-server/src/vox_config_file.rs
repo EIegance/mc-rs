@@ -126,9 +126,9 @@ mod tests {
         std::fs::write(&f, "# mine\nlevels.bad-days = 4\nbogus=1").unwrap();
         let l = load_or_create(&f).unwrap();
         assert_eq!(l.config.levels_bad_days, 4);
-        assert!(l.notes.iter().any(|n| n.contains("line 4: unknown key 'bogus' ignored")), "{:?}", l.notes);
+        assert!(l.notes.iter().any(|n| n.contains("line 3: unknown key 'bogus' ignored")), "{:?}", l.notes);
         let text = std::fs::read_to_string(&f).unwrap();
-        assert!(text.starts_with("# mine\n# defaults-version=2\nlevels.bad-days = 4\nbogus=1\n"), "{text}");
+        assert!(text.starts_with("# mine\nlevels.bad-days = 4\nbogus=1\n"), "{text}");
         assert!(text.contains("\njobs.claim-interval=100\n"));
         std::fs::write(&f, "levels.bad-days=0\n").unwrap();
         let errs = load_or_create(&f).unwrap_err();

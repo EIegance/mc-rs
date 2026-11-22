@@ -196,7 +196,7 @@ fn same_value(a: &str, b: &str) -> bool {
 /// Brings a parameter file's text to the defaults `current`: a value that still equals the OLD default of a key whose default changed after
 /// the file's recorded version becomes the new default (`default_of`); a value the user changed stays. `old` lists `(key, old default, the
 /// defaults version that introduced the new one)`. Returns the new text and one note per changed key, or `None` when the file is at `current`
-/// already (nothing to write). The version line is replaced in place, or inserted after the leading comment block.
+/// already (nothing to write). The version line is replaced in place, or added at the end (the rest of the file stays as it is).
 pub fn migrate_defaults(text: &str, current: u32, old: &[(&str, &str, u32)], default_of: &dyn Fn(&str) -> Option<String>) -> Option<(String, Vec<String>)> {
     let from = defaults_version(text);
     if from >= current {
@@ -231,12 +231,13 @@ pub fn migrate_defaults(text: &str, current: u32, old: &[(&str, &str, u32)], def
             pieces[i] = format!("{line}{end}");
         }
         None => {
-            // after the leading comment block (the header), before the first blank line or key
-            let i = pieces.iter().position(|p| !p.trim_start_matches('\u{feff}').trim_start().starts_with('#')).unwrap_or(pieces.len());
-            if i > 0 && !pieces[i - 1].ends_with('\n') {
-                pieces[i - 1].push_str(eol);
+            // at the end: everything that was in the file stays where it is (a new file carries the line after its header)
+            if let Some(last) = pieces.last_mut() {
+                if !last.ends_with('\n') {
+                    last.push_str(eol);
+                }
             }
-            pieces.insert(i, format!("{line}{eol}"));
+            pieces.push(format!("{line}{eol}"));
         }
     }
     Some((pieces.concat(), notes))
@@ -610,7 +611,7 @@ mod tests {
         let old: &[(&str, &str, u32)] = &[("a", "0.4", 2), ("b", "48000", 2), ("c", "5", 2), ("gone", "1", 2)];
         let text = "# head\n\n# note\na=0.40\nb = 50000\nc=5\n";
         let (out, notes) = migrate_defaults(text, 2, old, &new).unwrap();
-        assert_eq!(out, "# head\n# defaults-version=2\n\n# note\na=0.25\nb = 50000\nc=7\n");
+        assert_eq!(out, "# head\n\n# note\na=0.25\nb = 50000\nc=7\n# defaults-version=2\n");
         assert_eq!(notes.len(), 2, "{notes:?}");
         assert_eq!(defaults_version(&out), 2);
         // at the current version: nothing to do
@@ -624,7 +625,7 @@ mod tests {
         assert!(notes.is_empty());
         // an empty file and a file without a header
         assert_eq!(migrate_defaults("", 2, old, &new).unwrap().0, "# defaults-version=2\n");
-        assert_eq!(migrate_defaults("a=0.4", 2, old, &new).unwrap().0, "# defaults-version=2\na=0.25");
+        assert_eq!(migrate_defaults("a=0.4", 2, old, &new).unwrap().0, "a=0.25\n# defaults-version=2\n");
     }
 
     #[test]

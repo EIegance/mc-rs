@@ -1725,10 +1725,6 @@ pub static SETTINGS: &[Setting] = &[
         .hint("The letter pressed with F3 to save a capture; the letters 1.6.4 already uses with F3 are not offered.")
         .at(U::Performance, "Diagnostics"),
     // ---- Server (dedicated server.properties only; the integrated ones are above with `Side::Integrated`) ----
-    tog("craft-shift-into-grid", Server, "Shift-Click to Grid", "true", Restart)
-        .dedicated()
-        .hint("Serves the grid shift-click of Rust clients at a crafting table; off, the server ignores it (vanilla). Single player follows the player's own Shift-Click to Grid.")
-        .at(U::Server, "Server"),
     slider("max-lod-render-distance", Server, "Max LOD Distance", 0, 80, 1, "", "0", Restart)
         .dedicated()
         .hint("Past view-distance, up to this many chunks, clients are sent saved chunks that are never ticked; 0 is off.")

@@ -192,10 +192,10 @@ mod tests {
         std::fs::write(&f, "# mine\nspeed.max = 0.3\nbogus=1").unwrap();
         let l = load_or_create(&f).unwrap();
         assert_eq!(l.config.speed_max, 0.3);
-        assert!(l.notes.iter().any(|n| n.contains("line 4: unknown key 'bogus' ignored")), "{:?}", l.notes);
+        assert!(l.notes.iter().any(|n| n.contains("line 3: unknown key 'bogus' ignored")), "{:?}", l.notes);
         assert!(l.notes.iter().any(|n| n.contains(&format!("added {} missing key(s)", KEYS.len() - 1))), "{:?}", l.notes);
         let text = std::fs::read_to_string(&f).unwrap();
-        assert!(text.starts_with("# mine\n# defaults-version=2\nspeed.max = 0.3\nbogus=1\n"), "{text}");
+        assert!(text.starts_with("# mine\nspeed.max = 0.3\nbogus=1\n"), "{text}");
         assert!(text.contains("\n# Players (usernames, comma-separated) whose mobs always behave as vanilla;"), "{text}");
         assert!(text.contains("\nlevel.cap=0\n") && text.contains("\nburst.damage-scale=1.0\n"));
         // each appended key has its comment directly above
