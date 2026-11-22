@@ -280,6 +280,10 @@ pub struct ServerPlayer {
     /// [`hardening::VOX_EDIT_GAP`] / [`hardening::VOICE_GAP`] ticks).
     pub vox_edit_tick: i32,
     pub voice_change_tick: i32,
+    /// VOICE: the player's REGISTER listed `MCRS|Voice` (kept with voice off, so an Open to LAN that starts the relay later can register it), and a State
+    /// change that the one-per-second gate held back from the broadcast (flushed by `voice_publish`).
+    pub voice_listed: bool,
+    pub voice_state_pending: bool,
     pub art_action_tick: i32,
     /// `server-hardening` (audit 1122 #1): the tick of the player's last Guards-tab patrol edit (at most one per [`hardening::VOX_EDIT_GAP`] ticks).
     pub vox_patrol_tick: i32,
@@ -420,6 +424,8 @@ impl ServerPlayer {
             vox_registered: false,
             vox_edit_tick: i32::MIN / 2,
             voice_change_tick: i32::MIN / 2,
+            voice_listed: false,
+            voice_state_pending: false,
             art_action_tick: i32::MIN / 2,
             vox_patrol_tick: i32::MIN / 2,
             art_begin_tick: i32::MIN / 2,

@@ -787,7 +787,8 @@ impl Game {
     /// server's address; `None` outside a game on a server.
     pub fn voice_view(&self, own_name: &str) -> Option<crate::voice::WorldView> {
         let r = self.remote.as_ref()?;
-        let places = self.voice_places().filter(|_| crate::voice::net::has_session()).unwrap_or_default();
+        // (the entity walk only for a client that has a voice session: with voice off it is never done)
+        let places = if crate::voice::net::has_session() { self.voice_places().unwrap_or_default() } else { Default::default() };
         let roster: Vec<String> = r.net.online.iter().map(|o| o.name.clone()).filter(|n| !n.eq_ignore_ascii_case(own_name)).collect();
         Some(crate::voice::WorldView { places, roster, server: format!("{}:{}", r.net.host, r.net.port).to_ascii_lowercase() })
     }
