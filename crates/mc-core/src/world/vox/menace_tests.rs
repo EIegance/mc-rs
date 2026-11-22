@@ -542,31 +542,32 @@ fn a_monster_breaking_a_village_door_alerts_the_guards_and_the_two_nearest_answe
     let gs: Vec<u64> = [(10.5, 0.5), (-8.5, 0.5), (4.5, 12.5)].iter().map(|&(x, z)| armed_guard(&mut w, x, z)).collect();
     run(&mut w, NIGHT, 5);
     assert!(!w.vox.as_ref().unwrap().rt.guard_alert.contains_key(&1));
-    // (an empty house: the alert, but nobody answers first)
+    // (an empty house: no alert, nobody is behind the door)
     w.vox_menace_door_break([17.5, 61.0, 0.5], (19, 61, 0));
-    assert!(w.vox.as_ref().unwrap().rt.guard_alert.contains_key(&1), "the guards are alert");
-    assert!(gs.iter().all(|&g| w.vox_menace_answer_cell(g).is_none()), "nobody to protect: no first answer");
+    assert!(!w.vox.as_ref().unwrap().rt.guard_alert.contains_key(&1), "nobody behind the door: no alert");
+    assert_eq!(rt(&w).door_breaks, 0);
     w.time += menace::HOUSE_ALERT_EVERY;
     // (a villager inside the house)
     let v = villager_at(&mut w, 22.5, 0.5, false, [22, 61, 2]);
     hold(&mut w, v, 22.5, 0.5);
     w.vox_menace_door_break([17.5, 61.0, 0.5], (19, 61, 0));
-    assert_eq!(rt(&w).door_breaks, 2);
+    assert!(w.vox.as_ref().unwrap().rt.guard_alert.contains_key(&1), "the guards are alert");
+    assert_eq!(rt(&w).door_breaks, 1);
     let who: Vec<bool> = gs.iter().map(|&g| w.vox_menace_answer_cell(g).is_some()).collect();
     assert_eq!(who, vec![true, false, true], "the two nearest to the door, not the far west one");
     // (rate limit: the same door within the window is no new alert; a later hammering is)
     w.vox_menace_door_break([17.5, 61.0, 0.5], (19, 61, 0));
-    assert_eq!(rt(&w).door_breaks, 2);
+    assert_eq!(rt(&w).door_breaks, 1);
     w.time += menace::HOUSE_ALERT_EVERY;
     w.vox_menace_door_break([17.5, 61.0, 0.5], (19, 61, 0));
-    assert_eq!(rt(&w).door_breaks, 3);
+    assert_eq!(rt(&w).door_breaks, 2);
     // (a door of no village, and the rules off: nothing)
     w.time += 1000;
     w.vox_menace_door_break([40.5, 61.0, 0.5], (41, 61, 30));
-    assert_eq!(rt(&w).door_breaks, 3);
+    assert_eq!(rt(&w).door_breaks, 2);
     w.vox.as_mut().unwrap().rt.menace.off = true;
     w.vox_menace_door_break([17.5, 61.0, 0.5], (19, 61, 0));
-    assert_eq!(rt(&w).door_breaks, 3);
+    assert_eq!(rt(&w).door_breaks, 2);
 }
 
 /// W3, through the real goal: a Hard zombie that hammers the door of a house with a villager inside alerts the guards within a second of starting.

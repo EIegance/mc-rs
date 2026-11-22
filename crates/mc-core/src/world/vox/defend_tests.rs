@@ -58,6 +58,8 @@ pub(super) struct Out {
     /// Creepers that blew up / that were killed first.
     pub exploded: usize,
     pub shot: usize,
+    /// VOX-HOUSE-SAFETY counters at the end: refuges chosen, door-break alerts, swings, far-side cells.
+    pub house: [u64; 4],
 }
 
 pub(super) fn monster(w: &mut World, kind: MobKind, x: f64, y: f64, z: f64, raid_skeletons: bool) -> u64 {
@@ -437,6 +439,7 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
         }
     }
     out.crater = w.vox.as_ref().map_or(0, |v| v.rt.menace.recorded);
+    out.house = w.vox.as_ref().map_or([0; 4], |v| [v.rt.menace.refuged, v.rt.menace.door_breaks, v.rt.menace.swings, v.rt.menace.fled_far]);
     out.villagers_dead = vids.iter().filter(|&&v| !alive(&w, v)).count();
     out.guards_dead = gids.iter().filter(|&&g| !alive(&w, g)).count();
     out.near_dead = low.len();
@@ -447,7 +450,7 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
 
 fn line(name: &str, seed: u64, o: &Out) -> String {
     format!(
-        "{name} seed {seed}: villagers dead {} guards dead {} near-dead {} cleared {:?} left {} idle {} stuck {} crater {} boom {} shot {} | {}",
+        "{name} seed {seed}: villagers dead {} guards dead {} near-dead {} cleared {:?} left {} idle {} stuck {} crater {} boom {} shot {} hs {:?} | {}",
         o.villagers_dead,
         o.guards_dead,
         o.near_dead,
@@ -458,6 +461,7 @@ fn line(name: &str, seed: u64, o: &Out) -> String {
         o.crater,
         o.exploded,
         o.shot,
+        o.house,
         o.deaths.iter().take(3).map(|d| d.replace(" died @", "@").replace("nearest monster ", "m ").replace("nearest guard ", "g ").replace(" away", "")).collect::<Vec<_>>().join(" | ")
     )
 }

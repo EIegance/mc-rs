@@ -699,6 +699,20 @@ impl World {
         }
     }
 
+    /// Whether a villager that is no guard (nor a bandit) stands within [`PROTECT`] blocks of `p` (a box query).
+    fn vox_menace_villager_near(&self, p: [f64; 3]) -> bool {
+        let b = Aabb::new(p[0] - PROTECT, p[1] - HOUSE_DY, p[2] - PROTECT, p[0] + PROTECT, p[1] + HOUSE_DY, p[2] + PROTECT);
+        let mut found = false;
+        self.for_each_in_box_of(&b, section_class::MOB, |_, en| {
+            if let Entity::PathMob(m) = en {
+                if m.kind == MobKind::Villager && !m.base.removed && m.living.health > 0.0 && m.vil.vox.as_deref().is_some_and(|v| v.prof != Prof::Guard && !v.bandit) {
+                    found |= horiz([m.base.x, m.base.y, m.base.z], p) <= PROTECT && (m.base.y - p[1]).abs() <= HOUSE_DY;
+                }
+            }
+        });
+        found
+    }
+
     /// The two nearest free guards (an adult guard of the village on duty, with no target) answer the house at `cell` first, whatever other side of the village the alert is split
     /// over (`guards.rs` `vox_guard_pick`: the answer comes before the alert's own cell). Called with each house alert and each door-break alert.
     pub(in crate::world) fn vox_menace_dispatch(&mut self, arena: usize, cell: (i32, i32, i32)) {
@@ -780,6 +794,11 @@ impl World {
         let dr = &self.villages.doors[d];
         let key = [dr.x, dr.y, dr.z];
         let now = self.time;
+        // (a hammered door with nobody behind it is no alarm: a villager that is no guard within PROTECT blocks of the door's inside point)
+        let inside = inside_of(key[0], key[1], key[2], self.villages.doors[d].indoors_offset_x, self.villages.doors[d].indoors_offset_z);
+        if !self.vox_menace_villager_near(inside) {
+            return;
+        }
         let Some(vox) = self.vox.as_mut() else { return };
         let m = &mut vox.rt.menace;
         if m.door_alerted.get(&key).is_some_and(|t| now >= *t && now - *t < HOUSE_ALERT_EVERY) {
