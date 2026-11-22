@@ -73,8 +73,6 @@ enum Kind {
     RegionHills(Box<Layer>, Chance),
     /// A per-biome size (WG-BS); only built for configs that have `biome_sizes`.
     BiomeSize(Box<Layer>, SizeRule),
-    /// Keeps a grown biome whole (WORLDGEN-FIX-B), after the last smoothing: see [`KeepRule`]; only built for a config with a biome size above 1.
-    SizeKeep(Box<Layer>, KeepRule),
     /// A custom sub-biome rule like the hills (WG-F1); only built for configs that have `sub_biomes`.
     SubBiome(Box<Layer>, SubRule),
     /// `ShoreLayer`; the pairs are the custom variants with a shore biome of their own (WG-F1, empty for vanilla).
@@ -168,102 +166,6 @@ struct SizeRule {
     /// The biome's share of the land as a threshold of `FIXED` (0 for a growing biome that is not in the temperate pick table: the old rule).
     share: i32,
     table: PickTable,
-}
-
-/// `Kind::SizeKeep` (WORLDGEN-FIX-B): the zooms, the shore and the smoothing leave a grown biome (size above 1) as many small patches along its
-/// edges (a one-cell speckle of an early zoom is 16 cells wide at the end). Over a window of [`KEEP_R`] cells each side, among the land cells
-/// (not ocean, river, beach, mushroom island or hills edge): a cell of the biome (or its hills) whose family is under [`KEEP_LOW`] percent of the
-/// land becomes the nearest other land cell's biome; another land cell whose window is over [`KEEP_HIGH`] percent family becomes the window's
-/// commonest family member. Pure in the window (the parent is read a margin wider), so any area answers alike.
-struct KeepRule {
-    biome: i32,
-    /// The biome and the variants that belong to its patch (vanilla hills, the config's sub-biomes of it).
-    family: Vec<i32>,
-}
-
-/// Tests: the keep layers are left out (to measure what they do).
-#[cfg(test)]
-thread_local! {
-    static KEEP_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-const KEEP_R: i32 = 5;
-const KEEP_LOW: i32 = 25;
-const KEEP_HIGH: i32 = 75;
-
-/// A cell that is neither the biome's nor another land biome's to give: water, beaches, the mushroom island, the hills edge.
-fn keep_neutral(v: i32) -> bool {
-    matches!(v, OCEAN | RIVER | FROZEN_OCEAN | FROZEN_RIVER | MUSHROOM_ISLAND | MUSHROOM_ISLAND_SHORE | BEACH | EXTREME_HILLS_EDGE) || !(0..256).contains(&v)
-}
-
-fn keep_area(p: &mut Layer, rule: &KeepRule, x: i32, z: i32, sx: i32, sz: i32) -> Vec<i32> {
-    let r = KEEP_R;
-    let (pw, ph) = (sx + 2 * r, sz + 2 * r);
-    let parent = p.get_area(x.wrapping_sub(r), z.wrapping_sub(r), pw, ph);
-    // summed areas of the land cells and of the family cells: (pw + 1) x (ph + 1)
-    let sw = (pw + 1) as usize;
-    let mut land = vec![0i32; sw * (ph + 1) as usize];
-    let mut fam = vec![0i32; sw * (ph + 1) as usize];
-    for j in 0..ph as usize {
-        let (mut l, mut f) = (0, 0);
-        for i in 0..pw as usize {
-            let v = parent[i + j * pw as usize];
-            let is_fam = rule.family.contains(&v);
-            l += i32::from(!keep_neutral(v) || is_fam);
-            f += i32::from(is_fam);
-            land[(i + 1) + (j + 1) * sw] = land[(i + 1) + j * sw] + l;
-            fam[(i + 1) + (j + 1) * sw] = fam[(i + 1) + j * sw] + f;
-        }
-    }
-    let boxsum = |t: &[i32], i: i32, j: i32| {
-        let (a, b, c, d) = (i as usize, j as usize, (i + 2 * r + 1) as usize, (j + 2 * r + 1) as usize);
-        t[c + d * sw] - t[a + d * sw] - t[c + b * sw] + t[a + b * sw]
-    };
-    let mut out = vec![0i32; (sx * sz) as usize];
-    for j in 0..sz {
-        for i in 0..sx {
-            let v = parent[(i + r + (j + r) * pw) as usize];
-            let mut o = v;
-            let is_fam = rule.family.contains(&v);
-            if is_fam || !keep_neutral(v) {
-                let (l, f) = (boxsum(&land, i, j), boxsum(&fam, i, j));
-                if is_fam && f * 100 < l * KEEP_LOW {
-                    // the nearest other land cell, ring by ring (rows top to bottom, left to right)
-                    'rings: for d in 1..=r {
-                        for dj in -d..=d {
-                            for di in -d..=d {
-                                if di.abs().max(dj.abs()) != d {
-                                    continue;
-                                }
-                                let q = parent[(i + r + di + (j + r + dj) * pw) as usize];
-                                if !keep_neutral(q) && !rule.family.contains(&q) {
-                                    o = q;
-                                    break 'rings;
-                                }
-                            }
-                        }
-                    }
-                } else if !is_fam && f * 100 > l * KEEP_HIGH {
-                    // the commonest family member of the window (the lowest id on a tie)
-                    let mut best = (0, rule.biome);
-                    for &m in &rule.family {
-                        let mut n = 0;
-                        for dj in 0..=2 * r {
-                            for di in 0..=2 * r {
-                                n += i32::from(parent[(i + di + (j + dj) * pw) as usize] == m);
-                            }
-                        }
-                        if n > best.0 || (n == best.0 && m < best.1) {
-                            best = (n, m);
-                        }
-                    }
-                    o = best.1;
-                }
-            }
-            out[(i + j * sx) as usize] = o;
-        }
-    }
-    out
 }
 
 /// The first cell of coarse cell `c` (cells `t` wide): widths alternate (2.5 is 2, 3, 2, 3 ...), the origin is a cell start for every `t`.
@@ -419,11 +321,6 @@ impl Layer {
             hills = Self::boxed(9400, Kind::ShoreVar(hills, Self::shore_rules(cfg)));
         }
         let mut smooth = Self::boxed(1000, Kind::Smooth(hills));
-        // (WORLDGEN-FIX-B) a grown biome (size above 1) stays whole through the zooms, the shore and the smoothing: the speckle they leave of it is
-        // taken away and the holes in it are filled
-        for (k, rule) in Self::keep_rules(cfg).into_iter().enumerate() {
-            smooth = Self::boxed(9900 + k as i64, Kind::SizeKeep(smooth, rule));
-        }
         // (WG-REGION) the regions replace the biomes inside their footprints, right before the mixer (so the river layer sees them)
         if let Some(set) = RegionSet::new(cfg) {
             smooth = Self::boxed(9300, Kind::Region(smooth, Box::new(set)));
@@ -535,39 +432,6 @@ impl Layer {
         (grow, shrink)
     }
 
-    /// The keep rules of a config: one per biome with a size above 1 (see [`Layer::size_rules`]), sorted by biome id; none without `biome_sizes`.
-    fn keep_rules(cfg: &LayerConfig) -> Vec<KeepRule> {
-        #[cfg(test)]
-        if KEEP_OFF.with(std::cell::Cell::get) {
-            return Vec::new();
-        }
-        let mut grown: Vec<i32> = cfg
-            .biome_sizes
-            .iter()
-            .filter(|e| e.size.is_finite() && e.size.clamp(mc_worldgen_config::BIOME_SIZE_MIN, mc_worldgen_config::BIOME_SIZE_MAX) > 1.0 + 1e-9)
-            .map(|e| e.biome)
-            .collect();
-        grown.sort_unstable();
-        grown.dedup();
-        grown
-            .into_iter()
-            .map(|biome| {
-                let mut family = vec![biome];
-                match biome {
-                    DESERT => family.push(DESERT_HILLS),
-                    FOREST => family.push(FOREST_HILLS),
-                    TAIGA => family.push(TAIGA_HILLS),
-                    JUNGLE => family.push(JUNGLE_HILLS),
-                    ICE_PLAINS => family.push(ICE_MOUNTAINS),
-                    _ => {}
-                }
-                family.extend(cfg.sub_biomes.iter().filter(|r| r.parent == biome).map(|r| r.biome));
-                family.dedup();
-                KeepRule { biome, family }
-            })
-            .collect()
-    }
-
     /// `setLocalWorldSeed`: parents first (the mixer seeds both inputs), then this layer.
     pub fn set_local_world_seed(&mut self, world_seed: i64) {
         self.rng.local_world_seed = world_seed;
@@ -593,7 +457,6 @@ impl Layer {
             | Kind::RareVariant(p, _)
             | Kind::RegionHills(p, _)
             | Kind::BiomeSize(p, _)
-            | Kind::SizeKeep(p, _)
             | Kind::SubBiome(p, _)
             | Kind::Shore(p, _)
             | Kind::HumidLakes(p)
@@ -895,7 +758,6 @@ impl Layer {
                 }
             }
             Kind::BiomeSize(p, rule) => out = size_area(rng, p, rule, x, z, sx, sz),
-            Kind::SizeKeep(p, rule) => out = keep_area(p, rule, x, z, sx, sz),
             Kind::SubBiome(p, rule) => {
                 let pw = sx + 2;
                 let parent = p.get_area(x.wrapping_sub(1), z.wrapping_sub(1), sx + 2, sz + 2);

@@ -362,9 +362,12 @@ fn wgfixb_tiny_diag() {
     report(&lines);
 }
 
-/// Patches of the family where a river up to 3 cells wide does not end one: (cells, patches, patches under 16 cells). A river cut through a
-/// desert leaves the desert on both sides: they are one patch (union of the cells a straight line of river cells apart).
-fn patches_bridged(grid: &[i32], w: i32, h: i32, fam: &[i32]) -> (usize, usize, usize) {
+/// The window of the patch statistics (cells, 4 blocks each: 6144 blocks): a size 4 patch is 1024 cells wide.
+const BIG: i32 = 1536;
+
+/// The sizes of the patches of the family where a river up to 3 cells wide does not end one (a river cut through a desert leaves the desert on both
+/// sides: one patch, the cells a straight line of river cells apart are joined). A patch the window's edge cuts keeps its cells in the window.
+fn bridged_sizes(grid: &[i32], w: i32, h: i32, fam: &[i32]) -> Vec<usize> {
     fn find(p: &mut [usize], mut a: usize) -> usize {
         while p[a] != a {
             p[a] = p[p[a]];
@@ -399,69 +402,59 @@ fn patches_bridged(grid: &[i32], w: i32, h: i32, fam: &[i32]) -> (usize, usize, 
             }
         }
     }
-    // (a patch that touches the window's edge is cut by it: its cells count, it is not a patch of the statistics)
     let mut sizes = std::collections::HashMap::new();
-    let mut edge = std::collections::HashSet::new();
     for k in 0..grid.len() {
         if is_fam(k) {
-            let root = find(&mut parent, k);
-            *sizes.entry(root).or_insert(0usize) += 1;
-            let (i, j) = ((k as i32) % w, (k as i32) / w);
-            if i == 0 || j == 0 || i == w - 1 || j == h - 1 {
-                edge.insert(root);
+            *sizes.entry(find(&mut parent, k)).or_insert(0usize) += 1;
+        }
+    }
+    sizes.into_values().collect()
+}
+
+/// Per size, over `seeds` windows of [`BIG`]: (cells of the biome, patches, mean patch area, the area of the patch a random cell of the biome lies in,
+/// the share of its cells that lie in patches under 16 cells).
+fn big_stats(cfg: &LayerConfig, fam: &[i32], seeds: i64) -> (usize, usize, f64, f64, f64) {
+    let (mut cells, mut count, mut sq, mut small) = (0usize, 0usize, 0f64, 0usize);
+    for seed in 0..seeds {
+        let g = area(cfg, seed * 7919 + 1, -BIG / 2, -BIG / 2, BIG, BIG);
+        for n in bridged_sizes(&g, BIG, BIG, fam) {
+            cells += n;
+            count += 1;
+            sq += (n * n) as f64;
+            if n < 16 {
+                small += n;
             }
         }
     }
-    let inner: Vec<usize> = sizes.iter().filter(|(r, _)| !edge.contains(*r)).map(|(_, &n)| n).collect();
-    (inner.iter().sum(), inner.len(), inner.iter().filter(|&&n| n < 16).count())
+    (cells, count, cells as f64 / count.max(1) as f64, sq / cells.max(1) as f64, small as f64 / cells.max(1) as f64)
 }
 
-/// The window of the patch statistics (cells, 4 blocks each: 6144 blocks): a size 4 patch is 1024 cells wide.
-const BIG: i32 = 1536;
-
-/// `area` with the keep layers left out when `off`.
-fn area_keep(cfg: &LayerConfig, off: bool, seed: i64, x: i32, z: i32, w: i32, h: i32) -> Vec<i32> {
-    KEEP_OFF.with(|k| k.set(off));
-    let g = area(cfg, seed, x, z, w, h);
-    KEEP_OFF.with(|k| k.set(false));
-    g
-}
-
-/// WGFIXB: the same table as `wgfixb_size_measure` with the rivers bridged (a river does not end a patch), with and without the keep layer, and the
-/// biome map of a seed at size 1 and size 4 (one character per cell: `0` + the biome id) for the shots.
+/// WORLDGEN-FIX-B: how large the patches of a sized biome are, with the rivers bridged; `WGFIXB_PANIC=1` prints the table and the biome map of a
+/// seed at size 1 and size 4 (one character per cell: `0` + the biome id) for the shots.
 #[test]
 fn wgfixb_size_maps() {
     let mut lines = Vec::new();
     for id in [DESERT, FOREST] {
         let fam = family(id);
-        let mut base = 0usize;
-        for (size, off) in [(1.0, false), (2.0, false), (4.0, false), (4.0, true)] {
+        let mut base = (0usize, 0f64);
+        for size in [1.0, 2.0, 4.0] {
             let cfg = if size == 1.0 { LayerConfig::vanilla(WorldGeneratorType::Default) } else { with_size(id, size) };
-            let (mut cells, mut npatch, mut tiny, mut strict_tiny) = (0, 0, 0, 0);
-            for seed in 0..6i64 {
-                let g = area_keep(&cfg, off, seed * 7919 + 1, -BIG / 2, -BIG / 2, BIG, BIG);
-                let (c, n, t) = patches_bridged(&g, BIG, BIG, &fam);
-                cells += c;
-                npatch += n;
-                tiny += t;
-                strict_tiny += patches(&g, BIG, BIG, &fam).2;
-            }
+            let (cells, count, mean, weighted, small) = big_stats(&cfg, &fam, 6);
             if size == 1.0 {
-                base = cells;
+                base = (cells, weighted);
             }
             lines.push(format!(
-                "WGFIXB bridged biome {id} size {size} keep {}: cells {cells} ({:.2}x), patches {npatch}, mean area {:.1}, under 16 cells {tiny} ({:.0}%), strict under 16 {strict_tiny}",
-                if off { "off" } else { "on" },
-                cells as f64 / base.max(1) as f64,
-                cells as f64 / npatch.max(1) as f64,
-                100.0 * tiny as f64 / npatch.max(1) as f64
+                "WGFIXB biome {id} size {size}: cells {cells} ({:.2}x), patches {count}, mean area {mean:.0}, typical (cell-weighted) patch area {weighted:.0} ({:.2}x), cells in patches under 16: {:.2}%",
+                cells as f64 / base.0.max(1) as f64,
+                weighted / base.1.max(1.0),
+                small * 100.0
             ));
         }
     }
-    for (size, off) in [(1.0, false), (4.0, false), (4.0, true)] {
+    for size in [1.0, 4.0] {
         let cfg = if size == 1.0 { LayerConfig::vanilla(WorldGeneratorType::Default) } else { with_size(DESERT, size) };
-        let g = area_keep(&cfg, off, 7919 + 1, -256, -256, 512, 512);
-        lines.push(format!("MAP size {size} keep {}", if off { "off" } else { "on" }));
+        let g = area(&cfg, 7919 + 1, -256, -256, 512, 512);
+        lines.push(format!("MAP size {size}"));
         for row in g.chunks(512) {
             lines.push(row.iter().map(|&v| char::from(b'0' + v.clamp(0, 70) as u8)).collect());
         }
