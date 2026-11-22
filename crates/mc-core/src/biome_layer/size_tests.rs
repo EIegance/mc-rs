@@ -361,3 +361,99 @@ fn wgfixb_tiny_diag() {
     }
     report(&lines);
 }
+
+/// Patches of the family where a river up to 3 cells wide does not end one: (cells, patches, patches under 16 cells). A river cut through a
+/// desert leaves the desert on both sides: they are one patch (union of the cells a straight line of river cells apart).
+fn patches_bridged(grid: &[i32], w: i32, h: i32, fam: &[i32]) -> (usize, usize, usize) {
+    fn find(p: &mut [usize], mut a: usize) -> usize {
+        while p[a] != a {
+            p[a] = p[p[a]];
+            a = p[a];
+        }
+        a
+    }
+    let mut parent: Vec<usize> = (0..grid.len()).collect();
+    let is_fam = |k: usize| fam.contains(&grid[k]);
+    let river = |v: i32| v == RIVER || v == FROZEN_RIVER;
+    for j in 0..h {
+        for i in 0..w {
+            let k = (i + j * w) as usize;
+            if !is_fam(k) {
+                continue;
+            }
+            for (di, dj) in [(1, 0), (0, 1)] {
+                let (mut a, mut b) = (i + di, j + dj);
+                let mut skipped = 0;
+                while a < w && b < h && river(grid[(a + b * w) as usize]) && skipped < 3 {
+                    a += di;
+                    b += dj;
+                    skipped += 1;
+                }
+                if a < w && b < h {
+                    let q = (a + b * w) as usize;
+                    if is_fam(q) {
+                        let (x, y) = (find(&mut parent, k), find(&mut parent, q));
+                        parent[x] = y;
+                    }
+                }
+            }
+        }
+    }
+    let mut sizes = std::collections::HashMap::new();
+    for k in 0..grid.len() {
+        if is_fam(k) {
+            *sizes.entry(find(&mut parent, k)).or_insert(0usize) += 1;
+        }
+    }
+    (sizes.values().sum(), sizes.len(), sizes.values().filter(|&&n| n < 16).count())
+}
+
+/// `area` with the keep layers left out when `off`.
+fn area_keep(cfg: &LayerConfig, off: bool, seed: i64, x: i32, z: i32, w: i32, h: i32) -> Vec<i32> {
+    KEEP_OFF.with(|k| k.set(off));
+    let g = area(cfg, seed, x, z, w, h);
+    KEEP_OFF.with(|k| k.set(false));
+    g
+}
+
+/// WGFIXB: the same table as `wgfixb_size_measure` with the rivers bridged (a river does not end a patch), with and without the keep layer, and the
+/// biome map of a seed at size 1 and size 4 (one character per cell: `0` + the biome id) for the shots.
+#[test]
+fn wgfixb_size_maps() {
+    let mut lines = Vec::new();
+    for id in [DESERT, FOREST] {
+        let fam = family(id);
+        let mut base = 0usize;
+        for (size, off) in [(1.0, false), (2.0, false), (4.0, false), (4.0, true)] {
+            let cfg = if size == 1.0 { LayerConfig::vanilla(WorldGeneratorType::Default) } else { with_size(id, size) };
+            let (mut cells, mut patches, mut tiny, mut strict_tiny) = (0, 0, 0, 0);
+            for seed in 0..24i64 {
+                let g = area_keep(&cfg, off, seed * 7919 + 1, -N / 2, -N / 2, N, N);
+                let (c, n, t) = patches_bridged(&g, N, N, &fam);
+                cells += c;
+                patches += n;
+                tiny += t;
+                strict_tiny += patches(&g, N, N, &fam).2;
+            }
+            if size == 1.0 {
+                base = cells;
+            }
+            lines.push(format!(
+                "WGFIXB bridged biome {id} size {size} keep {}: cells {cells} ({:.2}x), patches {patches}, mean area {:.1}, under 16 cells {tiny} ({:.0}%), strict under 16 {strict_tiny}",
+                if off { "off" } else { "on" },
+                cells as f64 / base.max(1) as f64,
+                cells as f64 / patches.max(1) as f64,
+                100.0 * tiny as f64 / patches.max(1) as f64
+            ));
+        }
+    }
+    for (size, off) in [(1.0, false), (4.0, false), (4.0, true)] {
+        let cfg = if size == 1.0 { LayerConfig::vanilla(WorldGeneratorType::Default) } else { with_size(DESERT, size) };
+        let g = area_keep(&cfg, off, 7919 + 1, -256, -256, 512, 512);
+        lines.push(format!("MAP size {size} keep {}", if off { "off" } else { "on" }));
+        for row in g.chunks(512) {
+            lines.push(row.iter().map(|&v| char::from(b'0' + v.clamp(0, 70) as u8)).collect());
+        }
+    }
+    report(&lines);
+}

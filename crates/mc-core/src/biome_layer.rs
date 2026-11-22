@@ -181,6 +181,12 @@ struct KeepRule {
     family: Vec<i32>,
 }
 
+/// Tests: the keep layers are left out (to measure what they do).
+#[cfg(test)]
+thread_local! {
+    static KEEP_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 const KEEP_R: i32 = 5;
 const KEEP_LOW: i32 = 25;
 const KEEP_HIGH: i32 = 75;
@@ -531,6 +537,10 @@ impl Layer {
 
     /// The keep rules of a config: one per biome with a size above 1 (see [`Layer::size_rules`]), sorted by biome id; none without `biome_sizes`.
     fn keep_rules(cfg: &LayerConfig) -> Vec<KeepRule> {
+        #[cfg(test)]
+        if KEEP_OFF.with(std::cell::Cell::get) {
+            return Vec::new();
+        }
         let mut grown: Vec<i32> = cfg
             .biome_sizes
             .iter()
