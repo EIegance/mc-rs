@@ -399,14 +399,25 @@ fn patches_bridged(grid: &[i32], w: i32, h: i32, fam: &[i32]) -> (usize, usize, 
             }
         }
     }
+    // (a patch that touches the window's edge is cut by it: its cells count, it is not a patch of the statistics)
     let mut sizes = std::collections::HashMap::new();
+    let mut edge = std::collections::HashSet::new();
     for k in 0..grid.len() {
         if is_fam(k) {
-            *sizes.entry(find(&mut parent, k)).or_insert(0usize) += 1;
+            let root = find(&mut parent, k);
+            *sizes.entry(root).or_insert(0usize) += 1;
+            let (i, j) = ((k as i32) % w, (k as i32) / w);
+            if i == 0 || j == 0 || i == w - 1 || j == h - 1 {
+                edge.insert(root);
+            }
         }
     }
-    (sizes.values().sum(), sizes.len(), sizes.values().filter(|&&n| n < 16).count())
+    let inner: Vec<usize> = sizes.iter().filter(|(r, _)| !edge.contains(*r)).map(|(_, &n)| n).collect();
+    (inner.iter().sum(), inner.len(), inner.iter().filter(|&&n| n < 16).count())
 }
+
+/// The window of the patch statistics (cells, 4 blocks each: 6144 blocks): a size 4 patch is 1024 cells wide.
+const BIG: i32 = 1536;
 
 /// `area` with the keep layers left out when `off`.
 fn area_keep(cfg: &LayerConfig, off: bool, seed: i64, x: i32, z: i32, w: i32, h: i32) -> Vec<i32> {
@@ -427,13 +438,13 @@ fn wgfixb_size_maps() {
         for (size, off) in [(1.0, false), (2.0, false), (4.0, false), (4.0, true)] {
             let cfg = if size == 1.0 { LayerConfig::vanilla(WorldGeneratorType::Default) } else { with_size(id, size) };
             let (mut cells, mut npatch, mut tiny, mut strict_tiny) = (0, 0, 0, 0);
-            for seed in 0..24i64 {
-                let g = area_keep(&cfg, off, seed * 7919 + 1, -N / 2, -N / 2, N, N);
-                let (c, n, t) = patches_bridged(&g, N, N, &fam);
+            for seed in 0..6i64 {
+                let g = area_keep(&cfg, off, seed * 7919 + 1, -BIG / 2, -BIG / 2, BIG, BIG);
+                let (c, n, t) = patches_bridged(&g, BIG, BIG, &fam);
                 cells += c;
                 npatch += n;
                 tiny += t;
-                strict_tiny += patches(&g, N, N, &fam).2;
+                strict_tiny += patches(&g, BIG, BIG, &fam).2;
             }
             if size == 1.0 {
                 base = cells;
