@@ -205,6 +205,27 @@ fn voxtact_an_archer_takes_a_creeper_in_the_open_at_any_distance_in_its_detectio
     }
 }
 
+/// A swordsman takes a spider at the edge of the village (the complex scenario's leftover).
+#[test]
+fn voxtact_a_swordsman_takes_a_spider_at_the_village_edge() {
+    let mut w = village_world();
+    w.ambient_darkness = 11;
+    let g = armed_guard(&mut w, 0.5, 0.5);
+    let s = monster(&mut w, MobKind::Spider, -36.5, 61.0, 1.5, false);
+    let mut trace = vec![];
+    let mut took = false;
+    for t in 0..600 {
+        hold_at(&mut w, s, -36.5, 61.0, 1.5);
+        run(&mut w, 13000 + t, 1);
+        if t % 50 == 0 {
+            let un = w.vox.as_ref().unwrap().rt.combat.unreach.get(&(g, s)).copied();
+            trace.push(format!("t{t} g {:?} tgt {:?} unreach {:?} cover {:?}", mob(&w, g).map(|m| (m.base.x.round(), m.base.z.round())), target_of(&w, g), un.map(|u| u.0), w.vox.as_ref().unwrap().rt.vantage.cover.get(&g)));
+        }
+        took |= target_of(&w, g) == Some(s);
+    }
+    assert!(took, "{}", trace.join(" | "));
+}
+
 #[test]
 fn voxtact_with_the_rules_off_the_archer_leaves_the_unreachable_skeleton_alone() {
     let mut w = village_world();
