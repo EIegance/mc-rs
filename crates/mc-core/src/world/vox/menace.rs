@@ -66,6 +66,8 @@ pub const FAR_KEEP: i64 = 40;
 /// strikes, and strikes once in `SWING_EVERY` ticks for `SWING_DAMAGE`.
 pub const CORNER_REACH: f64 = 1.9;
 pub const CORNER_TICKS: i64 = 8;
+/// A knockback that throws the villager out of reach for up to this many ticks does not restart the count.
+pub const CORNER_GRACE: i64 = 40;
 pub const SWING_EVERY: i64 = 30;
 pub const SWING_DAMAGE: f32 = 1.0;
 /// The item of a swing stays in the hand this many ticks after it.
@@ -132,12 +134,12 @@ pub struct MenaceRt {
     pub backoffs: u64,
     pub diverted: u64,
     /// VOX-HOUSE-SAFETY: villager -> (its refuge cell, until); child -> (its far-side cell, until); door -> world time of its last door-break alert; guard -> (the house cell it
-    /// answers, until); villager -> first tick a house monster was within reach; villager -> its last swing; and the counters the tests read.
+    /// answers, until); villager -> (first, last) tick a house monster was within reach; villager -> its last swing; and the counters the tests read.
     pub refuge: HashMap<u64, ([i32; 3], i64)>,
     pub far: HashMap<u64, ([i32; 3], i64)>,
     pub door_alerted: HashMap<[i32; 3], i64>,
     pub answer: HashMap<u64, ((i32, i32, i32), i64)>,
-    pub reach: HashMap<u64, i64>,
+    pub reach: HashMap<u64, (i64, i64)>,
     pub swung: HashMap<u64, i64>,
     pub refuged: u64,
     pub door_breaks: u64,
@@ -669,7 +671,9 @@ impl World {
         }
         let Some((target, _, _)) = self.vox_menace_house_mob_near([e.x, e.y, e.z], CORNER_REACH) else {
             if let Some(w) = self.vox.as_mut() {
-                w.rt.menace.reach.remove(&e.id);
+                if w.rt.menace.reach.get(&e.id).is_some_and(|r| now - r.1 > CORNER_GRACE) {
+                    w.rt.menace.reach.remove(&e.id);
+                }
                 if last.is_some_and(|t| now - t >= SWING_EVERY * 4) {
                     w.rt.menace.swung.remove(&e.id);
                 }
@@ -677,7 +681,12 @@ impl World {
             return;
         };
         let Some(w) = self.vox.as_mut() else { return };
-        let since = *w.rt.menace.reach.entry(e.id).or_insert(now);
+        let r = w.rt.menace.reach.entry(e.id).or_insert((now, now));
+        if now - r.1 > CORNER_GRACE {
+            r.0 = now;
+        }
+        r.1 = now;
+        let since = r.0;
         if now - since < CORNER_TICKS || last.is_some_and(|t| now - t < SWING_EVERY) {
             return;
         }
@@ -698,7 +707,7 @@ impl World {
                 m.swung.retain(|_, t| now - *t < SWING_EVERY * 4);
             }
             if m.reach.len() > 256 {
-                m.reach.retain(|_, t| now - *t < 600);
+                m.reach.retain(|_, t| now - t.1 < 600);
             }
             m.swung.insert(e.id, now);
             m.swings += 1;
