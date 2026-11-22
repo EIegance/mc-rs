@@ -185,9 +185,12 @@ mod real {
     /// RD80-1: (the renderer's meshed generation, its window, the player's column) a cover mask was made from.
     type CoverKey = (u64, u64, Option<(i32, i32, i32, i32)>, (i32, i32));
 
+    /// (the mask window, the player's column, the served radius)
+    type HoldShape = (Option<(i32, i32, i32, i32)>, (i32, i32), i32);
+
     /// LOD-SEAM-HOLD: a plan cover made without the ring (`lod_ring::hold_cover`) and what it was made from.
     struct HoldCover {
-        shape: (Option<(i32, i32, i32, i32)>, (i32, i32), i32),
+        shape: HoldShape,
         compile_gen: u64,
         age: u32,
         rect: Option<(i64, i64, i64, i64)>,
