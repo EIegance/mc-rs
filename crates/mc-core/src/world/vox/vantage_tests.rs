@@ -24,6 +24,16 @@ fn archer(w: &mut World, x: f64, z: f64) -> u64 {
     g
 }
 
+/// One line per mob for the screenshot script (`voxtact_shots.py`, scratch): the scene name, the moment, kind, position, body yaw, head yaw, whether the guard holds the bow.
+fn dump(w: &World, name: &str, tag: &str, ids: &[(&str, u64)]) {
+    for (kind, id) in ids {
+        if let Some(m) = mob(w, *id) {
+            let bow = m.living.equipment[0].as_ref().is_some_and(|s| s.id == BOW);
+            eprintln!("VOXTACT {name} {tag} {kind} {:.2} {:.2} {:.2} {:.0} {:.0} {}", m.base.x, m.base.y, m.base.z, m.base.yaw, m.living.head_yaw, u8::from(bow));
+        }
+    }
+}
+
 fn sees(w: &mut World, from: u64, to: u64) -> bool {
     let (a, b) = (mob(w, from).unwrap(), mob(w, to).unwrap());
     let (f, t) = ((a.base.x, a.base.y + 1.62, a.base.z), (b.base.x, b.base.y + 1.62, b.base.z));
@@ -72,9 +82,13 @@ fn voxtact_an_archer_with_no_line_to_a_creeper_walks_to_a_cell_with_one_and_shoo
     let mut min_d: f64 = 99.0;
     let (mut targeted, mut line) = (false, false);
     let mut trace = vec![];
+    dump(&w, "creeper", "start", &[("guard", g), ("creeper", c)]);
     for t in 0..700 {
         hold_at(&mut w, c, 0.5, 61.0, 12.5);
         run(&mut w, 13000 + t, 1);
+        if t == 300 {
+            dump(&w, "creeper", "end", &[("guard", g), ("creeper", c)]);
+        }
         if t % 25 == 0 {
             trace.push(format!(
                 "t{t} g {:?} tgt {:?} c {} kit {} go {:?} creepers {}",
@@ -134,11 +148,13 @@ fn voxtact_a_swordsman_takes_cover_from_the_skeleton_it_cannot_reach() {
     let g = armed_guard(&mut w, 10.5, -3.5);
     let s = monster(&mut w, MobKind::Skeleton, 0.5, 65.0, -13.5, false);
     assert!(sees(&mut w, g, s), "in the open at the start");
+    dump(&w, "cover", "start", &[("guard", g), ("skeleton", s)]);
     for t in 0..400 {
         hold_at(&mut w, s, 0.5, 65.0, -13.5);
         run(&mut w, 13000 + t, 1);
     }
     assert_ne!(target_of(&w, g), Some(s), "no swordsman chases what it cannot reach");
+    dump(&w, "cover", "end", &[("guard", g), ("skeleton", s)]);
     assert!(!sees(&mut w, g, s), "the guard stands where the skeleton cannot see it");
     assert!(w.vox.as_ref().unwrap().rt.vantage.cover_taken >= 1);
 }
