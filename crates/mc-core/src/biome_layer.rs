@@ -149,12 +149,10 @@ struct VariantRule {
 /// A per-biome size ready to apply (WG-BS, see `mc_worldgen_config::BiomeSize`). The layer works on a grid whose cells are `t` (at least 1)
 /// cells of its parent grid wide.
 ///
-/// * `grow` (size above 1, on the `BiomeInit` grid, `t` = the size): a coarse cell is the biome with the biome's share of the pick table, like
-///   the shrinking path: a patch becomes `t` times as wide and the biome's share of the land stays whatever the first cell of a coarse cell is
-///   (WORLDGEN-FIX-B: it used to be "the biome if the pick of its first cell is", which made a larger size rarer and seed dependent). A biome
-///   with no share in the pick table (a rare variant) keeps the old rule: the coarse cell is the biome if the pick of its first cell (its
-///   representative) is, and a cell of the biome whose representative is another biome becomes a neighbouring land biome.
-/// * shrink (size below 1, after `m` zooms, `t` = size * 2^m): the same share draw; the
+/// * `grow` (size above 1, on the `BiomeInit` grid, `t` = the size): a coarse cell is the biome if the pick of its first cell (its
+///   representative) is: a patch becomes `t` times as wide, the biome's share of the land stays (it is the share of the picks). A cell of the
+///   biome whose representative is another biome becomes a neighbouring land biome.
+/// * shrink (size below 1, after `m` zooms, `t` = size * 2^m): a coarse cell is the biome with the biome's share of the pick table; the
 ///   cells it takes away from other biomes and the ones it gives up (replaced by a table pick) are seeded by the coarse cell, so all of it is
 ///   one patch of the new size.
 ///
@@ -163,7 +161,7 @@ struct SizeRule {
     biome: i32,
     t: f64,
     grow: bool,
-    /// The biome's share of the land as a threshold of `FIXED` (0 for a growing biome that is not in the temperate pick table: the old rule).
+    /// The biome's share of the land as a threshold of `FIXED` (shrink only).
     share: i32,
     table: PickTable,
 }
@@ -416,13 +414,13 @@ impl Layer {
         let (mut grow, mut shrink) = (Vec::new(), Vec::new());
         for (biome, s) in entries {
             let table = PickTable::new(&temperate);
-            let w: f64 = temperate.iter().filter(|e| e.0 == biome).map(|e| e.1.max(0.0)).sum();
-            let share = if total > 0.0 { (w / total * FIXED as f64).round() as i32 } else { 0 };
             if s > 1.0 {
-                grow.push(SizeRule { biome, t: s, grow: true, share, table });
+                grow.push(SizeRule { biome, t: s, grow: true, share: 0, table });
             } else {
                 let m = (mc_jvm::det_math::log2(1.0 / s).ceil().max(1.0) as i32).min(cfg.biome_zooms.max(0));
                 let t = (s * (1u32 << m) as f64).max(1.0);
+                let w: f64 = temperate.iter().filter(|e| e.0 == biome).map(|e| e.1.max(0.0)).sum();
+                let share = if total > 0.0 { (w / total * FIXED as f64).round() as i32 } else { 0 };
                 if share == 0 {
                     continue; // not in the temperate pick (weight 0 or snowy only): nothing to cut
                 }
@@ -982,8 +980,7 @@ fn size_area(rng: &mut Rng, p: &mut Layer, rule: &SizeRule, x: i32, z: i32, sx: 
     let b = rule.biome;
     let mut out = vec![0i32; (sx * sz) as usize];
     // the parent window: a border of one cell for neighbours, and (growing) back to the representative of the first coarse cell
-    let by_rep = rule.grow && rule.share == 0;
-    let (bx, bz) = if by_rep { (coarse_start(coarse_cell(x, t), t) - 1, coarse_start(coarse_cell(z, t), t) - 1) } else { (x - 1, z - 1) };
+    let (bx, bz) = if rule.grow { (coarse_start(coarse_cell(x, t), t) - 1, coarse_start(coarse_cell(z, t), t) - 1) } else { (x - 1, z - 1) };
     let (pw, ph) = (x + sx + 1 - bx, z + sz + 1 - bz);
     let parent = p.get_area(bx, bz, pw, ph);
     let at = |ax: i32, az: i32| parent[((ax - bx) + (az - bz) * pw) as usize];
@@ -995,7 +992,7 @@ fn size_area(rng: &mut Rng, p: &mut Layer, rule: &SizeRule, x: i32, z: i32, sx: 
             let snowy = b != ICE_PLAINS && (-1..=1).any(|dz| (-1..=1).any(|dx| at(xx + dx, zz + dz) == ICE_PLAINS));
             out[(i + j * sx) as usize] = if snowy || (!is_land(own) && own != b) {
                 own
-            } else if by_rep {
+            } else if rule.grow {
                 let rep = at(coarse_start(cx, t), coarse_start(cz, t));
                 if rep == b && own != b {
                     if is_land(own) {
@@ -1016,7 +1013,7 @@ fn size_area(rng: &mut Rng, p: &mut Layer, rule: &SizeRule, x: i32, z: i32, sx: 
                     own
                 }
             } else {
-                // the coarse cell decides, for every cell in it alike (growing or shrinking)
+                // the coarse cell decides, for every cell in it alike
                 rng.set_chunk_seed(cx as i64, cz as i64);
                 if rng.next_int(mc_worldgen_config::decimal::FIXED) < rule.share {
                     b
