@@ -616,7 +616,8 @@ mod tests {
         assert!(crate::folders::check_folder(&dir, 1, &[]).is_ok());
         let r = crate::uninstall::uninstall(&os, &dir, false).unwrap();
         assert!(r.complete, "{r:?}");
-        assert!(std::fs::read_dir(&dir).map(|mut d| d.next().is_none()).unwrap_or(true), "nothing is left but maybe an empty folder");
+        let left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, vec!["data".to_string()], "only the user's data folder is left");
         // a foreign folder is still refused by the uninstaller
         let foreign = t.path().join("F");
         std::fs::create_dir_all(&foreign).unwrap();

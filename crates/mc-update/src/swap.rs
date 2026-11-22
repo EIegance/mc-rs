@@ -331,7 +331,10 @@ pub fn cleanup_old(install: &Path) {
 /// first ([`recover_journal`]); the scan then also covers the sub-folders of the install (programs and libraries there), never `data/`, the staging
 /// folders or a linked folder.
 pub fn cleanup_old_keeping(install: &Path, keep: Option<&str>) {
-    recover_journal(install);
+    // (a swap that is not undone yet (another update runs, or a file could not be put back) keeps its `.old` copies: they are what undoes it)
+    if !recover_journal(install) {
+        return;
+    }
     cleanup_dir(install, keep, 0);
 }
 

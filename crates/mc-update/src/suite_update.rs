@@ -976,7 +976,7 @@ mod tests {
         let host = Host::start(d.path().join("host"), vec![]);
         // (the guard says "not running" for the first look, "running" for the one after the layout)
         let looks = AtomicUsize::new(0);
-        let e = update_with(&inst, &host.base, &signed(&SEED, &m), Some(&key()), &[], &AtomicBool::new(false), &mut |_| {}, &|p| p.ends_with("mc-client.exe") && looks.fetch_add(1, Ordering::Relaxed) >= 1, &mut swap::place).unwrap_err();
+        let e = update_with(&inst, &host.base, &signed(&SEED, &m), Some(&key()), &[], &AtomicBool::new(false), &mut |_| {}, &|p| p.ends_with(exe_file("mc-client")) && looks.fetch_add(1, Ordering::Relaxed) >= 1, &mut swap::place).unwrap_err();
         assert!(matches!(e, UpdateError::Refused(_)), "{e}");
         let blobs = inst.join(STAGING_DIR).join("blobs");
         assert_eq!(std::fs::read_dir(&blobs).unwrap().count(), 2);
