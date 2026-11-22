@@ -35,6 +35,9 @@ pub const COVER_RANGE: f64 = 28.0;
 pub const COVER_SEARCH: i32 = 12;
 /// A villager within this many blocks is the guard's company when no cover cell is found.
 pub const COMPANY_RANGE: f64 = 16.0;
+/// A creeper alerts the guards of the village it is within `ALERT_MARGIN` blocks of the radius of, every `ALERT_EVERY` ticks.
+pub const ALERT_MARGIN: i32 = 8;
+pub const ALERT_EVERY: i64 = 100;
 /// The eye height of a villager.
 const EYE: f64 = 1.62;
 
@@ -50,6 +53,8 @@ pub struct VantageRt {
     pub shoot_only: HashSet<(u64, u64)>,
     /// Swordsman -> (its cover cell, until).
     pub cover: HashMap<u64, ([i32; 3], i64)>,
+    /// Creeper -> the world time of its last alert.
+    pub alerted: HashMap<u64, i64>,
     /// What the tests read: vantage walks found, cover cells taken.
     pub vantage_found: u64,
     pub cover_taken: u64,
@@ -67,6 +72,36 @@ fn offsets(r: i32) -> Vec<(i32, i32)> {
 }
 
 impl World {
+    /// A creeper within a village's radius (+ `ALERT_MARGIN`) alerts its guards, once per `ALERT_EVERY` ticks and creeper (every 10th tick, after the menace scan): the alert's
+    /// guards answer it each by its own choice (a patrol out is no longer held to its leash), the archers shoot it, the others keep out of its blast range (`menace.rs`).
+    pub(in crate::world) fn vox_vantage_creeper_alert(&mut self) {
+        let now = self.time;
+        if now % super::menace::SCAN_EVERY != 0 || !self.vox_menace_on() {
+            return;
+        }
+        let Some(creepers) = self.vox.as_ref().map(|v| v.rt.menace.creepers.clone()).filter(|c| !c.is_empty()) else { return };
+        let mut due: Vec<(usize, (i32, i32, i32))> = Vec::new();
+        for c in creepers {
+            if self.vox.as_ref().is_some_and(|v| v.rt.vantage.alerted.get(&c.id).is_some_and(|t| now - *t < ALERT_EVERY)) {
+                continue;
+            }
+            let (x, y, z) = (floor_d(c.pos[0]), floor_d(c.pos[1]), floor_d(c.pos[2]));
+            if let Some(a) = self.villages.nearest_village(x, y, z, ALERT_MARGIN) {
+                due.push((a, (x, y, z)));
+                if let Some(v) = self.vox.as_mut() {
+                    let m = &mut v.rt.vantage.alerted;
+                    if m.len() > 64 {
+                        m.retain(|_, t| now - *t < ALERT_EVERY);
+                    }
+                    m.insert(c.id, now);
+                }
+            }
+        }
+        for (a, cell) in due {
+            self.vox_guard_alert(a, cell);
+        }
+    }
+
     /// Whether the guard `ax` is a guard of the overhaul with a bow kit.
     fn vox_vantage_archer(ax: &AnimalCtx) -> bool {
         ax.kind == MobKind::Villager && ax.vil.vox.as_deref().is_some_and(|v| v.prof == Prof::Guard && !v.bandit && v.flags & flag::ARCHER != 0)
