@@ -163,6 +163,32 @@ fn voxtact_the_cover_is_let_go_when_the_skeleton_is_dead() {
     assert!(expired, "the cover expired with the skeleton");
 }
 
+/// An archer in the open takes a creeper 17 and 28 blocks away, in plain sight (the creeper scenario's leftovers sat out there).
+#[test]
+fn voxtact_an_archer_takes_a_creeper_in_the_open_at_any_distance_in_its_detection() {
+    for (cz, name) in [(-17.5, "17"), (-28.5, "28")] {
+        let mut w = village_world();
+        w.ambient_darkness = 11;
+        let g = archer(&mut w, 0.5, 0.5);
+        let c = monster(&mut w, MobKind::Creeper, 0.5, 61.0, cz, true);
+        let mut took = false;
+        let mut trace = vec![];
+        for t in 0..600 {
+            hold_at(&mut w, c, 0.5, 61.0, cz);
+            run(&mut w, 13000 + t, 1);
+            if t % 50 == 0 {
+                trace.push(format!("t{t} g {:?} tgt {:?} c {} go {:?}", mob(&w, g).map(|m| (m.base.x.round(), m.base.z.round())), target_of(&w, g), health(&w, c), w.vox.as_ref().unwrap().rt.vantage.go.get(&g)));
+            }
+            took |= target_of(&w, g) == Some(c);
+            if mob(&w, c).is_none() {
+                took = true;
+                break;
+            }
+        }
+        assert!(took, "{name}: {}", trace.join(" | "));
+    }
+}
+
 #[test]
 fn voxtact_with_the_rules_off_the_archer_leaves_the_unreachable_skeleton_alone() {
     let mut w = village_world();
