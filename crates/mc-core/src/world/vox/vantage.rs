@@ -31,7 +31,7 @@ pub const ARRIVE: f64 = 1.2;
 pub const APPROACH: f64 = 26.0;
 /// The cover cell is held this many ticks after the skeleton was last on record; skeletons farther than `COVER_RANGE` are not looked at.
 pub const COVER_KEEP: i64 = 60;
-pub const COVER_RANGE: f64 = 28.0;
+pub const COVER_RANGE: f64 = 18.0;
 pub const COVER_SEARCH: i32 = 12;
 /// A villager within this many blocks is the guard's company when no cover cell is found.
 pub const COMPANY_RANGE: f64 = 16.0;
