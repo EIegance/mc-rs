@@ -260,6 +260,8 @@ pub struct LodClient {
     /// source made from an older one ends).
     seed_wire_id: u64,
     seed_gen: u64,
+    /// WORLDGEN-FIX-A: the `seed_gen` whose stamps are not all here yet (the source starts when they are; logged once per message).
+    seed_stamp_wait: u64,
     dim: i32,
     has_sky: bool,
     /// The save to import (single player); None on a server.
@@ -350,6 +352,7 @@ impl LodClient {
             seed: None,
             seed_wire_id: 0,
             seed_gen: 0,
+            seed_stamp_wait: 0,
             dim: dimension,
             has_sky,
             region_dir: Some(region_dir),
@@ -456,6 +459,7 @@ impl LodClient {
                 seed: None,
                 seed_wire_id: 0,
                 seed_gen: 0,
+            seed_stamp_wait: 0,
                 dim: dimension,
                 has_sky,
                 region_dir: None,
@@ -593,7 +597,17 @@ impl LodClient {
                 }
             }
         }
-        if want && self.seed.is_none() && self.seed_async.start.is_none() {
+        // (WORLDGEN-FIX-A: a world whose config refers to stamps this client does not have yet (the pack's `MCRS|Content` may still be arriving, or the server is
+        // older and sends none) makes nothing from the seed until all are in the library: terrain without them would differ from the server's chunks. Retried every call.)
+        let stamps_wait = want && self.seed.is_none() && self.seed_async.start.is_none() && self.seed_info.as_ref().is_some_and(|i| {
+            let missing = i.missing_stamps();
+            if !missing.is_empty() && self.seed_stamp_wait != self.seed_gen {
+                self.seed_stamp_wait = self.seed_gen;
+                eprintln!("[lod] terrain from the seed waits for {} stamp(s) of the world's generator ({})", missing.len(), missing.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", "));
+            }
+            !missing.is_empty()
+        });
+        if want && !stamps_wait && self.seed.is_none() && self.seed_async.start.is_none() {
             let (Some(info), Some(ingest)) = (self.seed_info.clone(), self.ingest.as_ref()) else { return };
             let sink = ingest.seed_sink();
             sink.set_has_save(self.region_dir.is_some());
