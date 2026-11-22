@@ -502,7 +502,8 @@ class LoadAware(unittest.TestCase):
         now = time.time()
         table = {"gcp": {"free": 400 * GB, "total": 0, "goldens": 544, "dirs": {}, "tp": 0, "load": 0.5, "cores": 16, "probe_t": now},
                  "oracle": {"free": 400 * GB, "total": 0, "goldens": 544, "dirs": {}, "tp": 1, "load": 0.5, "cores": 20, "probe_t": now}}
-        with mock.patch.object(remote, "AUTO_VMS", ("gcp", "oracle")), mock.patch.object(remote, "PROBE_FILE", Path(td.name) / "probe.json"), \
+        with mock.patch.object(remote, "AUTO_VMS", ("gcp", "oracle")), mock.patch.object(remote, "GOLDENS_VMS", ("gcp", "oracle")), \
+                mock.patch.object(remote, "PROBE_FILE", Path(td.name) / "probe.json"), \
                 mock.patch.object(remote, "gc_agent_dirs", lambda vm, free, root=None: free), \
                 mock.patch.object(remote, "probe_vm", side_effect=lambda vm, n: table[vm]):
             picks = [remote.resolve_vm("auto", f"s-agent-{i}", "test", 10, True) for i in range(4)]
@@ -708,10 +709,12 @@ class OracleOnly(unittest.TestCase):
         g.start()
         self.addCleanup(g.stop)
 
-    def test_defaults_name_gcp(self):
-        self.assertEqual(remote.DEFAULT_VM, "gcp")
-        self.assertEqual(remote.AUTO_VMS, ("gcp", "civo"))
-        self.assertEqual(remote.GOLDENS_VMS, ("gcp", "oracle", "civo"))
+    def test_defaults_name_civo_gcp_retired(self):
+        self.assertEqual(remote.DEFAULT_VM, "civo")
+        self.assertEqual(remote.AUTO_VMS, ("civo",))
+        self.assertEqual(remote.GOLDENS_VMS, ("oracle", "civo"))
+        self.assertIn("gcp", remote.VMS)  # still named: its draining jobs attach and status
+        self.assertNotIn("gcp", remote.RETIRED_VMS)  # a retired name refuses every ssh from its day, which would stop the draining jobs
         self.assertEqual((remote.vm_slots("civo"), remote.vm_jobs("civo"), remote.vm_floor_gb("civo")), (1, 14, 40))
         self.assertEqual(remote.VMS["gcp"]["user"], "mc-rs-gcp")
         self.assertIn("aws", remote.VMS)  # still an explicit --vm name
@@ -729,7 +732,8 @@ class OracleOnly(unittest.TestCase):
         def probe(vm, now):
             seen.append(vm)
             return {"free": 500 * GB if vm == "ibm" else 300 * GB, "total": 0, "goldens": 544, "dirs": {}}
-        with mock.patch.object(remote, "probe_vm", side_effect=probe), mock.patch.object(remote, "AUTO_VMS", ("gcp",)):
+        with mock.patch.object(remote, "probe_vm", side_effect=probe), mock.patch.object(remote, "AUTO_VMS", ("gcp",)), \
+                mock.patch.object(remote, "GOLDENS_VMS", ("gcp",)):
             self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True, False, True), "gcp")
         self.assertEqual(seen, ["gcp"])
 
@@ -739,9 +743,10 @@ class OracleOnly(unittest.TestCase):
         def probe(vm, now):
             seen.append(vm)
             return {"free": 400 * GB if vm == "gcp" else 60 * GB, "total": 0, "goldens": 544, "dirs": {}}
-        with mock.patch.object(remote, "probe_vm", side_effect=probe):
+        with mock.patch.object(remote, "probe_vm", side_effect=probe), mock.patch.object(remote, "AUTO_VMS", ("gcp", "civo")), \
+                mock.patch.object(remote, "GOLDENS_VMS", ("gcp", "civo")):  # two candidates named here (production: civo only)
             self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True, False, True), "gcp")
-        self.assertEqual(seen, list(remote.AUTO_VMS))
+        self.assertEqual(seen, ["gcp", "civo"])
 
     def test_auto_refuses_when_no_vm_has_room(self):
         with mock.patch.object(remote, "probe_vm", return_value={"free": 5 * GB, "total": 0, "goldens": 544, "dirs": {}}):

@@ -41,7 +41,7 @@ Stamp: when the run passes on a clean, committed checkout it writes <reports>/pr
 dirty tree, a dry run or --no-remote). land.py skips its check when the merged tree has a stamp.
 
 Usage:
-  python -I tools/scripts/preland.py [--vm auto|gcp|oracle] [--base main] [--quick [--full-clippy]] [--dry-run] [--no-remote] [--keep]
+  python -I tools/scripts/preland.py [--vm auto|civo|oracle] [--base main] [--quick [--full-clippy]] [--dry-run] [--no-remote] [--keep]
                                       [--crate NAME ...] [--profiles checked,release] [--local|--remote] [--deps]
   --vm           auto (default): each remote job goes to the VM with room (remote.py choose_vm); a VM name pins every job
   --quick        release profile only (a faster, weaker test pass; the land runs both)
