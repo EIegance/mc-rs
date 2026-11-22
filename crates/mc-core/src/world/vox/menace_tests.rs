@@ -579,7 +579,7 @@ fn a_zombie_hammering_a_door_on_hard_alerts_the_guards_within_a_second() {
     w.ambient_darkness = 11;
     armed_guard(&mut w, 6.5, 6.5);
     let v = villager_at(&mut w, 23.5, 0.5, false, [22, 61, 2]);
-    let z = monster(&mut w, MobKind::Zombie, 17.5, 61.0, 0.5, false);
+    monster(&mut w, MobKind::Zombie, 17.5, 61.0, 0.5, false);
     let mut first = None;
     for t in 0..400 {
         hold(&mut w, v, 23.5, 0.5);
