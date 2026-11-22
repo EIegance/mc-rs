@@ -521,15 +521,16 @@ mod real {
         /// player's column or the served radius moved, or a section was compiled or dropped (a window of more than [`BIG_WINDOW`] columns: at most every 4th tick for the latter;
         /// a cover that grows late only keeps the distant terrain longer, one that shrinks always comes with a window move).
         fn hold_cover(&mut self, a: &DrawArgs<'_>, player: (i32, i32)) -> Option<(i64, i64, i64, i64)> {
-            let shape = (a.window, player, a.served_radius);
+            let window = mask_window(a);
+            let shape = (window, player, a.served_radius);
             if let Some(h) = &self.hold {
-                if h.shape == shape && (h.compile_gen == a.compile_gen || (window_columns(a.window) > BIG_WINDOW && self.age.wrapping_sub(h.age) < BIG_WINDOW_EVERY)) {
+                if h.shape == shape && (h.compile_gen == a.compile_gen || (window_columns(window) > BIG_WINDOW && self.age.wrapping_sub(h.age) < BIG_WINDOW_EVERY)) {
                     return h.rect;
                 }
             }
-            let rect = crate::lod_ring::hold_cover(a.window, player, a.served_radius, a.complete);
+            let rect = crate::lod_ring::hold_cover(window, player, a.served_radius, a.complete);
             if std::env::var_os("MC_LOD_LOG").is_some() && self.hold.as_ref().is_none_or(|h| h.rect != rect) {
-                eprintln!("[lod-hold] player {player:?} window {:?} cover {rect:?}", a.window);
+                eprintln!("[lod-hold] player {player:?} window {window:?} cover {rect:?}");
             }
             self.hold = Some(HoldCover { shape, compile_gen: a.compile_gen, age: self.age, rect });
             rect
