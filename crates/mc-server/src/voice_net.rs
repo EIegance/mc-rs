@@ -189,8 +189,8 @@ impl Net {
         }
         let now = v.started.elapsed().as_millis() as u64;
         let msg = data.and_then(control::decode);
-        // `server-hardening` (audit 1115 #9): a state toggle or a group create / leave is broadcast to every voice player: one per second per player
-        if self.hardening && matches!(msg, Some(Message::State { .. } | Message::GroupCreate { .. } | Message::GroupLeave)) {
+        // `server-hardening` (audit 1115 #9): a state toggle or a group create / join / leave is broadcast to every voice player: one per second per player
+        if self.hardening && matches!(msg, Some(Message::State { .. } | Message::GroupCreate { .. } | Message::GroupJoin { .. } | Message::GroupLeave)) {
             if self.ticks.wrapping_sub(self.players[idx].voice_change_tick) < crate::hardening::VOICE_GAP {
                 return;
             }
@@ -700,5 +700,29 @@ mod tests {
         // junk on the channel is ignored
         n.voice_message(0, Some(&[1, 5, 9, 9]));
         assert!(messages(&mut n, 0).is_empty());
+    }
+
+    /// Server robustness audit 1122 #2: group joins are under the voice limit (one change per second per player) with `server-hardening` on; the others are not told of the flood.
+    #[test]
+    fn alternating_group_joins_are_one_change_a_second_and_the_other_group_hears_nothing() {
+        let mut n = registered(&["Alice", "Bob", "Carol"]);
+        n.hardening = true;
+        create(&mut n, 0, control::GroupKind::Normal, "A", "");
+        create(&mut n, 1, control::GroupKind::Normal, "B", "");
+        for i in 0..3 {
+            messages(&mut n, i);
+        }
+        n.ticks += 1;
+        for k in 0..200 {
+            n.voice_message(2, Some(&control::encode_group_join(if k % 2 == 0 { "A" } else { "B" }, "")));
+        }
+        let a = messages(&mut n, 0);
+        assert_eq!((a.len(), group_of(&a).flatten().map(|g| g.members)), (1, Some(vec![100, 102])), "A heard of the one join and of nothing else");
+        assert!(messages(&mut n, 1).is_empty(), "B hears nothing of the flood");
+        assert_eq!(messages(&mut n, 2).len(), 1, "the flooder is answered once");
+        // a second later the next join (a normal player changing groups) is taken
+        n.ticks += crate::hardening::VOICE_GAP;
+        n.voice_message(2, Some(&control::encode_group_join("B", "")));
+        assert_eq!(group_of(&messages(&mut n, 1)).flatten().map(|g| g.members), Some(vec![101, 102]));
     }
 }

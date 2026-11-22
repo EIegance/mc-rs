@@ -12,9 +12,10 @@
 use crate::art_limits::PlayerTable;
 use mc_net::art_channel::{self as ch, Kind, Meta};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// The `removed_by` of an operator's removal (console, `art delete <hash>`): the owners may not bring the file back by uploading it again.
 pub const BY_OPERATOR: &str = "#server";
@@ -177,11 +178,21 @@ pub enum OwnerRemoved {
     Trashed,
 }
 
+/// The running totals of the store (audit 1122 #3: a quota check or a Begin scanned every row, twice): the bytes held for the owners and what each owner has stored,
+/// built by one pass over the rows the first time they are asked for after a change and kept until the next change.
+#[derive(Default)]
+struct Totals {
+    total_bytes: u64,
+    by_owner: HashMap<String, Usage>,
+}
+
 /// The index and the blobs of one world.
 pub struct ArtStore {
     dir: PathBuf,
     rows: BTreeMap<String, Row>,
     players: PlayerTable,
+    /// `None` after any change of the rows (see [`Totals`]); filled by `usage` / `total_bytes`.
+    totals: Mutex<Option<Totals>>,
 }
 
 /// The path of a blob under `dir` (the world's `custom_art` folder): `blobs/<first two digits>/<hash>.<ext>`. `hash` must be 64 lowercase hex digits.
@@ -239,7 +250,7 @@ impl ArtStore {
             Err(e) => return Err(e),
         }
         let players = PlayerTable::open(dir.join("players.json"))?;
-        Ok(ArtStore { dir, rows, players })
+        Ok(ArtStore { dir, rows, players, totals: Mutex::new(None) })
     }
 
     pub fn dir(&self) -> &Path {
@@ -272,26 +283,52 @@ impl ArtStore {
 
     /// What `owner` has stored (names compare case-insensitively, as player names do). A file owned by several players counts for each.
     pub fn usage(&self, owner: &str) -> Usage {
-        let mut u = Usage::default();
-        for r in self.rows.values().filter(|r| r.state != State::Removed && r.owned_by(owner)) {
-            u.bytes += r.bytes;
-            match r.kind() {
-                Kind::Painting => {
-                    u.paintings += 1;
-                    u.painting_bytes += r.bytes;
-                }
-                Kind::Disc => {
-                    u.discs += 1;
-                    u.disc_bytes += r.bytes;
-                }
-            }
-        }
-        u
+        self.with_totals(|t| t.by_owner.get(&owner.to_ascii_lowercase()).copied().unwrap_or_default())
     }
 
     /// The bytes of the files held for their owners (live and pending; each file once, whatever its owners). The global cap counts this.
     pub fn total_bytes(&self) -> u64 {
-        self.rows.values().filter(|r| r.state != State::Removed).map(|r| r.bytes).sum()
+        self.with_totals(|t| t.total_bytes)
+    }
+
+    /// Runs `f` on the running totals, building them (one pass over the rows) when a change dropped them.
+    fn with_totals<T>(&self, f: impl FnOnce(&Totals) -> T) -> T {
+        let mut guard = self.totals.lock().unwrap_or_else(|e| e.into_inner());
+        let t = guard.get_or_insert_with(|| {
+            let mut t = Totals::default();
+            for r in self.rows.values().filter(|r| r.state != State::Removed) {
+                t.total_bytes += r.bytes;
+                // (a name twice in `owners` counts once, as `owned_by` did)
+                let mut seen: Vec<String> = Vec::with_capacity(r.owners.len());
+                for o in &r.owners {
+                    let k = o.to_ascii_lowercase();
+                    if seen.contains(&k) {
+                        continue;
+                    }
+                    let u = t.by_owner.entry(k.clone()).or_default();
+                    u.bytes += r.bytes;
+                    match r.kind() {
+                        Kind::Painting => {
+                            u.paintings += 1;
+                            u.painting_bytes += r.bytes;
+                        }
+                        Kind::Disc => {
+                            u.discs += 1;
+                            u.disc_bytes += r.bytes;
+                        }
+                    }
+                    seen.push(k);
+                }
+            }
+            t
+        });
+        f(t)
+    }
+
+    /// The rows for a change: the running totals are dropped (rebuilt by the next `usage` / `total_bytes`).
+    fn rows_mut(&mut self) -> &mut BTreeMap<String, Row> {
+        *self.totals.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
+        &mut self.rows
     }
 
     /// The files in the trash and their bytes.
@@ -302,21 +339,21 @@ impl ArtStore {
     /// Adds a row whose blob file already exists, and saves the index. A row for a hash that is already stored (two players uploading the same new file at once) joins
     /// the owners of the stored one instead.
     pub fn add(&mut self, row: Row) -> std::io::Result<()> {
-        if let Some(old) = self.rows.get_mut(&row.hash) {
+        if let Some(old) = self.rows_mut().get_mut(&row.hash) {
             for o in row.owners {
                 if !old.owned_by(&o) {
                     old.owners.push(o);
                 }
             }
         } else {
-            self.rows.insert(row.hash.clone(), row);
+            self.rows_mut().insert(row.hash.clone(), row);
         }
         self.save()
     }
 
     /// Makes `name` an owner of a stored file; false for an unknown hash. Already an owner: nothing changes.
     pub fn add_owner(&mut self, hash_hex: &str, name: &str) -> std::io::Result<bool> {
-        let Some(r) = self.rows.get_mut(hash_hex) else { return Ok(false) };
+        let Some(r) = self.rows_mut().get_mut(hash_hex) else { return Ok(false) };
         if !r.owned_by(name) {
             r.owners.push(name.to_string());
             self.save()?;
@@ -326,7 +363,7 @@ impl ArtStore {
 
     /// "Show instead" (ART-MANAGE M4): names another stored file shown in place of this one when it is removed (`None` clears it); false for an unknown hash.
     pub fn set_instead(&mut self, hash_hex: &str, instead: Option<String>) -> std::io::Result<bool> {
-        let Some(r) = self.rows.get_mut(hash_hex) else { return Ok(false) };
+        let Some(r) = self.rows_mut().get_mut(hash_hex) else { return Ok(false) };
         r.instead = instead;
         self.save()?;
         Ok(true)
@@ -334,7 +371,7 @@ impl ArtStore {
 
     /// Changes a file's state (an operator's removal, a later slice's approval); false for an unknown hash. Does not move the blob: see [`ArtStore::trash`].
     pub fn set_state(&mut self, hash_hex: &str, state: State) -> std::io::Result<bool> {
-        let Some(r) = self.rows.get_mut(hash_hex) else { return Ok(false) };
+        let Some(r) = self.rows_mut().get_mut(hash_hex) else { return Ok(false) };
         r.state = state;
         self.save()?;
         Ok(true)
@@ -347,7 +384,7 @@ impl ArtStore {
             return Ok(OwnerRemoved::NotOwner);
         }
         if r.owners.len() > 1 {
-            let r = self.rows.get_mut(hash_hex).expect("the row");
+            let r = self.rows_mut().get_mut(hash_hex).expect("the row");
             r.owners.retain(|o| !o.eq_ignore_ascii_case(name));
             let remaining = r.owners.len();
             self.save()?;
@@ -369,7 +406,7 @@ impl ArtStore {
         if let (Some(from), Some(to)) = (blob_path(&self.dir, hash_hex, kind), trash_path(&self.dir, hash_hex, kind)) {
             move_file(&from, &to)?;
         }
-        let r = self.rows.get_mut(hash_hex).expect("the row");
+        let r = self.rows_mut().get_mut(hash_hex).expect("the row");
         r.state = State::Removed;
         r.removed_at = Some(now);
         r.removed_by = Some(by.to_string());
@@ -391,7 +428,7 @@ impl ArtStore {
                 return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "the file is no longer in the trash"));
             }
         }
-        let r = self.rows.get_mut(hash_hex).expect("the row");
+        let r = self.rows_mut().get_mut(hash_hex).expect("the row");
         r.state = State::Live;
         r.removed_at = None;
         r.removed_by = None;
@@ -421,7 +458,7 @@ impl ArtStore {
                 Err(e) => return Err(e),
             }
         }
-        self.rows.remove(hash_hex);
+        self.rows_mut().remove(hash_hex);
         Ok(true)
     }
 
@@ -735,5 +772,57 @@ mod tests {
         std::fs::write(t.0.join("players.json"), "garbage").unwrap();
         assert!(ArtStore::open(&t.0).is_err());
         assert_eq!(std::fs::read_to_string(t.0.join("players.json")).unwrap(), "garbage");
+    }
+
+    /// Audit 1122 #3: `usage` and `total_bytes` are running totals; whatever changes the rows, they equal a pass over the rows.
+    #[test]
+    fn the_running_totals_equal_a_pass_over_the_rows_after_every_kind_of_change() {
+        let t = Tmp::new("totals");
+        let mut s = ArtStore::open(&t.0).unwrap();
+        let check = |s: &ArtStore, what: &str| {
+            let live: Vec<&Row> = s.rows().filter(|r| r.state != State::Removed).collect();
+            assert_eq!(s.total_bytes(), live.iter().map(|r| r.bytes).sum::<u64>(), "total after {what}");
+            for who in ["A", "B", "nobody"] {
+                let mut u = Usage::default();
+                for r in live.iter().filter(|r| r.owned_by(who)) {
+                    u.bytes += r.bytes;
+                    if r.kind() == Kind::Painting {
+                        u.paintings += 1;
+                        u.painting_bytes += r.bytes;
+                    } else {
+                        u.discs += 1;
+                        u.disc_bytes += r.bytes;
+                    }
+                }
+                assert_eq!(s.usage(who), u, "{who} after {what}");
+                assert_eq!(s.usage(&who.to_ascii_lowercase()), u, "{who} lower case after {what}");
+            }
+        };
+        check(&s, "nothing");
+        let a = stored(&mut s, 1, "A", PAINTING);
+        check(&s, "add");
+        let d = stored(&mut s, 2, "A", DISC);
+        s.add_owner(&a, "b").unwrap();
+        check(&s, "add_owner");
+        s.trash(&a, "A", NOW).unwrap();
+        check(&s, "trash");
+        assert!(s.restore(&a).unwrap());
+        check(&s, "restore");
+        s.set_state(&d, State::Pending).unwrap();
+        check(&s, "pending");
+        s.set_state(&d, State::Removed).unwrap();
+        check(&s, "set_state removed");
+        s.remove_owner(&a, "A", NOW).unwrap();
+        check(&s, "remove_owner");
+        s.remove_owner(&a, "B", NOW).unwrap();
+        check(&s, "remove_owner (last)");
+        assert_eq!(s.purge_trash(NOW, None).unwrap().len(), 2);
+        check(&s, "purge");
+        assert_eq!((s.total_bytes(), s.usage("A")), (0, Usage::default()));
+        // a reopened store builds the same totals
+        let b = stored(&mut s, 3, "B", PAINTING);
+        let s2 = ArtStore::open(&t.0).unwrap();
+        assert_eq!((s2.total_bytes(), s2.usage("b").paintings), (10, 1));
+        assert!(s2.row(&b).is_some());
     }
 }

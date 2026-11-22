@@ -612,3 +612,61 @@ fn a_workstation_shows_its_screen_only_to_a_client_that_has_it() {
     s.tick();
     assert_eq!(count(&messages(&mut s, a, fa)), 1, "after the pause one answer, the second click in the same tick is dropped");
 }
+
+/// Server robustness audit 1122 #1: a flood of Guards-tab edits from one player is one answer to that player alone (a refused one reaches nobody else), a King's
+/// edit at a normal rate is unchanged.
+#[test]
+fn a_patrol_edit_flood_is_one_answer_to_the_sender_alone_and_normal_edits_still_reach_the_viewers() {
+    let (mut s, steve, alex) = two_kings();
+    vox(&mut s, steve, &ch::Message::VillageEdit { village: 7, op: ch::EDIT_REMOVE_KING, text: "Alex".into() });
+    s.net().hardening = true;
+    for _ in 0..6 {
+        s.tick();
+    }
+    let guards = |m: &[ch::Message]| m.iter().filter(|m| matches!(m, ch::Message::Guards { .. })).count();
+    let edit = ch::Message::PatrolEdit { village: 7, op: 0, entity: 12345, patrol: 1, sector: -1, name: String::new() };
+    // Alex (no King now) floods 300 edits in one tick
+    let (fs, fa) = (sent(&mut s, steve), sent(&mut s, alex));
+    let t = s.net().ticks + 1;
+    for _ in 0..300 {
+        s.queue_incoming(alex, t, raw(&CustomPayload { channel: JString::from(ch::CHANNEL), size: 0, data: Some(ch::encode(&edit).unwrap()) }));
+    }
+    s.tick();
+    assert_eq!(guards(&messages(&mut s, alex, fa)), 1, "one refusal answered to the flooder");
+    assert_eq!(chats(&mut s, alex, fa).iter().filter(|c| c.contains("Only a King")).count(), 1);
+    assert_eq!(guards(&messages(&mut s, steve, fs)), 0, "a refused edit is nobody else's business");
+    // Steve's own edit at a normal rate is taken and reaches the other viewer
+    for _ in 0..5 {
+        s.tick();
+    }
+    let (fs, fa) = (sent(&mut s, steve), sent(&mut s, alex));
+    vox(&mut s, steve, &edit);
+    assert_eq!(guards(&messages(&mut s, steve, fs)), 1);
+    assert_eq!(guards(&messages(&mut s, alex, fa)), 1, "the viewer of an accepted edit is refreshed");
+}
+
+/// Server robustness audit 1122 #6: with `server-hardening` a connection's first 8 REGISTERs are taken (each reduced to its distinct names), later ones are not read at all;
+/// the usual two or three at join work as before.
+#[test]
+fn with_hardening_only_the_first_registers_of_a_connection_are_read() {
+    let mut s = server(true);
+    s.net().hardening = true;
+    let (flooder, normal) = (join(&mut s, "Flooder"), join(&mut s, "Normal"));
+    // the flooder: eight REGISTERs of one huge junk list, then the one that lists the channel
+    let junk: Vec<u8> = (0..2000).flat_map(|i| format!("junk{i}\0").into_bytes()).chain(std::iter::repeat(b'x').take(4000)).collect();
+    for _ in 0..8 {
+        send_channel(&mut s, flooder, ch::REGISTER, junk.clone());
+    }
+    register(&mut s, flooder);
+    assert!(!s.net().players[flooder].vox_registered, "the ninth REGISTER is ignored");
+    assert_eq!(s.net().players[flooder].register_count, 8);
+    // a normal client: the voice list first, the big list next, a late repeat: all read
+    send_channel(&mut s, normal, ch::REGISTER, mc_net::ench_channel::register_list(&["MCRS|Voice"]));
+    register(&mut s, normal);
+    assert!(s.net().players[normal].vox_registered, "a REGISTER among the first 8 that lists the channel works");
+    // a list that names the channel after 64 junk names is not read that far
+    let late: Vec<u8> = (0..70).map(|i| format!("junk{i}")).chain(std::iter::once(ch::CHANNEL.to_string())).collect::<Vec<_>>().join("\0").into_bytes();
+    let third = join(&mut s, "Third");
+    send_channel(&mut s, third, ch::REGISTER, late);
+    assert!(!s.net().players[third].vox_registered);
+}
