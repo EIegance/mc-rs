@@ -373,7 +373,7 @@ mod tests {
     use mc_net::Packet;
 
     fn net(names: &[&str], on: bool) -> Net {
-        let mut n = Net::new(3, 10, 0);
+        let mut n = Net::new(10, 10, 0);
         n.net_mode = true;
         for (i, name) in names.iter().enumerate() {
             let mut p = ServerPlayer::new(1, 1, name.to_string(), 0);
@@ -822,6 +822,6 @@ mod tests {
         };
         assert_eq!(hello(6), (48, 80));
         assert_eq!(hello(10), (48, 112), "a big view distance keeps the configured ranges");
-        assert_eq!(hello(2), (16, 16), "very small: the conversation range shrinks too");
+        assert_eq!(hello(3), (32, 32), "very small: the conversation range shrinks too");
     }
 }
