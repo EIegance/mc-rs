@@ -38,6 +38,8 @@ pub const COMPANY_RANGE: f64 = 16.0;
 /// A creeper alerts the guards of the village it is within `ALERT_MARGIN` blocks of the radius of, every `ALERT_EVERY` ticks.
 pub const ALERT_MARGIN: i32 = 8;
 pub const ALERT_EVERY: i64 = 100;
+/// The distance from a creeper at which the guards gather for its alert (the blast range is `menace::KEEP`).
+pub const STANDOFF: f64 = 9.0;
 /// A monster within a village this many ticks (30 s) alerts its guards.
 pub const LINGER: i64 = 600;
 /// The stall of a guard under a target out of its reach (see `vox_vantage_above_stall`).
@@ -98,7 +100,12 @@ impl World {
             }
             let (x, y, z) = (floor_d(c.pos[0]), floor_d(c.pos[1]), floor_d(c.pos[2]));
             if let Some(a) = self.villages.nearest_village(x, y, z, ALERT_MARGIN) {
-                due.push((a, (x, y, z)));
+                // (the guards gather `STANDOFF` blocks from the creeper on the side of the village's heart: out of its blast range, the archers see it from there)
+                let ce = self.villages.arena[a].center;
+                let (dx, dz) = (f64::from(ce.0) - c.pos[0], f64::from(ce.2) - c.pos[2]);
+                let d = dx.hypot(dz);
+                let cell = if d <= STANDOFF { (ce.0, y, ce.2) } else { (floor_d(c.pos[0] + dx / d * STANDOFF), y, floor_d(c.pos[2] + dz / d * STANDOFF)) };
+                due.push((a, cell));
                 if let Some(v) = self.vox.as_mut() {
                     let m = &mut v.rt.vantage.alerted;
                     if m.len() > 64 {
