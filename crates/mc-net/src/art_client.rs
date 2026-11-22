@@ -1081,7 +1081,8 @@ mod tests {
         std::fs::remove_file(&cdir).unwrap();
         std::fs::create_dir_all(&cdir).unwrap();
         c.on_message(&chunk(hash, bytes.len(), 0, &bytes[..30_000])).unwrap();
-        c.on_message(&chunk(hash, bytes.len(), 30_000, &bytes[30_000..])).unwrap();
+        c.on_message(&chunk(hash, bytes.len(), 30_000, &bytes[30_000..60_000])).unwrap();
+        c.on_message(&chunk(hash, bytes.len(), 60_000, &bytes[60_000..])).unwrap();
         assert!(c.take_events().contains(&ArtEvent::Ready { hash, kind: Kind::Painting }));
         assert!(!c.is_wanted(&hash));
     }
