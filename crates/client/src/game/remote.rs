@@ -1555,10 +1555,6 @@ impl Game {
             eprintln!("[lod] age {} enabled {} ring {} n {} client {} world {}", self.lod_age, p.enabled, p.ring, p.ring_chunks, self.lod.is_some(), self.world.is_some());
         }
         if let (Some(l), Some(w)) = (self.lod.as_mut(), self.world.as_deref()) {
-            if self.lod_age.is_multiple_of(100) && std::env::var_os("MC_LOD_LOG").is_some() {
-                let c = w.chunk(center.0, center.1);
-                eprintln!("[lod-hold-dbg] served {} gen {} window {:?} player col {center:?} chunk {} top {:?} flags {:x?} compiled_to {:?}", self.served_radius, self.mesh.compile_generation(), self.renderer.window_chunks(), c.is_some(), c.map(|c| c.highest_section_offset() >> 4), self.mesh.column_flags(center.0, center.1), c.map(|c| self.mesh.column_compiled_to(center.0, center.1, c.highest_section_offset() >> 4)));
-            }
             let now = std::time::Instant::now();
             // (GP-1 R1: the full detail ring's N, for the ingest's quiet times; the drawing side below takes it from the same words)
             let ring_n = {

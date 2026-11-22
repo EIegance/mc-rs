@@ -234,7 +234,7 @@ mod real {
     }
 
     pub fn mask_key(a: &DrawArgs<'_>, player: (i32, i32)) -> MaskKey {
-        (a.mesh_epoch, compile_gen(a), player, a.window, a.served_radius, a.ring_chunks)
+        (a.mesh_epoch, compile_gen(a), player, mask_window(a), a.served_radius, a.ring_chunks)
     }
 
 
@@ -262,6 +262,12 @@ mod real {
         } else {
             0
         }
+    }
+
+    /// LOD-SEAM-HOLD: the columns the cover mask may hide the distant terrain over: those the renderer's window holds now AND will hold once the frame has placed it round the
+    /// camera (`lod_ring::shared_window`). The window of the last frame when the hold rule is off.
+    fn mask_window(a: &DrawArgs<'_>) -> Option<(i32, i32, i32, i32)> {
+        a.window.map(|w| if hold_on() { crate::lod_ring::shared_window(w, (a.pos.0, a.pos.2)) } else { w })
     }
 
     fn window_columns(w: Option<(i32, i32, i32, i32)>) -> i64 {
@@ -534,12 +540,12 @@ mod real {
         fn cover(&mut self, a: &DrawArgs<'_>, player: (i32, i32)) {
             // (RD80-1: without the ring the mask is a function of the meshed columns, the window and the player's column: not made again for the same ones; 26 000 columns every 5 ticks)
             // (LOD-SEAM-HOLD: a section that compiles later does not flip `column_meshed` but does flip `meshed` (`column_compiled_to`): the compile generation is in the key)
-            let key = (a.meshed_gen, compile_gen(a), a.window, player);
+            let key = (a.meshed_gen, compile_gen(a), mask_window(a), player);
             if self.ring.is_none() {
                 if self.cover_key == Some(key) {
                     return;
                 }
-                if window_columns(a.window) > BIG_WINDOW && self.cover_key.is_some_and(|k| k.2 == a.window && k.3 == player) && self.age.wrapping_sub(self.cover_age) < BIG_WINDOW_EVERY {
+                if window_columns(a.window) > BIG_WINDOW && self.cover_key.is_some_and(|k| k.2 == mask_window(a) && k.3 == player) && self.age.wrapping_sub(self.cover_age) < BIG_WINDOW_EVERY {
                     return;
                 }
                 self.cover_key = Some(key);
@@ -550,7 +556,7 @@ mod real {
             let window = [player.0 - lod::MASK_EDGE as i32 / 2, player.1 - lod::MASK_EDGE as i32 / 2];
             self.mask.iter_mut().for_each(|w| *w = 0);
             let mut n = 0;
-            if let Some((x0, x1, z0, z1)) = a.window {
+            if let Some((x0, x1, z0, z1)) = mask_window(a) {
                 let clipped = (x0.max(window[0]), x1.min(window[0] + lod::MASK_EDGE as i32 - 1), z0.max(window[1]), z1.min(window[1] + lod::MASK_EDGE as i32 - 1));
                 let mask = &mut self.mask;
                 crate::lod_ring::cover_columns(self.ring.as_deref(), clipped, a.meshed, |cx, cz| {

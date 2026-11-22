@@ -140,6 +140,27 @@ pub fn hold_cover(window: Option<(i32, i32, i32, i32)>, player: (i32, i32), serv
     (x0 <= x1 && z0 <= z1).then(|| (x0 as i64 * 16, z0 as i64 * 16, (x1 as i64 + 1) * 16, (z1 as i64 + 1) * 16))
 }
 
+/// LOD-SEAM-HOLD: the columns the renderer's window will hold when it is placed round the camera at `cam` (blocks), `(x0, x1, z0, z1)` inclusive, for a window of the size of `window`.
+/// The tick that makes the cover mask runs before the frame places the window (`sortChunks`: the origins of a window of n columns are the multiples of 16 in
+/// `[c0 - 8n, c0 + 8n)`, `c0` = the camera's block - 8), so the mask made from the old window hides the distant terrain over columns whose meshes the frame is about to free:
+/// a hole for one frame on a teleport, a thin one on every window step. The mask is cut to the columns the old window and the new one share. The camera of the frame
+/// may differ from `cam` by a fraction of a block: the columns of the window at `cam` +- 1 block are shared too.
+pub fn shared_window(window: (i32, i32, i32, i32), cam: (f64, f64)) -> (i32, i32, i32, i32) {
+    fn axis(n: i32, c: i32) -> (i32, i32) {
+        let lo = (c - 8 - n * 8).div_euclid(16) + i32::from((c - 8 - n * 8).rem_euclid(16) != 0);
+        (lo, lo + n - 1)
+    }
+    let (nx, nz) = (window.1 - window.0 + 1, window.3 - window.2 + 1);
+    let (mut x0, mut x1, mut z0, mut z1) = window;
+    for dx in [-1.0, 0.0, 1.0] {
+        let (a, b) = axis(nx, (cam.0 + dx).floor() as i32);
+        (x0, x1) = (x0.max(a), x1.min(b));
+        let (a, b) = axis(nz, (cam.1 + dx).floor() as i32);
+        (z0, z1) = (z0.max(a), z1.min(b));
+    }
+    (x0, x1, z0, z1)
+}
+
 /// Which columns of the window the distant terrain's cover mask hides: those the real terrain draws a mesh for. `meshed` says which columns have a real
 /// mesh; `mark` is called once per hidden column.
 pub fn cover_columns(ring: Option<&Ring>, window: (i32, i32, i32, i32), meshed: &dyn Fn(i32, i32) -> bool, mut mark: impl FnMut(i32, i32)) {
@@ -336,6 +357,25 @@ mod tests {
         let (x0, x1) = (x0.max(player.0 - served), x1.min(player.0 + served));
         let (z0, z1) = (z0.max(player.1 - served), z1.min(player.1 + served));
         Some((x0 as i64 * 16, z0 as i64 * 16, (x1 as i64 + 1) * 16, (z1 as i64 + 1) * 16))
+    }
+
+    #[test]
+    fn the_shared_window_is_what_the_old_and_the_new_window_hold() {
+        // the bench's window: 25 columns, camera at block 175.5 / 264.5 -> columns -2..=22 / 4..=28
+        let w = (-2, 22, 4, 28);
+        assert_eq!(shared_window(w, (175.5, 264.5)), w, "the window stays where it is");
+        // one chunk east: the first column goes (the new window is -1..=23)
+        assert_eq!(shared_window(w, (175.5 + 16.0, 264.5)), (-1, 22, 4, 28));
+        // a teleport 160 blocks east: ten columns are shared
+        assert_eq!(shared_window(w, (175.5 + 160.0, 264.5)), (8, 22, 4, 28));
+        // far away: nothing shared (an empty range)
+        let far = shared_window(w, (5000.0, 264.5));
+        assert!(far.0 > far.1);
+        // a camera right at a step: the columns of both sides' windows only
+        let edge = shared_window(w, (176.0 + 8.0 - 0.2, 264.5));
+        assert!(edge.0 >= -2 && edge.0 <= -1, "{edge:?}");
+        // negative blocks
+        assert_eq!(shared_window((-24, 0, -3, 21), (-168.5, 40.5)), (-24, 0, -3, 21));
     }
 
     #[test]
