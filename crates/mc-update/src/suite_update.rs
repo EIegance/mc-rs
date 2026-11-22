@@ -538,6 +538,10 @@ fn run_locked(
     in_use: &dyn Fn(&Path) -> bool,
     place_file: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<Report, UpdateError> {
+    // (a swap of an earlier run that was killed is undone first, under the lock we hold: the files it had placed return to .staging/files)
+    if !swap::recover_unlocked(install) {
+        return Err(UpdateError::Io("an earlier interrupted update could not be undone yet; close the programs of the suite and try again".into()));
+    }
     let p = plan(install, &v.manifest, pubkey);
     let staging = install.join(STAGING_DIR);
     let blobs_dir = staging.join("blobs");

@@ -184,7 +184,7 @@ fn end_journal(install: &Path, j: Journal) {
 
 /// Undoes the swap a journal in `install` records: for each entry, newest first, the file is put back from its `.old` (a new file is removed). Returns
 /// false when something could not be done (the journal then stays for the next try). Does not look at the update lock: see [`recover_journal`].
-fn recover_unlocked(install: &Path) -> bool {
+pub(crate) fn recover_unlocked(install: &Path) -> bool {
     let p = journal_path(install);
     let Ok(text) = std::fs::read_to_string(&p) else { return true };
     // (a last line cut by the crash is dropped: its action had not started)
@@ -243,9 +243,10 @@ pub fn recover_journal(install: &Path) -> bool {
 /// `files_dir`, so a retry does not download it again). A journal of the steps lets the next start undo a swap that was killed. `place_file` puts
 /// one file in place (the real one is [`place`]; the tests inject a failure).
 pub fn apply_files(install: &Path, files_dir: &Path, names: &[String], place_file: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>) -> Result<(), UpdateError> {
-    // (a journal that is still here belongs to a swap that died: undo it first, we hold the update lock or are the only applier)
-    if !recover_unlocked(install) {
-        return Err(UpdateError::Io("an earlier interrupted update could not be undone yet".into()));
+    // (a journal that is still here belongs to a swap that died, or to one that runs right now: the caller undoes it first under the update lock, see
+    // `recover_unlocked` / `recover_journal`; truncating it here would lose what is needed to undo it)
+    if std::fs::metadata(journal_path(install)).is_ok_and(|m| m.len() > 0) {
+        return Err(UpdateError::Io("an earlier interrupted update has not been undone yet; start the launcher again".into()));
     }
     let mut journal = Journal::create(install)?;
     let src_rel = |name: &str| files_dir.strip_prefix(install).ok().map(|d| format!("{}/{name}", d.to_string_lossy().replace('\\', "/")));
@@ -375,6 +376,8 @@ fn cleanup_dir(dir: &Path, keep: Option<&str>, depth: u32) {
 /// Checks the staging folder again and swaps its files into `install`; on success the staging folder and the pending pointer are removed.
 pub fn apply_staged(install: &Path, staging: &Path, pubkey: Option<&[u8; 32]>) -> Result<(Manifest, Option<Relaunch>), UpdateError> {
     let manifest = bundle::verify_staged(staging, pubkey)?;
+    // (an interrupted swap of an earlier update is undone first; nothing happens while another update of the folder runs)
+    recover_journal(install);
     let relaunch = read_relaunch(staging);
     let names: Vec<String> = manifest.files.iter().map(|f| f.name.clone()).collect();
     apply_files(install, &staging.join("files"), &names, &mut place)?;
