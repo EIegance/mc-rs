@@ -49,10 +49,15 @@ fn wall(w: &mut World) {
     }
 }
 
-/// A one-block pillar 4 high at (0, -14) with a skeleton on it: no way up for a swordsman.
+/// A mound 7 x 7 and 4 high around (0, -14) with a skeleton on its middle: no way up for a swordsman, and no cell on the ground within a block and a half of it (the path
+/// check of the pick lets a goal end that close to its target).
 fn pillar(w: &mut World) {
-    for y in 61..=64 {
-        put(w, 0, y, -14, 1, 0);
+    for x in -3..=3 {
+        for z in -17..=-11 {
+            for y in 61..=64 {
+                put(w, x, y, z, 1, 0);
+            }
+        }
     }
 }
 
@@ -66,9 +71,13 @@ fn voxtact_an_archer_with_no_line_to_a_creeper_walks_to_a_cell_with_one_and_shoo
     let c = monster(&mut w, MobKind::Creeper, 0.5, 61.0, 12.5, true);
     let mut min_d: f64 = 99.0;
     let (mut targeted, mut line) = (false, false);
+    let mut trace = vec![];
     for t in 0..700 {
         hold_at(&mut w, c, 0.5, 61.0, 12.5);
         run(&mut w, 13000 + t, 1);
+        if t % 25 == 0 {
+            trace.push(format!("t{t} g {:?} tgt {:?} c {}", mob(&w, g).map(|m| (m.base.x.round(), m.base.z.round())), target_of(&w, g), health(&w, c)));
+        }
         if mob(&w, g).is_none() || mob(&w, c).is_none() {
             break;
         }
@@ -80,7 +89,7 @@ fn voxtact_an_archer_with_no_line_to_a_creeper_walks_to_a_cell_with_one_and_shoo
     assert!(line, "it walked to a cell with a line of sight");
     assert!(min_d >= super::menace::KEEP - 0.5, "it kept out of the blast range: {min_d:.1}");
     assert!(health(&w, c) < 20.0, "it shot the creeper: {}", health(&w, c));
-    assert!(w.vox.as_ref().unwrap().rt.vantage.vantage_found >= 1);
+    assert!(w.vox.as_ref().unwrap().rt.vantage.vantage_found >= 1, "{}", trace.join(" | "));
 }
 
 #[test]
