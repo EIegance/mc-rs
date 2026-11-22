@@ -285,8 +285,8 @@ mod tests {
             todo.sort_by_key(|&(x, z)| (x - player.0).abs().max((z - player.1).abs()));
             let c = hold_cover(window, player, served, &|x, z| done.contains(&(x, z)));
             if let Some((x0, z0, x1, z1)) = c {
-                for z in (z0 / 16)..(z1 / 16) {
-                    for x in (x0 / 16)..(x1 / 16) {
+                for z in (z0 / 16) as i32..(z1 / 16) as i32 {
+                    for x in (x0 / 16) as i32..(x1 / 16) as i32 {
                         assert!(done.contains(&(x, z)), "step {step}: column ({x}, {z}) is in the cover but not complete");
                     }
                 }
