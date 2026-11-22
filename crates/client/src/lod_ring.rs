@@ -328,7 +328,7 @@ mod tests {
         use mc_lod::select::{select, SelectParams};
         let (rd, player) = (12i32, (0i32, 0i32));
         let window = Some((player.0 - rd, player.0 + rd, player.1 - rd, player.1 + rd));
-        let complete = |x: i32, z: i32| x.abs() < rd && z.abs() <= rd - 1 || x.abs() <= rd - 3 && z.abs() <= rd;
+        let complete = |x: i32, z: i32| x.abs() < rd && z.abs() < rd || x.abs() <= rd - 3 && z.abs() <= rd;
         // (the window's east and north-south edge rings are not compiled)
         let incomplete: Vec<(i32, i32)> = (-rd..=rd).flat_map(|z| (-rd..=rd).map(move |x| (x, z))).filter(|&(x, z)| !complete(x, z)).collect();
         assert!(!incomplete.is_empty());
