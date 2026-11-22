@@ -808,7 +808,7 @@ mod tests {
         messages(&mut n, 0);
         n.voice_message(0, Some(&control::encode_group_leave()));
         assert_eq!(messages(&mut n, 0), [Message::Notice(Notice::TooFast)]);
-        assert!(n.voice.as_ref().unwrap().groups.id_of(1).is_some(), "the gated leave did not happen");
+        assert!(n.voice.as_ref().unwrap().groups.id_of(1) != 0, "the gated leave did not happen");
     }
 
     #[test]
