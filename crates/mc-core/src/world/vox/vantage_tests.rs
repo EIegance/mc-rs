@@ -76,7 +76,15 @@ fn voxtact_an_archer_with_no_line_to_a_creeper_walks_to_a_cell_with_one_and_shoo
         hold_at(&mut w, c, 0.5, 61.0, 12.5);
         run(&mut w, 13000 + t, 1);
         if t % 25 == 0 {
-            trace.push(format!("t{t} g {:?} tgt {:?} c {}", mob(&w, g).map(|m| (m.base.x.round(), m.base.z.round())), target_of(&w, g), health(&w, c)));
+            trace.push(format!(
+                "t{t} g {:?} tgt {:?} c {} kit {} go {:?} creepers {}",
+                mob(&w, g).map(|m| (m.base.x.round(), m.base.z.round())),
+                target_of(&w, g),
+                health(&w, c),
+                mob(&w, g).is_some_and(|m| m.vil.vox.as_deref().is_some_and(|v| v.flags & crate::vox_ext::types::flag::ARCHER != 0)),
+                w.vox.as_ref().unwrap().rt.vantage.go.get(&g),
+                w.vox.as_ref().unwrap().rt.menace.creepers.len()
+            ));
         }
         if mob(&w, g).is_none() || mob(&w, c).is_none() {
             break;
