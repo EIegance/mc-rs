@@ -100,7 +100,8 @@ fn a_larger_size_makes_larger_patches_with_the_same_share() {
     assert!(a2 > base_area * 1.1, "size 2: patches {base_area} -> {a2}");
     assert!(a3 > base_area * 1.1, "size 3: patches {base_area} -> {a3}");
     for s in [s2, s3] {
-        assert!(s > base_share * 0.6 && s < base_share * 1.5, "the share of the land stays about the same: {base_share} -> {s}");
+        // (3 seeds: one window without the biome moves this a lot; the 24-seed test pins the share)
+        assert!(s > base_share * 0.35 && s < base_share * 1.8, "the share of the land stays about the same: {base_share} -> {s}");
     }
 }
 
