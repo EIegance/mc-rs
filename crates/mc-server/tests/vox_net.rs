@@ -654,7 +654,7 @@ fn with_hardening_only_the_first_registers_of_a_connection_are_read() {
     s.net().hardening = true;
     let (flooder, normal) = (join(&mut s, "Flooder"), join(&mut s, "Normal"));
     // the flooder: eight REGISTERs of one huge junk list, then the one that lists the channel
-    let junk: Vec<u8> = (0..2000).flat_map(|i| format!("junk{i}\0").into_bytes()).chain(std::iter::repeat(b'x').take(4000)).collect();
+    let junk: Vec<u8> = (0..2000).flat_map(|i| format!("junk{i}\0").into_bytes()).chain(std::iter::repeat_n(b'x', 4000)).collect();
     for _ in 0..8 {
         send_channel(&mut s, flooder, ch::REGISTER, junk.clone());
     }
