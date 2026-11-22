@@ -1,0 +1,16 @@
+# VOX-HOUSE-SAFETY: a villager cornered by a zombie swings the tool of its trade (the farmer's hoe) at it; a child keeps to the far side. Rust-only, a still of the entity
+# poses the cornered swing sets (`held`, `attack`), on the `ents` world; never compared.
+golden=ents_villagers
+rustonly=1
+seed=1
+x=18.8
+y=5.5
+z=9.4
+yaw=90
+pitch=12
+time=6000
+weather=clear
+wait=200
+e1=villager 14.5 4 8.5 yaw=0 profession=0 held=292 attack=0.35 lattack=0.2
+e2=zombie 14.5 4 9.9 yaw=180 hurt=6
+e3=villager 12.2 4 7.4 yaw=-20 profession=0 age=-24000 amount=0.5 swing=1.0
