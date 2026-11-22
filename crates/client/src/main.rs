@@ -3445,6 +3445,10 @@ impl App {
                 // (P-1: the terrain's transfer block, beside the passes)
                 frame_log::count(LOG[6], g[6]);
                 frame_log::count("#gp_stamps", render_vk::emu::gpass::take_written());
+                // (LOD-GPU-COST: the distant terrain's quads, resident / drawn / of the passed sections)
+                for (name, v) in ["#lod_res_quads", "#lod_drawn_quads", "#lod_all_quads"].into_iter().zip(&render_vk::lod::LOG_QUADS) {
+                    frame_log::count(name, v.load(std::sync::atomic::Ordering::Relaxed));
+                }
             }
         }
         let limiter_at = std::time::Instant::now();

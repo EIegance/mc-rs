@@ -151,6 +151,9 @@ pub struct LodStats {
     pub hiz_hidden: u32,
 }
 
+/// LOD-GPU-COST (diagnostics for the frame log): the resident quads, the quads the GPU selection drew (a few frames ago) and the quads of the sections it passed, of the last opaque pass.
+pub static LOG_QUADS: [std::sync::atomic::AtomicU64; 3] = [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
+
 /// How a pass may break and reopen the rendering scope it records in (LOD-G1: the second phase is compute work, which cannot run inside one). `end` ends the
 /// scope on the pass' command buffer; `resume` opens it again on the same targets, keeping the colour and the depth (`LOAD`), with the multisampled
 /// targets resolved as the caller does.
@@ -915,7 +918,16 @@ impl LodRenderer {
         }
         let scope = Scope { end: &|| nf.end_scope(), resume: &|| nf.resume_scope() };
         match self.record(nf.cmd, nf.target.slot, nf.serial, nf.target.extent, nf.target.color_format, nf.target.samples, p, atlas, Some(&scope)) {
-            Ok(s) => s,
+            Ok(s) => {
+                // (the frame log's counters, `main.rs`: the opaque layer's pass)
+                if p.layer == 0 {
+                    use std::sync::atomic::Ordering::Relaxed;
+                    LOG_QUADS[0].store(s.resident_quads, Relaxed);
+                    LOG_QUADS[1].store(s.quads, Relaxed);
+                    LOG_QUADS[2].store(s.quads_all, Relaxed);
+                }
+                s
+            }
             Err(e) => {
                 eprintln!("[render-vk] lod: the pass could not be recorded: {e}");
                 LodStats::default()
