@@ -30,6 +30,8 @@ pub const RETRY_AFTER: Duration = Duration::from_secs(60);
 pub const MAX_MY_ROWS_TOTAL: usize = 1000;
 /// A `.part` file nobody touched for this long is deleted.
 const PART_MAX_AGE: Duration = Duration::from_secs(3 * 24 * 3600);
+/// A temporary file of a cache write that a crash interrupted is deleted once it is this old (A3, audit 1122: a newer one may be another game's write).
+const TMP_MAX_AGE: Duration = Duration::from_secs(3600);
 
 /// The on-disk cache.
 #[derive(Clone, Debug)]
@@ -172,6 +174,11 @@ impl ArtCache {
         Ok(Some(()))
     }
 
+    /// Run when a connection starts: deletes the temporary files of interrupted writes and stale partial downloads, and trims the cache to its limit.
+    pub fn sweep(&self) {
+        self.evict(None);
+    }
+
     /// Deletes the least recently used files until the cache is within its limit (`keep` is never deleted), and stale partial files.
     pub fn evict(&self, keep: Option<&Path>) {
         let Ok(rd) = std::fs::read_dir(&self.dir) else { return };
@@ -185,6 +192,12 @@ impl ArtCache {
             }
             let name = e.file_name().to_string_lossy().to_string();
             let mtime = md.modified().unwrap_or(now);
+            if name.ends_with(".tmp") {
+                if now.duration_since(mtime).is_ok_and(|age| age > TMP_MAX_AGE) {
+                    let _ = std::fs::remove_file(&path);
+                }
+                continue;
+            }
             if name.ends_with(".part") {
                 if now.duration_since(mtime).is_ok_and(|age| age > PART_MAX_AGE) {
                     let _ = std::fs::remove_file(&path);
@@ -287,6 +300,8 @@ struct Pending {
     /// The timeout fired (once); `retry_at` is when it is asked for again.
     timed_out: bool,
     retry_at: Instant,
+    /// Disk writes of this download refused in a row (the wait before the next ask grows with it: [`retry_backoff`]).
+    failures: u32,
 }
 
 /// Why a file is not coming.
@@ -374,7 +389,7 @@ impl ArtClient {
             return;
         }
         let now = self.now();
-        self.wants.insert(hash, Pending { kind, sent: false, since: now, timed_out: false, retry_at: now + RETRY_AFTER });
+        self.wants.insert(hash, Pending { kind, sent: false, since: now, timed_out: false, retry_at: now + RETRY_AFTER, failures: 0 });
     }
 
     /// Whether the download of `hash` is past the server's fetch timeout (the fallback shows; it is still on its way).
@@ -390,18 +405,20 @@ impl ArtClient {
     /// The fetch timeout: a download that has waited longer than the server's `fetch_timeout_secs` gets one `TimedOut` event; after [`RETRY_AFTER`] it is asked for again
     /// (from the length it holds), and again every [`RETRY_AFTER`].
     fn check_timeouts(&mut self) {
-        let Some(secs) = self.hello.filter(|h| h.enabled).map(|h| h.fetch_timeout_secs).filter(|s| *s > 0) else { return };
+        let Some(h) = self.hello.filter(|h| h.enabled) else { return };
+        let secs = h.fetch_timeout_secs;
         let now = self.now();
         for (hash, w) in self.wants.iter_mut() {
             if !w.timed_out {
-                if now.saturating_duration_since(w.since) >= Duration::from_secs(secs as u64) {
+                if secs > 0 && now.saturating_duration_since(w.since) >= Duration::from_secs(secs as u64) {
                     w.timed_out = true;
                     w.retry_at = now + RETRY_AFTER;
                     self.events.push_back(ArtEvent::TimedOut { hash: *hash, kind: w.kind });
                 }
             } else if now >= w.retry_at {
+                // (a download whose disk writes failed waits by the backoff; a slow one by RETRY_AFTER)
                 w.sent = false;
-                w.retry_at = now + RETRY_AFTER;
+                w.retry_at = now + if w.failures > 0 { retry_backoff(w.failures) } else { RETRY_AFTER };
             }
         }
     }
@@ -653,10 +670,21 @@ impl ArtClient {
             return;
         }
         let Ok(now) = self.cache.append_part(&hash, kind, offset, data) else {
-            self.wants.remove(&hash);
+            // (the disk refused the write: full, or a scanner holds the file. The fallback shows (`TimedOut`) and the download is asked for again from
+            // what it holds, after a wait that grows with each refusal up to a bound: [`retry_backoff`]. A2, audit 1122)
             self.cache.drop_part(&hash, kind);
+            let at = self.now();
+            let Some(w) = self.wants.get_mut(&hash) else { return };
+            w.failures += 1;
+            w.sent = true;
+            w.timed_out = true;
+            w.retry_at = at + retry_backoff(w.failures);
+            self.events.push_back(ArtEvent::TimedOut { hash, kind });
             return;
         };
+        if let Some(w) = self.wants.get_mut(&hash) {
+            w.failures = 0;
+        }
         if now < total {
             return;
         }
@@ -666,6 +694,11 @@ impl ArtClient {
             _ => self.events.push_back(ArtEvent::Damaged(hash)),
         }
     }
+}
+
+/// The wait before a download whose disk writes were refused `failures` times in a row is asked for again: 10 s, 20 s, 40 s ... 5 minutes at most.
+fn retry_backoff(failures: u32) -> Duration {
+    Duration::from_secs((5u64 << failures.min(6)).min(300))
 }
 
 /// A title as sent: control characters removed, 32 characters at most (the server cleans it again).
@@ -1014,6 +1047,58 @@ mod tests {
         assert_eq!(c.take_events(), vec![ArtEvent::Ready { hash, kind: Kind::Painting }]);
         c.advance_clock(Duration::from_secs(500));
         assert!(c.poll().is_empty() && c.take_events().is_empty(), "arrived: nothing more");
+    }
+
+    /// A2 (audit 1122): a disk that refuses the write shows the fallback and asks again, each time after a longer wait; when the disk is back the download arrives.
+    /// (The cache folder is a file here, so nothing can be created in it.)
+    #[test]
+    fn a_refused_disk_write_shows_the_fallback_and_is_retried_with_a_growing_wait() {
+        let t = Tmp::new();
+        std::fs::create_dir_all(&t.0).unwrap();
+        let cdir = t.0.join("cache");
+        std::fs::write(&cdir, b"not a folder").unwrap();
+        let mut c = ArtClient::new(ArtCache::new(&cdir, DEFAULT_CACHE_BYTES));
+        c.on_message(&ToClient::Hello(hello()).encode().unwrap()).unwrap();
+        c.take_events();
+        let bytes = data(65_000, 40);
+        let hash = ch::sha256(&bytes);
+        c.want(hash, Kind::Painting);
+        assert_eq!(wants_of(&c.poll()).len(), 1);
+        c.on_message(&chunk(hash, bytes.len(), 0, &bytes[..30_000])).unwrap();
+        assert_eq!(c.take_events(), vec![ArtEvent::TimedOut { hash, kind: Kind::Painting }]);
+        assert!(c.is_wanted(&hash) && c.is_slow(&hash), "the fallback shows and the download is still wanted");
+        c.advance_clock(Duration::from_secs(9));
+        assert!(c.poll().is_empty(), "inside the first 10 s");
+        c.advance_clock(Duration::from_secs(2));
+        assert_eq!(wants_of(&c.poll()).len(), 1, "after 10 s it is asked again");
+        // refused again: the next wait is 20 s
+        c.on_message(&chunk(hash, bytes.len(), 0, &bytes[..30_000])).unwrap();
+        c.advance_clock(Duration::from_secs(19));
+        assert!(c.poll().is_empty(), "inside the 20 s");
+        c.advance_clock(Duration::from_secs(2));
+        assert_eq!(wants_of(&c.poll()).len(), 1, "then after 20 s");
+        // the disk is back: the download goes on from the start and arrives
+        std::fs::remove_file(&cdir).unwrap();
+        std::fs::create_dir_all(&cdir).unwrap();
+        c.on_message(&chunk(hash, bytes.len(), 0, &bytes[..30_000])).unwrap();
+        c.on_message(&chunk(hash, bytes.len(), 30_000, &bytes[30_000..])).unwrap();
+        assert!(c.take_events().contains(&ArtEvent::Ready { hash, kind: Kind::Painting }));
+        assert!(!c.is_wanted(&hash));
+    }
+
+    /// A3 (audit 1122): a crash in the middle of a cache write leaves its `.tmp` file; a later start deletes the old ones and keeps a fresh one.
+    #[test]
+    fn leftover_temporary_files_of_an_interrupted_write_are_deleted_on_start() {
+        let t = Tmp::new();
+        std::fs::create_dir_all(&t.0).unwrap();
+        let old = t.0.join(format!("{}.tmp", ch::hex(&ch::sha256(b"old"))));
+        let fresh = t.0.join(format!("{}.tmp", ch::hex(&ch::sha256(b"fresh"))));
+        std::fs::write(&old, vec![1u8; 1000]).unwrap();
+        std::fs::write(&fresh, vec![2u8; 1000]).unwrap();
+        std::fs::File::options().write(true).open(&old).unwrap().set_modified(SystemTime::now() - Duration::from_secs(2 * 3600)).unwrap();
+        ArtCache::new(&t.0, DEFAULT_CACHE_BYTES).sweep();
+        assert!(!old.exists(), "an hour old: deleted");
+        assert!(fresh.exists(), "a fresh one may be another game's write in progress");
     }
 
     #[test]

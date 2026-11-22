@@ -256,6 +256,42 @@ fn a_picture_on_a_wall_is_asked_for_downloaded_decoded_and_bound() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_picture_nobody_draws_for_a_while_leaves_memory_and_is_decoded_again_when_drawn() {
+    let _g = turn();
+    new_connection();
+    let dir = tmp("trim");
+    let mut art = client(&dir);
+    let (a, hex_a, _) = store_picture(&art, 2, 2, 1);
+    let (b, hex_b, _) = store_picture(&art, 2, 2, 2);
+    wanted(&mut art, a);
+    wanted(&mut art, b);
+    let mut out = Vec::new();
+    for ev in art.take_events() {
+        on_event(&mut art, &ev, &mut out);
+    }
+    assert!(texture_key(&hex_a).is_some() && texture_key(&hex_b).is_some());
+    let later = Instant::now() + Duration::from_secs(600);
+    // A is drawn at `later`; B was last drawn ten minutes before: B leaves memory, A stays, and both stay on the wall
+    pictures(|p| {
+        p.used.insert(a, later);
+        trim_with(p, later, PICTURE_IDLE, PICTURE_CACHE_BYTES);
+    });
+    assert!(pictures(|p| matches!(p.by_hash.get(&a), Some(Art::Ready(_)))));
+    assert!(pictures(|p| matches!(p.by_hash.get(&b), Some(Art::Cached))));
+    assert_eq!(texture_key(&hex_b), Some(format!("ca:{hex_b}")), "still a picture on the wall");
+    // drawn again: decoded from the cache file
+    let img = texture_image(&hex_b).expect("decoded again from the cache");
+    assert_eq!((img.width, img.height), (32, 32));
+    assert!(pictures(|p| matches!(p.by_hash.get(&b), Some(Art::Ready(_)))));
+    // over the size cap (one picture) the least recently drawn goes first: B was drawn just now, A later
+    let one = img.rgba.len();
+    pictures(|p| trim_with(p, later, Duration::from_secs(3600), one));
+    assert!(pictures(|p| matches!(p.by_hash.get(&a), Some(Art::Ready(_)))), "the most recently drawn stays");
+    assert!(pictures(|p| matches!(p.by_hash.get(&b), Some(Art::Cached))), "the cap drops the older one");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---------------------------------------------------------------------------------------------------------------- EASEL-SHAPES
 
 /// A picture whose left half is a red/green gradient and whose right half is clear.

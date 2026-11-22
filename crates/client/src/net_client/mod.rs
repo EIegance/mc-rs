@@ -554,7 +554,9 @@ impl Remote {
                 crate::custom_painting::new_connection();
                 crate::my_art::new_connection();
                 crate::vox_ui::new_connection();
-                mc_net::art_client::ArtClient::new(mc_net::art_client::ArtCache::new(art_cache_dir(), mc_net::art_client::DEFAULT_CACHE_BYTES))
+                let cache = mc_net::art_client::ArtCache::new(art_cache_dir(), mc_net::art_client::DEFAULT_CACHE_BYTES);
+                cache.sweep();
+                mc_net::art_client::ArtClient::new(cache)
             },
             art_remote: false,
             content_packs: Vec::new(),
