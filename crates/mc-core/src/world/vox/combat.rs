@@ -462,6 +462,10 @@ impl World {
         let Some(t) = m.attack_target else { return false };
         let Some((tx, ty, tz, ..)) = self.target_body(t) else { return false };
         let d = ((e.x - tx).powi(2) + (e.y - ty).powi(2) + (e.z - tz).powi(2)).sqrt();
+        // VOX-GUARD-TACTICS: a swordsman under a target 3 blocks above it for 60 ticks gives it up; an archer shoots it from further away
+        if self.vox_vantage_above_stall(e, ax, t) == Some(true) {
+            return false;
+        }
         if d > SENSE_THROUGH_WALLS && !self.vox_menace_house_mob(t) {
             if self.mob_can_see_cached(e, l, t) || self.vox_vantage_walking(e.id, t) {
                 *blind = 0;

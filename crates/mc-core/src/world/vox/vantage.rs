@@ -40,6 +40,11 @@ pub const ALERT_MARGIN: i32 = 8;
 pub const ALERT_EVERY: i64 = 100;
 /// A monster within a village this many ticks (30 s) alerts its guards.
 pub const LINGER: i64 = 600;
+/// The stall of a guard under a target out of its reach (see `vox_vantage_above_stall`).
+pub const ABOVE_NEAR: f64 = 4.0;
+pub const ABOVE_DY: f64 = 2.5;
+pub const ABOVE_TICKS: i64 = 60;
+pub const ABOVE_SHUN: i64 = 400;
 /// The eye height of a villager.
 const EYE: f64 = 1.62;
 
@@ -59,6 +64,8 @@ pub struct VantageRt {
     pub alerted: HashMap<u64, i64>,
     /// Monster -> the world time it was first seen within a village.
     pub lingering: HashMap<u64, i64>,
+    /// Guard -> (its target, since when it stands under it).
+    pub above: HashMap<u64, (u64, i64)>,
     /// What the tests read: vantage walks found, cover cells taken.
     pub vantage_found: u64,
     pub cover_taken: u64,
@@ -145,6 +152,48 @@ impl World {
         for (a, cell) in due {
             self.vox_guard_alert(a, cell);
         }
+    }
+
+    /// A guard standing within `ABOVE_NEAR` blocks (horizontal) of its target, which is `ABOVE_DY`+ blocks above its feet, for `ABOVE_TICKS`: the path check of the pick lets a goal end
+    /// within a block and a half of its target whatever the height, so a swordsman (or an archer inside its sword range) stood at the foot of the hill hitting air for the rest of the night.
+    /// `None`: not stalled. `Some(true)`: a swordsman gives the target up (it is not picked for `ABOVE_SHUN` ticks and is recorded as unreachable: `cover`). `Some(false)`: an archer keeps it
+    /// and shoots it from a cell 4+ blocks away (`vox_vantage_mark`).
+    pub(in crate::world) fn vox_vantage_above_stall(&mut self, e: &EntityBase, ax: &AnimalCtx, t: u64) -> Option<bool> {
+        if !self.vox_menace_on() || ax.kind != MobKind::Villager {
+            return None;
+        }
+        let (tx, _, tz, _, min_y, _) = self.target_body(t)?;
+        let near = horiz((e.x, e.z), (tx, tz)) <= ABOVE_NEAR && min_y - e.y >= ABOVE_DY;
+        let now = self.time;
+        let rt = &mut self.vox.as_mut()?.rt.vantage;
+        if !near {
+            if !rt.above.is_empty() {
+                rt.above.remove(&e.id);
+            }
+            return None;
+        }
+        let since = match rt.above.get(&e.id) {
+            Some((tt, s)) if *tt == t => *s,
+            _ => {
+                if rt.above.len() > 64 {
+                    rt.above.retain(|_, (_, s)| now - *s < 10 * ABOVE_TICKS);
+                }
+                rt.above.insert(e.id, (t, now));
+                now
+            }
+        };
+        if now - since < ABOVE_TICKS {
+            return None;
+        }
+        rt.above.remove(&e.id);
+        if Self::vox_vantage_archer(ax) {
+            self.vox_vantage_mark(e.id, t);
+            return Some(false);
+        }
+        let c = &mut self.vox.as_mut()?.rt.combat;
+        c.unreach.insert((e.id, t), (now + ABOVE_SHUN, [tx, min_y, tz], [e.x, e.y, e.z]));
+        c.shun.insert((e.id, t), now + ABOVE_SHUN);
+        Some(true)
     }
 
     /// Whether the guard `ax` is a guard of the overhaul with a bow kit.

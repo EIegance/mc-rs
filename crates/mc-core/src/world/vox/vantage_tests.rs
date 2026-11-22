@@ -99,9 +99,6 @@ fn voxtact_an_archer_with_no_line_to_a_creeper_walks_to_a_cell_with_one_and_shoo
     for t in 0..700 {
         hold_at(&mut w, c, 0.5, 61.0, 12.5);
         run(&mut w, 13000 + t, 1);
-        if t == 300 {
-            dump(&w, "creeper", "end", &[("guard", g), ("creeper", c)]);
-        }
         if t % 25 == 0 {
             trace.push(format!(
                 "t{t} g {:?} tgt {:?} c {} kit {} go {:?} creepers {}",
@@ -118,7 +115,10 @@ fn voxtact_an_archer_with_no_line_to_a_creeper_walks_to_a_cell_with_one_and_shoo
         }
         min_d = min_d.min(dist(&w, g, c));
         targeted |= target_of(&w, g) == Some(c);
-        line |= sees(&mut w, g, c);
+        if !line && sees(&mut w, g, c) {
+            line = true;
+            dump(&w, "creeper", "end", &[("guard", g), ("creeper", c)]);
+        }
     }
     assert!(targeted, "the archer took the creeper it could not see");
     assert!(line, "it walked to a cell with a line of sight");
@@ -217,6 +217,28 @@ fn voxtact_an_archer_takes_a_creeper_in_the_open_at_any_distance_in_its_detectio
             }
         }
         assert!(took, "{name}: {}", trace.join(" | "));
+    }
+}
+
+/// A skeleton on the very edge of the mound: the path check lets a guard end within a block and a half of it, at the foot of the mound, 4 blocks under it.
+#[test]
+fn voxtact_a_swordsman_under_a_skeleton_it_cannot_hit_gives_it_up_and_an_archer_shoots_it_from_further_away() {
+    for kit in [false, true] {
+        let mut w = village_world();
+        w.ambient_darkness = 11;
+        pillar(&mut w);
+        let g = if kit { archer(&mut w, 5.5, -13.5) } else { armed_guard(&mut w, 5.5, -13.5) };
+        let s = monster(&mut w, MobKind::Skeleton, 3.5, 65.0, -13.5, false);
+        for t in 0..600 {
+            hold_at(&mut w, s, 3.5, 65.0, -13.5);
+            run(&mut w, 13000 + t, 1);
+        }
+        let c = &w.vox.as_ref().unwrap().rt.combat;
+        if kit {
+            assert!(w.vox_vantage_marked(g, s) || mob(&w, s).is_none_or(|m| m.living.health < 20.0), "the archer shoots it");
+        } else {
+            assert!(c.shun.contains_key(&(g, s)), "the swordsman gave it up");
+        }
     }
 }
 
