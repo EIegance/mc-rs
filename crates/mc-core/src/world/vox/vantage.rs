@@ -21,7 +21,7 @@ pub const SEARCH_RADIUS: i32 = 10;
 pub const SHOOT_FROM: f64 = 18.0;
 pub const KEEP_AWAY: f64 = super::menace::KEEP + 1.5;
 /// Ray traces one search makes at most.
-pub const MAX_TRACES: u32 = 24;
+pub const MAX_TRACES: u32 = 400;
 /// A vantage cell is kept this many ticks; a search that found none is not repeated for `RETRY` ticks.
 pub const GO_KEEP: i64 = 80;
 pub const RETRY: i64 = 40;
@@ -280,7 +280,7 @@ impl World {
                     }
                     break;
                 }
-                if traces >= MAX_TRACES * 2 {
+                if traces >= MAX_TRACES {
                     break;
                 }
             }
