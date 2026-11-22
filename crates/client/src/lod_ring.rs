@@ -300,6 +300,36 @@ mod tests {
         }
     }
 
+    /// LOD-SEAM-HOLD, the picture's reason: the window moved a chunk (a leading ring of columns not compiled yet). The plan made with the old whole-window cover has no node over those
+    /// columns' neighbours' margin (a hole of sky until the real mesh is there); the plan made with the hold cover selects a node over every incomplete column.
+    #[test]
+    fn the_plan_keeps_a_node_over_every_column_whose_real_mesh_is_not_complete() {
+        use mc_lod::select::{select, SelectParams};
+        let (rd, player) = (12i32, (0i32, 0i32));
+        let window = Some((player.0 - rd, player.0 + rd, player.1 - rd, player.1 + rd));
+        let complete = |x: i32, z: i32| x.abs() < rd && z.abs() <= rd - 1 || x.abs() <= rd - 3 && z.abs() <= rd;
+        // (the window's east and north-south edge rings are not compiled)
+        let incomplete: Vec<(i32, i32)> = (-rd..=rd).flat_map(|z| (-rd..=rd).map(move |x| (x, z))).filter(|&(x, z)| !complete(x, z)).collect();
+        assert!(!incomplete.is_empty());
+        let covered_by = |nodes: &[mc_lod::select::Node], cx: i32, cz: i32| {
+            let (bx, bz) = (cx as i64 * 16, cz as i64 * 16);
+            nodes.iter().any(|n| {
+                let r = n.rect();
+                r.0 <= bx && bx < r.2 && r.1 <= bz && bz < r.3
+            })
+        };
+        let plan = |cover| select(&SelectParams::new(8.0, 8.0, cover, 400.0, 2.0));
+        let before = plan(cover_like(window, player, rd));
+        let after = plan(hold_cover(window, player, rd, &complete));
+        let (mut lost_before, mut lost_after) = (0, 0);
+        for &(x, z) in &incomplete {
+            lost_before += usize::from(!covered_by(&before, x, z));
+            lost_after += usize::from(!covered_by(&after, x, z));
+        }
+        assert!(lost_before > 0, "the cover of before drops the nodes over columns that are not compiled");
+        assert_eq!(lost_after, 0, "the hold cover keeps a node over every one of them");
+    }
+
     /// The `cover_rect` of `lod_draw` (the window cut to what the server sends).
     fn cover_like(window: Option<(i32, i32, i32, i32)>, player: (i32, i32), served: i32) -> Option<(i64, i64, i64, i64)> {
         let (x0, x1, z0, z1) = window?;
