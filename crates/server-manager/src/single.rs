@@ -16,7 +16,7 @@ pub struct Guard {
 
 pub enum Lock {
     /// This program is the only one: keep the guard until the end.
-    Held(Guard),
+    Held(#[allow(dead_code)] Guard),
     /// Another manager runs on this data folder.
     Taken,
     /// The lock file cannot be made (a read-only folder): go on without the protection.

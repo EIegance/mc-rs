@@ -17,6 +17,7 @@ pub struct WorldInfo {
 pub const TMP_PREFIX: &str = ".mgr-tmp-";
 
 /// The folders of the profile with a `level.dat`, with their sizes (walks every file: not for the UI thread of a big world, see [`list_quick`]).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn list(profile_dir: &Path) -> Vec<WorldInfo> {
     let mut v = list_quick(profile_dir);
     for w in &mut v {

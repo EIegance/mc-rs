@@ -1225,18 +1225,15 @@ impl App {
             }
             if let Some(a) = answer {
                 self.switch_to = None;
-                match a {
-                    Some(save) => {
-                        let saved = match (save, self.view.as_mut()) {
-                            (true, Some(v)) => v.save_edits(),
-                            _ => Ok(()),
-                        };
-                        match saved {
-                            Ok(()) => self.select(&target),
-                            Err(e) => self.note(false, format!("Not switched, {e}")),
-                        }
+                if let Some(save) = a {
+                    let saved = match (save, self.view.as_mut()) {
+                        (true, Some(v)) => v.save_edits(),
+                        _ => Ok(()),
+                    };
+                    match saved {
+                        Ok(()) => self.select(&target),
+                        Err(e) => self.note(false, format!("Not switched, {e}")),
                     }
-                    None => {}
                 }
             }
         }
