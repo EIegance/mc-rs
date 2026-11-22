@@ -15,6 +15,15 @@ fn big<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     std::thread::Builder::new().stack_size(256 << 20).spawn(f).unwrap().join().unwrap()
 }
 
+/// The config with the rock rim off (what the carvers did before WORLDGEN-FIX-B).
+fn wet(g: &GenConfig) -> GenConfig {
+    let mut g = g.clone();
+    for e in g.carvers.extra.iter_mut().chain(g.deep.carvers.extra.iter_mut()) {
+        e.dry_sides = false;
+    }
+    g
+}
+
 fn dry(g: &GenConfig) -> GenConfig {
     let mut g = g.clone();
     for e in g.carvers.extra.iter_mut().chain(g.deep.carvers.extra.iter_mut()) {
@@ -87,7 +96,7 @@ fn wgfixb_water_probe() {
         .iter()
         .map(|&id| {
             std::thread::spawn(move || {
-                let g = mc_worldgen_config::preset(id).unwrap().gen;
+                let g = wet(&mc_worldgen_config::preset(id).unwrap().gen);
                 let d = dry(&g);
                 let list = sample();
                 let (mut before, mut after, mut water) = ((0, 0), (0, 0), 0);
@@ -113,7 +122,7 @@ fn wgfixb_water_probe() {
 /// A preset with extra carvers: the flag only removes air (never adds a block change elsewhere) and leaves none of the walls the carvers made.
 #[test]
 fn dry_sides_only_keep_cells_and_leave_no_new_wall() {
-    let g = mc_worldgen_config::preset("lush-grottos").unwrap().gen;
+    let g = wet(&mc_worldgen_config::preset("lush-grottos").unwrap().gen);
     assert!(!g.carvers.extra.is_empty());
     let d = dry(&g);
     let list: Vec<(i32, i32)> = (0..4).flat_map(|x| (0..4).map(move |z| (x, z))).collect();
@@ -121,15 +130,25 @@ fn dry_sides_only_keep_cells_and_leave_no_new_wall() {
     assert!(b.0 <= a.0, "walls {} -> {}", a.0, b.0);
 }
 
-/// Off (the default) a config is what it was: the key is not written, and the carvers carve the same.
+/// The presets' carvers have the rim on (and the file says so); a document without the key (a world made before) keeps the old behaviour; false is
+/// left out of the file.
 #[test]
-fn the_flag_is_off_by_default_and_not_in_the_file() {
-    let g = mc_worldgen_config::preset("lush-grottos").unwrap();
-    assert!(g.gen.carvers.extra.iter().all(|e| !e.dry_sides));
-    assert!(!g.canonical_json().contains("dry_sides"));
+fn the_rim_is_on_for_new_carvers_and_off_for_a_document_without_the_key() {
+    let p = mc_worldgen_config::preset("lush-grottos").unwrap();
+    assert!(!p.gen.carvers.extra.is_empty() && p.gen.carvers.extra.iter().all(|e| e.dry_sides));
+    assert!(p.canonical_json().contains("dry_sides"));
+    let mut off = p.clone();
+    for e in off.gen.carvers.extra.iter_mut() {
+        e.dry_sides = false;
+    }
+    assert!(!off.canonical_json().contains("dry_sides"));
+    let e = mc_worldgen_config::ExtraCarver::new(mc_worldgen_config::ExtraKind::Cheese, false);
+    assert!(e.dry_sides);
+    let mut json: serde_json::Value = serde_json::to_value(&e).unwrap();
+    json.as_object_mut().unwrap().remove("dry_sides");
+    let back: mc_worldgen_config::ExtraCarver = serde_json::from_value(json).unwrap();
+    assert!(!back.dry_sides, "an old document keeps the old carve");
 }
-
-type View = (i32, i32, usize, usize, usize);
 
 /// The worst chunk of the sample (most air cells beside water) of a config, and a side view of it: three chunks wide along x, at the z row of
 /// its worst cell, 44 rows tall around it (`at` fixes the view, to show the same place of another config). `.` air, `~` water, `#` anything else.
@@ -192,7 +211,7 @@ fn shot(seed: i64, g: &GenConfig, at: Option<View>) -> (View, Vec<String>, usize
 fn wgfixb_water_shots() {
     let mut out = Vec::new();
     for id in ["echoing-chasms", "cheese-hollows", "lush-grottos"] {
-        let g = mc_worldgen_config::preset(id).unwrap().gen;
+        let g = wet(&mc_worldgen_config::preset(id).unwrap().gen);
         let d = dry(&g);
         let (at, before, nb) = shot(1, &g, None);
         let (_, after, na) = shot(1, &d, Some(at));

@@ -269,3 +269,95 @@ fn wgfixb_size_measure() {
     }
     report(&lines);
 }
+
+/// WGFIXB diagnostic: what surrounds the patches of the desert family under 16 cells (strict 4-connected components): ocean, river, beach, window
+/// edge, another land biome; and a few crops. `WGFIXB_PANIC=1` shows the lines.
+#[test]
+fn wgfixb_tiny_diag() {
+    let fam = family(DESERT);
+    let mut lines = Vec::new();
+    for size in [1.0, 4.0] {
+        let cfg = if size == 1.0 { LayerConfig::vanilla(WorldGeneratorType::Default) } else { with_size(DESERT, size) };
+        // classes: ocean, river, beach, edge, land (the most of the cells around the patch)
+        let mut classes = [0usize; 5];
+        let mut crops = 0;
+        let mut sizes = [0usize; 6]; // 1, 2-3, 4-7, 8-15, 16-63, 64+
+        for seed in 0..8i64 {
+            let g = area(&cfg, seed * 7919 + 1, -N / 2, -N / 2, N, N);
+            let mut seen = vec![false; g.len()];
+            for s in 0..g.len() {
+                if seen[s] || !fam.contains(&g[s]) {
+                    continue;
+                }
+                let mut comp = vec![s];
+                seen[s] = true;
+                let mut k = 0;
+                while k < comp.len() {
+                    let (i, j) = ((comp[k] as i32) % N, (comp[k] as i32) / N);
+                    k += 1;
+                    for (di, dj) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                        let (a, b) = (i + di, j + dj);
+                        if a < 0 || b < 0 || a >= N || b >= N {
+                            continue;
+                        }
+                        let q = (a + b * N) as usize;
+                        if !seen[q] && fam.contains(&g[q]) {
+                            seen[q] = true;
+                            comp.push(q);
+                        }
+                    }
+                }
+                let n = comp.len();
+                sizes[match n {
+                    1 => 0,
+                    2..=3 => 1,
+                    4..=7 => 2,
+                    8..=15 => 3,
+                    16..=63 => 4,
+                    _ => 5,
+                }] += 1;
+                if n >= 16 {
+                    continue;
+                }
+                let mut around = [0usize; 5];
+                for &c in &comp {
+                    let (i, j) = ((c as i32) % N, (c as i32) / N);
+                    for (di, dj) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                        let (a, b) = (i + di, j + dj);
+                        if a < 0 || b < 0 || a >= N || b >= N {
+                            around[3] += 1;
+                            continue;
+                        }
+                        let v = g[(a + b * N) as usize];
+                        if fam.contains(&v) {
+                            continue;
+                        }
+                        around[match v {
+                            OCEAN | 24 | FROZEN_OCEAN => 0,
+                            RIVER | FROZEN_RIVER => 1,
+                            BEACH => 2,
+                            _ => 4,
+                        }] += 1;
+                    }
+                }
+                let top = (0..5).max_by_key(|&c| around[c]).unwrap();
+                classes[top] += 1;
+                if size == 4.0 && crops < 4 && n >= 4 {
+                    crops += 1;
+                    let (ci, cj) = ((comp[0] as i32) % N, (comp[0] as i32) / N);
+                    lines.push(format!("crop seed {seed} size {n} at ({ci},{cj}) (biome ids, hex)"));
+                    for dj in -6..=6 {
+                        let mut r = String::new();
+                        for di in -10..=10 {
+                            let (a, b) = (ci + di, cj + dj);
+                            r.push_str(&if a < 0 || b < 0 || a >= N || b >= N { " .".to_string() } else { format!("{:2x}", g[(a + b * N) as usize]) });
+                        }
+                        lines.push(r);
+                    }
+                }
+            }
+        }
+        lines.push(format!("WGFIXB size {size}: patches by cells [1, 2-3, 4-7, 8-15, 16-63, 64+] = {sizes:?}; tiny patches by main neighbour [ocean, river, beach, edge, land] = {classes:?}"));
+    }
+    report(&lines);
+}
