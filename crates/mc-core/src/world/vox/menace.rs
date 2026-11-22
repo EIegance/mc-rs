@@ -74,6 +74,8 @@ pub const SWING_HELD: i64 = 14;
 pub const CHILD_FEAR: f64 = 7.0;
 /// Free guards sent first to a house alert, and how long such an answer holds (renewed by the next alert).
 pub const ANSWERERS: usize = 2;
+/// A house alert is answered first only when a villager (no guard) is within this many blocks of the monster's cell.
+pub const PROTECT: f64 = 8.0;
 pub const ANSWER_KEEP: i64 = HOUSE_ALERT_EVERY * 2;
 
 /// A village door: (its block, the interior point, the indoors offset).
@@ -708,13 +710,19 @@ impl World {
         let b = Aabb::new(f64::from(c.0) - r, f64::from(c.1) - 24.0, f64::from(c.2) - r, f64::from(c.0) + r, f64::from(c.1) + 24.0, f64::from(c.2) + r);
         let target = [f64::from(cell.0) + 0.5, f64::from(cell.1), f64::from(cell.2) + 0.5];
         let mut free: Vec<(f64, u64)> = Vec::new();
+        // (somebody to protect: a villager that is no guard within `PROTECT` blocks of the cell; an empty house is the guards' ordinary alert)
+        let mut someone = false;
         self.for_each_in_box_of(&b, section_class::MOB, |id, en| {
             let Entity::PathMob(m) = en else { return };
-            if m.kind != MobKind::Villager || m.base.removed || m.living.health <= 0.0 || m.age < 0 || m.vil.village != Some(arena) || m.mob.attack_target.is_some() {
+            if m.kind != MobKind::Villager || m.base.removed || m.living.health <= 0.0 {
                 return;
             }
             let Some(v) = m.vil.vox.as_deref() else { return };
-            if v.prof != Prof::Guard || v.bandit {
+            if v.prof != Prof::Guard && !v.bandit {
+                let p = [m.base.x, m.base.y, m.base.z];
+                someone |= horiz(p, target) <= PROTECT && (p[1] - target[1]).abs() <= HOUSE_DY;
+            }
+            if m.age < 0 || m.vil.village != Some(arena) || m.mob.attack_target.is_some() || v.prof != Prof::Guard || v.bandit {
                 return;
             }
             // (armed: on duty, or no duty system)
@@ -723,6 +731,9 @@ impl World {
             }
             free.push((horiz([m.base.x, m.base.y, m.base.z], target), id));
         });
+        if !someone {
+            return;
+        }
         free.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let Some(vox) = self.vox.as_mut() else { return };
         let m = &mut vox.rt.menace;
