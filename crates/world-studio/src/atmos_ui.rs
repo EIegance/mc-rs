@@ -721,6 +721,17 @@ impl AtmosPage {
                         e.def.size = [(e.def.size[0] * k).clamp(0.01, 1.0), (e.def.size[1] * k).clamp(0.01, 1.0)];
                     }
                 }
+                // screenshot helpers: every profile's fog "Most opaque" and "Density"
+                "fog_opacity" => {
+                    for f in self.profiles.iter_mut().filter_map(|p| p.def.fog.as_mut()) {
+                        f.max_opacity = v.parse().unwrap_or(f.max_opacity);
+                    }
+                }
+                "fog_density" => {
+                    for f in self.profiles.iter_mut().filter_map(|p| p.def.fog.as_mut()) {
+                        f.density = v.parse().unwrap_or(f.density);
+                    }
+                }
                 "radius" => self.controls.radius_chunks = v.parse().unwrap_or(3),
                 "select" => {
                     if let Some(i) = self.profiles.iter().position(|p| p.name == v) {

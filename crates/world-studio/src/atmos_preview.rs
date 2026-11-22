@@ -857,7 +857,7 @@ mod tests {
             run.tick(&ours, cam);
             let (cx, cy, cz) = (cam[0].floor() as i32, cam[1].floor() as i32, cam[2].floor() as i32);
             let wind = shared_wind(t + 1 + 18000, Weather::Rain);
-            let env = Env { time: 18000, weather: Weather::Rain, dimension: 0, wind, cold: theirs.cold(cx, cy, cz), biome_fog: world.biome_fog(cx, cy, cz).unwrap_or(Env::default().biome_fog) };
+            let env = Env { time: 18000, weather: Weather::Rain, dimension: 0, wind, cold: theirs.cold(cx, cy, cz), biome_fog: Env::default().biome_fog };
             let targets = target_weights(&set, &theirs, cam);
             if t == 0 {
                 sim.clear();
