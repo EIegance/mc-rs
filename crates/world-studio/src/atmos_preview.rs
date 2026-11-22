@@ -74,8 +74,8 @@ const EMITTERS: [u8; 7] = [10, 11, 50, 51, 89, 91, 124];
 /// emitting blocks themselves (the page says so).
 pub struct StudioAtmosWorld<'a> {
     pub region: &'a Region,
-    /// (biome id, temperature) of the config's custom biomes (the vanilla table covers the rest).
-    pub bands: &'a [(u32, f32)],
+    /// (biome id, temperature, fog colour `0xRRGGBB`: 0 = none) of the config's custom biomes (the vanilla table covers the rest).
+    pub bands: &'a [(u32, f32, u32)],
 }
 
 impl StudioAtmosWorld<'_> {
@@ -127,6 +127,13 @@ impl AtmosWorld for StudioAtmosWorld<'_> {
         let id = self.biome(x, y, z);
         id != u32::MAX && self.temperature(id).is_some_and(cold_temperature)
     }
+
+    /// As the client reads it: the band cell's own fog colour (a colour of 0 is "none").
+    fn biome_fog(&self, x: i32, y: i32, z: i32) -> Option<[f32; 3]> {
+        let id = self.region.chunk(x >> 4, z >> 4)?.cells.as_ref()?.get(x & 15, y, z & 15)?;
+        let fog = self.bands.iter().find(|b| b.0 == u32::from(id)).map(|b| b.2).filter(|f| *f != 0)?;
+        Some([((fog >> 16) & 255) as f32 / 255.0, ((fog >> 8) & 255) as f32 / 255.0, (fog & 255) as f32 / 255.0])
+    }
 }
 
 /// Where the simulation's camera is: the point the orbit and isometric views look at, the eye of the fly view. World coordinates.
@@ -153,6 +160,8 @@ pub struct Run {
     last_cam: Option<[f64; 3]>,
     pub env: Env,
     atlas: Option<Atlas>,
+    /// What the strips of the loaded set are (the atlas is rebuilt, and uploaded, only when this changes).
+    atlas_key: u64,
 }
 
 impl Default for Run {
@@ -171,6 +180,7 @@ impl Default for Run {
             last_cam: None,
             env: Env::default(),
             atlas: None,
+            atlas_key: 0,
         }
     }
 }
@@ -191,8 +201,17 @@ impl Run {
         };
         self.settings = f.settings;
         if self.set.is_none() || self.rev != f.rev {
+            let key = atlas_key(&f.set);
+            // (a tweak of numbers keeps the same emitters and profiles: the run goes on, so dragging a value does not empty the picture)
+            if self.set.as_ref().is_some_and(|old| same_shape(old, &f.set)) {
+                self.set = Some(f.set);
+                self.rev = f.rev;
+                self.atlas_key = key;
+                return;
+            }
             let quality = self.effective_quality();
-            *self = Run { set: Some(f.set), rev: f.rev, settings: f.settings, sim: AtmosSim::new(SEED, quality), ..Run::default() };
+            let atlas = self.atlas.take();
+            *self = Run { set: Some(f.set), rev: f.rev, settings: f.settings, sim: AtmosSim::new(SEED, quality), atlas, atlas_key: key, ..Run::default() };
         }
     }
 
@@ -218,7 +237,7 @@ impl Run {
         let mut wind = shared_wind(self.clock + i64::from(time), weather);
         wind[0] *= self.settings.wind;
         wind[1] *= self.settings.wind;
-        self.env = Env { time, weather, dimension: 0, wind, cold: world.cold(cx, cy, cz), biome_fog: Env::default().biome_fog };
+        self.env = Env { time, weather, dimension: 0, wind, cold: world.cold(cx, cy, cz), biome_fog: world.biome_fog(cx, cy, cz).unwrap_or(Env::default().biome_fog) };
         let teleported = self.last_cam.is_some_and(|l| (cam[0] - l[0]).abs().max((cam[1] - l[1]).abs()).max((cam[2] - l[2]).abs()) > 32.0);
         let snap = self.last_cam.is_none() || teleported;
         let targets = target_weights(&set, world, cam);
@@ -336,6 +355,8 @@ pub struct StripUv {
 struct Atlas {
     textures: Arc<ParticleTextures>,
     strips: Vec<Option<StripUv>>,
+    /// [`atlas_key`] of the set it was built from.
+    key: u64,
 }
 
 /// A picture: width, height, RGBA pixels.
@@ -411,9 +432,27 @@ fn sheet() -> Rgba {
 
 static TEX_REV: AtomicU64 = AtomicU64::new(1);
 
-fn make_atlas(set: &AtmosSet) -> Atlas {
+fn make_atlas(set: &AtmosSet, key: u64) -> Atlas {
     let (content, strips) = build_atlas(set);
-    Atlas { textures: Arc::new(ParticleTextures { rev: TEX_REV.fetch_add(1, Ordering::Relaxed), sheet: Some(sheet()), content }), strips }
+    Atlas { textures: Arc::new(ParticleTextures { rev: TEX_REV.fetch_add(1, Ordering::Relaxed), sheet: Some(sheet()), content }), strips, key }
+}
+
+/// A number for the strips of a set (which emitter has which picture): the same number, the same atlas.
+fn atlas_key(set: &AtmosSet) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for e in &set.emitters {
+        e.texture.hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Whether two sets have the same emitters and profiles by name and order (only their numbers differ): a running simulation fits both.
+fn same_shape(a: &AtmosSet, b: &AtmosSet) -> bool {
+    a.emitters.len() == b.emitters.len()
+        && a.profiles.len() == b.profiles.len()
+        && a.emitters.iter().zip(&b.emitters).all(|(x, y)| x.key == y.key)
+        && a.profiles.iter().zip(&b.profiles).all(|(x, y)| x.key == y.key && x.emitters == y.emitters)
 }
 
 /// The camera's billboard vectors as the particle shader takes them (`ActiveRenderInfo`'s: the screen's left in `dx`, `dz`, its up in `forwards`, `dy`, `sideways`).
@@ -483,7 +522,10 @@ impl Run {
         }
         let instances = self.instances();
         let biome_fog = self.env.biome_fog;
-        let atlas = self.atlas.get_or_insert_with(|| make_atlas(&set));
+        if self.atlas.as_ref().is_none_or(|a| a.key != self.atlas_key) {
+            self.atlas = Some(make_atlas(&set, self.atlas_key));
+        }
+        let atlas = self.atlas.as_ref()?;
         let (eye, _, _) = cam.view();
         let batch = build_batch(&instances, &set, &atlas.strips, eye, anchor, bias, biome_fog);
         let (view, proj) = cam.view_proj_far(aspect, far_min);
@@ -536,7 +578,7 @@ pub struct BedIn<'a> {
     pub feed: Option<Feed>,
     /// The selected profile's biomes: what the bed can force.
     pub biomes: &'a [(i32, String)],
-    pub bands: &'a [(u32, f32)],
+    pub bands: &'a [(u32, f32, u32)],
     /// Why there is nothing to preview, if so.
     pub note: Option<&'a str>,
     /// What was wrong with the parts that were left out, and the biome names the config does not have.
@@ -609,7 +651,7 @@ impl AtmosBed {
         });
         ui.horizontal_wrapped(|ui| {
             let s = &mut ctl.settings;
-            ui.label("Time").on_hover_text("Which emitters and fogs run (their time conditions). The Studio's own lighting stays at day");
+            ui.label("Time").on_hover_text("Which emitters and fogs run (their time conditions). The light of the picture follows the clock");
             ui.add(egui::Slider::new(&mut s.time, 0..=23999).custom_formatter(|v, _| time_label(v as u32)).trailing_fill(false));
             egui::ComboBox::from_id_salt("atmos-weather").selected_text(match s.weather {
                 Weather::Clear => "Clear",
@@ -815,7 +857,7 @@ mod tests {
             run.tick(&ours, cam);
             let (cx, cy, cz) = (cam[0].floor() as i32, cam[1].floor() as i32, cam[2].floor() as i32);
             let wind = shared_wind(t + 1 + 18000, Weather::Rain);
-            let env = Env { time: 18000, weather: Weather::Rain, dimension: 0, wind, cold: theirs.cold(cx, cy, cz), biome_fog: Env::default().biome_fog };
+            let env = Env { time: 18000, weather: Weather::Rain, dimension: 0, wind, cold: theirs.cold(cx, cy, cz), biome_fog: world.biome_fog(cx, cy, cz).unwrap_or(Env::default().biome_fog) };
             let targets = target_weights(&set, &theirs, cam);
             if t == 0 {
                 sim.clear();
@@ -1044,13 +1086,13 @@ mod tests {
         assert!(sp.batch.len() > 20, "{}", sp.batch.len());
         let tex = sp.textures.as_ref().unwrap();
         assert!(tex.sheet.is_some());
-        // the same set keeps the same textures revision; a new set gets a new one
+        // the same set keeps the same textures revision (a new rev with the same pictures too: nothing to upload again)
         let again = run.particles(&cam, 1.5, 0.0, (-16, -16), 0).unwrap();
         assert_eq!(again.textures.as_ref().unwrap().rev, tex.rev);
         run.configure(Some(Feed { set, rev: 2, settings: Settings::default() }));
         run.tick(&world, [4.0, 66.0, 8.0]);
         let fresh = run.particles(&cam, 1.5, 0.0, (-16, -16), 0).unwrap();
-        assert!(fresh.textures.as_ref().unwrap().rev > tex.rev);
+        assert_eq!(fresh.textures.as_ref().unwrap().rev, tex.rev);
         // quality Off: nothing
         run.configure(Some(Feed { set: run.set.clone().unwrap(), rev: 2, settings: Settings { particles: false, ..Settings::default() } }));
         run.tick(&world, [4.0, 66.0, 8.0]);
@@ -1059,6 +1101,70 @@ mod tests {
         let (w, h, px) = fallback_sheet();
         assert_eq!((w, h), (256, 256));
         assert!(px[(8 * 256 + 8) * 4 + 3] > 240 && px[3] < 40, "opaque in the middle of a cell, clear at its corner");
+    }
+
+    #[test]
+    fn a_tweak_keeps_the_run_and_the_atlas_but_new_strips_rebuild_them() {
+        let (region, _) = bed();
+        let world = StudioAtmosWorld { region: &region, bands: &[] };
+        let cam = Camera::framing(CamMode::Fly, 64.0);
+        let set = set_with(["forest", "ice_plains"]);
+        let mut run = Run::default();
+        run.configure(Some(Feed { set: set.clone(), rev: 1, settings: Settings::default() }));
+        for _ in 0..120 {
+            run.tick(&world, [4.0, 66.0, 8.0]);
+        }
+        let alive = run.sim.particles.len();
+        assert!(alive > 0);
+        // a changed number (dragging a value): a new rev, the same emitters: the particles go on
+        let mut tweaked = (*set).clone();
+        tweaked.emitters[0].def.rate += 1.0;
+        run.configure(Some(Feed { set: Arc::new(tweaked), rev: 2, settings: Settings::default() }));
+        assert_eq!((run.rev, run.sim.particles.len()), (2, alive));
+        // another set of emitters: a fresh run
+        run.configure(Some(Feed { set: Arc::new(strip_set()), rev: 3, settings: Settings::default() }));
+        assert!(run.sim.particles.is_empty());
+        // the atlas is built once for the same strips, whatever the rev, and again for another picture
+        let s1 = strip_set();
+        let mut run = Run::default();
+        run.configure(Some(Feed { set: Arc::new(s1.clone()), rev: 1, settings: Settings::default() }));
+        let a = run.particles(&cam, 1.5, 0.0, (-16, -16), 0).unwrap().textures.as_ref().unwrap().rev;
+        let mut s2 = s1.clone();
+        s2.emitters[0].def.rate += 1.0;
+        run.configure(Some(Feed { set: Arc::new(s2), rev: 2, settings: Settings::default() }));
+        let b = run.particles(&cam, 1.5, 0.0, (-16, -16), 0).unwrap().textures.as_ref().unwrap().rev;
+        assert_eq!(a, b, "the same strips are not uploaded again");
+        let mut s3 = s1.clone();
+        s3.emitters[0].texture = Some(test_strip(4, 8, 99));
+        run.configure(Some(Feed { set: Arc::new(s3), rev: 3, settings: Settings::default() }));
+        let c = run.particles(&cam, 1.5, 0.0, (-16, -16), 0).unwrap().textures.as_ref().unwrap().rev;
+        assert!(c > b, "another picture is");
+    }
+
+    #[test]
+    fn a_band_biomes_own_fog_colour_is_the_biome_fog_of_the_preview() {
+        use mc_core::band_cells::BiomeCells;
+        let mut cells = BiomeCells::new();
+        cells.set(3, 64, 3, 40);
+        let c = ChunkBlocks { cx: 0, cz: 0, kind: Kind::Full, ids: vec![0; CHUNK_BLOCKS], meta: Vec::new(), biomes: [1; 256], origin: 0, cells: Some(Arc::new(cells)), y0: 0 };
+        let mut region = Region::new(0, 0, 1);
+        region.set(Arc::new(c));
+        let bands = [(40u32, 0.5f32, 0x336699u32), (41, 0.5, 0)];
+        let w = StudioAtmosWorld { region: &region, bands: &bands };
+        let got = w.biome_fog(3, 64, 3).expect("the band's fog colour");
+        assert!((got[0] - 0.2).abs() < 1e-6 && (got[1] - 0.4).abs() < 1e-6 && (got[2] - 0.6).abs() < 1e-6, "{got:?}");
+        assert_eq!(w.biome_fog(4, 64, 3), None, "outside the band");
+        assert_eq!(w.biome_fog(100, 64, 3), None, "no chunk");
+        let none = StudioAtmosWorld { region: &region, bands: &[(40, 0.5, 0)] };
+        assert_eq!(none.biome_fog(3, 64, 3), None, "a colour of 0 is none, as in the game");
+        // and the run reads it
+        let set = set_with(["forest", "ice_plains"]);
+        let mut run = Run::default();
+        run.configure(Some(Feed { set, rev: 1, settings: Settings::default() }));
+        run.tick(&w, [3.5, 64.5, 3.5]);
+        assert!((run.env.biome_fog[2] - 0.6).abs() < 1e-6);
+        run.tick(&w, [4.5, 64.5, 3.5]);
+        assert_eq!(run.env.biome_fog, Env::default().biome_fog);
     }
 
     #[test]
