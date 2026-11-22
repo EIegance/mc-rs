@@ -140,25 +140,83 @@ pub fn hold_cover(window: Option<(i32, i32, i32, i32)>, player: (i32, i32), serv
     (x0 <= x1 && z0 <= z1).then(|| (x0 as i64 * 16, z0 as i64 * 16, (x1 as i64 + 1) * 16, (z1 as i64 + 1) * 16))
 }
 
-/// LOD-SEAM-HOLD: the columns the renderer's window will hold when it is placed round the camera at `cam` (blocks), `(x0, x1, z0, z1)` inclusive, for a window of the size of `window`.
+/// LOD-SEAM-HOLD: the columns a window of `n` columns holds when it is placed round the camera block `c` (one axis): the origins are the multiples of 16 in
+/// `[c - 8 - 8n, c - 8 + 8n)` (`sortChunks`), `(first, last)` inclusive.
+fn window_axis(n: i32, c: i32) -> (i32, i32) {
+    let lo = (c - 8 - n * 8).div_euclid(16) + i32::from((c - 8 - n * 8).rem_euclid(16) != 0);
+    (lo, lo + n - 1)
+}
+
+/// The window of `n` columns placed round the camera at `cam` (blocks), `(x0, x1, z0, z1)` inclusive.
+pub fn window_at(n: i32, cam: (f64, f64)) -> (i32, i32, i32, i32) {
+    let (x0, x1) = window_axis(n, cam.0.floor() as i32);
+    let (z0, z1) = window_axis(n, cam.1.floor() as i32);
+    (x0, x1, z0, z1)
+}
+
+/// The most blocks of horizontal move per tick the handover tolerance follows (a teleport is not a speed: the window is placed at the new camera at once).
+pub const MAX_TOLERANCE: f64 = 16.0;
+
+/// LOD-SEAM-HOLD (P19-2): how far the camera of the frame that places the window may be from the camera of the tick that made the mask, blocks: the 1 block of
+/// the frame's partial tick and rounding, plus a whole tick of the horizontal move (the tick may run before the player's move: `speed` blocks a tick). A flight
+/// of over 1 block a tick steps the window within one tick, and a tolerance of 1 let the mask hide the LOD over a column whose mesh the frame then freed.
+pub fn move_tolerance(prev: Option<(f64, f64)>, cur: (f64, f64)) -> f64 {
+    let speed = prev.map_or(0.0, |p| ((cur.0 - p.0).powi(2) + (cur.1 - p.1).powi(2)).sqrt());
+    1.0 + speed.min(MAX_TOLERANCE)
+}
+
+/// LOD-SEAM-HOLD: the columns the renderer's window will hold when it is placed round the camera at `cam` (blocks), `(x0, x1, z0, z1)` inclusive, for a window of the size of `window`
+/// (or of `target` columns when the renderer is about to be made for another view distance: the frame reloads it, P19-9).
 /// The tick that makes the cover mask runs before the frame places the window (`sortChunks`: the origins of a window of n columns are the multiples of 16 in
 /// `[c0 - 8n, c0 + 8n)`, `c0` = the camera's block - 8), so the mask made from the old window hides the distant terrain over columns whose meshes the frame is about to free:
 /// a hole for one frame on a teleport, a thin one on every window step. The mask is cut to the columns the old window and the new one share. The camera of the frame
-/// may differ from `cam` by a fraction of a block: the columns of the window at `cam` +- 1 block are shared too.
-pub fn shared_window(window: (i32, i32, i32, i32), cam: (f64, f64)) -> (i32, i32, i32, i32) {
-    fn axis(n: i32, c: i32) -> (i32, i32) {
-        let lo = (c - 8 - n * 8).div_euclid(16) + i32::from((c - 8 - n * 8).rem_euclid(16) != 0);
-        (lo, lo + n - 1)
-    }
-    let (nx, nz) = (window.1 - window.0 + 1, window.3 - window.2 + 1);
+/// may differ from `cam` by `tol` blocks (see [`move_tolerance`]): the columns of the window at `cam` +- `tol` are shared too (the window's edges move with the camera
+/// monotonically, so the two extremes bound every camera between).
+pub fn shared_window(window: (i32, i32, i32, i32), cam: (f64, f64), tol: f64, target: Option<i32>) -> (i32, i32, i32, i32) {
+    let (nx, nz) = match target {
+        Some(n) => (n, n),
+        None => (window.1 - window.0 + 1, window.3 - window.2 + 1),
+    };
     let (mut x0, mut x1, mut z0, mut z1) = window;
-    for dx in [-1.0, 0.0, 1.0] {
-        let (a, b) = axis(nx, (cam.0 + dx).floor() as i32);
+    for d in [-tol, 0.0, tol] {
+        let (a, b) = window_axis(nx, (cam.0 + d).floor() as i32);
         (x0, x1) = (x0.max(a), x1.min(b));
-        let (a, b) = axis(nz, (cam.1 + dx).floor() as i32);
+        let (a, b) = window_axis(nz, (cam.1 + d).floor() as i32);
         (z0, z1) = (z0.max(a), z1.min(b));
     }
     (x0, x1, z0, z1)
+}
+
+/// A window of this many columns or fewer (render distance 16) has no plan cover at all: the distant terrain stays resident under every real column, as in single
+/// player (the cost is small: a window of 33 is 1 089 columns), so lowering the render distance or stepping the window never leaves a column with neither.
+pub const SMALL_WINDOW: i32 = 33;
+
+/// P19-2 residual 2, P19-9: the plan cover without the ring, for a renderer window of `count` columns: none for a small window, else [`hold_cover`] taken in by
+/// [`HOLD_MARGIN`] chunks (the ring's margin: the nodes of the outer two chunks stay resident, so the trailing columns of a window step and the first columns left
+/// by a lower render distance have a node waiting under them).
+pub fn plan_hold_cover(window: Option<(i32, i32, i32, i32)>, player: (i32, i32), served: i32, count: i32, complete: &dyn Fn(i32, i32) -> bool) -> Option<(i64, i64, i64, i64)> {
+    if count <= SMALL_WINDOW {
+        return None;
+    }
+    let (x0, z0, x1, z1) = hold_cover(window, player, served, complete)?;
+    let m = HOLD_MARGIN as i64 * 16;
+    let r = (x0 + m, z0 + m, x1 - m, z1 - m);
+    (r.0 < r.2 && r.1 < r.3).then_some(r)
+}
+
+/// P19-9: whether the real columns that a smaller window (`target` columns, placed round the camera at `cam`) is about to drop are all drawn by the distant terrain
+/// already: `needs(cx, cz)` says a column has a real mesh worth waiting for, `ready(cx, cz)` that the distant terrain certainly draws it. True when the window does not shrink.
+pub fn drop_is_covered(window: (i32, i32, i32, i32), cam: (f64, f64), target: i32, needs: &dyn Fn(i32, i32) -> bool, ready: &dyn Fn(i32, i32) -> bool) -> bool {
+    let keep = window_at(target, cam);
+    for cz in window.2..=window.3 {
+        for cx in window.0..=window.1 {
+            let kept = cx >= keep.0 && cx <= keep.1 && cz >= keep.2 && cz <= keep.3;
+            if !kept && needs(cx, cz) && !ready(cx, cz) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Which columns of the window the distant terrain's cover mask hides: those the real terrain draws a mesh for. `meshed` says which columns have a real
@@ -363,19 +421,149 @@ mod tests {
     fn the_shared_window_is_what_the_old_and_the_new_window_hold() {
         // the bench's window: 25 columns, camera at block 175.5 / 264.5 -> columns -2..=22 / 4..=28
         let w = (-2, 22, 4, 28);
-        assert_eq!(shared_window(w, (175.5, 264.5)), w, "the window stays where it is");
+        assert_eq!(shared_window(w, (175.5, 264.5), 1.0, None), w, "the window stays where it is");
         // one chunk east: the first column goes (the new window is -1..=23)
-        assert_eq!(shared_window(w, (175.5 + 16.0, 264.5)), (-1, 22, 4, 28));
+        assert_eq!(shared_window(w, (175.5 + 16.0, 264.5), 1.0, None), (-1, 22, 4, 28));
         // a teleport 160 blocks east: ten columns are shared
-        assert_eq!(shared_window(w, (175.5 + 160.0, 264.5)), (8, 22, 4, 28));
+        assert_eq!(shared_window(w, (175.5 + 160.0, 264.5), 1.0, None), (8, 22, 4, 28));
         // far away: nothing shared (an empty range)
-        let far = shared_window(w, (5000.0, 264.5));
+        let far = shared_window(w, (5000.0, 264.5), 1.0, None);
         assert!(far.0 > far.1);
         // a camera right at a step: the columns of both sides' windows only
-        let edge = shared_window(w, (176.0 + 8.0 - 0.2, 264.5));
+        let edge = shared_window(w, (176.0 + 8.0 - 0.2, 264.5), 1.0, None);
         assert!(edge.0 >= -2 && edge.0 <= -1, "{edge:?}");
         // negative blocks
-        assert_eq!(shared_window((-23, 1, -10, 14), (-168.5, 40.5)), (-23, 1, -10, 14));
+        assert_eq!(shared_window((-23, 1, -10, 14), (-168.5, 40.5), 1.0, None), (-23, 1, -10, 14));
+    }
+
+    /// P19-2 residual 1: the window the frame places is the window at the camera of the frame, a tick of move away from the one the mask was made at. Whatever the
+    /// speed (0.1 to 5 blocks a tick, on any heading), the mask's window must lie inside it: a column in the mask that the frame's window no longer holds is a hole
+    /// (the LOD hidden over a mesh that was freed).
+    #[test]
+    fn the_shared_window_lies_inside_the_window_of_the_next_frame_at_any_speed() {
+        let mut g = Lcg(19);
+        for &speed in &[0.1f64, 0.2, 0.5, 1.0, 1.5, 2.0, 3.5, 5.0] {
+            for n in [9, 25, 33, 65] {
+                let heading = f64::from(g.below(360)).to_radians();
+                let step = (speed * heading.cos(), speed * heading.sin());
+                let mut cam = (f64::from(g.below(4000)) - 2000.0 + 0.37, f64::from(g.below(4000)) - 2000.0 + 0.61);
+                let mut prev = Some((cam.0 - step.0, cam.1 - step.1));
+                let mut window = window_at(n, cam);
+                for tick in 0..600 {
+                    // (the tick: the mask is made for the window now placed, at this tick's camera)
+                    let tol = move_tolerance(prev, cam);
+                    let mask = shared_window(window, cam, tol, None);
+                    // (the frame: the player moved one more tick, the window is placed at that camera, the sort needs 4 blocks, as `render_pass`)
+                    let next = (cam.0 + step.0, cam.1 + step.1);
+                    let placed = window_at(n, next);
+                    for cx in mask.0..=mask.1 {
+                        assert!(cx >= placed.0 && cx <= placed.1, "speed {speed} n {n} tick {tick}: mask column x {cx} outside the next window {placed:?} (tol {tol})");
+                    }
+                    for cz in mask.2..=mask.3 {
+                        assert!(cz >= placed.2 && cz <= placed.3, "speed {speed} n {n} tick {tick}: mask column z {cz} outside the next window {placed:?} (tol {tol})");
+                    }
+                    prev = Some(cam);
+                    cam = next;
+                    window = placed;
+                }
+            }
+        }
+    }
+
+    /// The tolerance of 1 block (before P19-2) does fail above 1 block a tick: the regression the property above guards.
+    #[test]
+    fn a_tolerance_of_one_block_is_not_enough_for_a_flight_of_two_blocks_a_tick() {
+        let n = 25;
+        let mut cam = (3.2, 3.2);
+        let mut broke = false;
+        for _ in 0..200 {
+            let window = window_at(n, cam);
+            let mask = shared_window(window, cam, 1.0, None);
+            let placed = window_at(n, (cam.0 + 2.0, cam.1));
+            broke |= mask.0 < placed.0 || mask.1 > placed.1;
+            cam.0 += 2.0;
+        }
+        assert!(broke, "with tolerance 1 a window step falls inside one tick at 2 blocks a tick");
+    }
+
+    #[test]
+    fn the_tolerance_follows_the_speed_and_a_teleport_is_capped() {
+        assert_eq!(move_tolerance(None, (0.0, 0.0)), 1.0);
+        assert_eq!(move_tolerance(Some((0.0, 0.0)), (0.0, 0.0)), 1.0, "standing");
+        assert!((move_tolerance(Some((0.0, 0.0)), (0.3, 0.4)) - 1.5).abs() < 1e-9);
+        assert_eq!(move_tolerance(Some((0.0, 0.0)), (5000.0, 0.0)), 1.0 + MAX_TOLERANCE, "a teleport is not a speed");
+    }
+
+    /// P19-9: the tick that sees the render distance change (the frame reloads the window for the new size) makes the mask for the new window: the columns of the
+    /// annulus the new window drops are not hidden (their meshes are gone in the frame), and nothing outside the new window is.
+    #[test]
+    fn a_lower_render_distance_takes_the_dropped_columns_out_of_the_mask() {
+        let cam = (200.5, -40.5);
+        for (old_n, new_n) in [(65, 17), (65, 33), (33, 13), (25, 9), (17, 5)] {
+            let old = window_at(old_n, cam);
+            let mask = shared_window(old, cam, 1.0, Some(new_n));
+            let new = window_at(new_n, cam);
+            assert!(mask.0 >= new.0 && mask.1 <= new.1 && mask.2 >= new.2 && mask.3 <= new.3, "{old_n} -> {new_n}: {mask:?} not inside {new:?}");
+            // (and the mask keeps what both hold, minus the tolerance's one column: not empty)
+            assert!(mask.0 <= mask.1 && mask.2 <= mask.3, "{old_n} -> {new_n} left nothing");
+            assert!(mask.1 - mask.0 + 1 >= new_n - 2, "{old_n} -> {new_n}: only the tolerance's columns are lost");
+        }
+        // a larger render distance: the mask follows what the old window holds
+        let old = window_at(17, cam);
+        assert_eq!(shared_window(old, cam, 1.0, Some(65)), old);
+    }
+
+    #[test]
+    fn the_plan_cover_without_the_ring_is_none_for_a_small_window_and_taken_in_by_the_margin() {
+        let w = Some((-20, 20, -20, 20));
+        let all = |_: i32, _: i32| true;
+        for count in [5, 17, 33] {
+            assert_eq!(plan_hold_cover(w, (0, 0), 20, count, &all), None, "a window of {count} columns has no cover");
+        }
+        // 41 columns, complete: the whole window cut to the server, less two chunks each side
+        assert_eq!(plan_hold_cover(w, (0, 0), 20, 41, &all), Some((-18 * 16, -18 * 16, 19 * 16, 19 * 16)));
+        // (before: the whole window: -20..=20 -> (-320, 336))
+        assert_eq!(hold_cover(w, (0, 0), 20, &all), Some((-320, -320, 336, 336)));
+        // an incomplete column at distance 4 closes the square to 3 chunks, then the margin leaves one chunk
+        assert_eq!(plan_hold_cover(w, (0, 0), 20, 41, &|x, z| x.abs().max(z.abs()) != 4), Some((-16, -16, 32, 32)));
+        // two chunks only: nothing is left
+        assert_eq!(plan_hold_cover(w, (0, 0), 20, 41, &|x, z| x.abs().max(z.abs()) != 2), None);
+        assert_eq!(plan_hold_cover(None, (0, 0), 20, 41, &all), None);
+    }
+
+    /// P19-2 residual 2: the trailing ring of a window step has a node waiting. Window of 41 columns, the player steps one chunk east at a time: the column that
+    /// leaves the window (the trailing one) must lie outside the cover that was made before the step.
+    #[test]
+    fn the_trailing_columns_of_a_window_step_are_outside_the_plan_cover() {
+        let all = |_: i32, _: i32| true;
+        let mut player = (0i32, 0i32);
+        for _ in 0..40 {
+            let window = Some((player.0 - 20, player.0 + 20, player.1 - 20, player.1 + 20));
+            let (x0, _, _, _) = plan_hold_cover(window, player, 20, 41, &all).expect("a cover");
+            // (the columns that the next two steps drop: the window's two trailing columns: both outside the cover)
+            let trailing = player.0 - 20;
+            assert!(x0 / 16 > i64::from(trailing + 1), "the cover starts at chunk {} but the window's trailing columns are {}, {}", x0 / 16, trailing, trailing + 1);
+            player.0 += 1;
+        }
+    }
+
+    #[test]
+    fn a_drop_is_covered_once_every_meshed_column_it_takes_is_ready() {
+        let cam = (8.0, 8.0);
+        let old = window_at(33, cam);
+        let none = |_: i32, _: i32| false;
+        let every = |_: i32, _: i32| true;
+        let keep = window_at(9, cam);
+        let inside = |x: i32, z: i32| x >= keep.0 && x <= keep.1 && z >= keep.2 && z <= keep.3;
+        assert!(!drop_is_covered(old, cam, 9, &every, &none), "nothing ready: the drop waits");
+        assert!(drop_is_covered(old, cam, 9, &every, &every));
+        assert!(drop_is_covered(old, cam, 9, &none, &none), "no real mesh to lose: nothing to wait for");
+        assert!(drop_is_covered(old, cam, 9, &every, &inside) == false, "the inside columns being ready is no help");
+        assert!(drop_is_covered(old, cam, 33, &every, &none), "no drop: nothing to wait for");
+        assert!(drop_is_covered(old, cam, 41, &every, &none), "a bigger window: nothing to wait for");
+        // one annulus column not ready
+        let one_missing = |x: i32, z: i32| (x, z) != (old.0, old.2);
+        assert!(!drop_is_covered(old, cam, 9, &every, &one_missing));
     }
 
     #[test]
