@@ -233,6 +233,7 @@ fn tint_color(colors: &Colormaps, biome: i32, kind: u32) -> u32 {
         (TINT_FOLIAGE, Some(b)) => colors.foliage_color(b) as u32 & 0xFF_FFFF,
         // (1.6.4's water texture is already blue: the multiplier is white except in the swamp)
         (TINT_WATER, _) if biome == 6 => 0xE0FFAE,
+        (TINT_WATER, _) if std::env::var("MC_LODWATER_TINT").is_ok() => u32::from_str_radix(&std::env::var("MC_LODWATER_TINT").unwrap(), 16).unwrap_or(0xFF_FFFF),
         (TINT_SPRUCE, _) => 0x619961,
         (TINT_BIRCH, _) => 0x80A755,
         _ => 0xFF_FFFF,
