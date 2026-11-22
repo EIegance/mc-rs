@@ -49,6 +49,7 @@ impl World {
         self.vox_menace_tick();
         // VOX-GUARD-TACTICS: a creeper in a village is the guards' business (an alert at it, so a patrol out does not leave it to sit there)
         self.vox_vantage_creeper_alert();
+        self.vox_vantage_linger_alert();
         // VOX-THREATS hook 2: the threats' 20-tick step (live strikes, awareness, off-screen results, credited repairs)
         if self.time % 20 == 0 {
             self.vox_threat_tick();

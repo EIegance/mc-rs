@@ -38,6 +38,8 @@ pub const COMPANY_RANGE: f64 = 16.0;
 /// A creeper alerts the guards of the village it is within `ALERT_MARGIN` blocks of the radius of, every `ALERT_EVERY` ticks.
 pub const ALERT_MARGIN: i32 = 8;
 pub const ALERT_EVERY: i64 = 100;
+/// A monster within a village this many ticks (30 s) alerts its guards.
+pub const LINGER: i64 = 600;
 /// The eye height of a villager.
 const EYE: f64 = 1.62;
 
@@ -55,6 +57,8 @@ pub struct VantageRt {
     pub cover: HashMap<u64, ([i32; 3], i64)>,
     /// Creeper -> the world time of its last alert.
     pub alerted: HashMap<u64, i64>,
+    /// Monster -> the world time it was first seen within a village.
+    pub lingering: HashMap<u64, i64>,
     /// What the tests read: vantage walks found, cover cells taken.
     pub vantage_found: u64,
     pub cover_taken: u64,
@@ -96,6 +100,47 @@ impl World {
                     m.insert(c.id, now);
                 }
             }
+        }
+        for (a, cell) in due {
+            self.vox_guard_alert(a, cell);
+        }
+    }
+
+    /// A monster that has stayed within a village's radius (+ `ALERT_MARGIN`) for `LINGER` ticks alerts its guards (every `ALERT_EVERY` ticks, looked at every 100th tick): a patrol
+    /// out holds to its leash and leaves a monster standing at the village's edge to nobody (a spider outside the leader's reach stayed alive for the whole night). Ranged monsters
+    /// (a skeleton on a hill: a swordsman has no way to it, `cover` and the archers are its answer), endermen and creepers (above) are left out.
+    pub(in crate::world) fn vox_vantage_linger_alert(&mut self) {
+        let now = self.time;
+        if now % 100 != 0 || !self.vox_menace_on() || self.villages.list.is_empty() {
+            return;
+        }
+        let mut seen: HashMap<u64, i64> = HashMap::new();
+        let mut due: Vec<(usize, (i32, i32, i32))> = Vec::new();
+        for &a in &self.villages.list {
+            let v = &self.villages.arena[a];
+            let (c, r) = (v.center, f64::from(v.radius.max(16) + ALERT_MARGIN));
+            if !self.is_chunk_loaded_at(c.0 >> 4, c.2 >> 4) {
+                continue;
+            }
+            let b = Aabb::new(f64::from(c.0) - r, f64::from(c.1) - 16.0, f64::from(c.2) - r, f64::from(c.0) + r, f64::from(c.1) + 16.0, f64::from(c.2) + r);
+            let prev = self.vox.as_ref().map(|v| &v.rt.vantage.lingering);
+            self.for_each_in_box_of(&b, section_class::MONSTER, |id, en| {
+                let Entity::PathMob(m) = en else { return };
+                if m.base.removed || m.living.health <= 0.0 || !super::super::targets::is_monster_kind(m.kind) || matches!(m.kind, MobKind::Enderman | MobKind::Creeper | MobKind::Skeleton | MobKind::Witch) {
+                    return;
+                }
+                if (m.base.x - f64::from(c.0)).hypot(m.base.z - f64::from(c.2)) > r {
+                    return;
+                }
+                let first = prev.and_then(|p| p.get(&id)).copied().unwrap_or(now);
+                seen.insert(id, first);
+                if now - first >= LINGER {
+                    due.push((a, (floor_d(m.base.x), floor_d(m.base.y), floor_d(m.base.z))));
+                }
+            });
+        }
+        if let Some(v) = self.vox.as_mut() {
+            v.rt.vantage.lingering = seen;
         }
         for (a, cell) in due {
             self.vox_guard_alert(a, cell);

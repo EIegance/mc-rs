@@ -24,12 +24,25 @@ fn archer(w: &mut World, x: f64, z: f64) -> u64 {
     g
 }
 
+thread_local! {
+    static SCENE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// With `VOXTACT_SCENE` set a test ends with a panic that prints the lines (a passing test's output is hidden).
+fn flush_scene() {
+    if std::env::var("VOXTACT_SCENE").is_ok() {
+        let lines = SCENE.with(|s| s.borrow().join("\n"));
+        panic!("SCENE\n{lines}");
+    }
+}
+
 /// One line per mob for the screenshot script (`voxtact_shots.py`, scratch): the scene name, the moment, kind, position, body yaw, head yaw, whether the guard holds the bow.
 fn dump(w: &World, name: &str, tag: &str, ids: &[(&str, u64)]) {
     for (kind, id) in ids {
         if let Some(m) = mob(w, *id) {
             let bow = m.living.equipment[0].as_ref().is_some_and(|s| s.id == BOW);
-            eprintln!("VOXTACT {name} {tag} {kind} {:.2} {:.2} {:.2} {:.0} {:.0} {}", m.base.x, m.base.y, m.base.z, m.base.yaw, m.living.head_yaw, u8::from(bow));
+            let line = format!("VOXTACT {name} {tag} {kind} {:.2} {:.2} {:.2} {:.0} {:.0} {}", m.base.x, m.base.y, m.base.z, m.base.yaw, m.living.head_yaw, u8::from(bow));
+            SCENE.with(|s| s.borrow_mut().push(line));
         }
     }
 }
@@ -112,6 +125,7 @@ fn voxtact_an_archer_with_no_line_to_a_creeper_walks_to_a_cell_with_one_and_shoo
     assert!(min_d >= super::menace::KEEP - 0.5, "it kept out of the blast range: {min_d:.1}");
     assert!(health(&w, c) < 20.0, "it shot the creeper: {}", health(&w, c));
     assert!(w.vox.as_ref().unwrap().rt.vantage.vantage_found >= 1, "{}", trace.join(" | "));
+    flush_scene();
 }
 
 #[test]
@@ -157,6 +171,7 @@ fn voxtact_a_swordsman_takes_cover_from_the_skeleton_it_cannot_reach() {
     dump(&w, "cover", "end", &[("guard", g), ("skeleton", s)]);
     assert!(!sees(&mut w, g, s), "the guard stands where the skeleton cannot see it");
     assert!(w.vox.as_ref().unwrap().rt.vantage.cover_taken >= 1);
+    flush_scene();
 }
 
 #[test]
