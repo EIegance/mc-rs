@@ -426,12 +426,12 @@ fn wgfixb_size_maps() {
         let mut base = 0usize;
         for (size, off) in [(1.0, false), (2.0, false), (4.0, false), (4.0, true)] {
             let cfg = if size == 1.0 { LayerConfig::vanilla(WorldGeneratorType::Default) } else { with_size(id, size) };
-            let (mut cells, mut patches, mut tiny, mut strict_tiny) = (0, 0, 0, 0);
+            let (mut cells, mut npatch, mut tiny, mut strict_tiny) = (0, 0, 0, 0);
             for seed in 0..24i64 {
                 let g = area_keep(&cfg, off, seed * 7919 + 1, -N / 2, -N / 2, N, N);
                 let (c, n, t) = patches_bridged(&g, N, N, &fam);
                 cells += c;
-                patches += n;
+                npatch += n;
                 tiny += t;
                 strict_tiny += patches(&g, N, N, &fam).2;
             }
@@ -439,11 +439,11 @@ fn wgfixb_size_maps() {
                 base = cells;
             }
             lines.push(format!(
-                "WGFIXB bridged biome {id} size {size} keep {}: cells {cells} ({:.2}x), patches {patches}, mean area {:.1}, under 16 cells {tiny} ({:.0}%), strict under 16 {strict_tiny}",
+                "WGFIXB bridged biome {id} size {size} keep {}: cells {cells} ({:.2}x), patches {npatch}, mean area {:.1}, under 16 cells {tiny} ({:.0}%), strict under 16 {strict_tiny}",
                 if off { "off" } else { "on" },
                 cells as f64 / base.max(1) as f64,
-                cells as f64 / patches.max(1) as f64,
-                100.0 * tiny as f64 / patches.max(1) as f64
+                cells as f64 / npatch.max(1) as f64,
+                100.0 * tiny as f64 / npatch.max(1) as f64
             ));
         }
     }

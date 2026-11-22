@@ -264,6 +264,7 @@ pub fn extra_carvers(ui: &mut Ui, cx: &Cx, ops: &mut Vec<Op>, deep: bool) {
                     };
                     field(ui, cx, ops, &p("fill"), fill_label, fill_tip, Kind::Choice(FILLS), String::new());
                     field(ui, cx, ops, &p("fill_level"), &format!("Fill below {y_name}"), "Carved cells below this height get the fill (lava, water) instead of air.", int_kind(0, rows - 1), y_hint(f("fill_level")));
+                    field(ui, cx, ops, &p("dry_sides"), "Rock rim at water", "Leave a cell of rock where the carver would open a wall of cave air against water at its side (a lake, a tarn, the sea): such a wall floods at the first update. On for new carvers; off keeps the old look.", Kind::Bool, String::new());
                 });
                 if kind == ExtraKind::Recipe {
                     // (ST-LAYERS-UI) a recipe is a stack of cave layers (a plain recipe is offered the conversion; an old graph is kept)
