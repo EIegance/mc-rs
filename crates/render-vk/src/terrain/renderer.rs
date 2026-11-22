@@ -1257,7 +1257,12 @@ fn stage_atlas(a: &mut AtlasState, mapped: &mut [u8], cursor: &mut u64, image_co
 
 impl Inner {
     fn new(dev: Arc<Device>, filter: TerrainFilter, in_place: Option<bool>) -> Result<Inner, VkError> {
-        let arena_loc = crate::uma::arena_location(in_place.unwrap_or_else(|| dev.arena_in_place()));
+        let want_in_place = in_place.unwrap_or_else(|| dev.arena_in_place());
+        if want_in_place {
+            let caps = dev.instance().caps();
+            eprintln!("[render-vk] gp6: terrain arenas written in place (device {}, uma {}, device-local host-coherent heap {} MiB)", caps.device_name, caps.memory.uma, caps.memory.device_local_host_coherent_bytes >> 20);
+        }
+        let arena_loc = crate::uma::arena_location(want_in_place);
         let d = dev.raw();
         let mk_sampler = |filter: vk::Filter, mode: vk::SamplerAddressMode| -> Result<vk::Sampler, VkError> {
             let info = vk::SamplerCreateInfo::default()
