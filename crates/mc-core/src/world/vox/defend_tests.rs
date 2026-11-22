@@ -146,6 +146,11 @@ fn complex_terrain(w: &mut World) {
     house(w);
 }
 
+thread_local! {
+    /// The second house of VOX-HOUSE-SAFETY for the tests of this thread (the `*_with_a_refuge` reports).
+    static HOUSE2: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// A second plank house (interior x -26..-20, z -3..3) with a registered door at (-19, 61, 0) that opens east, to the village (VOX-HOUSE-SAFETY, `DEFEND_HOUSE2=1`).
 fn house_west(w: &mut World) {
     for x in -27..=-19 {
@@ -183,7 +188,7 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
         house(&mut w);
     }
     // (`DEFEND_HOUSE2=1`: VOX-HOUSE-SAFETY, a second plank house west of the village with a registered door: the refuge of the villagers of the east house)
-    if std::env::var("DEFEND_HOUSE2").is_ok() {
+    if std::env::var("DEFEND_HOUSE2").is_ok() || HOUSE2.with(std::cell::Cell::get) {
         house_west(&mut w);
     }
     // (`DEFEND_OFF=1`: the A/B run, every rule of vox-guard-defend-2 off)
@@ -502,6 +507,19 @@ fn voxdefend_report_night() {
 #[test]
 fn voxdefend_report_complex() {
     report("complex", Scn::Complex, 4500);
+}
+
+/// VOX-HOUSE-SAFETY: the same scenarios with a second house for the villagers of the infested one to go to.
+#[test]
+fn voxdefend_report_house_with_a_refuge() {
+    HOUSE2.with(|c| c.set(true));
+    report("house+refuge", Scn::House, 3000);
+}
+
+#[test]
+fn voxdefend_report_complex_with_a_refuge() {
+    HOUSE2.with(|c| c.set(true));
+    report("complex+refuge", Scn::Complex, 4500);
 }
 
 #[test]
