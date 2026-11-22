@@ -391,3 +391,38 @@ fn the_view_decides_what_the_painting_shows() {
     assert_eq!(at(View { zoom: 1.0, pan_x: 1.0, pan_y: 0.5 }), [255, 255, 255, 255], "window 3..4");
     assert_eq!(at(View { zoom: 2.0, pan_x: 0.0, pan_y: 0.5 }), [255, 0, 0, 255], "window 0..0.5");
 }
+
+/// A PNG file with an IHDR of `w` x `h` (8-bit RGBA) and one tiny IDAT.
+fn header_only_png(w: u32, h: u32) -> Vec<u8> {
+    let mut c = 0xFFFF_FFFFu32;
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&w.to_be_bytes());
+    ihdr.extend_from_slice(&h.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    for b in b"IHDR".iter().chain(ihdr.iter()) {
+        c ^= *b as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+        }
+    }
+    let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    out.extend_from_slice(&13u32.to_be_bytes());
+    out.extend_from_slice(b"IHDR");
+    out.extend_from_slice(&ihdr);
+    out.extend_from_slice(&(!c).to_be_bytes());
+    // a one-byte-ish IDAT: the decoder reads the header chunks up to the first image data
+    out.extend_from_slice(&[0, 0, 0, 2, b'I', b'D', b'A', b'T', 0x78, 0x01, 0xec, 0x1a, 0x7e, 0xd2]);
+    out
+}
+
+#[test]
+fn a_canonical_png_whose_header_claims_a_huge_picture_is_refused_before_allocating() {
+    let t = std::time::Instant::now();
+    for (w, h) in [(100_000, 100_000), (1025, 1), (1, 1025), (i32::MAX as u32, 1)] {
+        assert!(decode_canonical(&header_only_png(w, h)).is_none(), "{w}x{h}");
+    }
+    assert!(t.elapsed().as_secs() < 2);
+    // the biggest real painting (16 blocks x 64 px) is not caught by the cap
+    let big = solid(MAX_CANONICAL_DIM, 64, [1, 2, 3, 255]);
+    assert_eq!(decode_canonical(&encode_png(&big)), Some(big));
+}
