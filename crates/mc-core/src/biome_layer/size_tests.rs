@@ -270,98 +270,6 @@ fn wgfixb_size_measure() {
     report(&lines);
 }
 
-/// WGFIXB diagnostic: what surrounds the patches of the desert family under 16 cells (strict 4-connected components): ocean, river, beach, window
-/// edge, another land biome; and a few crops. `WGFIXB_PANIC=1` shows the lines.
-#[test]
-fn wgfixb_tiny_diag() {
-    let fam = family(DESERT);
-    let mut lines = Vec::new();
-    for size in [1.0, 4.0] {
-        let cfg = if size == 1.0 { LayerConfig::vanilla(WorldGeneratorType::Default) } else { with_size(DESERT, size) };
-        // classes: ocean, river, beach, edge, land (the most of the cells around the patch)
-        let mut classes = [0usize; 5];
-        let mut crops = 0;
-        let mut sizes = [0usize; 6]; // 1, 2-3, 4-7, 8-15, 16-63, 64+
-        for seed in 0..8i64 {
-            let g = area(&cfg, seed * 7919 + 1, -N / 2, -N / 2, N, N);
-            let mut seen = vec![false; g.len()];
-            for s in 0..g.len() {
-                if seen[s] || !fam.contains(&g[s]) {
-                    continue;
-                }
-                let mut comp = vec![s];
-                seen[s] = true;
-                let mut k = 0;
-                while k < comp.len() {
-                    let (i, j) = ((comp[k] as i32) % N, (comp[k] as i32) / N);
-                    k += 1;
-                    for (di, dj) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                        let (a, b) = (i + di, j + dj);
-                        if a < 0 || b < 0 || a >= N || b >= N {
-                            continue;
-                        }
-                        let q = (a + b * N) as usize;
-                        if !seen[q] && fam.contains(&g[q]) {
-                            seen[q] = true;
-                            comp.push(q);
-                        }
-                    }
-                }
-                let n = comp.len();
-                sizes[match n {
-                    1 => 0,
-                    2..=3 => 1,
-                    4..=7 => 2,
-                    8..=15 => 3,
-                    16..=63 => 4,
-                    _ => 5,
-                }] += 1;
-                if n >= 16 {
-                    continue;
-                }
-                let mut around = [0usize; 5];
-                for &c in &comp {
-                    let (i, j) = ((c as i32) % N, (c as i32) / N);
-                    for (di, dj) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                        let (a, b) = (i + di, j + dj);
-                        if a < 0 || b < 0 || a >= N || b >= N {
-                            around[3] += 1;
-                            continue;
-                        }
-                        let v = g[(a + b * N) as usize];
-                        if fam.contains(&v) {
-                            continue;
-                        }
-                        around[match v {
-                            OCEAN | 24 | FROZEN_OCEAN => 0,
-                            RIVER | FROZEN_RIVER => 1,
-                            BEACH => 2,
-                            _ => 4,
-                        }] += 1;
-                    }
-                }
-                let top = (0..5).max_by_key(|&c| around[c]).unwrap();
-                classes[top] += 1;
-                if size == 4.0 && crops < 4 && n >= 4 {
-                    crops += 1;
-                    let (ci, cj) = ((comp[0] as i32) % N, (comp[0] as i32) / N);
-                    lines.push(format!("crop seed {seed} size {n} at ({ci},{cj}) (biome ids, hex)"));
-                    for dj in -6..=6 {
-                        let mut r = String::new();
-                        for di in -10..=10 {
-                            let (a, b) = (ci + di, cj + dj);
-                            r.push_str(&if a < 0 || b < 0 || a >= N || b >= N { " .".to_string() } else { format!("{:2x}", g[(a + b * N) as usize]) });
-                        }
-                        lines.push(r);
-                    }
-                }
-            }
-        }
-        lines.push(format!("WGFIXB size {size}: patches by cells [1, 2-3, 4-7, 8-15, 16-63, 64+] = {sizes:?}; tiny patches by main neighbour [ocean, river, beach, edge, land] = {classes:?}"));
-    }
-    report(&lines);
-}
-
 /// The window of the patch statistics (cells, 4 blocks each: 6144 blocks): a size 4 patch is 1024 cells wide.
 const BIG: i32 = 1536;
 
@@ -427,6 +335,21 @@ fn big_stats(cfg: &LayerConfig, fam: &[i32], seeds: i64) -> (usize, usize, f64, 
         }
     }
     (cells, count, cells as f64 / count.max(1) as f64, sq / cells.max(1) as f64, small as f64 / cells.max(1) as f64)
+}
+
+/// WORLDGEN-FIX-B (user 2026-11-22): size 4 gives clearly large regions. The patch a cell of the biome lies in is 12 to 15 times the area of size 1
+/// (measured over 6 windows; the plain mean over all patches is held down by the small cuts of rivers and mountain rings, which vanilla has too),
+/// and almost no cell of the biome lies in a patch under 16 cells.
+#[test]
+fn a_size_of_four_gives_clearly_large_patches() {
+    for id in [DESERT, FOREST] {
+        let fam = family(id);
+        let base = big_stats(&LayerConfig::vanilla(WorldGeneratorType::Default), &fam, 3);
+        let four = big_stats(&with_size(id, 4.0), &fam, 3);
+        assert!(four.3 > base.3 * 3.0, "biome {id}: typical patch area {:.0} -> {:.0}", base.3, four.3);
+        assert!(four.4 < 0.01, "biome {id}: {:.2}% of the cells are in patches under 16 cells", four.4 * 100.0);
+        assert!(four.0 as f64 > base.0 as f64 * 0.7, "biome {id}: size 4 is not rarer ({} -> {} cells)", base.0, four.0);
+    }
 }
 
 /// WORLDGEN-FIX-B: how large the patches of a sized biome are, with the rivers bridged; `WGFIXB_PANIC=1` prints the table and the biome map of a
