@@ -150,6 +150,8 @@ fn the_rim_is_on_for_new_carvers_and_off_for_a_document_without_the_key() {
     assert!(!back.dry_sides, "an old document keeps the old carve");
 }
 
+type View = (i32, i32, usize, usize, usize);
+
 /// The worst chunk of the sample (most air cells beside water) of a config, and a side view of it: three chunks wide along x, at the z row of
 /// its worst cell, 44 rows tall around it (`at` fixes the view, to show the same place of another config). `.` air, `~` water, `#` anything else.
 fn shot(seed: i64, g: &GenConfig, at: Option<View>) -> (View, Vec<String>, usize) {
