@@ -1767,10 +1767,11 @@ impl World {
     }
 
     /// `getSurfaceHeight(x, z)`: one above the highest block that blocks movement and is not leaves, scanning down
-    /// from the top of the highest section; -1 if none.
+    /// from the top of the highest section (of the high bands too in a tall world: `highest_offset_all`, equal to the core
+    /// band's top in a vanilla-height world); -1 if none.
     pub fn get_surface_height(&mut self, x: i32, z: i32) -> i32 {
         let c = self.chunk_at(x >> 4, z >> 4);
-        let mut y = c.highest_section_offset() + 15;
+        let mut y = c.highest_offset_all() + 15;
         while y > 0 {
             let id = c.get_block(x & 15, y, z & 15);
             if id != 0 {
