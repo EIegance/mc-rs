@@ -375,7 +375,7 @@ mod tests {
         let edge = shared_window(w, (176.0 + 8.0 - 0.2, 264.5));
         assert!(edge.0 >= -2 && edge.0 <= -1, "{edge:?}");
         // negative blocks
-        assert_eq!(shared_window((-24, 0, -3, 21), (-168.5, 40.5)), (-24, 0, -3, 21));
+        assert_eq!(shared_window((-23, 1, -10, 14), (-168.5, 40.5)), (-23, 1, -10, 14));
     }
 
     #[test]
