@@ -19,7 +19,7 @@ pub struct Loaded {
 
 /// The file's text for a first start: the header, then every key under its section with its comment (the schema in `mc_settings::ext_vox`).
 pub fn default_file_text() -> String {
-    ext::default_text(ext_vox::HEADER, &ext_vox::keys())
+    ext::default_text(&format!("{}{}", ext_vox::HEADER, ext::defaults_version_line(ext_vox::DEFAULTS_VERSION)), &ext_vox::keys())
 }
 
 fn with_missing_keys(text: &str, missing: &[String]) -> String {
@@ -42,8 +42,16 @@ pub fn load_or_create(path: &Path) -> Result<Loaded, Vec<String>> {
         return Ok(Loaded { config: VoxConfig::default(), notes });
     }
     let bytes = std::fs::read(path).map_err(|e| vec![format!("{shown}: cannot read: {e}")])?;
-    let text = String::from_utf8(bytes).map_err(|_| vec![format!("{shown}: not UTF-8 text")])?;
-    let parsed = VoxConfig::parse_report(&text).map_err(|errs| errs.iter().map(|e| format!("{shown}: {e}")).collect::<Vec<_>>())?;
+    let mut text = String::from_utf8(bytes).map_err(|_| vec![format!("{shown}: not UTF-8 text")])?;
+    let mut parsed = VoxConfig::parse_report(&text).map_err(|errs| errs.iter().map(|e| format!("{shown}: {e}")).collect::<Vec<_>>())?;
+    // a value that still equals an old default moves to the new one (a user-changed value stays); checked after the parse above, so an
+    // invalid file is refused with its own line numbers and left alone
+    if let Some((new_text, changed)) = ext::migrate_defaults(&text, ext_vox::DEFAULTS_VERSION, ext_vox::OLD_DEFAULTS, &ext_vox::default_of) {
+        std::fs::write(path, &new_text).map_err(|e| vec![format!("{shown}: cannot write: {e}")])?;
+        notes.extend(changed.iter().map(|c| format!("{shown}: {c} (defaults version {})", ext_vox::DEFAULTS_VERSION)));
+        text = new_text;
+        parsed = VoxConfig::parse_report(&text).map_err(|errs| errs.iter().map(|e| format!("{shown}: {e}")).collect::<Vec<_>>())?;
+    }
     for (line, key) in &parsed.unknown {
         notes.push(format!("{shown}: line {line}: unknown key '{key}' ignored"));
     }
@@ -81,15 +89,46 @@ mod tests {
     }
 
     #[test]
+    fn an_old_file_gets_the_new_defaults_but_keeps_user_values() {
+        let d = dir("migrate");
+        let f = d.join(FILE_NAME);
+        // a file of the first alpha: no defaults-version line, the old defaults written out, one value changed by the user
+        let old = default_file_text()
+            .replace(&ext::defaults_version_line(ext_vox::DEFAULTS_VERSION), "")
+            .replace("guard.go-home-health=0.25", "guard.go-home-health=0.4")
+            .replace("rank.aura-retreat=0.15", "rank.aura-retreat=0.5")
+            .replace("growth.baby-ticks=54000", "growth.baby-ticks=48000");
+        assert!(old.contains("guard.go-home-health=0.4\n") && old.contains("growth.baby-ticks=48000\n"));
+        std::fs::write(&f, &old).unwrap();
+        let l = load_or_create(&f).unwrap();
+        assert_eq!(l.config.guard_go_home_health, 0.25);
+        assert_eq!(l.config.rank_aura_retreat, 0.5, "a user value stays");
+        assert_eq!(l.config.growth_baby_ticks, 54000);
+        assert_eq!(l.notes.len(), 2, "{:?}", l.notes);
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert_eq!(ext::defaults_version(&text), ext_vox::DEFAULTS_VERSION);
+        assert!(text.contains("\nrank.aura-retreat=0.5\n"));
+        // the second load changes nothing
+        let again = load_or_create(&f).unwrap();
+        assert!(again.notes.is_empty(), "{:?}", again.notes);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), text);
+        // a new file records the version
+        let g = d.join("second.properties");
+        load_or_create(&g).unwrap();
+        assert_eq!(ext::defaults_version(&std::fs::read_to_string(&g).unwrap()), ext_vox::DEFAULTS_VERSION);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn missing_keys_are_appended_and_an_invalid_value_refuses() {
         let d = dir("missing");
         let f = d.join(FILE_NAME);
         std::fs::write(&f, "# mine\nlevels.bad-days = 4\nbogus=1").unwrap();
         let l = load_or_create(&f).unwrap();
         assert_eq!(l.config.levels_bad_days, 4);
-        assert!(l.notes.iter().any(|n| n.contains("line 3: unknown key 'bogus' ignored")), "{:?}", l.notes);
+        assert!(l.notes.iter().any(|n| n.contains("line 4: unknown key 'bogus' ignored")), "{:?}", l.notes);
         let text = std::fs::read_to_string(&f).unwrap();
-        assert!(text.starts_with("# mine\nlevels.bad-days = 4\nbogus=1\n"), "{text}");
+        assert!(text.starts_with("# mine\n# defaults-version=2\nlevels.bad-days = 4\nbogus=1\n"), "{text}");
         assert!(text.contains("\njobs.claim-interval=100\n"));
         std::fs::write(&f, "levels.bad-days=0\n").unwrap();
         let errs = load_or_create(&f).unwrap_err();

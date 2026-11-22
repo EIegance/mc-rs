@@ -522,6 +522,7 @@ impl Remote {
         }
         // (a new connection has not been announced yet: the grid shift-click is asked for only after its `MCRS|Ext`)
         mc_core::menu::set_craft_shift_announced(false);
+        crate::settings_screens::world_applied();
         Remote {
             conn,
             phase,

@@ -172,6 +172,76 @@ pub fn default_text(header: &str, keys: &[ExtKey]) -> String {
     out
 }
 
+/// The comment line that records which defaults a parameter file was written (or migrated) with: `# defaults-version=N`. A file without it
+/// predates the line and counts as version 1.
+pub const DEFAULTS_VERSION_PREFIX: &str = "# defaults-version=";
+
+/// `# defaults-version=N\n` (the line a new file carries right after its header).
+pub fn defaults_version_line(version: u32) -> String {
+    format!("{DEFAULTS_VERSION_PREFIX}{version}\n")
+}
+
+/// The defaults version a file records (1 when it has no such line).
+pub fn defaults_version(text: &str) -> u32 {
+    text.lines()
+        .find_map(|l| l.trim_start_matches('\u{feff}').trim().strip_prefix(DEFAULTS_VERSION_PREFIX).and_then(|v| v.trim().parse().ok()))
+        .unwrap_or(1)
+}
+
+fn same_value(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim(), b.trim());
+    a.eq_ignore_ascii_case(b) || matches!((a.parse::<f64>(), b.parse::<f64>()), (Ok(x), Ok(y)) if x == y)
+}
+
+/// Brings a parameter file's text to the defaults `current`: a value that still equals the OLD default of a key whose default changed after
+/// the file's recorded version becomes the new default (`default_of`); a value the user changed stays. `old` lists `(key, old default, the
+/// defaults version that introduced the new one)`. Returns the new text and one note per changed key, or `None` when the file is at `current`
+/// already (nothing to write). The version line is replaced in place, or inserted after the leading comment block.
+pub fn migrate_defaults(text: &str, current: u32, old: &[(&str, &str, u32)], default_of: &dyn Fn(&str) -> Option<String>) -> Option<(String, Vec<String>)> {
+    let from = defaults_version(text);
+    if from >= current {
+        return None;
+    }
+    let mut doc = ExtDoc::parse(text);
+    let mut notes = Vec::new();
+    for (key, old_default, since) in old {
+        if *since <= from || *since > current {
+            continue;
+        }
+        let (Some(have), Some(new)) = (doc.get(key).map(str::to_string), default_of(key)) else { continue };
+        if same_value(&have, old_default) && !same_value(&have, &new) {
+            doc.set(key, &new);
+            notes.push(format!("{key}: {have} was the old default, now {new}"));
+        }
+    }
+    let text = doc.to_text();
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let line = format!("{DEFAULTS_VERSION_PREFIX}{current}");
+    let mut pieces: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
+    let at = pieces.iter().position(|p| p.trim_start_matches('\u{feff}').trim().starts_with(DEFAULTS_VERSION_PREFIX));
+    match at {
+        Some(i) => {
+            let end = if pieces[i].ends_with("\r\n") {
+                "\r\n"
+            } else if pieces[i].ends_with('\n') {
+                "\n"
+            } else {
+                ""
+            };
+            pieces[i] = format!("{line}{end}");
+        }
+        None => {
+            // after the leading comment block (the header), before the first blank line or key
+            let i = pieces.iter().position(|p| !p.trim_start_matches('\u{feff}').trim_start().starts_with('#')).unwrap_or(pieces.len());
+            if i > 0 && !pieces[i - 1].ends_with('\n') {
+                pieces[i - 1].push_str(eol);
+            }
+            pieces.insert(i, format!("{line}{eol}"));
+        }
+    }
+    Some((pieces.concat(), notes))
+}
+
 /// `# ---- Section ----`
 pub fn section_line(name: &str) -> String {
     format!("# ---- {name} ----")
@@ -527,6 +597,34 @@ mod tests {
         let set = ExtKind::Set(vec!["a".into(), "b".into()]);
         assert!(set.check("").is_ok() && set.check("a, b").is_ok() && set.check("a,c").is_err());
         assert!(ExtKind::Choice(vec!["a".into()]).check("b").is_err());
+    }
+
+    #[test]
+    fn migrate_defaults_updates_old_defaults_only_and_records_the_version() {
+        let new = |k: &str| match k {
+            "a" => Some("0.25".to_string()),
+            "b" => Some("54000".to_string()),
+            "c" => Some("7".to_string()),
+            _ => None,
+        };
+        let old: &[(&str, &str, u32)] = &[("a", "0.4", 2), ("b", "48000", 2), ("c", "5", 2), ("gone", "1", 2)];
+        let text = "# head\n\n# note\na=0.40\nb = 50000\nc=5\n";
+        let (out, notes) = migrate_defaults(text, 2, old, &new).unwrap();
+        assert_eq!(out, "# head\n# defaults-version=2\n\n# note\na=0.25\nb = 50000\nc=7\n");
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert_eq!(defaults_version(&out), 2);
+        // at the current version: nothing to do
+        assert!(migrate_defaults(&out, 2, old, &new).is_none());
+        // a version line is replaced in place (CRLF kept); only entries newer than the file's version apply
+        let v1 = "# head\r\n# defaults-version=1\r\na=0.4\r\n";
+        let (out, _) = migrate_defaults(v1, 3, &[("a", "0.4", 2)], &|_| Some("0.15".into())).unwrap();
+        assert_eq!(out, "# head\r\n# defaults-version=3\r\na=0.15\r\n");
+        let (out, notes) = migrate_defaults("# head\n# defaults-version=2\na=0.4\n", 3, &[("a", "0.4", 2)], &|_| Some("0.15".into())).unwrap();
+        assert_eq!(out, "# head\n# defaults-version=3\na=0.4\n");
+        assert!(notes.is_empty());
+        // an empty file and a file without a header
+        assert_eq!(migrate_defaults("", 2, old, &new).unwrap().0, "# defaults-version=2\n");
+        assert_eq!(migrate_defaults("a=0.4", 2, old, &new).unwrap().0, "# defaults-version=2\na=0.25");
     }
 
     #[test]

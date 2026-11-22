@@ -1043,14 +1043,17 @@ pub static SETTINGS: &[Setting] = &[
         .hint("The orbit key (F4, set in Controls) swings the view out to look at yourself from every side; off disables it.")
         .at(U::Interface, "Camera"),
     slider("orbit_min_distance", Zoom, "Orbit Min Dist", 2, 8, 1, "", "4", Live)
+        .needs("orbit_cam")
         .store()
         .hint("The closest the orbit camera comes to you, in blocks, when the wheel zooms in.")
         .at(U::Interface, "Camera"),
     slider("orbit_max_distance", Zoom, "Orbit Max Dist", 8, 32, 1, "", "24", Live)
+        .needs("orbit_cam")
         .store()
         .hint("The farthest the orbit camera goes from you, in blocks, when the wheel zooms out.")
         .at(U::Interface, "Camera"),
     slider("orbit_fov", Zoom, "Orbit FOV", 50, 100, 1, "%", "100", Live)
+        .needs("orbit_cam")
         .store()
         .hint("How much of the normal field of view the orbit camera keeps; less looks flatter, more like an isometric view.")
         .at(U::Interface, "Camera"),
@@ -1122,44 +1125,54 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Shows the light level on the blocks a mob could spawn on; the key (F9, set in Controls) flips it.")
         .at(U::Interface, "Light Overlay"),
     choice("light_overlay_mode", LightOverlay, "Style", OVERLAY_MODES, "cross", Live)
+        .needs("light_overlay")
         .env(&["MC_GFX_LIGHT_OVERLAY_MODE"])
         .hint("How a mark looks: a cross, a thin carpet, the light level as digits or a small floating box.")
         .at(U::Interface, "Light Overlay"),
     slider("light_overlay_radius", LightOverlay, "Radius", 4, 32, 1, "", "16", Live)
+        .needs("light_overlay")
         .env(&["MC_GFX_LIGHT_OVERLAY_RADIUS"])
         .hint("How far round the camera, in blocks, the marks are drawn.")
         .at(U::Interface, "Light Overlay"),
     slider("light_overlay_red", LightOverlay, "Red At Or Below", 0, 7, 1, "", "0", Live)
+        .needs("light_overlay")
         .env(&["MC_GFX_LIGHT_OVERLAY_RED"])
         .hint("Marks at or below this light level are red; 0 is the modern spawn rule, 7 is 1.6.4's.")
         .at(U::Interface, "Light Overlay"),
     choice("light_overlay_source", LightOverlay, "Light", OVERLAY_SOURCES, "block", Live)
+        .needs("light_overlay")
         .env(&["MC_GFX_LIGHT_OVERLAY_SOURCE"])
         .hint("The level is the block light alone, or the larger of it and the sky light less the time of day's darkness.")
         .at(U::Interface, "Light Overlay"),
     tog("light_overlay_hide_safe", LightOverlay, "Hide Safe", "off", Live)
+        .needs("light_overlay")
         .env(&["MC_GFX_LIGHT_OVERLAY_HIDE_SAFE"])
         .hint("Only the red marks are drawn.")
         .at(U::Interface, "Light Overlay"),
-    // ---- Quality of Life > Sorting (no `needs`: a toggle a row needs must be on the same page; they act only while Inventory Sorting is on) ----
+    // ---- Quality of Life > Sorting (the rows act only while Inventory Sorting is on: greyed otherwise) ----
     choice("inv_sort_chest", InventorySorting, "Chests", SORT_CHESTS, "groups", Live)
+        .needs("inv_sort")
         .store()
         .hint("How a sorted chest is laid out: in rows, in columns, or by group of items.")
         .at(U::Interface, "Inventory Sorting"),
     choice("inv_sort_inventory", InventorySorting, "Inventory", SORT_CHESTS, "groups", Live)
+        .needs("inv_sort")
         .store()
         .hint("How the main inventory is laid out after the slot rules.")
         .at(U::Interface, "Inventory Sorting"),
     choice("inv_sort_speed", InventorySorting, "Sort Speed", SORT_SPEEDS, "fast", Live)
+        .needs("inv_sort")
         .store()
         .hint("Slow sorts work on servers that limit how fast you may click.")
         .at(U::Interface, "Inventory Sorting"),
     // EXT-SORT-7: both change a vanilla screen or input, so both are off even with sorting on
     tog("inv_sort_buttons", InventorySorting, "Sort Buttons", "off", Live)
+        .needs("inv_sort")
         .store()
         .hint("Sort buttons on the chest and inventory screens: left click sorts, Shift stacks or restocks, right click remembers.")
         .at(U::Interface, "Inventory Sorting"),
     tog("inv_sort_middle", InventorySorting, "Middle-Click Sort", "off", Live)
+        .needs("inv_sort")
         .store()
         .hint("The middle mouse button sorts what the mouse is over; in creative a stack under it is still copied.")
         .at(U::Interface, "Inventory Sorting"),
@@ -1169,14 +1182,17 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Inventory gestures vanilla ignores: drag to collect, Shift-drag to move, the wheel moves one item; off is vanilla's.")
         .at(U::Interface, "Mouse Tweaks"),
     tog("mt_collect", InventorySorting, "Drag to Collect", "on", Live)
+        .needs("mouse_tweaks")
         .store()
         .hint("Pick a stack up and drag over stacks of the same kind: each that fits joins the one in your hand.")
         .at(U::Interface, "Mouse Tweaks"),
     tog("mt_shift_drag", InventorySorting, "Shift-Drag to Move", "on", Live)
+        .needs("mouse_tweaks")
         .store()
         .hint("Shift-click a stack and keep the button down: every stack the mouse passes is shift-clicked too.")
         .at(U::Interface, "Mouse Tweaks"),
     choice("mt_wheel", InventorySorting, "Wheel", MT_WHEELS, "down", Live)
+        .needs("mouse_tweaks")
         .store()
         .hint("With an empty hand the wheel over a stack moves one item to the other part of the window or brings one in.")
         .at(U::Interface, "Mouse Tweaks"),
@@ -1421,11 +1437,13 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Gives hostile mobs under the open sky and under blocks separate caps; off is vanilla's single cap.")
         .at(U::World, "Simulation"),
     slider("mob_cap_monsters_surface", MobCaps, "Surface Cap", 0, 1000, 1, "", "70", NextWorld)
+        .needs("mob_cap_split_monsters")
         .ext()
         .integrated("mob-cap-monsters-surface")
         .hint("With the split on, the cap of hostile mobs that can see the sky (low keeps surface farms fast).")
         .at(U::World, "Simulation"),
     slider("mob_cap_monsters_underground", MobCaps, "Underground Cap", 0, 1000, 1, "", "70", NextWorld)
+        .needs("mob_cap_split_monsters")
         .ext()
         .integrated("mob-cap-monsters-underground")
         .hint("With the split on, the cap of hostile mobs under blocks (high makes caves more dangerous).")
@@ -1451,21 +1469,25 @@ pub static SETTINGS: &[Setting] = &[
         .hint("In a world with a Deep, mobs spawn there only near players in it, above only near players above; each has its own cap.")
         .at(U::World, "Simulation"),
     slider("mob_cap_deep_monsters", MobCaps, "Deep Monster Cap", 0, 1000, 1, "", "70", NextWorld)
+        .needs("deep_mob_cap")
         .ext()
         .integrated("mob-cap-deep-monsters")
         .hint("Hostile mobs in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
         .at(U::World, "Simulation"),
     slider("mob_cap_deep_animals", MobCaps, "Deep Animal Cap", 0, 1000, 1, "", "10", NextWorld)
+        .needs("deep_mob_cap")
         .ext()
         .integrated("mob-cap-deep-animals")
         .hint("Passive animals in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
         .at(U::World, "Simulation"),
     slider("mob_cap_deep_ambient", MobCaps, "Deep Ambient Cap", 0, 1000, 1, "", "15", NextWorld)
+        .needs("deep_mob_cap")
         .ext()
         .integrated("mob-cap-deep-ambient")
         .hint("Ambient mobs (bats) in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
         .at(U::World, "Simulation"),
     slider("mob_cap_deep_water", MobCaps, "Deep Water Cap", 0, 1000, 1, "", "5", NextWorld)
+        .needs("deep_mob_cap")
         .ext()
         .integrated("mob-cap-deep-water")
         .hint("Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
@@ -1703,6 +1725,10 @@ pub static SETTINGS: &[Setting] = &[
         .hint("The letter pressed with F3 to save a capture; the letters 1.6.4 already uses with F3 are not offered.")
         .at(U::Performance, "Diagnostics"),
     // ---- Server (dedicated server.properties only; the integrated ones are above with `Side::Integrated`) ----
+    tog("craft-shift-into-grid", Server, "Shift-Click to Grid", "true", Restart)
+        .dedicated()
+        .hint("Serves the grid shift-click of Rust clients at a crafting table; off, the server ignores it (vanilla). Single player follows the player's own Shift-Click to Grid.")
+        .at(U::Server, "Server"),
     slider("max-lod-render-distance", Server, "Max LOD Distance", 0, 80, 1, "", "0", Restart)
         .dedicated()
         .hint("Past view-distance, up to this many chunks, clients are sent saved chunks that are never ticked; 0 is off.")

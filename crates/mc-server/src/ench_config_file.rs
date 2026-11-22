@@ -20,7 +20,7 @@ pub struct Loaded {
 /// The file's text for a first start: the header, then every key under its section with its comment (the schema in `mc_settings::ext_ench`,
 /// which the Server Manager shows as tooltips; `tests/ext_schema.rs` pins it to this loader).
 pub fn default_file_text() -> String {
-    ext::default_text(ext_ench::HEADER, &ext_ench::keys())
+    ext::default_text(&format!("{}{}", ext_ench::HEADER, ext::defaults_version_line(ext_ench::DEFAULTS_VERSION)), &ext_ench::keys())
 }
 
 /// Appends `missing` keys (with their comments and defaults) to `text`; everything already in the text stays as it is.
@@ -44,8 +44,16 @@ pub fn load_or_create(path: &Path) -> Result<Loaded, Vec<String>> {
         return Ok(Loaded { config: EnchConfig::default(), notes });
     }
     let bytes = std::fs::read(path).map_err(|e| vec![format!("{shown}: cannot read: {e}")])?;
-    let text = String::from_utf8(bytes).map_err(|_| vec![format!("{shown}: not UTF-8 text")])?;
-    let parsed = EnchConfig::parse_report(&text).map_err(|errs| errs.iter().map(|e| format!("{shown}: {e}")).collect::<Vec<_>>())?;
+    let mut text = String::from_utf8(bytes).map_err(|_| vec![format!("{shown}: not UTF-8 text")])?;
+    let mut parsed = EnchConfig::parse_report(&text).map_err(|errs| errs.iter().map(|e| format!("{shown}: {e}")).collect::<Vec<_>>())?;
+    // a value that still equals an old default moves to the new one (a user-changed value stays); checked after the parse above, so an
+    // invalid file is refused with its own line numbers and left alone
+    if let Some((new_text, changed)) = ext::migrate_defaults(&text, ext_ench::DEFAULTS_VERSION, ext_ench::OLD_DEFAULTS, &ext_ench::default_of) {
+        std::fs::write(path, &new_text).map_err(|e| vec![format!("{shown}: cannot write: {e}")])?;
+        notes.extend(changed.iter().map(|c| format!("{shown}: {c} (defaults version {})", ext_ench::DEFAULTS_VERSION)));
+        text = new_text;
+        parsed = EnchConfig::parse_report(&text).map_err(|errs| errs.iter().map(|e| format!("{shown}: {e}")).collect::<Vec<_>>())?;
+    }
     for (line, key) in &parsed.unknown {
         notes.push(format!("{shown}: line {line}: unknown key '{key}' ignored"));
     }
@@ -91,10 +99,10 @@ mod tests {
         std::fs::write(&f, "# mine\ntable.cost.max = 12\nbogus=1").unwrap();
         let l = load_or_create(&f).unwrap();
         assert_eq!(l.config.table_cost_max, 12);
-        assert!(l.notes.iter().any(|n| n.contains("line 3: unknown key 'bogus' ignored")), "{:?}", l.notes);
+        assert!(l.notes.iter().any(|n| n.contains("line 4: unknown key 'bogus' ignored")), "{:?}", l.notes);
         assert!(l.notes.iter().any(|n| n.contains("added 112 missing key(s)")), "{:?}", l.notes);
         let text = std::fs::read_to_string(&f).unwrap();
-        assert!(text.starts_with("# mine\ntable.cost.max = 12\nbogus=1\n"), "{text}");
+        assert!(text.starts_with("# mine\n# defaults-version=2\ntable.cost.max = 12\nbogus=1\n"), "{text}");
         assert!(text.contains("\ntable.cost.min=1\n") && text.contains("\nbias.candidates=3\n"));
         // now complete: parsing it gives the same config, nothing more to add
         let again = load_or_create(&f).unwrap();

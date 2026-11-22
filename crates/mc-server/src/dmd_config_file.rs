@@ -6,6 +6,7 @@
 
 use mc_core::dmd_ext::config::render_key;
 use mc_core::dmd_ext::{DmdConfig, KEYS};
+use mc_settings::ext;
 use std::path::Path;
 
 pub const FILE_NAME: &str = "mob-difficulty.properties";
@@ -13,6 +14,16 @@ pub const FILE_NAME: &str = "mob-difficulty.properties";
 const HEADER: &str = "# Dynamic Mob Difficulty parameters (an extension; read when mob-difficulty is on in server.properties). Flat key=value, one per line.\n\
 # Hostile mobs scale with the experience level of the player they chase. Every key is listed with its default and a comment;\n\
 # a missing key is added with its default on start, and /mobdifficulty reload re-reads this file while the server runs.\n";
+
+/// The defaults version a new file is written with (`# defaults-version=N`); raise it with each entry added to [`OLD_DEFAULTS`].
+pub const DEFAULTS_VERSION: u32 = 2;
+
+/// Keys whose default changed: `(key, old default, defaults version that introduced the new one)`; none yet (see `ext_vox::OLD_DEFAULTS`).
+pub const OLD_DEFAULTS: &[(&str, &str, u32)] = &[];
+
+fn default_of(key: &str) -> Option<String> {
+    KEYS.iter().find(|d| d.key == key).map(|d| d.default.to_string())
+}
 
 /// What loading the file produced: the config and the console lines to print (unknown keys ignored, keys written back).
 #[derive(Debug)]
@@ -23,7 +34,7 @@ pub struct Loaded {
 
 /// The file's text for a first start.
 pub fn default_file_text() -> String {
-    format!("{HEADER}{}", DmdConfig::default().to_text())
+    format!("{HEADER}{}{}", ext::defaults_version_line(DEFAULTS_VERSION), DmdConfig::default().to_text())
 }
 
 /// Appends `missing` keys (with their comments and defaults) to `text`.
@@ -49,8 +60,16 @@ pub fn load_or_create(path: &Path) -> Result<Loaded, Vec<String>> {
         notes.push(format!("{shown} did not exist: wrote it with the default parameters"));
         return Ok(Loaded { config: DmdConfig::default(), notes });
     }
-    let text = read_text(path)?;
-    let parsed = DmdConfig::parse_report(&text).map_err(|errs| errs.iter().map(|e| format!("{shown}: {e}")).collect::<Vec<_>>())?;
+    let mut text = read_text(path)?;
+    let mut parsed = DmdConfig::parse_report(&text).map_err(|errs| errs.iter().map(|e| format!("{shown}: {e}")).collect::<Vec<_>>())?;
+    // a value that still equals an old default moves to the new one (a user-changed value stays); checked after the parse above, so an
+    // invalid file is refused with its own line numbers and left alone
+    if let Some((new_text, changed)) = ext::migrate_defaults(&text, DEFAULTS_VERSION, OLD_DEFAULTS, &default_of) {
+        std::fs::write(path, &new_text).map_err(|e| vec![format!("{shown}: cannot write: {e}")])?;
+        notes.extend(changed.iter().map(|c| format!("{shown}: {c} (defaults version {DEFAULTS_VERSION})")));
+        text = new_text;
+        parsed = DmdConfig::parse_report(&text).map_err(|errs| errs.iter().map(|e| format!("{shown}: {e}")).collect::<Vec<_>>())?;
+    }
     for (line, key) in &parsed.unknown {
         notes.push(format!("{shown}: line {line}: unknown key '{key}' ignored"));
     }
@@ -173,10 +192,10 @@ mod tests {
         std::fs::write(&f, "# mine\nspeed.max = 0.3\nbogus=1").unwrap();
         let l = load_or_create(&f).unwrap();
         assert_eq!(l.config.speed_max, 0.3);
-        assert!(l.notes.iter().any(|n| n.contains("line 3: unknown key 'bogus' ignored")), "{:?}", l.notes);
+        assert!(l.notes.iter().any(|n| n.contains("line 4: unknown key 'bogus' ignored")), "{:?}", l.notes);
         assert!(l.notes.iter().any(|n| n.contains(&format!("added {} missing key(s)", KEYS.len() - 1))), "{:?}", l.notes);
         let text = std::fs::read_to_string(&f).unwrap();
-        assert!(text.starts_with("# mine\nspeed.max = 0.3\nbogus=1\n"), "{text}");
+        assert!(text.starts_with("# mine\n# defaults-version=2\nspeed.max = 0.3\nbogus=1\n"), "{text}");
         assert!(text.contains("\n# Players (usernames, comma-separated) whose mobs always behave as vanilla;"), "{text}");
         assert!(text.contains("\nlevel.cap=0\n") && text.contains("\nburst.damage-scale=1.0\n"));
         // each appended key has its comment directly above
