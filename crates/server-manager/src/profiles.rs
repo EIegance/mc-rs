@@ -498,13 +498,13 @@ mod tests {
         write(&src.join("Survival/lod/version.txt"), "5\n");
         let servers = tmp.path().join("servers");
         let report = import_server(&servers, &src, Some("copy")).unwrap();
-        let w = servers.join(&report.profile).join("world");
+        let w = servers.join(&report.profile).join("Survival");
         assert!(w.join("level.dat").is_file() && w.join("lod/version.txt").is_file());
         assert!(!w.join("mcrs-world-id.txt").exists() && !w.join("lod/uid.txt").exists(), "an imported world is another world to the clients' caches");
         assert!(src.join("Survival/mcrs-world-id.txt").is_file(), "the source keeps its own");
         // the same world folder imported on its own
         let r2 = import_world(&servers, &src.join("Survival"), Some("copy2")).unwrap();
-        assert!(!servers.join(&r2.profile).join("world/mcrs-world-id.txt").exists());
+        assert!(!servers.join(&r2.profile).join("Survival/mcrs-world-id.txt").exists());
         // no temporary folder, and one that a closed program left is neither listed nor kept
         write(&servers.join(format!("{}half/server.properties", crate::worlds::TMP_PREFIX)), "x");
         assert_eq!(list(&servers), ["copy", "copy2"]);
