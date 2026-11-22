@@ -1213,6 +1213,44 @@ mod tests {
         drop(lod.ingest.take());
     }
 
+    /// WORLDGEN-FIX-A: a message whose config names a stamp this client does not have (the pack still arriving, or an older server that sends none) builds nothing from
+    /// the seed; the source starts by itself once the stamp is in the library (nothing is made, so nothing is stored under the stamp short).
+    #[test]
+    fn a_source_waits_for_a_stamp_that_has_not_arrived() {
+        use mc_core::lod_seed::stamped_world_for_tests;
+        let (info, sha) = stamped_world_for_tests(5, 21);
+        use mc_core::worldgen_ext::stamps;
+        let bytes = stamps::raw(&sha).expect("registered").to_vec();
+        // (an older server's message: made while the sender had no copy)
+        stamps::forget(&sha);
+        let wire = std::sync::Arc::new(info.to_wire());
+
+        let game = tempfile::tempdir().unwrap();
+        let mut lod = LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "client-built", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None, wipe: true, seed_wire: None }).expect("the cache opens");
+        lod.offer_seed_wire(1, &wire);
+        let t = Instant::now();
+        while lod.seed_info.is_none() {
+            lod.apply_seed(true, 1);
+            assert!(t.elapsed() < Duration::from_secs(60), "the message was read");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for _ in 0..5 {
+            lod.apply_seed(true, 1);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(lod.seed_stats().is_none() && lod.seed_async.start.is_none(), "no source while the stamp is missing");
+        assert!(lod.seed_info.is_some(), "the world is kept: the source is only waiting");
+        // the pack's copy arrives
+        stamps::register(&bytes).unwrap();
+        let t = Instant::now();
+        while lod.seed_stats().is_none() {
+            lod.apply_seed(true, 1);
+            assert!(t.elapsed() < Duration::from_secs(60), "the source started after the stamp arrived");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(lod.ingest.take());
+    }
+
     fn caps() -> crate::lod_remote::Caps {
         crate::lod_remote::Caps { world_uid: 5, max_distance_chunks: 80, top_level: 5 }
     }

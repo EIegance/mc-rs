@@ -927,47 +927,7 @@ fn a_cold_band_freezes_at_its_height_and_a_warm_column_stays_bare_below_it() {
     assert_eq!(low, 0, "nothing snows below the band (y < {above})");
 }
 
-/// WORLDGEN-FIX-A #1: a world whose config scatters a sculpted height stamp. `salt` makes the stamp's bytes (so its sha) this test's own: the stamp library is
-/// shared by every test of the process.
-fn stamped_world(seed: i64, salt: i16) -> (SeedInfo, String) {
-    use mc_worldgen_config::stamps::{self, Shape, Stamp, StampRef, StampScatter};
-    use mc_worldgen_config::{BandBiome, BiomeColors, BiomeKind, BiomePlacement, Climate};
-    let side = 32usize;
-    let m = (side - 1) as f64 / 2.0;
-    let mut samples = vec![0i16; side * side];
-    for z in 0..side {
-        for x in 0..side {
-            let d = (((x as f64 - m).powi(2) + (z as f64 - m).powi(2)).sqrt() / m).min(1.0);
-            samples[z * side + x] = (((1.0 - d) * (1.0 - d)) * 300.0) as i16 + salt;
-        }
-    }
-    let bytes = Stamp::new(Shape::Height { w: side, h: side, cell: 4, unit: 8, samples }).encode();
-    let sha = stamps::register(&bytes).unwrap();
-    let id = 41;
-    let mut b = BandBiome::frozen_peaks();
-    b.name = "hills_fixa".into();
-    b.id = id;
-    b.title = "hills fixa".into();
-    b.kind = BiomeKind::ExtremeHills;
-    b.temperature = 0.4;
-    b.rainfall = 0.5;
-    b.snowy = false;
-    b.rainy = true;
-    b.top_block = 2;
-    b.filler_block = 3;
-    b.colors = BiomeColors::new(0x66AA66, 0x449944, 0x3F76E4, 0x78A7FF);
-    b.decorator.biome = id;
-    b.decorator.kind = BiomeKind::ExtremeHills;
-    b.base_height = Some(0.2);
-    b.height_variation = Some(0.2);
-    b.stamps = vec![StampScatter { spacing: 64, chance: 1.0, ..StampScatter::new(StampRef { name: "cone".into(), sha: sha.clone() }) }];
-    let mut c = GenConfig::default();
-    c.terrain.max_height = 256;
-    c.band_biomes.push(b);
-    c.layers.placements.push(BiomePlacement { biome: id, climate: Climate::Any, weight: 8.0 });
-    assert!(mc_worldgen_config::validate(&c).is_empty());
-    (info(seed, c, WorldBounds::VANILLA), sha)
-}
+use super::stamped_world_for_tests as stamped_world;
 
 /// The chunks the stamp tests compare (a spread: the stamps are 64 apart).
 const STAMP_CHUNKS: [(i32, i32); 9] = [(0, 0), (-3, 2), (3, -3), (6, 6), (-6, -6), (1, 5), (-5, 1), (4, 0), (0, -4)];
