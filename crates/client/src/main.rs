@@ -3157,7 +3157,8 @@ impl App {
             }
         }
         // (VOICE: the push-to-talk key and the settings reach the voice engine; nothing runs with voice_enabled off)
-        voice::frame(ctx, self.game.as_ref().and_then(|g| g.voice_view(&ctx.local.name)), self.stack.is_empty());
+        let game = self.game.as_ref();
+        voice::frame(ctx, || game.and_then(|g| g.voice_view(&ctx.local.name)), self.stack.is_empty());
         let (dw, dh) = (ctx.display_width, ctx.display_height);
         // (a high-res frame: the pointer is in the window's pixels)
         let (bw, bh) = hires_shot::gui_base(dw, dh);

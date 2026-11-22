@@ -75,7 +75,9 @@ impl Net {
         let port = if cfg.port == 0 { tcp_port } else { cfg.port };
         let host_ip = if ip.is_empty() { "0.0.0.0" } else { ip };
         let bind = std::net::ToSocketAddrs::to_socket_addrs(&(host_ip, port))?.next().ok_or_else(|| std::io::Error::other("no address"))?;
-        let ranges = Ranges { group_cross_dimension: cfg.group_cross_dimension, ..Ranges::new(cfg.range as f32, cfg.shout_range as f32) };
+        // (V5: nobody is heard from beyond the entity tracking range: the client has no place for a speaker it is not sent)
+        let tracking = (self.chunk_map.view_distance * 16 - 16) as f32;
+        let ranges = Ranges { group_cross_dimension: cfg.group_cross_dimension, ..Ranges::capped(cfg.range as f32, cfg.shout_range as f32, tracking) };
         let relay = RelayConfig { ranges, max_bitrate_kbps: cfg.max_bitrate_kbps.clamp(8, 256) as u32, groups: cfg.groups };
         let host = VoiceHost::start(bind, relay)?;
         let port = host.port();
@@ -94,7 +96,26 @@ impl Net {
 
     /// `REGISTER` from player `idx`: when it lists `MCRS|Voice` and voice is on, it gets a session and the Hello (once per connection).
     pub(crate) fn voice_register(&mut self, idx: usize, data: Option<&[u8]>) {
-        if self.voice.is_none() || !data.is_some_and(control::registers) {
+        if !data.is_some_and(control::registers) {
+            return;
+        }
+        // (kept with voice off too: an Open to LAN starts the relay after the host's REGISTER)
+        self.players[idx].voice_listed = true;
+        self.voice_session(idx);
+    }
+
+    /// The players whose REGISTER listed `MCRS|Voice` before the relay started (Open to LAN) get their session and Hello now.
+    pub fn voice_register_listed(&mut self) {
+        for idx in 0..self.players.len() {
+            if self.players[idx].voice_listed && !self.players[idx].disconnected {
+                self.voice_session(idx);
+            }
+        }
+    }
+
+    /// Makes the session of player `idx` (who listed the channel) and sends the Hello, once per connection; nothing with voice off.
+    fn voice_session(&mut self, idx: usize) {
+        if self.voice.is_none() {
             return;
         }
         let conn = self.players[idx].conn;
@@ -189,19 +210,31 @@ impl Net {
         }
         let now = v.started.elapsed().as_millis() as u64;
         let msg = data.and_then(control::decode);
-        // `server-hardening` (audit 1115 #9): a state toggle or a group create / leave is broadcast to every voice player: one per second per player
+        // `server-hardening` (audit 1115 #9): a state toggle or a group create / leave is broadcast to every voice player: one per second per player.
+        // A State is always applied (it is idempotent: the last one wins) and only its broadcast waits (`voice_publish` flushes it); a gated group
+        // request is answered with a notice (not silence).
+        let mut gated = false;
         if self.hardening && matches!(msg, Some(Message::State { .. } | Message::GroupCreate { .. } | Message::GroupLeave)) {
             if self.ticks.wrapping_sub(self.players[idx].voice_change_tick) < crate::hardening::VOICE_GAP {
-                return;
+                if !matches!(msg, Some(Message::State { .. })) {
+                    self.voice_write(idx, control::encode_notice(Notice::TooFast));
+                    return;
+                }
+                gated = true;
+            } else {
+                self.players[idx].voice_change_tick = self.ticks;
             }
-            self.players[idx].voice_change_tick = self.ticks;
         }
+        let Some(v) = self.voice.as_mut() else { return };
         match msg {
             Some(Message::Ready { .. }) => v.host.set_ready(conn),
             Some(Message::Transport { tcp }) => v.host.set_tcp(conn, tcp),
             Some(Message::State { disabled }) => {
                 let changed = if disabled { v.disabled.insert(conn) } else { v.disabled.remove(&conn) };
-                if changed {
+                if changed && gated {
+                    self.players[idx].voice_state_pending = true;
+                } else if changed {
+                    self.players[idx].voice_state_pending = false;
                     let state = PlayerState { eid: self.players[idx].network_id, flags: STATE_CONNECTED | if disabled { STATE_DISABLED } else { 0 }, name: self.players[idx].name.clone() };
                     self.voice_broadcast(state, None);
                 }
@@ -301,6 +334,22 @@ impl Net {
             self.voice_group_changed(change);
         }
         for state in left {
+            self.voice_broadcast(state, None);
+        }
+        // (V2: a State the gate held back is announced once the gap has passed: the latest state, whatever came between)
+        let due: Vec<usize> = (0..self.players.len())
+            .filter(|&i| self.players[i].voice_state_pending && self.ticks.wrapping_sub(self.players[i].voice_change_tick) >= crate::hardening::VOICE_GAP)
+            .collect();
+        for i in due {
+            self.players[i].voice_state_pending = false;
+            self.players[i].voice_change_tick = self.ticks;
+            let conn = self.players[i].conn;
+            let Some(v) = self.voice.as_ref() else { break };
+            if !v.registered.contains(&conn) || self.players[i].disconnected {
+                continue;
+            }
+            let disabled = v.disabled.contains(&conn);
+            let state = PlayerState { eid: self.players[i].network_id, flags: STATE_CONNECTED | if disabled { STATE_DISABLED } else { 0 }, name: self.players[i].name.clone() };
             self.voice_broadcast(state, None);
         }
         let Some(v) = self.voice.as_mut() else { return };
@@ -700,5 +749,79 @@ mod tests {
         // junk on the channel is ignored
         n.voice_message(0, Some(&[1, 5, 9, 9]));
         assert!(messages(&mut n, 0).is_empty());
+    }
+
+    #[test]
+    fn a_register_before_the_relay_exists_gets_its_session_when_the_relay_starts() {
+        // V1: Open to LAN: the host's REGISTER came at login, with voice off
+        let mut n = net(&["Host", "Guest"], false);
+        n.voice_register(0, Some(&register_list()));
+        n.voice_register(1, Some(b"MC|Other"));
+        assert!(n.players[0].voice_listed && !n.players[1].voice_listed);
+        assert!(n.players[0].outbox.is_empty());
+        n.start_voice("127.0.0.1", 0, &VoiceConfig { enabled: true, ..VoiceConfig::default() }).unwrap();
+        n.voice_register_listed();
+        let host = outbox(&mut n, 0);
+        assert_eq!(host.iter().filter(|m| matches!(control::decode(&m.2), Some(Message::Hello(_)))).count(), 1, "the host got its Hello");
+        assert!(outbox(&mut n, 1).is_empty());
+        assert!(n.voice.as_ref().unwrap().host.has_session(1) && !n.voice.as_ref().unwrap().host.has_session(2));
+        // a second call does not make a second session
+        n.voice_register_listed();
+        assert!(outbox(&mut n, 0).is_empty());
+    }
+
+    #[test]
+    fn a_state_burst_inside_the_gap_ends_with_the_last_state_and_is_announced_later() {
+        // V2: off then on within a second: the server must end up enabled and say so once the gate opens
+        let mut n = registered(&["Alice", "Bob"]);
+        n.hardening = true;
+        n.ticks = 100;
+        n.voice_message(1, Some(&control::encode_state(true)));
+        assert_eq!(messages(&mut n, 0).len(), 1, "the first is broadcast at once");
+        n.ticks = 105;
+        n.voice_message(1, Some(&control::encode_state(false)));
+        assert!(!n.voice.as_ref().unwrap().disabled.contains(&2), "applied although gated");
+        assert!(messages(&mut n, 0).is_empty(), "the broadcast waits");
+        n.ticks = 110;
+        n.voice_publish();
+        assert!(messages(&mut n, 0).is_empty());
+        n.ticks = 100 + crate::hardening::VOICE_GAP;
+        n.voice_publish();
+        assert_eq!(messages(&mut n, 0), [Message::PlayerStates(vec![PlayerState { eid: 101, flags: STATE_CONNECTED, name: "Bob".into() }])]);
+        n.voice_publish();
+        assert!(messages(&mut n, 0).is_empty(), "announced once");
+        // a toggle pair that cancels out inside the gap
+        n.ticks += 30;
+        n.voice_message(1, Some(&control::encode_state(true)));
+        n.ticks += 2;
+        n.voice_message(1, Some(&control::encode_state(false)));
+        assert!(n.voice.as_ref().unwrap().disabled.is_empty());
+    }
+
+    #[test]
+    fn a_gated_group_request_is_answered_with_a_notice() {
+        let mut n = registered(&["Alice"]);
+        n.hardening = true;
+        n.ticks = 50;
+        create(&mut n, 0, control::GroupKind::Normal, "A", "");
+        n.ticks = 52;
+        messages(&mut n, 0);
+        n.voice_message(0, Some(&control::encode_group_leave()));
+        assert_eq!(messages(&mut n, 0), [Message::Notice(Notice::TooFast)]);
+        assert!(n.voice.as_ref().unwrap().groups.id_of(1).is_some(), "the gated leave did not happen");
+    }
+
+    #[test]
+    fn a_small_view_distance_caps_the_voice_range_at_the_tracking_range() {
+        // V5: view distance 6 tracks entities to 80 blocks; the shout tail must not reach beyond
+        let hello = |view: i32| {
+            let mut n = Net::new(view, 10, 0);
+            n.start_voice("127.0.0.1", 0, &VoiceConfig { enabled: true, ..VoiceConfig::default() }).unwrap();
+            let h = n.voice.as_ref().unwrap().host.hello(1, [0; 32]);
+            (h.range, h.shout_range)
+        };
+        assert_eq!(hello(6), (48, 80));
+        assert_eq!(hello(10), (48, 112), "a big view distance keeps the configured ranges");
+        assert_eq!(hello(2), (16, 16), "very small: the conversation range shrinks too");
     }
 }
