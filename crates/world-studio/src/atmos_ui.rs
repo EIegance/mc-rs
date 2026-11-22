@@ -1764,8 +1764,9 @@ mod tests {
         assert_eq!(out.get("textures/particle/lonely.png"), Some(&strip_bytes));
         // what the page reads is not duplicated by the kept copy, and an item of the same name wins
         assert!(out.contains_key("atmosphere/swamp-haze.json") && p.kept.len() == 3, "{:?}", p.kept.keys().collect::<Vec<_>>());
-        p.add_profile("Future");
-        p.add_biomes(1, &["Forest".to_string()], None);
+        let f = p.add_profile("Future");
+        p.profiles[f].def.fog = Some(FogDef::default());
+        p.add_biomes(f, &["Forest".to_string()], None);
         assert_ne!(p.pack_entries().unwrap().get("atmosphere/future.json").map(Vec::as_slice), Some(&br#"{"format": 99}"#[..]));
         // the kept parts count for the unsaved check too
         let mut q = AtmosPage::default();

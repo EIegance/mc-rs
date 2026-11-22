@@ -889,16 +889,19 @@ mod tests {
         }
         let n = run.sim.particles.len();
         assert!(n > 0);
-        // the same rev keeps the particles, a new one starts again
+        // the same rev keeps the particles, and so does a new one of the same emitters and profiles (only numbers changed); other emitters start again
         run.configure(Some(Feed { set: set.clone(), rev: 1, settings: Settings { wind: 2.0, ..Settings::default() } }));
         assert_eq!(run.sim.particles.len(), n);
         run.configure(Some(Feed { set: set.clone(), rev: 2, settings: Settings::default() }));
+        assert_eq!(run.sim.particles.len(), n);
+        run.configure(Some(Feed { set: Arc::new(strip_set()), rev: 3, settings: Settings::default() }));
         assert_eq!(run.sim.particles.len(), 0);
+        run.configure(Some(Feed { set: set.clone(), rev: 4, settings: Settings::default() }));
         run.configure(None);
         assert!(!run.active());
         assert!(run.instances().is_empty());
         // quality Off or particles off: no particles, and nothing else breaks
-        run.configure(Some(Feed { set, rev: 3, settings: Settings { particles: false, ..Settings::default() } }));
+        run.configure(Some(Feed { set, rev: 5, settings: Settings { particles: false, ..Settings::default() } }));
         for _ in 0..20 {
             run.tick(&ours, [4.0, 66.0, 8.0]);
         }
