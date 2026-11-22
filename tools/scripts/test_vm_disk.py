@@ -265,6 +265,7 @@ class Admission(unittest.TestCase):
         ps = [mock.patch.dict(os.environ, {"MCR_LEASE_DIR": str(self.leases)}),
               mock.patch.object(remote, "PROBE_FILE", self.tmp / "probe.json"),
               mock.patch.object(remote, "AUTO_VMS", ("gcp",)),
+              mock.patch.object(remote, "GOLDENS_VMS", ("gcp",)),
               mock.patch.object(remote, "probe_vm", lambda vm, now: (dict(self.probe[vm], probe_t=now) if self.probe.get(vm) else None)),
               mock.patch.object(remote, "gc_agent_dirs", lambda vm, free, root=None: free)]
         for p in ps:
