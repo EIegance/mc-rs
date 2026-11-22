@@ -461,8 +461,9 @@ impl World {
             }
         }
         let alarm = self.vox_alarm_here(ax);
-        // a villager inside, or the alarm: the nearest safe house first
-        if inside || alarm {
+        // a villager inside, or the alarm, or one on its way to the refuge it was given (it left the house: its bed is still in the infested one): the nearest safe house first
+        let sticky = self.vox.as_ref().and_then(|w| w.rt.menace.refuge.get(&e.id)).is_some_and(|(_, until)| *until > self.time);
+        if inside || alarm || sticky {
             if let Some(c) = self.vox_menace_refuge(e, ax) {
                 return (super::schedule::PHASE_EVENT, c);
             }
@@ -497,6 +498,10 @@ impl World {
         if let Some(&(c, until)) = self.vox.as_ref()?.rt.menace.refuge.get(&e.id) {
             let cell = (c[0], c[1], c[2]);
             if until > now && !self.vox_menace_house_blocked(cell) {
+                // (kept while the pick still comes here: the walk and the wait in the refuge last as long as the infestation)
+                if let Some(v) = self.vox.as_mut() {
+                    v.rt.menace.refuge.insert(e.id, (c, now + REFUGE_KEEP));
+                }
                 return Some(cell);
             }
         }
@@ -748,7 +753,9 @@ impl World {
         if m.answer.is_empty() || m.off {
             return None;
         }
-        m.answer.get(&id).filter(|(_, until)| *until > self.time).map(|(c, _)| *c)
+        // (it ends with the infestation: no house with a monster in it, and no door hammered within the keep)
+        let open = !m.houses.is_empty() || m.door_alerted.values().any(|t| self.time >= *t && self.time - *t < ANSWER_KEEP);
+        m.answer.get(&id).filter(|(_, until)| *until > self.time && open).map(|(c, _)| *c)
     }
 
     /// A monster is breaking the door at `door` (`zombies.rs` `break_door_tick`, every 20th tick of its hammering): a village door alerts the guards of its village at the mob's cell
