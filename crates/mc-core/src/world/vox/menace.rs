@@ -732,6 +732,11 @@ impl World {
         let (c, r) = (vil.center, f64::from(vil.radius.max(16)) + 24.0);
         let b = Aabb::new(f64::from(c.0) - r, f64::from(c.1) - 24.0, f64::from(c.2) - r, f64::from(c.0) + r, f64::from(c.1) + 24.0, f64::from(c.2) + r);
         let target = [f64::from(cell.0) + 0.5, f64::from(cell.1), f64::from(cell.2) + 0.5];
+        // (they come to the doorstep, two cells outside the nearest door: a guard rushing into the room meets the villagers fleeing out of it in the doorway)
+        let go = match self.villages.nearest_door(arena, cell.0, cell.1, cell.2).and_then(|d| self.villages.doors.get(d)) {
+            Some(dr) if horiz([f64::from(dr.x) + 0.5, f64::from(dr.y), f64::from(dr.z) + 0.5], target) <= 10.0 => (dr.x - 2 * dr.indoors_offset_x, dr.y, dr.z - 2 * dr.indoors_offset_z),
+            _ => cell,
+        };
         let mut free: Vec<(f64, u64)> = Vec::new();
         // (somebody to protect: a villager that is no guard within `PROTECT` blocks of the cell; an empty house is the guards' ordinary alert)
         let mut someone = false;
@@ -767,7 +772,7 @@ impl World {
         let have: Vec<u64> = m.answer.iter().filter(|(_, (_, u))| *u > now).map(|(id, _)| *id).collect();
         let mut n = 0;
         for (_, id) in free.iter().filter(|(_, id)| have.contains(id)) {
-            m.answer.insert(*id, (cell, now + ANSWER_KEEP));
+            m.answer.insert(*id, (go, now + ANSWER_KEEP));
             n += 1;
         }
         for (_, id) in &free {
@@ -775,21 +780,23 @@ impl World {
                 break;
             }
             if !have.contains(id) {
-                m.answer.insert(*id, (cell, now + ANSWER_KEEP));
+                m.answer.insert(*id, (go, now + ANSWER_KEEP));
                 n += 1;
             }
         }
     }
 
     /// The house cell guard `id` answers now (`vox_guard_pick`, before the alert's own cell).
-    pub(in crate::world) fn vox_menace_answer_cell(&self, id: u64) -> Option<(i32, i32, i32)> {
+    pub(in crate::world) fn vox_menace_answer_cell(&self, e: &EntityBase) -> Option<(i32, i32, i32)> {
+        let id = e.id;
         let m = &self.vox.as_ref()?.rt.menace;
         if m.answer.is_empty() || m.off {
             return None;
         }
         // (it ends with the infestation: no house with a monster in it, and no door hammered within the keep)
         let open = !m.houses.is_empty() || m.door_alerted.values().any(|t| self.time >= *t && self.time - *t < ANSWER_KEEP);
-        m.answer.get(&id).filter(|(_, until)| *until > self.time && open).map(|(c, _)| *c)
+        // (at the doorstep it has answered: its own alert pick and its target goals go on from there)
+        m.answer.get(&id).filter(|(c, until)| *until > self.time && open && horiz([e.x, e.y, e.z], [f64::from(c.0) + 0.5, f64::from(c.1), f64::from(c.2) + 0.5]) > 3.0).map(|(c, _)| *c)
     }
 
     /// A monster is breaking the door at `door` (`zombies.rs` `break_door_tick`, every 20th tick of its hammering): a village door alerts the guards of its village at the mob's cell

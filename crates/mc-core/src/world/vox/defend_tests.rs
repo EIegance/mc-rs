@@ -541,8 +541,9 @@ fn voxdefend_report_complex_with_a_refuge() {
 fn voxdefend_report_house_safety_parts() {
     let Ok(_) = std::env::var("DEFEND_REPORT") else { return };
     let mut lines = vec![];
-    for (scn_name, scn, limit) in [("creeper", Scn::Creeper, 4500), ("complex", Scn::Complex, 4500), ("house", Scn::House, 3000)] {
-        for (name, na, nr) in [("no-answer", true, false), ("no-refuge", false, true), ("neither", true, true)] {
+    for (scn_name, scn, limit, h2) in [("creeper", Scn::Creeper, 4500, false), ("complex", Scn::Complex, 4500, false), ("complex+refuge", Scn::Complex, 4500, true), ("house+refuge", Scn::House, 3000, true)] {
+        for (name, na, nr) in [("all", false, false), ("no-answer", true, false), ("no-refuge", false, true), ("neither", true, true)] {
+            HOUSE2.with(|c| c.set(h2));
             VARIANT.with(|v| v.set((na, nr)));
             let (mut vd, mut left, mut boom) = (0, 0, 0);
             for seed in 1..=5u64 {

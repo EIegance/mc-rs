@@ -203,7 +203,7 @@ impl World {
         }
         // VOX-HOUSE-SAFETY: one of the two nearest free guards answers a house with a monster in it (or at a door being broken) first, at combat speed
         if !v.bandit {
-            if let Some(c) = self.vox_menace_answer_cell(e.id) {
+            if let Some(c) = self.vox_menace_answer_cell(e) {
                 return Some((super::schedule::PHASE_ALERT, c));
             }
         }

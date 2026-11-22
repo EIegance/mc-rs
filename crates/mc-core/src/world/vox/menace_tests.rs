@@ -553,7 +553,7 @@ fn a_monster_breaking_a_village_door_alerts_the_guards_and_the_two_nearest_answe
     w.vox_menace_door_break([17.5, 61.0, 0.5], (19, 61, 0));
     assert!(w.vox.as_ref().unwrap().rt.guard_alert.contains_key(&1), "the guards are alert");
     assert_eq!(rt(&w).door_breaks, 1);
-    let who: Vec<bool> = gs.iter().map(|&g| w.vox_menace_answer_cell(g).is_some()).collect();
+    let who: Vec<bool> = gs.iter().map(|&g| w.vox_menace_answer_cell(w.entity_map[&g].base()).is_some()).collect();
     assert_eq!(who, vec![true, false, true], "the two nearest to the door, not the far west one");
     // (rate limit: the same door within the window is no new alert; a later hammering is)
     w.vox_menace_door_break([17.5, 61.0, 0.5], (19, 61, 0));
@@ -674,7 +674,7 @@ fn the_house_safety_paths_survive_no_guards_no_doors_and_a_removed_zombie() {
     let mut w = village_world();
     w.vox_menace_dispatch(0, (1, 61, 1));
     w.vox_menace_door_break([0.0, 61.0, 0.0], (0, 61, 0));
-    assert_eq!(w.vox_menace_answer_cell(1), None);
+    assert!(rt(&w).answer.is_empty());
     house(&mut w);
     let v = villager_at(&mut w, 24.0, 0.5, false, [22, 61, 2]);
     let z = monster(&mut w, MobKind::Zombie, 25.0, 61.0, 0.5, false);
