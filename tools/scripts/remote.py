@@ -997,7 +997,7 @@ def _backoff(n, cap=2.0):
     >>> all(0.05 <= _backoff(0) <= 0.15 for _ in range(20)), all(_backoff(50) <= 3.0 for _ in range(20))
     (True, True)
     """
-    return min(cap, 0.1 * 1.5 ** n) * random.uniform(0.5, 1.5)
+    return min(cap, 0.1 * 1.5 ** min(n, 60)) * random.uniform(0.5, 1.5)  # min(n, 60): 1.5 ** n overflows a float near n = 1750 (a lock wait of an hour died of it, 2026-11-21)
 
 
 def load_cache():
