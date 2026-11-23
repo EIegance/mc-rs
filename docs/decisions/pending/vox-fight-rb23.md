@@ -23,4 +23,7 @@ Decisions: urgency = flat distance to the nearest villager for every threat; the
 and the unreach/shun maps stay (slice 4). `town_bench` night-raid state re-recorded on purpose.
 Worse than main within bands: A4 sw 11 -> 12, idle 3 -> 25; A11 sw 14 -> 21 (the first picks: every search in the first ticks of a bench scene fails - also on
 main - so the guards bunch and the board then spreads them). Not investigated: that first-tick search failure (a bench spawn artefact, or real?).
+Merge with main 2a9c129ae (door warden, places P1/P2, cleric minions): the warden hook runs after the fuse evade (a lit fuse first, then the door); wardens are
+off the board (their own pick); minions are MOB-class, so neither guards nor threats on it; warden/rally ported to the fight record (`fights`, `Fight.back`).
+town_bench: day state = main's, night raid re-recorded (rb1 + rb23 combat). Bench identical to the table before the merge.
 Shots: `U:/mcwt/reports/shots/vox-fight-rb23/`.
