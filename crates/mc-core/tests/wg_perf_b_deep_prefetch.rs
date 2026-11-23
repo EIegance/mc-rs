@@ -84,3 +84,33 @@ fn sweeps_without_a_reason_to_prefetch_change_nothing() {
     w.band_sweep();
     assert!(deep_blocks(&mut cold, 1, 1) == deep_blocks(&mut w, 1, 1));
 }
+
+/// The tick span of a descent into the Deep, printed (`--nocapture`; needs `--features mc-core/perf-layer` for the worker pool, else both rows are the inline
+/// path): the longest `band_sweep` call while a player goes below y 32 over a 7 x 7 column area, with the Deep made inline by the sweep (no earlier player
+/// below y 64: the old behaviour) against made by the pool (a player at y 50 first, a pause, then the descent).
+#[test]
+fn descent_tick_span_report() {
+    fn descent(prefetch: bool) -> (f64, f64) {
+        let mut w = world(DeepConfig::default());
+        if prefetch {
+            w.players = vec![(8.0, 50.0, 8.0)];
+            w.band_sweep();
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+        }
+        w.players = vec![(8.0, 20.0, 8.0)];
+        let (mut max, mut sum) = (0.0f64, 0.0f64);
+        for _ in 0..6 {
+            let t = std::time::Instant::now();
+            w.band_sweep();
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            max = max.max(ms);
+            sum += ms;
+        }
+        (max, sum)
+    }
+    for round in 0..3 {
+        let (im, is) = descent(false);
+        let (pm, ps) = descent(true);
+        println!("TICKSPAN round {round}: inline max sweep {im:.2} ms (6 sweeps {is:.2} ms); with the pool max sweep {pm:.2} ms (6 sweeps {ps:.2} ms)");
+    }
+}
