@@ -685,6 +685,12 @@ impl Sampler {
     }
 
     fn l1_node(&mut self, x: i32, z: i32) -> BTreeMap<i32, Section> {
+        self.l1_with_children(x, z).0
+    }
+
+    /// A level-1 node and the four level-0 nodes it was reduced from (the children of `(x, z)`: `(2x + (i & 1), 2z + (i >> 1))`, rows as the nodes of
+    /// level 0 have them): the children cost the full chunks, so a caller that is about to ask for them keeps these instead of making them again.
+    fn l1_with_children(&mut self, x: i32, z: i32) -> (BTreeMap<i32, Section>, Vec<BTreeMap<i32, Section>>) {
         let kids: Vec<BTreeMap<i32, Section>> = (0..4).map(|i| self.l0_node(x * 2 + (i & 1), z * 2 + (i >> 1))).collect();
         let table = class_table();
         let mut out = BTreeMap::new();
@@ -700,7 +706,7 @@ impl Sampler {
                 out.insert(sy1, s);
             }
         }
-        out
+        (out, kids)
     }
 
     /// The ground and surface heights (`corner_tops`' numbers) of the 32 x 32 voxel columns of a node of level 2 or more, index `vz * 32 + vx`, and the
@@ -849,6 +855,28 @@ impl Sampler {
         };
         m.retain(|sy, _| rows.contains(sy));
         m
+    }
+
+    /// [`Sampler::node`], and for a node of level 1 also its four children of level 0 `(x, z, sections)`, exactly what `node(0, x, z)` gives (the level-1
+    /// node is made from them: a source that is asked for the children too puts these instead of generating each chunk a second time). Empty for any other level.
+    #[allow(clippy::type_complexity)]
+    pub fn node_with_children(&mut self, level: u8, x: i32, z: i32) -> (BTreeMap<i32, Section>, Vec<(i32, i32, BTreeMap<i32, Section>)>) {
+        if level != 1 {
+            return (self.node(level, x, z), Vec::new());
+        }
+        let (mut m, kids) = self.l1_with_children(x, z);
+        let rows = column_y_range(1);
+        m.retain(|sy, _| rows.contains(sy));
+        let kid_rows = column_y_range(0);
+        let kids = kids
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut k)| {
+                k.retain(|sy, _| kid_rows.contains(sy));
+                (x * 2 + (i as i32 & 1), z * 2 + (i as i32 >> 1), k)
+            })
+            .collect();
+        (m, kids)
     }
 }
 

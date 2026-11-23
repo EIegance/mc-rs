@@ -959,3 +959,31 @@ fn far_heights_equal_the_grid_on_every_preset() {
         }
     });
 }
+
+fn same_sections(a: &BTreeMap<i32, Section>, b: &BTreeMap<i32, Section>) -> bool {
+    a.keys().eq(b.keys()) && a.values().zip(b.values()).all(|(x, y)| x.key == y.key && x.to_dense() == y.to_dense())
+}
+
+/// WG-PERF-A: a level-1 node is made from its four level-0 children; `node_with_children` hands them over exactly as `node(0, ..)` makes them, and the 16 chunks
+/// are generated once (the children used to be generated again when the view asked for them).
+#[test]
+fn a_level_one_node_hands_over_its_children_and_makes_each_chunk_once() {
+    big(|| {
+        let i = vanilla(61);
+        let mut s = Sampler::new(&i).unwrap();
+        let (l1, kids) = s.node_with_children(1, -1, 2);
+        assert_eq!(s.stats.chunks, 16, "4 children x 4 chunks, nothing twice");
+        assert_eq!(kids.len(), 4);
+        let mut fresh = Sampler::new(&i).unwrap();
+        assert!(same_sections(&l1, &fresh.node(1, -1, 2)), "the level-1 node is the one node() makes");
+        for (kx, kz, k) in &kids {
+            assert!(same_sections(k, &fresh.node(0, *kx, *kz)), "child ({kx},{kz}) is node(0, ..)");
+        }
+        let mut cs: Vec<(i32, i32)> = kids.iter().map(|k| (k.0, k.1)).collect();
+        cs.sort_unstable();
+        assert_eq!(cs, vec![(-2, 4), (-2, 5), (-1, 4), (-1, 5)]);
+        // (the other levels have no children)
+        assert!(s.node_with_children(2, 0, 0).1.is_empty());
+        assert!(s.node_with_children(0, 0, 0).1.is_empty());
+    });
+}
