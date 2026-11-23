@@ -18,6 +18,8 @@
 //! slot and the schedule goal does not restart; the workstations around an anchor, a child's home and a friend's spot are looked up once a day (the POI index,
 //! one entity query), never per tick. Walks go through `vox_walk_to`.
 
+use super::places::{AnchorKey, Ask, Claim, Kind, Prio};
+use super::plaza::plaza_key;
 use super::schedule::{dist2, vox_mut, PHASE_BEAT, PHASE_GATHER, PHASE_MEAL, PHASE_NONE, PHASE_PLAZA, PHASE_SLEEP, PHASE_WORK};
 use super::*;
 use crate::vox_ext::beats::{self as b, Cur, Home, Pair, DEAD, K_BED, K_DOOR, K_GATE, K_HOME, K_PLAY, K_SHELTER, K_SIT, K_VISIT, K_WATCH, K_WORK};
@@ -109,6 +111,23 @@ impl World {
         None
     }
 
+    /// The first standable cell within `r` blocks (Chebyshev) of `c`, from a start the hash `h` picks (every cell is tried, so `None` means there is none).
+    fn beat_ring_scan(&mut self, c: [i32; 3], h: u64, r: i32) -> Option<[i32; 3]> {
+        let span = (2 * r + 1) as u64;
+        let n = span * span;
+        let start = b::mix(h, 0x5CA2_7B11) % n;
+        for k in 0..n {
+            let i = (start + k) % n;
+            let (dx, dz) = ((i % span) as i32 - r, (i / span) as i32 - r);
+            for dy in [0, -1, 1, -2] {
+                if self.vox_step_cell_ok(c[0] + dx, c[1] + dy, c[2] + dz) {
+                    return Some([c[0] + dx, c[1] + dy, c[2] + dz]);
+                }
+            }
+        }
+        None
+    }
+
     /// A standable cell of the meeting area of `bell` from the hash `h` (VOX-LIFE, playtest 0716 item 15: the bell is the area's centre, not a place to stand at): the
     /// ring of 1 block round one of today's spots (`plaza.rs`); without an area the ring cell `rmin..=rmax` beside the bell (the alpha-3 beats).
     pub(super) fn beat_area_spot(&mut self, bell: [i32; 3], h: u64, rmin: i32, rmax: i32) -> Option<[i32; 3]> {
@@ -124,7 +143,8 @@ impl World {
             .filter(|p| p.heart == bell && !p.spots.is_empty())
             .map(|p| p.spots[(b::mix(h, 0xA2EA_5B07) % p.spots.len() as u64) as usize]);
         match spot {
-            Some(s) => self.beat_ring_spot(s, h, 0, 1).or(Some(s)),
+            // (VOX places P2, audit F2: the cells round the spot; none standable is no spot, never the spot's own cell for everybody)
+            Some(s) => self.beat_ring_spot(s, h, 0, 1).or_else(|| self.beat_ring_scan(s, h, 1)),
             // (no area: no open ground round the bell, or no village-work switch: the alpha-3 ring `rmin..=rmax` beside it)
             None => self.beat_ring_spot(bell, h, rmin, rmax),
         }
@@ -517,7 +537,56 @@ impl World {
         // (VOX-LIFE: the pack that plays at the bell plays on the meeting area, not round the bell itself)
         let spot = if Some(c) == home.bell { self.beat_area_spot(c, pack, 2, r) } else { self.beat_ring_spot(c, pack, 2, r) };
         let Some(spot) = spot else { return DEAD };
-        self.beat_ring_spot(spot, key, 0, 2).unwrap_or(spot)
+        // (audit F2: the child's own cell near the pack's spot; none standable is no play spot, not the pack's cell for every child)
+        self.beat_ring_spot(spot, key, 0, 2).or_else(|| self.beat_ring_scan(spot, key, 2)).unwrap_or(DEAD)
+    }
+
+    /// The cell a villager on a beat walks to (VOX places P2, `places.rs`): its claim at the place the beat is for, by the beat's kind: the cell inside the own door and
+    /// a friend's doorstep (`Door`: one user, one waiting cell), a seat near the spot by the bell (the meeting area's seats, else the ring), the foot of the family bed for a
+    /// child (two at most), the beat's own cell when it is one, else a cell beside the block. `None`: the place is full or not built yet; a beat that found its place full is
+    /// over (the villager's own schedule runs, nobody stands on the anchor).
+    pub(in crate::world) fn vox_beat_goto(&mut self, e: &EntityBase, ax: &AnimalCtx, t: (i32, i32, i32)) -> Option<(i32, i32, i32)> {
+        let cur = self.vox.as_ref().and_then(|v| v.rt.beats.cur.get(&e.id)).copied();
+        let kind = cur.map_or(K_WORK, |c| c.kind);
+        let aim = cur.map_or(DEAD, |c| c.aim);
+        let bell = ax.vil.vox.as_deref().and_then(|v| v.bell);
+        let vk = bell.map_or(i32::MIN, plaza_key);
+        let at = [t.0, t.1, t.2];
+        let near = Some((e.x, e.z));
+        let ask = Ask { near, heart: bell, ..Ask::default() };
+        let key = |kind: Kind, at: [i32; 3]| AnchorKey { kind, at };
+        let claim = match kind {
+            K_DOOR | K_VISIT => {
+                let hint = (aim != DEAD).then_some(aim);
+                self.place_ask(vk, e.id, key(Kind::Door, at), Prio::Social, 0, 0, Ask { hint, ..ask })
+            }
+            K_SIT if bell.is_some() => {
+                let bell = bell.unwrap_or(at);
+                let day = self.day_time / 24000;
+                // (a seat of the meeting area near the spot when the village has one, else a cell of the ring round the bell)
+                if self.places_has_heart(vk, bell, day) {
+                    self.place_ask(vk, e.id, key(Kind::Heart, bell), Prio::Social, 0, 0, ask)
+                } else {
+                    self.place_ask(vk, e.id, key(Kind::Ring, bell), Prio::Social, 0, 0, Ask { near: Some((t.0 as f64 + 0.5, t.2 as f64 + 0.5)), ..Ask::default() })
+                }
+            }
+            K_BED | K_SHELTER if ax.age < 0 => self.place_ask(vk, e.id, key(Kind::BedFoot, at), Prio::Social, 0, 0, ask),
+            _ => {
+                let exact = if self.vox_step_cell_ok(t.0, t.1, t.2) { Some(self.place_ask(vk, e.id, key(Kind::Spot, at), Prio::Social, 0, 0, ask)) } else { None };
+                match exact {
+                    Some(c @ Claim::Seat { .. }) => c,
+                    _ => self.place_ask(vk, e.id, key(Kind::Station, at), Prio::Social, 0, 0, ask),
+                }
+            }
+        };
+        match claim {
+            Claim::Seat { cell, .. } | Claim::Queue { cell, .. } => Some((cell[0], cell[1], cell[2])),
+            Claim::Full => {
+                self.beat_kill(e.id);
+                None
+            }
+            Claim::Later => None,
+        }
     }
 
     /// The goal tick of `PHASE_BEAT`: walk to the target (`goto` is the cell beside it), then do the beat's scene there.
@@ -555,7 +624,7 @@ impl World {
             K_BED => self.vox_bed_near(e, target, nav.is_done() && task > 20),
             // (AI-5 / audit M10: at the own door the villager stands on its cell inside, not in the doorway 2 blocks short of it)
             K_DOOR => dist2(e, goto.0 as f64 + 0.5, goto.1 as f64, goto.2 as f64 + 0.5) <= 1.0,
-            K_PLAY | K_SIT | K_GATE | K_VISIT => dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= 4.0,
+            K_PLAY | K_SIT | K_GATE | K_VISIT => dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= 4.0 || dist2(e, goto.0 as f64 + 0.5, goto.1 as f64, goto.2 as f64 + 0.5) <= 1.0,
             _ => dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= 9.0,
         };
         if !near {

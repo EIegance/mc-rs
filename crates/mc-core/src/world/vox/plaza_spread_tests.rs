@@ -226,7 +226,7 @@ pub(super) fn crowd(w: &mut World, by: i32, n: usize) -> Vec<u64> {
 }
 
 /// The seats of a crowd at a bell placed `p`, in the open ground and in the lane between houses: 20 seats, 2 blocks apart, all on the ground, none under or beside
-/// the bell block, none in a house, and the villagers' own ring (`vox_stand_ring` round the floor) never the bell block.
+/// the bell block, none in a house, and the villagers' own ring (`vox_ring_claim` round the floor) never the bell block.
 fn placing_seats(p: Placing, lane: bool) {
     let mut w = flat(cfg0());
     if lane {
@@ -253,14 +253,16 @@ fn placing_seats(p: Placing, lane: bool) {
         assert!(c.0.pow(2) + c.2.pow(2) >= 4, "{p:?} lane {lane}: {c:?} is under or beside the bell");
         assert!(!((-7..=-5).contains(&c.0) && (3..=7).contains(&c.2)) || !lane, "{c:?} is inside a house");
     }
-    let floor = w.vox_bell_floor((0, by, 0));
     let mut seen = std::collections::HashSet::new();
-    for i in 0..8 {
-        let mut e = EntityBase::new();
-        e.id = 2000 + i;
+    for id in ids.iter().take(8) {
+        let (mut e, _) = vox_and_base(&w, *id);
         e.x = 5.5;
         e.z = 0.5;
-        let c = w.vox_stand_ring(&e, floor);
+        // (the ring round the bell for a village with no area: a seat each, never the bell block)
+        let c = match w.vox_ring_claim(&e, (0, by, 0)) {
+            super::super::places::Claim::Seat { cell, .. } => (cell[0], cell[1], cell[2]),
+            c => panic!("{p:?} lane {lane}: {c:?}"),
+        };
         assert!(c != (0, by, 0) && c.1 <= 62 && seen.insert(c), "{p:?} lane {lane}: ring cell {c:?}");
     }
 }

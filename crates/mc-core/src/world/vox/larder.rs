@@ -4,12 +4,18 @@
 
 use super::super::ai::Navigation;
 use super::food::{deposit_split, eat_points, inventory_points, points_of, tidy};
+use super::places::{AnchorKey, Ask, Claim, Kind, Prio};
+use super::plaza::plaza_key;
 use super::rules;
 use super::schedule::{vox_mut, PHASE_CHEST};
 use super::*;
 use crate::block_entity::BlockEntity;
 use crate::chunk::BlockPos;
 use crate::vox_ext::types::flag;
+
+/// The goal tick (`timer`) a villager that reached its seat at the chest counts from, and the ticks it stands there before it takes or puts food.
+const CHEST_ARRIVED: i32 = 2000;
+pub const CHEST_DWELL: i32 = 30;
 
 /// A block that holds the village's food: a chest, a trapped chest, the VOX barrel.
 fn is_store(id: i32) -> bool {
@@ -129,18 +135,11 @@ impl World {
         matches!(self.get_block_entity(c[0], c[1], c[2]), Some(BlockEntity::Chest(ch)) if ch.inventory.iter().flatten().any(|s| points_of(cfg, s.id) > 0))
     }
 
-    /// A standable cell beside a chest.
-    pub(in crate::world) fn vox_chest_stand(&mut self, p: (i32, i32, i32)) -> (i32, i32, i32) {
-        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-            for dy in [0, -1, 1] {
-                let (x, y, z) = (p.0 + dx, p.1 + dy, p.2 + dz);
-                let (below, feet, head) = (self.vox_block(x, y - 1, z), self.vox_block(x, y, z), self.vox_block(x, y + 1, z));
-                if below > 0 && crate::block::by_id(below).is_some_and(|b| b.is_solid) && feet == 0 && head == 0 {
-                    return (x, y, z);
-                }
-            }
-        }
-        p
+    /// A seat or a waiting cell at the chest for villager `e` (VOX places P2, `places.rs` `Kind::Chest`: two users beside the chest, three waiting cells nearby on the side
+    /// of the bell; a full chest is `Full`, never a cell on the chest).
+    pub(in crate::world) fn vox_chest_claim(&mut self, e: &EntityBase, bell: Option<[i32; 3]>, chest: [i32; 3], prio: Prio) -> Claim {
+        let vk = bell.map_or(i32::MIN, plaza_key);
+        self.place_ask(vk, e.id, AnchorKey { kind: Kind::Chest, at: chest }, prio, 0, 0, Ask { near: Some((e.x, e.z)), heart: bell, ..Ask::default() })
     }
 
     /// The chests of the village that holds `bell`'s chest `first` (up to `chest.max`), else only `first`.
@@ -159,7 +158,8 @@ impl World {
         out
     }
 
-    /// The goal tick of `PHASE_CHEST` (`timer` counts the goal's ticks): walks beside the chest, then deposits (before the meal) or eats (at the meal).
+    /// The goal tick of `PHASE_CHEST` (`timer` counts the goal's ticks): walks to its seat beside the chest (or waits on its queue cell, `places.rs`), stands there
+    /// `CHEST_DWELL` ticks, then deposits (before the meal) or eats (at the meal). `crop` is unused here.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::world) fn vox_chest_tick(
         &mut self,
@@ -169,23 +169,50 @@ impl World {
         nav: &mut Navigation,
         ax: &mut AnimalCtx,
         target: (i32, i32, i32),
-        spot: &mut Option<(i32, i32, i32)>,
+        _spot: &mut Option<(i32, i32, i32)>,
         timer: &mut i32,
     ) {
         *timer += 1;
         super::show::set_activity(ax, crate::vox_ext::types::act::IDLE);
-        let d2 = (target.0 as f64 + 0.5 - e.x).powi(2) + (target.1 as f64 - e.y).powi(2) + (target.2 as f64 + 0.5 - e.z).powi(2);
-        if d2 > 3.5 * 3.5 && *timer < 1200 {
-            if spot.is_none() {
-                *spot = Some(self.vox_chest_stand(target));
+        let claim = match self.place_of(e.id) {
+            Some((k, c)) if k.kind == Kind::Chest => Some(c),
+            _ => None,
+        };
+        let walk = |w: &mut World, nav: &mut Navigation, ax: &AnimalCtx, l: &mut LivingBase, c: [i32; 3], timer: i32| {
+            if nav.is_done() || timer % 40 == 1 {
+                w.vox_walk_to(e, l, nav, (c[0] as f64 + 0.5, c[1] as f64, c[2] as f64 + 0.5), w.vox_pace(e, ax), ax.safe_fall);
             }
-            if nav.is_done() || *timer % 40 == 1 {
-                let (x, y, z) = spot.unwrap_or(target);
-                self.vox_walk_to(e, l, nav, (x as f64 + 0.5, y as f64, z as f64 + 0.5), self.vox_pace(e, ax), ax.safe_fall);
+        };
+        let near = |c: [i32; 3]| (c[0] as f64 + 0.5 - e.x).powi(2) + (c[1] as f64 - e.y).powi(2) + (c[2] as f64 + 0.5 - e.z).powi(2);
+        match claim {
+            Some(Claim::Seat { cell, .. }) => {
+                // (the walk lasts at most 1200 ticks; then it is at the chest as far as it gets)
+                if *timer < CHEST_ARRIVED && near(cell) > 2.25 && *timer < 1200 {
+                    walk(self, nav, ax, l, cell, *timer);
+                    return;
+                }
+                if *timer < CHEST_ARRIVED {
+                    *timer = CHEST_ARRIVED;
+                }
             }
-            return;
+            Some(Claim::Queue { cell, .. }) => {
+                // (waiting its turn: it stands on its cell, the refresh of its goal promotes it to a seat when one is free)
+                *timer = (*timer).min(CHEST_ARRIVED - 1);
+                if near(cell) > 2.25 {
+                    walk(self, nav, ax, l, cell, *timer);
+                } else {
+                    nav.path = None;
+                }
+                return;
+            }
+            // (no place: the pick takes the goal away at its next check)
+            _ => return,
         }
         nav.path = None;
+        // (it takes a moment at the chest: the seat is held while it does)
+        if *timer < CHEST_ARRIVED + CHEST_DWELL {
+            return;
+        }
         let tod = (self.day_time % 24000) as i32;
         let day = self.day_time / 24000;
         let chests = self.vox_village_chests(Self::vox_cell_of(e), [target.0, target.1, target.2]);

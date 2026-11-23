@@ -1,10 +1,7 @@
-//! VOX AI-5 (M6 of `U:/mcwt/reports/vox-ai-fable.md`, finding F8): stand cells and giving way.
+//! VOX AI-5 (M6 of `U:/mcwt/reports/vox-ai-fable.md`, finding F8): giving way, and the candidate orders of the stand cells.
 //!
-//! **Stand cells.** Villagers sent to the same place (the bell at a gathering or a meal, a station, a door, a spot of the meeting area) each claim a cell of
-//! their own near it instead of all walking onto the first side of the block: beside a block the free side nearest the walker, then a free diagonal, then a
-//! cell two blocks out (`vox_stand_beside`); around a bell a ring 2..=4 blocks out, the cells with an even x + z first so nobody stands shoulder to shoulder
-//! (`vox_stand_ring`). A claim is made when the goal starts (`vox_goto`), refreshed by the running goal every 20 ticks, released when the goal stops; one not
-//! refreshed for `STAND_TTL` ticks is free (a villager that died or was unloaded).
+//! **Stand cells** are the places of `places.rs` since VOX places P2 (a villager sent to a station, a door, a bed, a chest, a ring round a bell claims a seat there; a full
+//! place is never a shared cell). This file keeps the two candidate orders those seat lists are built from (`ring_order`, `beside_order`), the bell's floor cache and:
 //!
 //! **Giving way.** Checked on the 40-tick progress beat of a walk (`walk.rs` `vox_walk_to`), so there is no per-tick query: a walker whose path runs but that
 //! has not moved a block since the last beat, with a villager in contact ahead of it (`CONTACT`), is in a crowd. Against another walker the uuid hashes decide
@@ -12,7 +9,7 @@
 //! (its VOX goal at its place) is nudged: on its own next tick it steps aside, waits `ASIDE_TICKS` and steps back (`vox_crowd_tick`). A stander that does not
 //! move (not a VOX goal, asleep, seated, a guard at its post) is stepped around. The roles never swap, so two villagers cannot push each other to and fro.
 //!
-//! Cost: one map lookup per goal start (a held claim), a short sorted candidate list when a claim is new, a `vox_villagers_near` of 1.25 blocks per stuck
+//! Cost: a `vox_villagers_near` of 1.25 blocks per stuck
 //! walker per beat. Runtime only, never saved.
 
 use super::super::ai::Navigation;
@@ -21,10 +18,6 @@ use super::*;
 use crate::vox_ext::beats as b;
 use std::collections::HashMap;
 
-/// Ticks a claim lives without a refresh.
-pub const STAND_TTL: i64 = 100;
-/// Entries of the claim table above which the stale ones are dropped (at most once per tick).
-const KEEP: usize = 512;
 /// The ring around a bell: from `RING_MIN` to `RING_MAX` blocks out (Chebyshev), at most `RING_MAX2` squared blocks from the bell block (every cell then lies
 /// within the gathering's reach of 5 blocks, `schedule.rs` `vox_goal_tick`).
 pub const RING_MIN: i32 = 2;
@@ -61,20 +54,15 @@ pub struct Aside {
 /// A block cell (x, y, z).
 pub type Cell = (i32, i32, i32);
 
-/// The claims and the giving way (runtime only).
+/// The giving way and the bell floors (runtime only).
 #[derive(Clone, Debug, Default)]
 pub struct StandRt {
-    /// cell -> (villager entity id, world time of the last refresh).
-    pub cells: HashMap<Cell, (u64, i64)>,
-    /// villager -> (the target its claim is for, the claimed cell).
-    pub of: HashMap<u64, (Cell, Cell)>,
     /// stander -> (world time of the nudge, where the walker stood (x, z)).
     pub nudge: HashMap<u64, (i64, (f64, f64))>,
     /// The standers stepping aside.
     pub aside: HashMap<u64, Aside>,
     /// The heart floor of a bell (`vox_bell_floor`), by bell cell, with the day it was found on.
     pub floors: HashMap<Cell, (Cell, i64)>,
-    pruned: i64,
 }
 
 /// The villager in a walker's way (`World::vox_blocker`).
@@ -134,177 +122,12 @@ pub fn beside_order(p: (i32, i32, i32), x: f64, z: f64) -> Vec<(i32, i32)> {
 }
 
 impl World {
-    /// Whether `cell` is free for villager `id`: nobody's, its own, or a claim gone stale.
-    pub(in crate::world) fn vox_stand_free(&self, id: u64, cell: (i32, i32, i32)) -> bool {
-        let Some(v) = self.vox.as_ref() else { return true };
-        v.rt.stand.cells.get(&cell).is_none_or(|&(o, t)| o == id || self.time - t > STAND_TTL)
-    }
-
-    /// The cell villager `id` holds, if any.
-    pub(in crate::world) fn vox_stand_of(&self, id: u64) -> Option<(i32, i32, i32)> {
-        let s = &self.vox.as_ref()?.rt.stand;
-        let (_, c) = *s.of.get(&id)?;
-        s.cells.get(&c).filter(|o| o.0 == id).map(|_| c)
-    }
-
-    /// Villager `id` claims `cell` for `target` (its earlier claim is let go).
-    fn stand_take(&mut self, id: u64, target: (i32, i32, i32), cell: (i32, i32, i32)) {
-        let now = self.time;
+    /// Ends the villager's step aside and its nudge (the goal stopped).
+    pub(in crate::world) fn vox_aside_end(&mut self, id: u64) {
         let Some(v) = self.vox.as_mut() else { return };
         let s = &mut v.rt.stand;
-        if let Some(&(_, old)) = s.of.get(&id) {
-            if old != cell && s.cells.get(&old).is_some_and(|o| o.0 == id) {
-                s.cells.remove(&old);
-            }
-        }
-        s.cells.insert(cell, (id, now));
-        s.of.insert(id, (target, cell));
-        if (s.cells.len() > KEEP || s.of.len() > KEEP) && s.pruned != now {
-            s.pruned = now;
-            s.cells.retain(|_, c| now - c.1 <= STAND_TTL);
-            let cells = &s.cells;
-            s.of.retain(|id, c| cells.get(&c.1).is_some_and(|o| o.0 == *id));
-        }
-    }
-
-    /// The claim villager `id` holds for `target`, refreshed; `None` when it has none, another villager took it after it went stale, or the cell is no
-    /// longer standable (a block was put there).
-    fn stand_held(&mut self, id: u64, target: (i32, i32, i32)) -> Option<(i32, i32, i32)> {
-        let now = self.time;
-        let (t, c) = *self.vox.as_ref()?.rt.stand.of.get(&id)?;
-        if t != target || !self.vox_stand_free(id, c) || !self.vox_step_cell_ok(c.0, c.1, c.2) {
-            return None;
-        }
-        self.vox.as_mut()?.rt.stand.cells.insert(c, (id, now));
-        Some(c)
-    }
-
-    /// Keeps the villager's claim alive (the running goal, every 20 ticks).
-    pub(in crate::world) fn vox_stand_refresh(&mut self, id: u64) {
-        let now = self.time;
-        let Some(v) = self.vox.as_mut() else { return };
-        let s = &mut v.rt.stand;
-        if let Some(&(_, c)) = s.of.get(&id) {
-            if let Some(o) = s.cells.get_mut(&c) {
-                if o.0 == id {
-                    o.1 = now;
-                }
-            }
-        }
-    }
-
-    /// Lets go of the villager's claim and ends its step aside (the goal stopped).
-    pub(in crate::world) fn vox_stand_release(&mut self, id: u64) {
-        let Some(v) = self.vox.as_mut() else { return };
-        let s = &mut v.rt.stand;
-        if let Some((_, c)) = s.of.remove(&id) {
-            if s.cells.get(&c).is_some_and(|o| o.0 == id) {
-                s.cells.remove(&c);
-            }
-        }
         s.aside.remove(&id);
         s.nudge.remove(&id);
-    }
-
-    /// Claims exactly `cell` for its own target when it is free (a spot of the meeting area: the plaza picked it).
-    pub(in crate::world) fn vox_stand_cell(&mut self, id: u64, cell: (i32, i32, i32)) -> bool {
-        if !self.vox_stand_free(id, cell) {
-            return false;
-        }
-        self.stand_take(id, cell, cell);
-        true
-    }
-
-    /// The cell a villager walks to for a block it stands beside (a station, a beat's place): the claim it holds, else the first free standable cell of
-    /// `beside_order`; with every one taken the plain `vox_approach` (unclaimed, the old behaviour).
-    pub(in crate::world) fn vox_stand_beside(&mut self, e: &EntityBase, p: (i32, i32, i32)) -> (i32, i32, i32) {
-        if let Some(c) = self.stand_held(e.id, p) {
-            return c;
-        }
-        for (dx, dz) in beside_order(p, e.x, e.z) {
-            for dy in [0, -1, 1] {
-                let c = (p.0 + dx, p.1 + dy, p.2 + dz);
-                if !self.vox_step_cell_ok(c.0, c.1, c.2) {
-                    continue;
-                }
-                if self.vox_stand_free(e.id, c) {
-                    self.stand_take(e.id, p, c);
-                    return c;
-                }
-                // (taken: the cells above and below that column are not standable beside it)
-                break;
-            }
-        }
-        self.vox_approach(p)
-    }
-
-    /// The cell a villager walks to at a gathering or a meal: the claim it holds, else the cheapest free cell of the ring around `c` (`ring_order`); with the
-    /// ring full, `c` itself (the old walk to the bell).
-    pub(in crate::world) fn vox_stand_ring(&mut self, e: &EntityBase, c: (i32, i32, i32)) -> (i32, i32, i32) {
-        if let Some(h) = self.stand_held(e.id, c) {
-            return h;
-        }
-        if let Some(r) = self.stand_ring_pick(e, c, None) {
-            return r;
-        }
-        // (VOX-BELL-SPREAD, audit F2: the ring is full: the nearest free cell a little further out, never the bell block itself)
-        self.stand_far_pick(e, c).unwrap_or(c)
-    }
-
-    /// A free standable cell 5..=8 blocks from `c` (the ring is full), the cheapest for the walker; claimed.
-    fn stand_far_pick(&mut self, e: &EntityBase, c: (i32, i32, i32)) -> Option<(i32, i32, i32)> {
-        let mut cand: Vec<(f64, i32, i32)> = Vec::new();
-        for dx in -8..=8i32 {
-            for dz in -8..=8i32 {
-                let r = dx.abs().max(dz.abs());
-                if r <= RING_MAX || (dx + dz) & 1 != 0 || dx * dx + dz * dz > 64 {
-                    continue;
-                }
-                let d = ((f64::from(c.0 + dx) + 0.5 - e.x).powi(2) + (f64::from(c.2 + dz) + 0.5 - e.z).powi(2)).sqrt();
-                cand.push((d, dx, dz));
-            }
-        }
-        cand.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-        for (_, dx, dz) in cand {
-            for dy in [0, -1, 1] {
-                let cell = (c.0 + dx, c.1 + dy, c.2 + dz);
-                if !self.vox_step_cell_ok(cell.0, cell.1, cell.2) {
-                    continue;
-                }
-                if self.vox_stand_free(e.id, cell) {
-                    self.stand_take(e.id, c, cell);
-                    return Some(cell);
-                }
-                break;
-            }
-        }
-        None
-    }
-
-    /// A move inside the crowd: the cheapest free ring cell for where the villager stands now, other than its own (claimed). `None`: nothing free.
-    pub(in crate::world) fn vox_stand_shuffle(&mut self, e: &EntityBase, c: (i32, i32, i32)) -> Option<(i32, i32, i32)> {
-        let own = self.vox_stand_of(e.id);
-        self.stand_ring_pick(e, c, own)
-    }
-
-    fn stand_ring_pick(&mut self, e: &EntityBase, c: (i32, i32, i32), not: Option<(i32, i32, i32)>) -> Option<(i32, i32, i32)> {
-        for (_, dx, dz) in ring_order(c, e.x, e.z) {
-            if not.is_some_and(|n| n.0 == c.0 + dx && n.2 == c.2 + dz) {
-                continue;
-            }
-            for dy in [0, -1, 1] {
-                let cell = (c.0 + dx, c.1 + dy, c.2 + dz);
-                if !self.vox_step_cell_ok(cell.0, cell.1, cell.2) {
-                    continue;
-                }
-                if self.vox_stand_free(e.id, cell) {
-                    self.stand_take(e.id, c, cell);
-                    return Some(cell);
-                }
-                break;
-            }
-        }
-        None
     }
 
     /// The villager in contact ahead of a walker (nearest first): ahead is the half plane towards the next nodes of its path.
@@ -377,7 +200,7 @@ impl World {
                 if !self.vox_step_cell_ok(x, y, z) {
                     continue;
                 }
-                if self.vox_stand_free(e.id, (x, y, z)) && self.vox_villagers_near(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5, 0.45, 1.0).iter().all(|&o| o == e.id) {
+                if self.place_cell_free(e.id, [x, y, z]) && self.vox_villagers_near(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5, 0.45, 1.0).iter().all(|&o| o == e.id) {
                     return Some((x, y, z));
                 }
                 break;
