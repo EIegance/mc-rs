@@ -155,7 +155,7 @@ mod tests {
 
     #[test]
     fn an_ack_is_two_bytes() {
-        assert_eq!(encode_ack(), vec![1, 2]);
+        assert_eq!(encode_ack(), vec![VERSION, 2]);
         assert_eq!(decode(&encode_ack()), Ok(Message::Ack { version: VERSION }));
         assert_eq!(decode(&[VERSION, KIND_ACK, 0]), Err(EnchError::Length));
     }
