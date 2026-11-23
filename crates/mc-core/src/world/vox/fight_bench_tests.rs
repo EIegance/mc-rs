@@ -361,7 +361,6 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
     let mut flagged: HashSet<u64> = HashSet::new();
     let creepers: HashSet<u64> = mons.iter().copied().filter(|&i| raw(&w, i).is_some_and(|m| m.kind == MobKind::Creeper)).collect();
     let mut trace = vec![];
-    let mut dbg: std::collections::VecDeque<String> = Default::default();
     for &id in guards.iter().chain(folk.iter()).chain(mons.iter()) {
         if let Some(m) = live(&w, id) {
             hp.insert(id, m.living.health);
@@ -378,25 +377,6 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
             }
         }
         run(&mut w, NIGHT + t, 1);
-        // FIGHT3DBG
-        {
-            let mut line = format!("t{t}");
-            for &c in &creepers {
-                if let Some(cm) = live(&w, c) {
-                    line += &format!(" C({:.1},{:.1}) f{:?}d{} tg{:?}", cm.base.x, cm.base.z, cm.living.creeper_fuse, cm.living.creeper_dir, cm.mob.attack_target);
-                    for &g in &guards {
-                        if let Some(gm) = live(&w, g) {
-                            let goals: String = gm.goals.active.iter().map(|&i| match &gm.goals.goals[i].1 { crate::entity::Goal::VoxSchedule { phase, .. } => format!("S{phase}"), crate::entity::Goal::MeleeAttack { .. } => "M".into(), _ => "o".into() }).collect();
-                            line += &format!(" g{g}({:.1},{:.1}) d{:.1} {goals} nav{} back{:?}", gm.base.x, gm.base.z, flat_d(gm, cm), gm.nav.path.is_some(), w.vox.as_ref().unwrap().rt.menace.back.get(&g));
-                        }
-                    }
-                }
-            }
-            dbg.push_back(line);
-            if dbg.len() > 40 {
-                dbg.pop_front();
-            }
-        }
         // the monsters: deaths, blasts, hits
         for &id in &mons {
             if gone.contains(&id) {
@@ -404,7 +384,8 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
             }
             let m = raw(&w, id);
             if let Some(m) = m.filter(|m| !m.base.removed && m.living.health > 0.0) {
-                if m.mob.attack_target.is_some_and(|x| people.contains(&x)) && !hurt_first.contains(&id) {
+                // (a spider of the old AI aims through its walk target: vox-guard-fight-3)
+                if m.mob.attack_target.or(m.mob.walk_target).is_some_and(|x| people.contains(&x)) && !hurt_first.contains(&id) {
                     aimed.insert(id);
                 }
             }
@@ -436,10 +417,6 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
                 out.booms += 1;
                 let p = last_pos[&id];
                 out.in_blast += guards.iter().filter(|g| last_pos.get(g).is_some_and(|q| ((q.0 - p.0).powi(2) + (q.1 - p.1).powi(2) + (q.2 - p.2).powi(2)).sqrt() <= BLAST_R)).count() as u32;
-                if out.in_blast > 0 {
-                    trace.push(format!("BLAST {}", dbg.iter().cloned().collect::<Vec<_>>().join("
-")));
-                }
             } else {
                 out.kills += 1;
             }
@@ -658,27 +635,27 @@ fn bands(scene: Scene) -> Vec<B> {
     // (known-bad scenes: the band holds today's bad number; the goal of the rebuild is in COMBAT-BENCH.md)
     let extra: Vec<B> = match scene {
         Scene::A1 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 110.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 7.0), B::Hi(M::Switches, 1.0), B::Hi(M::Idle, 20.0), B::Hi(M::FacingPct, 10.0)],
-        Scene::A2 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::GuardsDead, 5.0), B::Hi(M::DmgPerKill, 25.0), B::Lo(M::Uptime, 40.0), B::Hi(M::Switches, 12.0), B::Hi(M::FacingPct, 16.0)],
+        Scene::A2 => vec![B::Lo(M::Kills, 6.0), B::Hi(M::GuardsDead, 5.0), B::Hi(M::DmgPerKill, 25.0), B::Lo(M::Uptime, 40.0), B::Hi(M::Switches, 12.0), B::Hi(M::FacingPct, 16.0)],
         Scene::A3 => vec![
             B::Lo(M::Kills, 38.0),
             B::Lo(M::Cleared, 5.0),
-            B::Hi(M::Clear, 320.0),
+            B::Hi(M::Clear, 270.0),
             B::Hi(M::FolkDead, 0.0),
-            B::Hi(M::GuardsDead, 2.0),
+            B::Hi(M::GuardsDead, 0.0),
             B::Hi(M::DmgPerKill, 9.0),
             B::Lo(M::Uptime, 50.0),
-            B::Hi(M::Switches, 28.0),
+            B::Hi(M::Switches, 22.0),
             B::Hi(M::Idle, 60.0),
         ],
         Scene::A4 => vec![B::Lo(M::Kills, 30.0), B::Lo(M::Cleared, 5.0), B::Hi(M::Clear, 340.0), B::Hi(M::FolkDead, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Uncovered, 550.0), B::Hi(M::Switches, 18.0), B::Hi(M::Idle, 40.0)],
-        Scene::A5 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::KillTime, 140.0), B::Hi(M::PathPerKill, 110.0), B::Hi(M::FacingPct, 45.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Booms, 0.0)],
+        Scene::A5 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::KillTime, 90.0), B::Hi(M::PathPerKill, 110.0), B::Hi(M::FacingPct, 10.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Booms, 0.0)],
         // (user decision 2026-11-23: on a lit fuse every guard steps out: nobody in the blast)
-        Scene::A6 => vec![B::Hi(M::GuardsDead, 0.0), B::Hi(M::InBlast, 0.0), B::Hi(M::PathPerKill, 1500.0)],
-        Scene::A7 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 260.0), B::Hi(M::Booms, 0.0), B::Hi(M::InBlast, 0.0), B::Hi(M::GuardsDead, 0.0)],
+        Scene::A6 => vec![B::Hi(M::GuardsDead, 0.0), B::Hi(M::InBlast, 0.0), B::Hi(M::Booms, 0.0), B::Hi(M::PathPerKill, 1500.0)],
+        Scene::A7 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 240.0), B::Hi(M::Booms, 0.0), B::Hi(M::InBlast, 0.0), B::Hi(M::GuardsDead, 0.0)],
         Scene::A8a => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 630.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 2.0)],
-        Scene::A8b => vec![B::Lo(M::Kills, 4.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Idle, 4800.0)],
+        Scene::A8b => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 760.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Idle, 4800.0)],
         Scene::A8c => vec![B::Hi(M::GuardsDead, 0.0), B::Hi(M::Idle, 4800.0)],
-        Scene::A9 => vec![B::Lo(M::Kills, 10.0), B::Hi(M::Clear, 180.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 8.0), B::Hi(M::Switches, 8.0), B::Hi(M::FacingPct, 16.0)],
+        Scene::A9 => vec![B::Lo(M::Kills, 10.0), B::Hi(M::Clear, 165.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 8.0), B::Hi(M::Switches, 8.0), B::Hi(M::FacingPct, 16.0)],
         Scene::A10 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 110.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DoorJam, 0.0), B::Hi(M::Idle, 100.0)],
         Scene::A11 => vec![B::Lo(M::Kills, 28.0), B::Lo(M::Cleared, 5.0), B::Hi(M::Clear, 320.0), B::Hi(M::FolkDead, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Passive, 15.0)],
     };
@@ -800,18 +777,4 @@ fn voxfight_bench_table() {
         }
     }
     panic!("FIGHT BENCH\n{}", lines.join("\n"));
-}
-
-#[test]
-fn fight3dbg_a6() {
-    let mut out = vec![];
-    for seed in 1..=5 {
-        let r = bench(Scene::A6, seed);
-        if r.in_blast > 0 {
-            out.push(format!("seed {seed}: {}", r.trace));
-        }
-    }
-    panic!("A6DBG
-{}", out.join("
-"));
 }
