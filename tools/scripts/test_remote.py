@@ -1278,6 +1278,71 @@ class ProbeAllDeadVm(unittest.TestCase):
                 mock.patch.object(remote, "_lock_stale", lambda p: False):
             self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True), "civo")
 
+    def _seed(self, vm, t, **extra):
+        e = {"t": t, "free": 40 * GB, "total": 290 * GB, "goldens": 544, "dirs": {"target-s-agent-x": 30 * GB}, **extra}
+        remote.PROBE_FILE.write_text(json.dumps({"probes": {vm: e}}), encoding="utf-8")
+
+    def test_probe_script_runs_no_du_on_the_critical_path(self):
+        pre = remote.PROBE_SH.split("MCWT_REFRESH_EOF")[0]  # what runs before the detached refresh script (the heredoc)
+        self.assertNotIn("du ", pre)
+        self.assertIn("MCWT_REFRESH_EOF", remote.PROBE_SH)
+        self.assertIn("du -sk", remote.PROBE_REFRESH_SH)  # the sizes come from the background refresh
+        self.assertIn("nice -n 19", remote.PROBE_SH)
+        self.assertIn("</dev/null &", remote.PROBE_SH)  # detached: the ssh does not wait for it
+
+    def test_probe_parses_with_df_only(self):
+        out = f"GOLDENS 544\n/dev/root {290 * GB} {252 * GB} {38 * GB} 87% /\nLOAD 3.0 16 1\n".encode()
+        with mock.patch.object(remote, "ssh", return_value=(0, out, b"")):
+            p = remote.probe_vm("civo", 1000)
+        self.assertEqual((p["free"], p["goldens"], p["dirs"], p["cores"], p["tp"]), (38 * GB, 544, {}, 16, 1))
+        self.assertNotIn("stale", p)
+
+    def test_failed_probe_falls_back_to_the_last_known_values(self):
+        self._seed("civo", 1000, load=2.0, cores=16, tp=3)
+        with mock.patch.object(remote, "ssh", return_value=(255, b"", b"ssh timed out")):
+            p = remote.probe_vm("civo", 1000 + remote.PROBE_TTL_S + 5)
+        self.assertTrue(p["stale"])
+        self.assertEqual((p["free"], p["goldens"], p["dirs"], p["probe_t"], p["tp"]), (40 * GB, 544, {"target-s-agent-x": 30 * GB}, 1000, 3))
+
+    def test_garbled_probe_output_also_falls_back(self):
+        self._seed("civo", 1000)
+        with mock.patch.object(remote, "ssh", return_value=(0, b"nonsense\n", b"")):
+            p = remote.probe_vm("civo", 1000 + remote.PROBE_TTL_S + 5)
+        self.assertTrue(p and p["stale"])
+
+    def test_too_old_or_missing_values_are_not_used(self):
+        self._seed("civo", 1000)
+        with mock.patch.object(remote, "ssh", return_value=(255, b"", b"")):
+            self.assertIsNone(remote.probe_vm("civo", 1000 + remote.PROBE_STALE_S + 1))
+            self.assertIsNone(remote.probe_vm("aws", 1010))  # never probed
+        remote.PROBE_FILE.unlink()
+        with mock.patch.object(remote, "ssh", return_value=(255, b"", b"")):
+            self.assertIsNone(remote.probe_vm("civo", 1010))  # no cache file at all
+
+    def test_a_slow_probe_does_not_fail_job_admission(self):
+        import threading
+        self._seed("civo", 1000)
+        release = threading.Event()
+        self.addCleanup(release.set)
+        # the real probe_vm hangs in ssh (a saturated disk); probe_all gives up after wait_s and uses the last known values
+        def hang(vm, cmd, **kw):
+            release.wait(10)
+            return 255, b"", b""
+
+        with mock.patch.object(remote, "ssh", hang):
+            t0 = time.time()
+            out = remote.probe_all(("civo", "aws"), 1000 + remote.PROBE_TTL_S + 5, wait_s=0.3)
+        self.assertLess(time.time() - t0, 3)
+        self.assertTrue(out["civo"]["stale"])
+        self.assertEqual(out["civo"]["free"], 40 * GB)
+        self.assertIsNone(out["aws"])  # nothing known about aws
+
+    def test_resolve_admits_on_a_stale_probe(self):
+        self._seed("civo", 1000, free=300 * GB)
+        clock = [1000.0 + remote.PROBE_TTL_S + 5]
+        with mock.patch.object(remote, "AUTO_VMS", ("civo",)), mock.patch.object(remote, "GOLDENS_VMS", ("civo",)),                 mock.patch.object(remote, "ssh", return_value=(255, b"", b"ssh timed out after 60s")),                 mock.patch.object(remote, "gc_agent_dirs", lambda vm, free, root=None: free),                 mock.patch.object(remote.time, "time", lambda: clock[0]), mock.patch.object(remote.time, "sleep", lambda s: None):
+            self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True), "civo")
+
     def test_no_ssh_runs_under_the_lock(self):
         held = []
 
