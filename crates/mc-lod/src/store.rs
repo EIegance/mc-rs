@@ -4,15 +4,20 @@
 //! record of a key wins. Opening a region scans the 12-byte record headers and the 11-byte section headers into an in-memory index
 //! (no voxel is decoded); a torn tail is cut off. Garbage (replaced / removed records) is compacted away when a file is more than half
 //! dead. The total size of all files is capped by a byte budget: over it, the least recently used *files* are deleted (the data is a cache
-//! and can be rebuilt; the plan's "LRU budget").
+//! and can be rebuilt; the plan's "LRU budget"). The files around the player and the coarse (level 5+) files over the player go last.
 //!
-//! All methods take `&self` (one mutex); encode and decode run outside the lock, so workers can share one store.
+//! All methods take `&self`. The index and the file handles sit behind one mutex, but it is never held across the slow file work (LOD memory
+//! audit M1): a region's index is scanned outside it (and checked against the file's version before it is installed), a compaction copies
+//! the live records into a temp file outside it (the records appended meanwhile are copied under it, then the file is swapped), and the
+//! budget only renames the victim files under it (the delete runs after). The state the tick threads read ([`LodStore::take_evicted`],
+//! [`LodStore::protect_around`], [`LodStore::is_protected`], the eviction counters) sits behind a second, tiny mutex that is never held
+//! across I/O, so a tick never waits on the disk. Lock order: the big one, then the small one. Encode and decode run outside the locks.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use crate::codec;
 use crate::key::{RegionId, SectionKey};
@@ -26,6 +31,11 @@ const TOMBSTONE: u32 = u32::MAX;
 pub const MAX_OPEN_REGIONS: usize = 256;
 /// Dead bytes a file may carry before compaction is considered.
 const COMPACT_SLACK: u64 = 64 * 1024;
+/// The first level whose sections are the coarse fallbacks of the finer ones: a level-5+ section lives in the region file of its minimum corner
+/// ([`SectionKey::region`]), usually not the player's own file.
+const COARSE_FIRST_LEVEL: u8 = 5;
+/// Evicted ids the view has not taken are cut to the newest half past this many (nobody may read the feed: a server).
+const EVICTED_VIEW_CAP: usize = 1 << 16;
 
 #[derive(Clone, Copy)]
 struct Entry {
@@ -49,6 +59,10 @@ struct Region {
 struct FileInfo {
     len: u64,
     used: u64,
+    /// Identity of this file (a deleted and re-created one gets a new epoch): work done outside the lock is dropped when it changed.
+    epoch: u64,
+    /// Bumped by every change of the file (append, compaction, cut): an index scanned outside the lock is only installed when it did not move.
+    ver: u64,
 }
 
 struct Inner {
@@ -58,17 +72,154 @@ struct Inner {
     total: u64,
     budget: u64,
     clock: u64,
-    evicted_files: u64,
-    /// Region files deleted by the budget since the last [`LodStore::take_evicted`] (the ingest forgets that their save regions were imported).
-    evicted_ids: Vec<RegionId>,
     open_clock: u64,
     max_open: usize,
-    /// Region files the budget deletes last (the ones around the player: their fine levels are what the player sees first; see [`LodStore::protect_around`]).
+    epoch_clock: u64,
+    /// Regions whose compaction runs now (outside the lock): one at a time each.
+    compacting: HashSet<RegionId>,
+}
+
+/// What the tick threads touch: never held across I/O (see the module docs).
+#[derive(Default)]
+struct Small {
+    /// Region files deleted by the budget since the last [`LodStore::take_evicted`] (the ingest forgets that their save regions were imported).
+    evicted_ids: Vec<RegionId>,
+    /// The same events for the view ([`LodStore::take_evicted_view`]): the nodes in those files must be asked for again.
+    evicted_view: Vec<RegionId>,
+    evicted_files: u64,
+    /// Compactions that swapped a file in.
+    compactions: u64,
+    /// Region files the budget deletes late (the ones around the player: their fine levels are what the player sees first; see [`LodStore::protect_around`]).
     protected: HashSet<RegionId>,
+    /// Region files the budget deletes last: the ones that hold the coarse (level 5+) ancestors of the protected square, the fallback that is drawn
+    /// while the finer nodes are not ready.
+    protected_coarse: HashSet<RegionId>,
 }
 
 pub struct LodStore {
     inner: Mutex<Inner>,
+    small: Mutex<Small>,
+    root: PathBuf,
+}
+
+/// A compaction planned under the lock: the live records as they were, in file order.
+struct CompactJob {
+    id: RegionId,
+    epoch: u64,
+    path: PathBuf,
+    entries: Vec<(u64, Entry)>,
+    /// The valid length of the file at the plan: what was appended after it is copied at the swap.
+    len0: u64,
+}
+
+/// The result of reading a region file outside the lock.
+struct Scan {
+    file: File,
+    index: HashMap<u64, Entry>,
+    file_len: u64,
+    pos: u64,
+    magic_ok: bool,
+}
+
+/// Opens a region file and reads the record headers into an index (no lock needed: nothing writes an unloaded file).
+fn scan_file(path: &Path) -> io::Result<Scan> {
+    let file = OpenOptions::new().read(true).write(true).open(path)?;
+    let file_len = file.metadata()?.len();
+    let mut index: HashMap<u64, Entry> = HashMap::new();
+    let mut pos = MAGIC.len() as u64;
+    let mut magic_ok = false;
+    {
+        let mut rd = BufReader::new(file.try_clone()?);
+        rd.seek(SeekFrom::Start(0))?;
+        let mut m = [0u8; 8];
+        if file_len >= 8 && rd.read_exact(&mut m).is_ok() && &m == MAGIC {
+            magic_ok = true;
+            loop {
+                let mut h = [0u8; 12];
+                if rd.read_exact(&mut h).is_err() {
+                    break;
+                }
+                let key = u64::from_le_bytes(h[0..8].try_into().unwrap());
+                let len = u32::from_le_bytes(h[8..12].try_into().unwrap());
+                if len == TOMBSTONE {
+                    index.remove(&key);
+                    pos += REC_HEADER;
+                    continue;
+                }
+                if pos + REC_HEADER + len as u64 > file_len || (len as usize) < codec::HEADER_LEN {
+                    break;
+                }
+                let mut hd = [0u8; codec::HEADER_LEN];
+                if rd.read_exact(&mut hd).is_err() {
+                    break;
+                }
+                let Ok(meta) = codec::decode_meta(&hd) else { break };
+                if rd.seek_relative(len as i64 - codec::HEADER_LEN as i64).is_err() {
+                    break;
+                }
+                index.insert(key, Entry { off: pos + REC_HEADER, len, meta });
+                pos += REC_HEADER + len as u64;
+            }
+        }
+    }
+    Ok(Scan { file, index, file_len, pos, magic_ok })
+}
+
+/// Copies the live records of a compaction job into `tmp` (a new file) outside the lock. Reads the old file through its own handle (no shared offset
+/// with the one the store appends through).
+fn compact_copy(job: &CompactJob, tmp: &Path) -> io::Result<(File, HashMap<u64, Entry>, u64)> {
+    let mut src = File::open(&job.path)?;
+    let mut w = BufWriter::new(File::create(tmp)?);
+    w.write_all(MAGIC)?;
+    let mut index = HashMap::with_capacity(job.entries.len());
+    let mut pos = MAGIC.len() as u64;
+    let mut buf = Vec::new();
+    for (k, e) in &job.entries {
+        buf.resize(e.len as usize, 0);
+        src.seek(SeekFrom::Start(e.off))?;
+        src.read_exact(&mut buf)?;
+        w.write_all(&k.to_le_bytes())?;
+        w.write_all(&e.len.to_le_bytes())?;
+        w.write_all(&buf)?;
+        index.insert(*k, Entry { off: pos + REC_HEADER, len: e.len, meta: e.meta });
+        pos += REC_HEADER + e.len as u64;
+    }
+    let file = w.into_inner().map_err(|e| e.into_error())?;
+    Ok((file, index, pos))
+}
+
+/// Copies the records appended to `old` in `from..to` to the end of `out` (the compacted file) and applies them to `index`. `Ok(false)` when the bytes
+/// are not whole records (the compaction is given up).
+fn copy_tail(old: &mut File, from: u64, to: u64, out: &mut File, index: &mut HashMap<u64, Entry>, pos: &mut u64) -> io::Result<bool> {
+    let mut tail = vec![0u8; (to - from) as usize];
+    old.seek(SeekFrom::Start(from))?;
+    old.read_exact(&mut tail)?;
+    let mut p = 0usize;
+    let mut base = *pos;
+    while p < tail.len() {
+        if p + REC_HEADER as usize > tail.len() {
+            return Ok(false);
+        }
+        let key = u64::from_le_bytes(tail[p..p + 8].try_into().unwrap());
+        let len = u32::from_le_bytes(tail[p + 8..p + 12].try_into().unwrap());
+        if len == TOMBSTONE {
+            index.remove(&key);
+            p += REC_HEADER as usize;
+            base += REC_HEADER;
+            continue;
+        }
+        let end = p + REC_HEADER as usize + len as usize;
+        if end > tail.len() || (len as usize) < codec::HEADER_LEN {
+            return Ok(false);
+        }
+        let Ok(meta) = codec::decode_meta(&tail[p + REC_HEADER as usize..p + REC_HEADER as usize + codec::HEADER_LEN]) else { return Ok(false) };
+        index.insert(key, Entry { off: base + REC_HEADER, len, meta });
+        base += REC_HEADER + len as u64;
+        p = end;
+    }
+    out.write_all(&tail)?;
+    *pos = base;
+    Ok(true)
 }
 
 impl Inner {
@@ -81,64 +232,31 @@ impl Inner {
             f.used = self.clock;
         }
     }
+    fn next_epoch(&mut self) -> u64 {
+        self.epoch_clock += 1;
+        self.epoch_clock
+    }
 
-    /// Loads the index of an existing region file; false when there is no such file.
-    fn ensure_loaded(&mut self, id: RegionId) -> io::Result<bool> {
+    /// Marks a loaded region as just used; false when it is not loaded.
+    fn touch_loaded(&mut self, id: RegionId) -> bool {
         if self.regions.contains_key(&id) {
             self.open_clock += 1;
             let now = self.open_clock;
             if let Some(r) = self.regions.get_mut(&id) {
                 r.last = now;
             }
-            return Ok(true);
+            return true;
         }
-        if !self.files.contains_key(&id) {
-            return Ok(false);
-        }
-        let path = self.path(id);
-        let file = OpenOptions::new().read(true).write(true).open(&path)?;
-        let file_len = file.metadata()?.len();
-        let mut index: HashMap<u64, Entry> = HashMap::new();
-        let mut pos = MAGIC.len() as u64;
-        let mut magic_ok = false;
-        {
-            let mut rd = BufReader::new(file.try_clone()?);
-            rd.seek(SeekFrom::Start(0))?;
-            let mut m = [0u8; 8];
-            if file_len >= 8 && rd.read_exact(&mut m).is_ok() && &m == MAGIC {
-                magic_ok = true;
-                loop {
-                    let mut h = [0u8; 12];
-                    if rd.read_exact(&mut h).is_err() {
-                        break;
-                    }
-                    let key = u64::from_le_bytes(h[0..8].try_into().unwrap());
-                    let len = u32::from_le_bytes(h[8..12].try_into().unwrap());
-                    if len == TOMBSTONE {
-                        index.remove(&key);
-                        pos += REC_HEADER;
-                        continue;
-                    }
-                    if pos + REC_HEADER + len as u64 > file_len || (len as usize) < codec::HEADER_LEN {
-                        break;
-                    }
-                    let mut hd = [0u8; codec::HEADER_LEN];
-                    if rd.read_exact(&mut hd).is_err() {
-                        break;
-                    }
-                    let Ok(meta) = codec::decode_meta(&hd) else { break };
-                    if rd.seek_relative(len as i64 - codec::HEADER_LEN as i64).is_err() {
-                        break;
-                    }
-                    index.insert(key, Entry { off: pos + REC_HEADER, len, meta });
-                    pos += REC_HEADER + len as u64;
-                }
-            }
-        }
+        false
+    }
+
+    /// Installs an index scanned outside the lock (the caller checked that the file did not change meanwhile). False for a file that is not ours (deleted).
+    fn install_scan(&mut self, id: RegionId, sc: Scan) -> io::Result<bool> {
+        let Scan { file, index, file_len, pos, magic_ok } = sc;
         if !magic_ok {
             // not ours / empty file: a cache, start over
             drop(file);
-            let _ = fs::remove_file(&path);
+            let _ = fs::remove_file(self.path(id));
             if let Some(f) = self.files.remove(&id) {
                 self.total -= f.len;
             }
@@ -149,6 +267,7 @@ impl Inner {
             if let Some(f) = self.files.get_mut(&id) {
                 self.total = self.total - f.len + pos;
                 f.len = pos;
+                f.ver += 1;
             }
         }
         let live = index.values().map(|e| e.len as u64 + REC_HEADER).sum();
@@ -171,24 +290,17 @@ impl Inner {
         }
     }
 
-    /// Loads or creates the region.
-    fn ensure_region(&mut self, id: RegionId) -> io::Result<()> {
-        if self.ensure_loaded(id)? {
-            return Ok(());
-        }
-        let path = self.path(id);
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path)?;
-        file.write_all(MAGIC)?;
+    /// Registers and loads a file that was just created (the magic is written).
+    fn register_new(&mut self, id: RegionId, file: File) {
         self.clock += 1;
-        self.files.insert(id, FileInfo { len: MAGIC.len() as u64, used: self.clock });
+        let epoch = self.next_epoch();
+        let used = self.clock;
+        self.files.insert(id, FileInfo { len: MAGIC.len() as u64, used, epoch, ver: 0 });
         self.total += MAGIC.len() as u64;
         self.open_clock += 1;
-        self.regions.insert(id, Region { file, index: HashMap::new(), len: MAGIC.len() as u64, live: 0, last: self.open_clock });
+        let last = self.open_clock;
+        self.regions.insert(id, Region { file, index: HashMap::new(), len: MAGIC.len() as u64, live: 0, last });
         self.trim_open(id);
-        Ok(())
     }
 
     fn append(&mut self, id: RegionId, rec: &[u8]) -> io::Result<u64> {
@@ -200,92 +312,128 @@ impl Inner {
         if let Some(f) = self.files.get_mut(&id) {
             self.total += rec.len() as u64;
             f.len = r.len;
+            f.ver += 1;
         }
         Ok(at)
     }
 
-    fn remove_key(&mut self, key: SectionKey) -> io::Result<bool> {
-        let id = key.region();
-        if !self.ensure_loaded(id)? {
-            return Ok(false);
+    /// Plans the compaction of a region that is more than half dead (the copy runs outside the lock: [`LodStore::run_compact`]).
+    fn plan_compact(&mut self, id: RegionId) -> Option<CompactJob> {
+        if self.compacting.contains(&id) {
+            return None;
         }
-        if !self.regions[&id].index.contains_key(&key.raw()) {
-            return Ok(false);
+        let r = self.regions.get(&id)?;
+        if r.len <= r.live * 2 + COMPACT_SLACK {
+            return None;
         }
-        let mut rec = Vec::with_capacity(12);
-        rec.extend_from_slice(&key.raw().to_le_bytes());
-        rec.extend_from_slice(&TOMBSTONE.to_le_bytes());
-        self.append(id, &rec)?;
-        let r = self.regions.get_mut(&id).unwrap();
-        if let Some(e) = r.index.remove(&key.raw()) {
-            r.live -= e.len as u64 + REC_HEADER;
-        }
-        self.touch(id);
-        self.maybe_compact(id)?;
-        Ok(true)
-    }
-
-    fn maybe_compact(&mut self, id: RegionId) -> io::Result<()> {
-        let r = &self.regions[&id];
-        if r.len > r.live * 2 + COMPACT_SLACK {
-            self.compact(id)?;
-        }
-        Ok(())
-    }
-
-    fn compact(&mut self, id: RegionId) -> io::Result<()> {
-        let Some(old) = self.regions.remove(&id) else { return Ok(()) };
-        let path = self.path(id);
-        let tmp = path.with_extension("lod.tmp");
-        let Region { mut file, index, .. } = old;
-        let mut entries: Vec<(u64, Entry)> = index.into_iter().collect();
+        let epoch = self.files.get(&id)?.epoch;
+        let mut entries: Vec<(u64, Entry)> = r.index.iter().map(|(k, e)| (*k, *e)).collect();
         entries.sort_by_key(|(_, e)| e.off);
-        let mut new_index = HashMap::with_capacity(entries.len());
-        let mut pos = MAGIC.len() as u64;
-        {
-            let mut w = BufWriter::new(File::create(&tmp)?);
-            w.write_all(MAGIC)?;
-            let mut buf = Vec::new();
-            for (k, e) in entries {
-                buf.resize(e.len as usize, 0);
-                file.seek(SeekFrom::Start(e.off))?;
-                file.read_exact(&mut buf)?;
-                w.write_all(&k.to_le_bytes())?;
-                w.write_all(&e.len.to_le_bytes())?;
-                w.write_all(&buf)?;
-                new_index.insert(k, Entry { off: pos + REC_HEADER, len: e.len, meta: e.meta });
-                pos += REC_HEADER + e.len as u64;
+        let len0 = r.len;
+        let path = self.path(id);
+        self.compacting.insert(id);
+        Some(CompactJob { id, epoch, path, entries, len0 })
+    }
+
+    /// The swap of a compaction, under the lock: the records appended since the plan are copied to the new file, then it replaces the old one. A region that
+    /// was closed, deleted or re-created meanwhile gives the compaction up (the garbage is compacted by a later write).
+    fn finish_compact(&mut self, job: &CompactJob, tmp: &Path, copied: (File, HashMap<u64, Entry>, u64)) -> io::Result<bool> {
+        let id = job.id;
+        let (mut file, mut index, mut pos) = copied;
+        let same = self.files.get(&id).is_some_and(|f| f.epoch == job.epoch);
+        if !same || !self.regions.contains_key(&id) {
+            drop(file);
+            let _ = fs::remove_file(tmp);
+            return Ok(false);
+        }
+        let cur_len = self.regions[&id].len;
+        if cur_len > job.len0 {
+            let r = self.regions.get_mut(&id).unwrap();
+            let ok = copy_tail(&mut r.file, job.len0, cur_len, &mut file, &mut index, &mut pos);
+            if !matches!(ok, Ok(true)) {
+                drop(file);
+                let _ = fs::remove_file(tmp);
+                return ok.map(|_| false);
             }
-            w.flush()?;
         }
         drop(file);
-        fs::rename(&tmp, &path)?;
-        let file = OpenOptions::new().read(true).write(true).open(&path)?;
-        let live = new_index.values().map(|e| e.len as u64 + REC_HEADER).sum();
+        let Some(old) = self.regions.remove(&id) else { return Ok(false) };
+        let Region { file: old_file, index: old_index, len: old_len, live: old_live, last } = old;
+        drop(old_file);
+        let path = self.path(id);
+        if let Err(e) = fs::rename(tmp, &path) {
+            let _ = fs::remove_file(tmp);
+            if let Ok(f) = OpenOptions::new().read(true).write(true).open(&path) {
+                self.regions.insert(id, Region { file: f, index: old_index, len: old_len, live: old_live, last });
+            }
+            return Err(e);
+        }
         if let Some(f) = self.files.get_mut(&id) {
             self.total = self.total - f.len + pos;
             f.len = pos;
+            f.ver += 1;
         }
+        let file = OpenOptions::new().read(true).write(true).open(&path)?;
+        let live = index.values().map(|e| e.len as u64 + REC_HEADER).sum();
         self.open_clock += 1;
-        self.regions.insert(id, Region { file, index: new_index, len: pos, live, last: self.open_clock });
-        Ok(())
+        self.regions.insert(id, Region { file, index, len: pos, live, last: self.open_clock });
+        Ok(true)
     }
 
-    /// Deletes the least recently used files (never `keep`) until the total is within the budget.
-    fn enforce_budget(&mut self, keep: Option<RegionId>) {
-        while self.budget > 0 && self.total > self.budget {
-            // (the files around the player go last: only when nothing else is left does the least recently used of them go)
-            let pick = |protected: bool| self.files.iter().filter(|(id, _)| Some(**id) != keep && self.protected.contains(*id) == protected).min_by_key(|(_, f)| f.used).map(|(id, _)| *id);
-            let victim = pick(false).or_else(|| pick(true));
+    /// Picks the least recently used files (never `keep`) until the total is within the budget, takes them out of the store and renames them out of the
+    /// way; the caller deletes the returned paths after it let go of the lock (the rename is metadata only, the delete of a big file is not).
+    fn enforce_budget(&mut self, small: &Mutex<Small>, keep: Option<RegionId>) -> Vec<PathBuf> {
+        let mut doomed = Vec::new();
+        if self.budget == 0 || self.total <= self.budget {
+            return doomed;
+        }
+        let mut sm = small.lock().unwrap_or_else(|e| e.into_inner());
+        while self.total > self.budget {
+            // (the files around the player go late, the coarse ancestors over the player last: only when nothing else is left does the least
+            // recently used of the next tier go)
+            let rank = |id: RegionId| -> u8 {
+                if sm.protected_coarse.contains(&id) {
+                    2
+                } else if sm.protected.contains(&id) {
+                    1
+                } else {
+                    0
+                }
+            };
+            let victim = self.files.iter().filter(|(id, _)| Some(**id) != keep).min_by_key(|(id, f)| (rank(**id), f.used)).map(|(id, _)| *id);
             let Some(id) = victim else { break };
             self.regions.remove(&id);
-            let _ = fs::remove_file(self.path(id));
+            let path = self.path(id);
+            let n = self.next_epoch();
+            let away = path.with_extension(format!("lod.{n}.tmp"));
+            match fs::rename(&path, &away) {
+                Ok(()) => doomed.push(away),
+                Err(_) => {
+                    let _ = fs::remove_file(&path);
+                }
+            }
             if let Some(f) = self.files.remove(&id) {
                 self.total -= f.len;
             }
-            self.evicted_files += 1;
-            self.evicted_ids.push(id);
+            sm.evicted_files += 1;
+            sm.evicted_ids.push(id);
+            sm.evicted_view.push(id);
+            if sm.evicted_view.len() > EVICTED_VIEW_CAP {
+                let cut = sm.evicted_view.len() / 2;
+                sm.evicted_view.drain(..cut);
+            }
+            if sm.evicted_ids.len() > EVICTED_VIEW_CAP {
+                let cut = sm.evicted_ids.len() / 2;
+                sm.evicted_ids.drain(..cut);
+            }
         }
+        doomed
+    }
+}
+
+fn delete_all(paths: Vec<PathBuf>) {
+    for p in paths {
+        let _ = fs::remove_file(p);
     }
 }
 
@@ -310,48 +458,135 @@ impl LodStore {
                     let md = f.metadata()?;
                     found.push((id, md.len(), md.modified().unwrap_or(std::time::UNIX_EPOCH)));
                 } else if fname.ends_with(".tmp") {
-                    let _ = fs::remove_file(f.path()); // a compaction cut short
+                    let _ = fs::remove_file(f.path()); // a compaction cut short, or an evicted file not deleted yet
                 }
             }
         }
         found.sort_by_key(|(_, _, t)| *t);
-        let mut inner = Inner { root: root.to_path_buf(), regions: HashMap::new(), files: HashMap::new(), total: 0, budget: budget_bytes, clock: 0, evicted_files: 0, evicted_ids: Vec::new(), open_clock: 0, max_open: MAX_OPEN_REGIONS, protected: HashSet::new() };
+        let mut inner = Inner { root: root.to_path_buf(), regions: HashMap::new(), files: HashMap::new(), total: 0, budget: budget_bytes, clock: 0, open_clock: 0, max_open: MAX_OPEN_REGIONS, epoch_clock: 0, compacting: HashSet::new() };
         for (id, len, _) in found {
             inner.clock += 1;
             inner.total += len;
-            inner.files.insert(id, FileInfo { len, used: inner.clock });
+            let (used, epoch) = (inner.clock, inner.next_epoch());
+            inner.files.insert(id, FileInfo { len, used, epoch, ver: 0 });
         }
-        inner.enforce_budget(None);
-        Ok(LodStore { inner: Mutex::new(inner) })
+        let small = Mutex::new(Small::default());
+        delete_all(inner.enforce_budget(&small, None));
+        Ok(LodStore { inner: Mutex::new(inner), small, root: root.to_path_buf() })
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn set_budget(&self, bytes: u64) {
-        let mut g = self.lock();
-        g.budget = bytes;
-        g.enforce_budget(None);
+    fn small(&self) -> MutexGuard<'_, Small> {
+        self.small.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The budget deletes the region files within `radius` regions of `(dim, rx, rz)` last (a square of `(2 * radius + 1)^2` files, `radius` 0 clears the
-    /// protection): the fine levels around the player stay on disk while far files go first.
-    pub fn protect_around(&self, dim: i8, rx: i32, rz: i32, radius: i32) {
+    /// Locks the store with the region's index loaded; `None` when there is no such file. The index of a region that is not loaded is scanned with the lock
+    /// let go; it is installed only when the file did not change meanwhile (else the scan is done again).
+    fn load(&self, id: RegionId) -> io::Result<Option<MutexGuard<'_, Inner>>> {
+        loop {
+            let mut g = self.lock();
+            if g.touch_loaded(id) {
+                return Ok(Some(g));
+            }
+            let Some(fi) = g.files.get(&id) else { return Ok(None) };
+            let (epoch, ver) = (fi.epoch, fi.ver);
+            let path = g.path(id);
+            drop(g);
+            let scanned = scan_file(&path);
+            let mut g = self.lock();
+            if g.regions.contains_key(&id) {
+                continue; // another thread loaded it meanwhile
+            }
+            match g.files.get(&id) {
+                None => return Ok(None),
+                Some(fi) if fi.epoch != epoch || fi.ver != ver => continue,
+                Some(_) => {}
+            }
+            let sc = scanned?;
+            return Ok(if g.install_scan(id, sc)? { Some(g) } else { None });
+        }
+    }
+
+    /// Like [`LodStore::load`], creating the file when there is none.
+    fn load_or_create(&self, id: RegionId) -> io::Result<MutexGuard<'_, Inner>> {
+        loop {
+            if let Some(g) = self.load(id)? {
+                return Ok(g);
+            }
+            let mut g = self.lock();
+            if g.files.contains_key(&id) {
+                continue; // created meanwhile: load it
+            }
+            let path = g.path(id);
+            if let Some(dir) = path.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path)?;
+            file.write_all(MAGIC)?;
+            g.register_new(id, file);
+            return Ok(g);
+        }
+    }
+
+    /// Runs a planned compaction: the copy without any lock, the swap under the big one. A failure is not fatal (the log stays valid; a later write retries).
+    fn run_compact(&self, job: Option<CompactJob>) -> io::Result<()> {
+        let Some(job) = job else { return Ok(()) };
+        let tmp = job.path.with_extension("lod.tmp");
+        let copied = compact_copy(&job, &tmp);
         let mut g = self.lock();
-        g.protected.clear();
+        g.compacting.remove(&job.id);
+        match copied {
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                Err(e)
+            }
+            Ok(c) => {
+                if g.finish_compact(&job, &tmp, c)? {
+                    self.small().compactions += 1;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub fn set_budget(&self, bytes: u64) {
+        let doomed = {
+            let mut g = self.lock();
+            g.budget = bytes;
+            g.enforce_budget(&self.small, None)
+        };
+        delete_all(doomed);
+    }
+
+    /// The budget deletes the region files within `radius` regions of `(dim, rx, rz)` late (a square of `(2 * radius + 1)^2` files, `radius` 0 clears the
+    /// protection): the fine levels around the player stay on disk while far files go first. The files that hold the level 5+ ancestors of those regions
+    /// (the coarse fallback the view draws while finer nodes are not ready) go last of all.
+    pub fn protect_around(&self, dim: i8, rx: i32, rz: i32, radius: i32) {
+        let mut sm = self.small();
+        sm.protected.clear();
+        sm.protected_coarse.clear();
         if radius > 0 {
             for x in rx - radius..=rx + radius {
                 for z in rz - radius..=rz + radius {
-                    g.protected.insert(RegionId { dim, x, z });
+                    sm.protected.insert(RegionId { dim, x, z });
+                    for level in COARSE_FIRST_LEVEL..=crate::MAX_LEVEL {
+                        // (a level-L section is in the file of its minimum corner: the region with the low L - 4 bits cleared)
+                        let s = (level - 4) as u32;
+                        sm.protected_coarse.insert(RegionId { dim, x: (x >> s) << s, z: (z >> s) << s });
+                    }
                 }
             }
         }
     }
 
-    /// Whether the budget deletes this region file last (see [`LodStore::protect_around`]).
+    /// Whether the budget deletes this region file late (see [`LodStore::protect_around`]): it is in the square around the player or holds a coarse
+    /// ancestor of it.
     pub fn is_protected(&self, id: RegionId) -> bool {
-        self.lock().protected.contains(&id)
+        let sm = self.small();
+        sm.protected.contains(&id) || sm.protected_coarse.contains(&id)
     }
 
     /// Regions loaded now (a file handle and the section index each).
@@ -376,29 +611,40 @@ impl LodStore {
     pub fn file_count(&self) -> usize {
         self.lock().files.len()
     }
-    /// Files deleted by the budget since the store was opened.
+
     /// The region files the budget deleted since the last call (LOD data audit M4): their sections are gone, so what was imported into them is not.
+    /// Only the tiny state lock: never waits on a compaction or a scan.
     pub fn take_evicted(&self) -> Vec<RegionId> {
-        std::mem::take(&mut self.lock().evicted_ids)
+        std::mem::take(&mut self.small().evicted_ids)
+    }
+
+    /// The same eviction events as [`LodStore::take_evicted`] as a second feed for the view (LOD memory audit M2): the nodes whose sections lived in
+    /// these region files ([`SectionKey::region`]) are gone from disk and must be asked for again. Each feed is drained on its own.
+    pub fn take_evicted_view(&self) -> Vec<RegionId> {
+        std::mem::take(&mut self.small().evicted_view)
     }
 
     /// The folder the store lives in.
     pub fn root(&self) -> PathBuf {
-        self.lock().root.clone()
+        self.root.clone()
     }
 
+    /// Compactions that replaced a region file since the store was opened.
+    pub fn compactions(&self) -> u64 {
+        self.small().compactions
+    }
+
+    /// Files deleted by the budget since the store was opened.
     pub fn evicted_files(&self) -> u64 {
-        self.lock().evicted_files
+        self.small().evicted_files
     }
 
     /// Header data of a stored section without reading its voxels (the client's "have version" list).
     pub fn meta(&self, key: SectionKey) -> Option<SectionMeta> {
-        let mut g = self.lock();
         let id = key.region();
-        match g.ensure_loaded(id) {
-            Ok(true) => g.regions[&id].index.get(&key.raw()).map(|e| e.meta),
-            _ => None,
-        }
+        let g = self.load(id).ok()??;
+        let m = g.regions[&id].index.get(&key.raw()).map(|e| e.meta);
+        m
     }
 
     pub fn contains(&self, key: SectionKey) -> bool {
@@ -408,11 +654,8 @@ impl LodStore {
     /// The stored section, or `None` when absent. A record that no longer decodes is dropped (the store heals itself) and reads as absent.
     pub fn get(&self, key: SectionKey) -> io::Result<Option<Section>> {
         let bytes = {
-            let mut g = self.lock();
             let id = key.region();
-            if !g.ensure_loaded(id)? {
-                return Ok(None);
-            }
+            let Some(mut g) = self.load(id)? else { return Ok(None) };
             let Some(e) = g.regions[&id].index.get(&key.raw()).copied() else { return Ok(None) };
             let mut buf = vec![0u8; e.len as usize];
             let r = g.regions.get_mut(&id).unwrap();
@@ -424,7 +667,7 @@ impl LodStore {
         match codec::decode(key, &bytes) {
             Ok(s) => Ok(Some(s)),
             Err(_) => {
-                let _ = self.lock().remove_key(key);
+                let _ = self.remove(key);
                 Ok(None)
             }
         }
@@ -433,11 +676,8 @@ impl LodStore {
     /// The stored payload of a section as it is on disk (the codec's bytes, deflated when that was smaller): what the server puts on the wire. `None` when
     /// absent. Nothing is decoded.
     pub fn get_bytes(&self, key: SectionKey) -> io::Result<Option<Vec<u8>>> {
-        let mut g = self.lock();
         let id = key.region();
-        if !g.ensure_loaded(id)? {
-            return Ok(None);
-        }
+        let Some(mut g) = self.load(id)? else { return Ok(None) };
         let Some(e) = g.regions[&id].index.get(&key.raw()).copied() else { return Ok(None) };
         let mut buf = vec![0u8; e.len as usize];
         let r = g.regions.get_mut(&id).unwrap();
@@ -478,8 +718,7 @@ impl LodStore {
         rec.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         rec.extend_from_slice(&payload);
         let id = key.region();
-        let mut g = self.lock();
-        g.ensure_region(id)?;
+        let mut g = self.load_or_create(id)?;
         let at = g.append(id, &rec)?;
         let r = g.regions.get_mut(&id).unwrap();
         if let Some(old) = r.index.insert(key.raw(), Entry { off: at + REC_HEADER, len: payload.len() as u32, meta }) {
@@ -487,20 +726,39 @@ impl LodStore {
         }
         r.live += rec.len() as u64;
         g.touch(id);
-        g.maybe_compact(id)?;
-        g.enforce_budget(Some(id));
+        let job = g.plan_compact(id);
+        let doomed = g.enforce_budget(&self.small, Some(id));
+        drop(g);
+        delete_all(doomed);
+        let _ = self.run_compact(job);
         Ok(true)
     }
 
     pub fn remove(&self, key: SectionKey) -> io::Result<bool> {
-        self.lock().remove_key(key)
+        let id = key.region();
+        let Some(mut g) = self.load(id)? else { return Ok(false) };
+        if !g.regions[&id].index.contains_key(&key.raw()) {
+            return Ok(false);
+        }
+        let mut rec = Vec::with_capacity(12);
+        rec.extend_from_slice(&key.raw().to_le_bytes());
+        rec.extend_from_slice(&TOMBSTONE.to_le_bytes());
+        g.append(id, &rec)?;
+        let r = g.regions.get_mut(&id).unwrap();
+        if let Some(e) = r.index.remove(&key.raw()) {
+            r.live -= e.len as u64 + REC_HEADER;
+        }
+        g.touch(id);
+        let job = g.plan_compact(id);
+        drop(g);
+        let _ = self.run_compact(job);
+        Ok(true)
     }
 
     /// All stored keys of one region file.
     pub fn region_keys(&self, id: RegionId) -> Vec<SectionKey> {
-        let mut g = self.lock();
-        match g.ensure_loaded(id) {
-            Ok(true) => {
+        match self.load(id) {
+            Ok(Some(g)) => {
                 let mut v: Vec<SectionKey> = g.regions[&id].index.keys().map(|&k| SectionKey::from_raw(k)).collect();
                 v.sort();
                 v
@@ -815,11 +1073,12 @@ mod tests {
         st.put(&secs[3]).unwrap();
         assert_eq!(st.take_evicted(), vec![keys[2].region()], "the oldest file outside the protected square went");
         assert!(st.contains(keys[0]) && st.contains(keys[1]) && st.contains(keys[3]));
-        // everything left is protected or kept: the oldest protected one goes
+        // everything left is protected or kept: the protected ones go by their tier, then by age. Region (0, 0) also holds the coarse ancestors of the
+        // square (the last tier): it stays, the fine files go (the oldest first)
         st.protect_around(0, 0, 0, 5);
         st.set_budget(one + one / 2);
         assert_eq!(st.file_count(), 1);
-        assert!(st.contains(keys[3]), "the most recently used file stays");
+        assert!(st.contains(keys[0]), "the file with the coarse ancestors stays");
         // no protection: plain LRU again
         st.protect_around(0, 0, 0, 0);
     }
@@ -940,5 +1199,157 @@ mod tests {
             h.join().unwrap();
         }
         assert!(st.section_count() > 0);
+    }
+
+    /// LOD memory audit M1: a compaction runs while other threads read and write the same region; nothing is lost, readers never see a hole, and
+    /// the records appended during the copy survive the swap.
+    #[test]
+    fn a_compaction_runs_while_others_read_and_write() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let t = Arc::new(table());
+        let st = Arc::new(LodStore::open(dir.path(), 0).unwrap());
+        // every key is in region (0, 0): level 0, x and z below 16
+        let hot = SectionKey::new(0, 0, 0, 0, 0);
+        let stable = sect(SectionKey::new(0, 0, 1, 0, 1), 2, 3, &t);
+        st.put(&stable).unwrap();
+        let mut base = Section::empty(hot, Source::Real, 100);
+        let mut r = 12345u32;
+        for _ in 0..3000 {
+            r = r.wrapping_mul(1664525).wrapping_add(1013904223);
+            base.set((r >> 8) as usize % 32, (r >> 13) as usize % 32, (r >> 18) as usize % 32, v(1 + ((r >> 3) & 1) as u16));
+        }
+        base.refresh(&t);
+        let stop = Arc::new(AtomicBool::new(false));
+        let readers: Vec<_> = (0..2)
+            .map(|_| {
+                let (st, stop, stable) = (st.clone(), stop.clone(), stable.clone());
+                std::thread::spawn(move || {
+                    let mut n = 0u32;
+                    while !stop.load(Ordering::Acquire) || n < 50 {
+                        assert!(st.get(stable.key).unwrap().expect("never a hole").same_content(&stable));
+                        let _ = st.meta(hot);
+                        n += 1;
+                    }
+                })
+            })
+            .collect();
+        // writer B appends other keys of the region while A rewrites the hot key
+        let others: Vec<Section> = (0..40).map(|i| sect(SectionKey::new(0, 0, 2 + i % 10, 0, 3 + i / 10), 1, i as usize, &t)).collect();
+        let b = {
+            let (st, others) = (st.clone(), others.clone());
+            std::thread::spawn(move || {
+                for s in &others {
+                    st.put(s).unwrap();
+                    std::thread::yield_now();
+                }
+            })
+        };
+        let a = {
+            let (st, t) = (st.clone(), t.clone());
+            std::thread::spawn(move || {
+                let mut s = base;
+                for i in 0..800u32 {
+                    s.set((i % 32) as usize, (i / 32 % 32) as usize, 9, v(1 + (i % 2) as u16));
+                    s.refresh(&t);
+                    st.put(&s).unwrap();
+                }
+                s
+            })
+        };
+        let last = a.join().unwrap();
+        b.join().unwrap();
+        stop.store(true, Ordering::Release);
+        for h in readers {
+            h.join().unwrap();
+        }
+        assert!(st.compactions() > 0, "the rewrites passed the garbage limit and a compaction replaced the file");
+        assert!(st.get(hot).unwrap().unwrap().same_content(&last));
+        assert!(st.get(stable.key).unwrap().unwrap().same_content(&stable));
+        for s in &others {
+            assert!(st.get(s.key).unwrap().expect("appended during a compaction").same_content(s), "{:?}", s.key);
+        }
+        assert_eq!(st.section_count(), 42);
+        let one = codec::encode(&last).len() as u64;
+        assert!(st.total_bytes() < 800 * one / 2, "the log was compacted ({} bytes)", st.total_bytes());
+        drop(st);
+        // the file on disk is a valid log with the same content, and no temp file is left
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        assert_eq!(st.section_count(), 42);
+        assert!(st.get(hot).unwrap().unwrap().same_content(&last));
+        for s in &others {
+            assert!(st.get(s.key).unwrap().unwrap().same_content(s));
+        }
+        let leftovers = fs::read_dir(dir.path().join("d0")).unwrap().filter_map(|f| f.ok()).filter(|f| f.file_name().to_string_lossy().ends_with(".tmp")).count();
+        assert_eq!(leftovers, 0);
+    }
+
+    /// LOD memory audit M1: region indexes are scanned outside the lock; with one region open at a time every access reloads, and writers racing
+    /// the scans never lose a record (the version check retries a stale scan).
+    #[test]
+    fn index_scans_race_with_appends_and_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = std::sync::Arc::new(table());
+        let st = std::sync::Arc::new(LodStore::open(dir.path(), 0).unwrap());
+        st.set_max_open_regions(1);
+        let hs: Vec<_> = (0..4i32)
+            .map(|w| {
+                let (st, t) = (st.clone(), t.clone());
+                std::thread::spawn(move || {
+                    for i in 0..30i32 {
+                        let s = sect(SectionKey::new(0, 0, (i % 3) * 16 + w, 0, i / 3), 1, (i + w) as usize, &t);
+                        st.put(&s).unwrap();
+                        assert!(st.get(s.key).unwrap().expect("just stored").same_content(&s));
+                        assert!(st.open_region_count() <= 1);
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        assert_eq!(st.file_count(), 3);
+        assert_eq!(st.section_count(), 120);
+        drop(st);
+        assert_eq!(LodStore::open(dir.path(), 0).unwrap().section_count(), 120);
+    }
+
+    /// LOD memory audit M2: under a small budget the files that hold the coarse ancestors of the player's area go last (however old), and every
+    /// deletion is reported once on each of the two feeds.
+    #[test]
+    fn a_small_budget_keeps_the_coarse_ancestors_and_reports_the_evictions() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = table();
+        // the player is in region (5, 5): its level-5 ancestor is in the file of region (4, 4), its level-7 one in region (0, 0)
+        let a7 = SectionKey::new(0, 7, 0, 0, 0);
+        let a5 = SectionKey::new(0, 5, 2, 0, 2);
+        let fine = SectionKey::new(0, 4, 5, 0, 5);
+        let far: Vec<SectionKey> = (0..3).map(|i| SectionKey::new(0, 4, 20 + i, 0, 20)).collect();
+        let one = (codec::encode(&sect(a7, 1, 0, &t)).len() + 12 + 8) as u64;
+        let st = LodStore::open(dir.path(), one * 4 + one / 2).unwrap();
+        st.protect_around(0, 5, 5, 1);
+        let rid = |x, z| RegionId { dim: 0, x, z };
+        assert!(st.is_protected(rid(0, 0)) && st.is_protected(rid(4, 4)) && st.is_protected(rid(5, 5)));
+        assert!(!st.is_protected(rid(20, 20)) && !st.is_protected(rid(8, 8)));
+        // the ancestors are the oldest files, then the fine one, then three far ones (the newest)
+        for k in [a7, a5, fine].into_iter().chain(far.iter().copied()) {
+            st.put(&sect(k, 1, 0, &t)).unwrap();
+        }
+        assert_eq!(st.take_evicted(), vec![far[0].region(), far[1].region()], "the oldest unprotected files went, the older protected ones stayed");
+        assert_eq!(st.take_evicted_view(), vec![far[0].region(), far[1].region()], "the view's feed has the same events");
+        assert!(st.take_evicted().is_empty() && st.take_evicted_view().is_empty(), "each feed is drained once");
+        assert!(st.contains(a7) && st.contains(a5) && st.contains(fine) && st.contains(far[2]));
+        // a smaller budget: the far file, then the fine file of the square; the coarse ancestors stay
+        st.set_budget(one * 2 + one / 2);
+        assert!(st.contains(a7) && st.contains(a5), "the coarse fallbacks survive");
+        assert!(!st.contains(fine) && !st.contains(far[2]));
+        assert_eq!(st.evicted_files(), 4);
+        // the feeds are independent: draining one leaves the other
+        assert_eq!(st.take_evicted_view(), vec![far[2].region(), fine.region()]);
+        assert_eq!(st.take_evicted(), vec![far[2].region(), fine.region()]);
+        // no protection: plain least recently used again
+        st.protect_around(0, 0, 0, 0);
+        assert!(!st.is_protected(rid(0, 0)));
     }
 }
