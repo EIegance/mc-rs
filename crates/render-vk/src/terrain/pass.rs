@@ -145,7 +145,9 @@ pub fn split_camera(cam: (f64, f64, f64)) -> ([i32; 3], [f32; 3]) {
 
 /// The bytes of the pass uniform block of `terrain.wgsl` (std140: 7 vec4 + a mat4 = 192 bytes, then the fog curve's 8 vec4, then the big sprites'
 /// [`MAX_BIG_TILES`] vec4, then the anti-aliasing vec4, then the render-origin block, then the dynamic lights' count and the lights).
-pub const UNIFORM_SIZE: usize = UNIFORM_OFF_SEAM + 16;
+pub const UNIFORM_SIZE: usize = UNIFORM_OFF_ATMOS + crate::atmos::BYTES;
+/// Where the atmosphere block is (`atm`, the biome atmosphere's Full fog, 8 vec4, the last of the block; ATM-4): zeros = off, the shader does exactly what it did before.
+pub const UNIFORM_OFF_ATMOS: usize = UNIFORM_OFF_SEAM + 16;
 /// Where the LOD seam lane is (`seam`, a vec4, the last of the block): the outer edge of the real terrain in blocks, `[min x, min z, max x, max z]`; zeros = none.
 pub const UNIFORM_OFF_SEAM: usize = UNIFORM_OFF_DYN_CONES + super::dynlight::MAX_LIGHTS * 16;
 /// Where the anti-aliasing lanes are (F2): `x` = 1 when the pass draws into multisampled targets and its cut-out fragments output
@@ -267,6 +269,11 @@ pub fn seam_light(smooth: [f32; 2], flat: [f32; 2], w: f32) -> [f32; 2] {
 /// The colour formula the exact and the distant renderer share (`water_rgba` of `parts/seam.wgsl`): `texel * tint * shade * lm`, the alpha `texel * alpha_k * lm.a`.
 pub fn water_rgba(texel: [f32; 4], tint: [f32; 3], shade: f32, lm: [f32; 4], alpha_k: f32) -> [f32; 4] {
     [texel[0] * tint[0] * shade * lm[0], texel[1] * tint[1] * shade * lm[1], texel[2] * tint[2] * shade * lm[2], texel[3] * alpha_k * lm[3]]
+}
+
+/// Writes the frame's atmosphere block (`crate::atmos::current`) into a pass block made by [`uniform_bytes`]; with none set the lane stays the zeros the shader skips on.
+pub fn set_atmos_lane(block: &mut [u8]) {
+    crate::atmos::put_current(block, UNIFORM_OFF_ATMOS);
 }
 
 /// Writes the seam lane of a pass block made by [`uniform_bytes`]; `None` leaves the zeros (no distant terrain: the shader does exactly what it did before).
@@ -654,7 +661,8 @@ mod tests {
         assert_eq!((big(0), big(1), big(2)), ([32.0, 0.0, 32.0], [0.0, 64.0, 48.0], [0.0; 3]), "the sprites bigger than the tile follow the fog curve; unused entries have edge 0");
         assert_eq!(f(UNIFORM_OFF_ANISOTROPY), 8.0, "cam_frac.w");
         assert_eq!(UNIFORM_OFF_BIG, 320);
-        assert_eq!(UNIFORM_SIZE, 448 + 16 + 16 + 25 * 16 + 16 + 32 * 16 + 32 * 16 + 16, "the 32 lights, then their 32 cones (LIGHT-HELMET), then the seam lane");
+        assert_eq!(UNIFORM_SIZE, 448 + 16 + 16 + 25 * 16 + 16 + 32 * 16 + 32 * 16 + 16 + 128, "the 32 lights, then their 32 cones (LIGHT-HELMET), then the seam lane, then the atmosphere block (ATM-4)");
+        assert_eq!(UNIFORM_OFF_ATMOS % 16, 0, "a std140 struct member starts on 16");
         assert_eq!((UNIFORM_OFF_DYN, UNIFORM_OFF_DYN_LIGHTS), (880, 896), "the dynamic lights' count (a uvec4) and the 32 lights follow the render origins' translations");
         assert_eq!(UNIFORM_OFF_AA, 448);
         // (the anti-aliasing lane is 0 until a pass for a multisampled world sets it)
@@ -697,7 +705,7 @@ mod tests {
         let g = |at: usize| f32::from_le_bytes(c[at..at + 4].try_into().unwrap());
         assert_eq!([g(UNIFORM_OFF_DYN_CONES), g(UNIFORM_OFF_DYN_CONES + 4), g(UNIFORM_OFF_DYN_CONES + 8), g(UNIFORM_OFF_DYN_CONES + 12)], [0.0, 0.0, 1.0, 28.0]);
         assert_eq!(g(UNIFORM_OFF_DYN_CONES + 28), 0.0);
-        assert_eq!(UNIFORM_SIZE, UNIFORM_OFF_DYN_CONES + 512 + 16, "the cones, then the seam lane");
+        assert_eq!(UNIFORM_OFF_ATMOS, UNIFORM_OFF_DYN_CONES + 512 + 16, "the cones, then the seam lane, then the atmosphere block");
     }
 
     #[test]
@@ -880,10 +888,11 @@ mod tests {
         let mut b = [0u8; UNIFORM_SIZE];
         set_seam_lane(&mut b, None);
         assert!(b[UNIFORM_OFF_SEAM..].iter().all(|v| *v == 0));
+        assert_eq!(UNIFORM_OFF_ATMOS + crate::atmos::BYTES, UNIFORM_SIZE, "the atmosphere block is the last of the block (ATM-4)");
         set_seam_lane(&mut b, Some([-32.0, -48.0, 96.0, 112.0]));
         let f = |at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
         assert_eq!([f(UNIFORM_OFF_SEAM), f(UNIFORM_OFF_SEAM + 4), f(UNIFORM_OFF_SEAM + 8), f(UNIFORM_OFF_SEAM + 12)], [-32.0, -48.0, 96.0, 112.0]);
-        assert_eq!(UNIFORM_OFF_SEAM + 16, UNIFORM_SIZE, "the lane is the last of the block (`Pass.seam`)");
+        assert_eq!(UNIFORM_OFF_SEAM + 16, UNIFORM_OFF_ATMOS, "the atmosphere block (ATM-4) follows the lane (`Pass.seam`)");
         let part = include_str!("../../shaders/parts/seam.wgsl");
         assert!(part.contains(&format!("const SEAM_RAMP_BLOCKS: f32 = {SEAM_RAMP_BLOCKS:.1};")));
         assert!(part.contains("clamp(1.0 - d / SEAM_RAMP_BLOCKS, 0.0, 1.0)"));

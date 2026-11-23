@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use crate::audio_stats::MixerStats;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// A decoded Ogg file: interleaved 16 bit samples.
@@ -186,9 +187,81 @@ struct LoopWait {
     spatial: Option<([f32; 3], f32)>,
 }
 
+/// CLI-CPU-SMALL: the listener the game thread sets every frame, readable by the audio callback without either side taking a lock (a seqlock over
+/// nine `f32` bit patterns: one writer at a time, the reader retries while a write is in flight). Before, `set_listener` took the mixer's state
+/// lock, which the callback holds for the whole mix, so the frame thread waited for the mixer on random frames.
+struct ListenerCell {
+    seq: AtomicU32,
+    v: [AtomicU32; 9],
+}
+
+impl ListenerCell {
+    fn new(l: Listener) -> Self {
+        let c = Self { seq: AtomicU32::new(0), v: Default::default() };
+        c.store(l);
+        c
+    }
+
+    fn store(&self, l: Listener) {
+        let s = loop {
+            let s = self.seq.load(Ordering::Relaxed);
+            if s & 1 == 0 && self.seq.compare_exchange_weak(s, s.wrapping_add(1), Ordering::Acquire, Ordering::Relaxed).is_ok() {
+                break s;
+            }
+            std::hint::spin_loop();
+        };
+        for (slot, x) in self.v.iter().zip(l.pos.iter().chain(l.at.iter()).chain(l.up.iter())) {
+            slot.store(x.to_bits(), Ordering::Relaxed);
+        }
+        self.seq.store(s.wrapping_add(2), Ordering::Release);
+    }
+
+    /// The last stored listener; `None` when a write stayed in flight for a whole bounded spin (the caller keeps the one it had).
+    fn load(&self) -> Option<Listener> {
+        for _ in 0..256 {
+            let s1 = self.seq.load(Ordering::Acquire);
+            if s1 & 1 == 1 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let mut f = [0.0f32; 9];
+            for (x, slot) in f.iter_mut().zip(self.v.iter()) {
+                *x = f32::from_bits(slot.load(Ordering::Relaxed));
+            }
+            std::sync::atomic::fence(Ordering::Acquire);
+            if self.seq.load(Ordering::Relaxed) == s1 {
+                return Some(Listener { pos: [f[0], f[1], f[2]], at: [f[3], f[4], f[5]], up: [f[6], f[7], f[8]] });
+            }
+        }
+        None
+    }
+}
+
+/// The sound effects playing (not loops, not fading out).
+fn count_sfx(s: &State) -> usize {
+    s.voices.iter().filter(|v| v.kind == Kind::Sfx && v.key.is_none() && !v.stopping).count()
+}
+
+/// CLI-CPU-SMALL: a voice the game thread started, waiting for the mixer to take it (see [`Mixer::incoming`]).
+enum Incoming {
+    /// A sound effect.
+    Sfx(Voice),
+}
+
 /// The shared mixer: the audio callback and the game thread both reach it.
 pub struct Mixer {
     state: Mutex<State>,
+    /// CLI-CPU-SMALL: the listener (see [`ListenerCell`]); [`Mixer::fill`] reads it once at its top into `State::listener`.
+    listener: ListenerCell,
+    /// CLI-CPU-SMALL: voices the game thread started since the last time the state was locked. The state lock is held by the audio callback for a whole
+    /// mix, so a new sound effect waits here (a lock that is never held for more than a push) and every locker of the state ([`Mixer::st`], so the
+    /// callback first of all) takes the batch in before it looks at the voices: the order of events is the one the direct pushes had.
+    incoming: Mutex<Vec<Incoming>>,
+    /// The length of `incoming`, and how many of it are sound effects (checked without the lock).
+    queued: AtomicUsize,
+    queued_sfx: AtomicUsize,
+    /// The number of sound effects playing as of the end of the last mix ([`Output::sfx_voices`] when the state is busy).
+    sfx_cached: AtomicUsize,
     /// The output device's sample rate (a device that was lost and opened again can have another one: [`Mixer::set_rate`]).
     rate: std::sync::atomic::AtomicU32,
     /// Counters for the flight recorder (see [`crate::audio_stats`]).
@@ -292,7 +365,7 @@ fn kind_index(k: Kind) -> usize {
 
 impl Mixer {
     pub(crate) fn new(rate: u32) -> Arc<Self> {
-        Arc::new(Self { state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3], stopped: [0; 3], rec_pending: HashMap::new(), rec_ctr: 0, rec_muted: HashSet::new(), loops_paused: false, streams: Vec::new(), reverb: None, reverb_left: 0, stream_wet: Vec::with_capacity(8192), stream_scratch: Vec::with_capacity(16_384), stream_before: Vec::with_capacity(16_384), last_voice: [0.0; 2], directional_records: false, loop_pending: HashMap::new(), loop_ticket: 0 }), rate: std::sync::atomic::AtomicU32::new(rate), stats: Default::default() })
+        Arc::new(Self { listener: ListenerCell::new(Listener::default()), incoming: Mutex::new(Vec::new()), queued: AtomicUsize::new(0), queued_sfx: AtomicUsize::new(0), sfx_cached: AtomicUsize::new(0), state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3], stopped: [0; 3], rec_pending: HashMap::new(), rec_ctr: 0, rec_muted: HashSet::new(), loops_paused: false, streams: Vec::new(), reverb: None, reverb_left: 0, stream_wet: Vec::with_capacity(8192), stream_scratch: Vec::with_capacity(16_384), stream_before: Vec::with_capacity(16_384), last_voice: [0.0; 2], directional_records: false, loop_pending: HashMap::new(), loop_ticket: 0 }), rate: std::sync::atomic::AtomicU32::new(rate), stats: Default::default() })
     }
 
     /// The device the mixer plays to has another sample rate now (the default output was opened again): what depends on the rate is rebuilt.
@@ -310,13 +383,65 @@ impl Mixer {
     /// The mixer's state. THREADS-AUDIT 9: a panic in the audio callback (or any holder) poisons the lock; the next sound call must not
     /// crash the game for it, so the state is taken as it was left.
     fn st(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.take_incoming(&mut g);
+        g
+    }
+
+    /// CLI-CPU-SMALL: the voices waiting in `incoming` join the state, in the order they were started.
+    fn take_incoming(&self, s: &mut State) {
+        if self.queued.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let batch = {
+            let mut q = self.incoming.lock().unwrap_or_else(|e| e.into_inner());
+            self.queued.store(0, Ordering::Release);
+            self.queued_sfx.store(0, Ordering::Release);
+            std::mem::take(&mut *q)
+        };
+        for v in batch {
+            match v {
+                Incoming::Sfx(v) => {
+                    s.pending[kind_index(v.kind)] = false;
+                    s.voices.push(v);
+                }
+            }
+        }
+    }
+
+    fn enqueue(&self, v: Incoming) {
+        let mut q = self.incoming.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(v, Incoming::Sfx(_)) {
+            self.queued_sfx.fetch_add(1, Ordering::Release);
+        }
+        q.push(v);
+        self.queued.store(q.len(), Ordering::Release);
+    }
+
+    /// The listener the game thread sets (lock-free, see [`ListenerCell`]).
+    fn set_listener_now(&self, l: Listener) {
+        self.listener.store(l);
+    }
+
+    /// The number of sound effects playing: exact when the state is free; while the audio callback is mixing, the count as of the end of its last
+    /// mix plus the effects started since (the game thread does not wait for the mix; the count only decides whether a new sound is dropped).
+    fn sfx_voice_count(&self) -> usize {
+        match self.state.try_lock() {
+            Ok(mut g) => {
+                self.take_incoming(&mut g);
+                count_sfx(&g)
+            }
+            Err(std::sync::TryLockError::Poisoned(e)) => {
+                let mut g = e.into_inner();
+                self.take_incoming(&mut g);
+                count_sfx(&g)
+            }
+            Err(std::sync::TryLockError::WouldBlock) => self.sfx_cached.load(Ordering::Acquire) + self.queued_sfx.load(Ordering::Acquire),
+        }
     }
 
     fn add(&self, kind: Kind, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) {
-        let mut s = self.st();
-        s.pending[kind_index(kind)] = false;
-        s.voices.push(Voice::new(None, kind, data, pitch, gain, spatial));
+        self.enqueue(Incoming::Sfx(Voice::new(None, kind, data, pitch, gain, spatial)));
     }
 
     /// A stream that finished decoding: played from `start` seconds in (nothing when past its end), unless its kind was stopped since `gen`.
@@ -672,6 +797,10 @@ impl Mixer {
             self.stats.lock_waits_over_1ms.fetch_add(1, Relaxed);
         }
         let st = &mut *s;
+        // (the listener the game thread set last, read once per mix; a write caught half way keeps the one of the last mix)
+        if let Some(l) = self.listener.load() {
+            st.listener = l;
+        }
         let l = st.listener;
         let dev = self.rate() as f64;
         let loops_paused = st.loops_paused;
@@ -749,6 +878,7 @@ impl Mixer {
             true
         });
         self.mix_streams(st, out, max_move);
+        self.sfx_cached.store(count_sfx(st), Ordering::Release);
         for o in out.iter_mut() {
             *o = o.clamp(-1.0, 1.0);
         }
@@ -1253,7 +1383,7 @@ impl Output for MixerOutput {
     }
 
     fn set_listener(&mut self, l: Listener) {
-        self.mixer.st().listener = l;
+        self.mixer.set_listener_now(l);
     }
 
     fn set_directional_records(&mut self, on: bool) {
@@ -1292,7 +1422,7 @@ impl Output for MixerOutput {
     }
 
     fn sfx_voices(&self) -> usize {
-        let playing = self.mixer.st().voices.iter().filter(|v| v.kind == Kind::Sfx && v.key.is_none() && !v.stopping).count();
+        let playing = self.mixer.sfx_voice_count();
         // (SND-FIX S7: a sound whose file is being decoded already holds its channel)
         let waiting: usize = lock_cache(&self.cache).map.values().map(|s| if let Slot::Loading(w) = s { w.iter().filter(|w| matches!(w, Waiter::Sfx { .. })).count() } else { 0 }).sum();
         playing + waiting
@@ -1387,7 +1517,7 @@ mod tests {
     #[test]
     fn a_positioned_source_is_panned_by_a_constant_power_law_and_stereo_is_left_alone() {
         let m = Mixer::new(1000);
-        m.state.lock().unwrap().listener = Listener { pos: [0.0; 3], at: [0.0, 0.0, -1.0], up: [0.0, 1.0, 0.0] };
+        m.set_listener_now(Listener { pos: [0.0; 3], at: [0.0, 0.0, -1.0], up: [0.0, 1.0, 0.0] });
         let mono = Arc::new(Decoded { rate: 1000, channels: 1, data: vec![16384; 100] });
         m.add(Kind::Sfx, mono, 1.0, 1.0, Some(([0.0, 0.0, -8.0], 16.0)));
         let mut out = vec![0.0f32; 2 * 10];
@@ -1395,7 +1525,7 @@ mod tests {
         let want = 0.5 * 0.5 * std::f32::consts::FRAC_1_SQRT_2;
         assert!((out[0] - want).abs() < 1.0e-3 && (out[1] - want).abs() < 1.0e-3, "{} {} vs {want}", out[0], out[1]);
         let stereo = Arc::new(Decoded { rate: 1000, channels: 2, data: (0..200).map(|i| if i % 2 == 0 { 16384 } else { 0 }).collect() });
-        m.state.lock().unwrap().voices.clear();
+        m.st().voices.clear();
         m.add(Kind::Sfx, stereo, 1.0, 1.0, Some(([8.0, 0.0, 0.0], 16.0)));
         let mut out = vec![0.0f32; 2 * 10];
         m.fill(&mut out);
@@ -1456,7 +1586,7 @@ mod tests {
     #[test]
     fn the_mixer_pans_a_placed_stereo_record_only_while_directional_music_is_on() {
         let mut o = output();
-        o.mixer.state.lock().unwrap().listener = facing_north();
+        o.mixer.set_listener_now(facing_north());
         // left channel loud, right silent: plain stereo keeps it on the left
         let rec = Arc::new(Decoded { rate: 48000, channels: 2, data: (0..2 * 48000).map(|i| if i % 2 == 0 { 16384 } else { 0 }).collect() });
         o.mixer.add(Kind::Record, rec, 1.0, 1.0, Some(([16.0, 0.0, 0.0], 64.0)));
@@ -1469,7 +1599,7 @@ mod tests {
         // (not positioned: 0.5 sample * 0.75 gain on the left, nothing on the right)
         assert!((l0 - 0.5 * 0.75).abs() < 1.0e-3 && r0.abs() < 1.0e-6, "{l0} {r0}");
         o.set_directional_records(true);
-        let before = o.mixer.state.lock().unwrap().voices.iter().map(|v| (v.kind, v.spatial)).collect::<Vec<_>>();
+        let before = o.mixer.st().voices.iter().map(|v| (v.kind, v.spatial)).collect::<Vec<_>>();
         // (let the gain ramp settle: 20 ms)
         let mut out = vec![0.0f32; 2 * 2000];
         o.mixer.fill(&mut out);
@@ -1477,7 +1607,7 @@ mod tests {
         // mono 0.25, the jukebox hard right at 0.75: right only
         assert!(l1.abs() < 1.0e-3 && (r1 - 0.25 * 0.75).abs() < 1.0e-3, "the record moved to the right: {l1} {r1}");
         // the same voice (nothing restarted), the place kept
-        let after = o.mixer.state.lock().unwrap().voices.iter().map(|v| (v.kind, v.spatial)).collect::<Vec<_>>();
+        let after = o.mixer.st().voices.iter().map(|v| (v.kind, v.spatial)).collect::<Vec<_>>();
         assert_eq!(before, after);
         assert_eq!(after, vec![(Kind::Record, Some(([16.0, 0.0, 0.0], 64.0)))]);
         o.set_directional_records(false);
@@ -1488,7 +1618,7 @@ mod tests {
         // a sound effect is never touched by it
         o.set_directional_records(true);
         let sfx = Arc::new(Decoded { rate: 48000, channels: 2, data: (0..2 * 48000).map(|i| if i % 2 == 0 { 16384 } else { 0 }).collect() });
-        o.mixer.state.lock().unwrap().voices.clear();
+        o.mixer.st().voices.clear();
         o.mixer.add(Kind::Sfx, sfx, 1.0, 1.0, Some(([16.0, 0.0, 0.0], 64.0)));
         let (l3, r3) = block(&o);
         assert!((l3 - 0.5 * 0.75).abs() < 1.0e-3 && r3.abs() < 1.0e-6, "{l3} {r3}");
@@ -1508,7 +1638,7 @@ mod tests {
         // the double-speed voice (100 frames) ended after 50 output frames; the other still plays
         let mut out = vec![0.0f32; 2 * 30];
         m.fill(&mut out);
-        assert!(m.state.lock().unwrap().voices.iter().all(|v| v.kind == Kind::Sfx));
+        assert!(m.st().voices.iter().all(|v| v.kind == Kind::Sfx));
     }
 
     #[test]
@@ -1518,13 +1648,13 @@ mod tests {
         m.add_loop(7, d, 1.0, 1.0, None);
         let mut out = vec![0.0f32; 2 * 250];
         m.fill(&mut out);
-        assert!(m.state.lock().unwrap().voices.iter().any(|v| v.key == Some(7)), "250 frames of a 100 frame loop: still there");
+        assert!(m.st().voices.iter().any(|v| v.key == Some(7)), "250 frames of a 100 frame loop: still there");
         assert!(out[2 * 240] > 0.4, "and still sounding at the end: {}", out[2 * 240]);
-        m.state.lock().unwrap().loops_paused = true;
-        let pos = m.state.lock().unwrap().voices[0].pos;
+        m.st().loops_paused = true;
+        let pos = m.st().voices[0].pos;
         let mut out = vec![0.0f32; 2 * 30];
         m.fill(&mut out);
-        assert_eq!(m.state.lock().unwrap().voices[0].pos, pos);
+        assert_eq!(m.st().voices[0].pos, pos);
         assert_eq!(out[0], 0.0);
     }
 
@@ -1533,7 +1663,7 @@ mod tests {
         MixerOutput { mixer: Mixer::new(48000), root: PathBuf::new(), packs: Vec::new(), backport_root: None, cache: Default::default(), quit: Default::default() }
     }
 
-    fn sine(amplitude: i16) -> Arc<Decoded> {
+    pub(super) fn sine(amplitude: i16) -> Arc<Decoded> {
         let data = (0..48000).map(|i| ((i as f32 * 2.0 * std::f32::consts::PI * 440.0 / 48000.0).sin() * amplitude as f32) as i16).collect();
         Arc::new(Decoded { rate: 48000, channels: 1, data })
     }
@@ -1566,7 +1696,7 @@ mod tests {
         all.extend(&after);
         assert!(biggest_step(&all) <= natural * 1.01 + 1.0e-4, "no step at the stop: {} vs the waveform's own {natural}", biggest_step(&all));
         assert_eq!(*after.last().unwrap(), 0.0);
-        assert!(o.mixer.state.lock().unwrap().voices.is_empty(), "removed once silent");
+        assert!(o.mixer.st().voices.is_empty(), "removed once silent");
         // a constant level falls monotonically to 0 (the fade is linear: 20 ms)
         let mut o = output();
         o.mixer.add_loop(4, Arc::new(Decoded { rate: 48000, channels: 1, data: vec![16384; 48000] }), 1.0, 1.0, None);
@@ -1611,21 +1741,21 @@ mod tests {
         assert_eq!(o.sfx_voices(), 2);
         mix(&o, 10);
         o.set_loop_position(1, [5.0, 0.0, 0.0]);
-        let at = |o: &MixerOutput, key: i32| o.mixer.state.lock().unwrap().voices.iter().find(|v| v.key == Some(key)).and_then(|v| v.spatial).unwrap().0;
+        let at = |o: &MixerOutput, key: i32| o.mixer.st().voices.iter().find(|v| v.key == Some(key)).and_then(|v| v.spatial).unwrap().0;
         assert_eq!((at(&o, 1), at(&o, 2)), ([5.0, 0.0, 0.0], [2.0, 0.0, 0.0]));
         o.set_loop_gain(1, 0.0);
         o.set_loop_pitch(1, 2.0);
-        let pitches: Vec<f32> = o.mixer.state.lock().unwrap().voices.iter().filter(|v| v.key.is_some()).map(|v| v.pitch).collect();
+        let pitches: Vec<f32> = o.mixer.st().voices.iter().filter(|v| v.key.is_some()).map(|v| v.pitch).collect();
         assert_eq!(pitches, vec![2.0, 1.0]);
-        let gains: Vec<f32> = o.mixer.state.lock().unwrap().voices.iter().filter(|v| v.key.is_some()).map(|v| v.gain).collect();
+        let gains: Vec<f32> = o.mixer.st().voices.iter().filter(|v| v.key.is_some()).map(|v| v.gain).collect();
         assert_eq!(gains, vec![0.0, 1.0]);
         // the same key again: the old voice is stopping, the new one plays
         o.mixer.add_loop(2, dc(), 1.0, 1.0, None);
         assert!(o.loop_playing(2) && o.loop_playing(1));
-        let n = o.mixer.state.lock().unwrap().voices.iter().filter(|v| v.key == Some(2) && v.stopping).count();
+        let n = o.mixer.st().voices.iter().filter(|v| v.key == Some(2) && v.stopping).count();
         assert_eq!(n, 1, "the loop it replaces fades out");
         mix(&o, 2000);
-        assert_eq!(o.mixer.state.lock().unwrap().voices.iter().filter(|v| v.key == Some(2)).count(), 1);
+        assert_eq!(o.mixer.st().voices.iter().filter(|v| v.key == Some(2)).count(), 1);
     }
 
     /// P7-2: the music / record streams stop quietly too (`stop(kind)`), and a sound effect that is stopped is not counted any more.
@@ -1639,7 +1769,7 @@ mod tests {
         assert!(!o.playing(Kind::Record));
         let tail = mix(&o, 1500);
         assert!(biggest_step(&tail) < 0.001 && *tail.last().unwrap() == 0.0);
-        assert!(o.mixer.state.lock().unwrap().voices.is_empty());
+        assert!(o.mixer.st().voices.is_empty());
     }
 
     /// The user's own click sound decodes (skipped without the game assets).
@@ -1670,7 +1800,7 @@ mod tests {
         o.mixer.stop_record_at((0, 64, 0));
         assert!(!o.record_at_playing((0, 64, 0)) && o.record_at_playing((5, 64, 0)));
         mix(&o, 2000);
-        assert_eq!(o.mixer.state.lock().unwrap().voices.len(), 1, "the stopped one is gone after its ramp");
+        assert_eq!(o.mixer.st().voices.len(), 1, "the stopped one is gone after its ramp");
         let one = mix(&o, 100);
         let peak = |v: &[f32]| v.iter().fold(0.0f32, |a, b| a.max(b.abs()));
         assert!(peak(&both) > 1.7 * peak(&one), "two voices were louder than one ({} vs {})", peak(&both), peak(&one));
@@ -1684,15 +1814,15 @@ mod tests {
         let old = o.mixer.request_record(k);
         let new = o.mixer.request_record(k);
         o.mixer.add_record_at(k, sine(8000), 1.0, 1.0, None, 0.0, old);
-        assert!(o.mixer.state.lock().unwrap().voices.is_empty(), "the old request was replaced");
+        assert!(o.mixer.st().voices.is_empty(), "the old request was replaced");
         assert!(o.record_at_playing(k), "the new one is on its way");
         o.mixer.stop_record_at(k);
         o.mixer.add_record_at(k, sine(8000), 1.0, 1.0, None, 0.0, new);
-        assert!(o.mixer.state.lock().unwrap().voices.is_empty() && !o.record_at_playing(k), "stopped while decoding: silent");
+        assert!(o.mixer.st().voices.is_empty() && !o.record_at_playing(k), "stopped while decoding: silent");
         // a playing one replaced by a new disc fades out beside the new voice
         keyed(&o, k, sine(8000), 0.0);
         keyed(&o, k, sine(8000), 0.0);
-        let st = o.mixer.state.lock().unwrap();
+        let st = o.mixer.st();
         assert_eq!((st.voices.len(), st.voices.iter().filter(|v| v.stopping).count()), (2, 1));
     }
 
@@ -1707,10 +1837,10 @@ mod tests {
         assert!(audible.iter().any(|s| s.abs() > 0.01));
         o.mixer.mute_record_at(k, true);
         mix(&o, 2000);
-        let pos_before = o.mixer.state.lock().unwrap().voices[0].pos;
+        let pos_before = o.mixer.st().voices[0].pos;
         let silent = mix(&o, 2000);
         assert!(silent.iter().all(|s| s.abs() < 1.0e-6), "muted: silence");
-        let pos_after = o.mixer.state.lock().unwrap().voices[0].pos;
+        let pos_after = o.mixer.st().voices[0].pos;
         assert!((pos_after - pos_before - 2000.0).abs() < 1.5, "its place in the song moved on by the frames played ({pos_before} -> {pos_after})");
         o.mixer.mute_record_at(k, false);
         mix(&o, 2000);
@@ -1718,9 +1848,9 @@ mod tests {
         // a record that starts for a muted jukebox is muted from its first frame
         let k2 = (9, 64, 9);
         o.mixer.mute_record_at(k2, true);
-        o.mixer.state.lock().unwrap().rec_pending.insert(k2, 1);
+        o.mixer.st().rec_pending.insert(k2, 1);
         o.mixer.add_record_at(k2, sine(8000), 1.0, 1.0, None, 0.0, 1);
-        assert!(o.mixer.state.lock().unwrap().voices.iter().any(|v| v.rec == Some(k2) && v.muted));
+        assert!(o.mixer.st().voices.iter().any(|v| v.rec == Some(k2) && v.muted));
     }
 
     /// A muted record that reaches its end is dropped like any voice, and `stop(Kind::Record)` still ends every record, keyed ones too.
@@ -1794,7 +1924,7 @@ mod stream_tests {
 
     fn mixer_at_origin(rate: u32) -> Arc<Mixer> {
         let m = Mixer::new(rate);
-        m.state.lock().unwrap().listener = Listener { pos: [0.0; 3], at: [0.0, 0.0, -1.0], up: [0.0, 1.0, 0.0] };
+        m.set_listener_now(Listener { pos: [0.0; 3], at: [0.0, 0.0, -1.0], up: [0.0, 1.0, 0.0] });
         m
     }
 
@@ -1922,10 +2052,10 @@ mod stream_tests {
         let left: Vec<f32> = out.chunks_exact(2).map(|f| f[0]).collect();
         let max_step = left.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
         assert!(max_step < 0.02, "no click: {max_step}");
-        assert!(m.state.lock().unwrap().streams.is_empty());
+        assert!(m.st().streams.is_empty());
         m.open_stream(4, Ring::new(64), params(None));
         m.open_stream(4, Ring::new(64), params(None));
-        assert_eq!(m.state.lock().unwrap().streams.len(), 1);
+        assert_eq!(m.st().streams.len(), 1);
     }
 
     /// The largest step between two neighbouring samples of one channel.
@@ -2043,6 +2173,7 @@ mod stream_tests {
 
 #[cfg(test)]
 mod audit_tests {
+    use super::tests::sine;
     use super::*;
 
     #[test]
@@ -2054,6 +2185,94 @@ mod audit_tests {
         assert!(t.elapsed() < std::time::Duration::from_secs(5));
         drop(tx);
         assert!(matches!(recv_open_answer(&rx, std::time::Duration::from_secs(5)), Err(m) if m.contains("ended")));
+    }
+
+    /// CLI-CPU-SMALL: the lock-free listener hands over all nine numbers of one write, never a mix of two.
+    #[test]
+    fn the_listener_cell_round_trips_and_never_tears() {
+        let c = Arc::new(ListenerCell::new(Listener::default()));
+        let l = Listener { pos: [1.5, -2.0, 3.25], at: [0.0, 0.5, -1.0], up: [0.0, 1.0, 0.0] };
+        c.store(l);
+        assert_eq!(c.load(), Some(l));
+        // (a uniform value first: the writer thread's first store may come after the reader's first look)
+        c.store(Listener { pos: [0.0; 3], at: [0.0; 3], up: [0.0; 3] });
+        let w = c.clone();
+        let writer = std::thread::spawn(move || {
+            for i in 0..20_000u32 {
+                let x = i as f32;
+                w.store(Listener { pos: [x; 3], at: [x; 3], up: [x; 3] });
+            }
+        });
+        let mut seen = 0;
+        while !writer.is_finished() {
+            if let Some(l) = c.load() {
+                assert!(l.pos.iter().chain(l.at.iter()).chain(l.up.iter()).all(|v| *v == l.pos[0]), "torn read {l:?}");
+                seen += 1;
+            }
+        }
+        writer.join().unwrap();
+        assert!(seen > 0);
+        assert_eq!(c.load().map(|l| l.pos[0]), Some(19_999.0));
+    }
+
+    /// CLI-CPU-SMALL: voices started through the queue mix to the same samples as voices pushed straight into the state.
+    #[test]
+    fn queued_voices_mix_the_same_as_direct_ones() {
+        let l = Listener { pos: [0.0; 3], at: [0.0, 0.0, -1.0], up: [0.0, 1.0, 0.0] };
+        let data = sine(8000);
+        let spatial = Some(([4.0, 0.0, -2.0], 16.0));
+        let queued = Mixer::new(48000);
+        let direct = Mixer::new(48000);
+        queued.set_listener_now(l);
+        direct.set_listener_now(l);
+        queued.add(Kind::Sfx, data.clone(), 1.0, 0.8, spatial);
+        queued.add_loop(7, data.clone(), 1.25, 0.5, None);
+        direct.st().voices.push(Voice::new(None, Kind::Sfx, data.clone(), 1.0, 0.8, spatial));
+        direct.st().voices.push(Voice::new(Some(7), Kind::Sfx, data.clone(), 1.25, 0.5, None));
+        assert_eq!(queued.sfx_voice_count(), 1);
+        for _ in 0..4 {
+            let (mut a, mut b) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+            queued.fill(&mut a);
+            direct.fill(&mut b);
+            assert_eq!(a, b);
+            assert!(a.iter().any(|x| *x != 0.0));
+        }
+        // a second loop of the key replaces the first the same way
+        queued.add_loop(7, data.clone(), 1.0, 0.5, None);
+        direct.st().voices.iter_mut().filter(|v| v.key == Some(7)).for_each(|v| v.stopping = true);
+        direct.st().voices.push(Voice::new(Some(7), Kind::Sfx, data, 1.0, 0.5, None));
+        for _ in 0..4 {
+            let (mut a, mut b) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+            queued.fill(&mut a);
+            direct.fill(&mut b);
+            assert_eq!(a, b);
+        }
+        assert_eq!(queued.st().voices.len(), direct.st().voices.len());
+    }
+
+    /// CLI-CPU-SMALL: the mix uses the listener set last before it (a sequence of sets and mixes pans each block by that listener).
+    #[test]
+    fn each_mix_uses_the_listener_set_last() {
+        let m = Mixer::new(48000);
+        let north = Listener { pos: [0.0; 3], at: [0.0, 0.0, -1.0], up: [0.0, 1.0, 0.0] };
+        let south = Listener { at: [0.0, 0.0, 1.0], ..north };
+        m.add(Kind::Sfx, sine(8000), 1.0, 1.0, Some(([5.0, 0.0, 0.0], 16.0)));
+        // the energy of each side over the last 500 frames of a block of `frames` (the gains have settled by then)
+        let tail = |m: &Mixer, frames: usize| {
+            let mut out = vec![0.0f32; 2 * frames];
+            m.fill(&mut out);
+            let t = &out[out.len() - 1000..];
+            let sum = |c: usize| t.iter().skip(c).step_by(2).map(|x| x * x).sum::<f32>();
+            (sum(0), sum(1))
+        };
+        // the source is east: on the right of a listener facing north, on the left of one facing south
+        m.set_listener_now(north);
+        let (l, r) = tail(&m, 2000);
+        assert!(r > 2.0 * l, "{l} {r}");
+        m.set_listener_now(Listener { pos: [9.0; 3], ..south }); // (a set that the next set replaces before any mix)
+        m.set_listener_now(south);
+        let (l, r) = tail(&m, 4800);
+        assert!(l > 2.0 * r, "{l} {r}");
     }
 
     #[test]

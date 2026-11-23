@@ -580,6 +580,12 @@ impl World {
         }
         if *phase != PHASE_SLEEP {
             look.look_at(tx as f64 + 0.5, ty as f64 + 0.5, tz as f64 + 0.5, 10.0, 30.0);
+            // VOX-DOOR-WARDEN hook: a warden at its door looks out of the house, not at the cell it stands in
+            if *phase == PHASE_POST {
+                if let Some(p) = self.vox_warden_gaze(e) {
+                    look.look_at(p.0, p.1, p.2, 10.0, 30.0);
+                }
+            }
         }
         let tod = (self.day_time % 24000) as i32;
         let day = self.day_time / 24000;

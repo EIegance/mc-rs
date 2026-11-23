@@ -367,6 +367,8 @@ impl ParticlePass {
             None => return Err(VkError::Alloc("no instance buffer".into())),
         };
         let mut block = state.uniform_bytes();
+        // ATM-4: the frame's haze (zeros stay zeros: with none set the shader skips the part)
+        crate::atmos::put_current(&mut block, data::UNIFORM_OFF_ATMOS);
         if self.forward {
             block[data::UNIFORM_OFF_FORWARD..data::UNIFORM_OFF_FORWARD + 4].copy_from_slice(&1u32.to_le_bytes());
         }

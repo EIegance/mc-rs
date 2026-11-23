@@ -48,7 +48,8 @@ fn main() {
     // the modern tier's module: the uber shader plus its bindless entry points
     let part = dir.join("parts").join("emu_bindless.wgsl");
     println!("cargo:rerun-if-changed={}", part.display());
-    let emu = format!("{depth_part}\n{}", std::fs::read_to_string(dir.join("emu.wgsl")).expect("read emu.wgsl"));
+    // (the same text the baseline module is made of, with its `//#include` lines expanded: emu.wgsl includes `parts/atmos.wgsl`)
+    let emu = format!("{depth_part}\n{}", include_parts(dir, &std::fs::read_to_string(dir.join("emu.wgsl")).expect("read emu.wgsl")));
     let tail = std::fs::read_to_string(&part).expect("read the bindless part");
     // (naga wants binding arrays announced: an `enable` directive comes before every item)
     compile("emu_bindless", &format!("enable wgpu_binding_array;\n{emu}\n{tail}"),&Path::new(&out).join("emu_bindless.spv"), false);

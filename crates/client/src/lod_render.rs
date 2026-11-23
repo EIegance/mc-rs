@@ -583,6 +583,42 @@ impl LodView {
         false
     }
 
+    /// CLI-CPU-SMALL: [`LodView::column_ready`] for every column of `window` (x0, x1, z0, z1, inclusive), row by row (z major), from one walk of the plan's
+    /// leaves instead of a walk up the levels per column. A column takes the answer of the finest leaf over it, as `column_ready` does (leaves are a cover,
+    /// but the coarse-first painting keeps the finest winning if two overlap).
+    pub fn ready_columns(&self, window: (i32, i32, i32, i32)) -> Vec<bool> {
+        let (x0, x1, z0, z1) = window;
+        let (w, h) = (x1 as i64 - x0 as i64 + 1, z1 as i64 - z0 as i64 + 1);
+        if w <= 0 || h <= 0 {
+            return Vec::new();
+        }
+        let top = mc_lod::DEFAULT_TOP_LEVEL.min(mc_lod::MAX_LEVEL);
+        let mut grid = vec![false; (w * h) as usize];
+        let mut over: Vec<(Node, (i64, i64, i64, i64))> = Vec::new();
+        for n in self.leaves.iter().filter(|n| n.level <= top) {
+            let shift = 1 + n.level as u32;
+            let (lx0, lz0) = ((n.x as i64) << shift, (n.z as i64) << shift);
+            let (lx1, lz1) = (lx0 + (1i64 << shift) - 1, lz0 + (1i64 << shift) - 1);
+            let (cx0, cx1, cz0, cz1) = (lx0.max(x0 as i64), lx1.min(x1 as i64), lz0.max(z0 as i64), lz1.min(z1 as i64));
+            if cx0 <= cx1 && cz0 <= cz1 {
+                over.push((*n, (cx0, cx1, cz0, cz1)));
+            }
+        }
+        // (coarse first: a finer leaf over the same columns overwrites)
+        over.sort_unstable_by_key(|(n, _)| std::cmp::Reverse(n.level));
+        for (n, (cx0, cx1, cz0, cz1)) in over {
+            let has_data = self.node_index.get(&n).is_some_and(|&i| !self.wanted[i].1.is_empty());
+            let ready = has_data && self.full_nodes.contains(&n) && (n.level..=top).all(|l| self.ready_nodes.contains(&Node { level: l, x: n.x >> (l - n.level), z: n.z >> (l - n.level) }));
+            for cz in cz0..=cz1 {
+                let row = ((cz - z0 as i64) * w - x0 as i64) as isize;
+                for cx in cx0..=cx1 {
+                    grid[(row + cx as isize) as usize] = ready;
+                }
+            }
+        }
+        grid
+    }
+
     /// The resident sections (tests).
     #[cfg(test)]
     pub fn resident(&self) -> impl Iterator<Item = SectionKey> + '_ {
@@ -1880,6 +1916,69 @@ mod tests {
         assert!(!view.column_ready(40, 0), "over a node with no data in the cache: nothing would be drawn, the real mesh stays");
         // a column of a node the plan does not want
         assert!(!view.column_ready(5000, 5000));
+    }
+
+    /// CLI-CPU-SMALL: the ring's one walk over the leaves gives the answer of `column_ready` for every column, on random plans (also with leaves of
+    /// different levels over the same ground, nodes with no data, incomplete nodes and unready ancestors).
+    #[test]
+    fn the_leaf_walk_agrees_with_the_column_walk_on_random_plans() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = |m: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % m
+        };
+        let mut view = LodView::new(ing.store_handle());
+        let mut ready_seen = 0usize;
+        for round in 0..40 {
+            view.leaves.clear();
+            view.wanted.clear();
+            view.node_index.clear();
+            view.full_nodes.clear();
+            view.ready_nodes.clear();
+            let count = 1 + next(30) as usize;
+            let mut nodes = Vec::new();
+            for _ in 0..count {
+                let level = next(8) as u8; // (levels above the top are no leaves to the walk, and must stay so)
+                let spread = 3i64 + 40 / (1 + level as i64);
+                nodes.push(Node { level, x: next(spread as u64 * 2) as i32 - spread as i32, z: next(spread as u64 * 2) as i32 - spread as i32 });
+            }
+            for n in &nodes {
+                // (a random subset of leaves; the others are only wanted nodes, as the ancestors are)
+                if next(10) < 8 {
+                    view.leaves.insert(*n);
+                }
+                let sections = if next(6) == 0 { Vec::new() } else { vec![SectionKey::new(0, n.level, n.x, 0, n.z)] };
+                let i = view.wanted.len();
+                view.wanted.push((*n, sections));
+                view.node_index.insert(*n, i);
+                if next(10) < 8 {
+                    view.full_nodes.insert(*n);
+                }
+                for l in n.level..=7 {
+                    // (the ancestors: mostly ready)
+                    if next(10) < 9 {
+                        view.ready_nodes.insert(Node { level: l, x: n.x >> (l - n.level), z: n.z >> (l - n.level) });
+                    }
+                }
+            }
+            let window = (-70 + next(30) as i32, 20 + next(60) as i32, -60 + next(20) as i32, 30 + next(50) as i32);
+            let grid = view.ready_columns(window);
+            let (w, h) = (window.1 - window.0 + 1, window.3 - window.2 + 1);
+            assert_eq!(grid.len(), (w * h) as usize);
+            for cz in window.2..=window.3 {
+                for cx in window.0..=window.1 {
+                    let got = grid[((cz - window.2) * w + (cx - window.0)) as usize];
+                    assert_eq!(got, view.column_ready(cx, cz), "round {round} column ({cx}, {cz})");
+                    ready_seen += usize::from(got);
+                }
+            }
+        }
+        assert!(ready_seen > 0, "the plans had ready columns to compare");
+        assert!(view.ready_columns((3, 2, 0, 5)).is_empty(), "an empty window");
     }
 
     #[test]

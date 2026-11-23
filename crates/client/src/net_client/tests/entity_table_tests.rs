@@ -159,3 +159,48 @@ fn the_tick_keeps_every_entity_and_its_order() {
     }
     assert_eq!(e.tick_box_ids_for_test(), vec![2, 7, 9, 40]);
 }
+
+/// CPU audit 1123 #7: the reused seq order gives what a fresh sort gives, through adds, removals, re-adds, hidden flips and the tick's check-out.
+#[test]
+fn the_memoised_draw_order_equals_a_fresh_sort_under_random_changes() {
+    let mut e = Entities::new();
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut rnd = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let fresh = |e: &Entities| {
+        let mut v: Vec<(u64, i32)> = e.map.values().filter(|r| !r.hidden).map(|r| (r.seq, r.id)).collect();
+        v.sort_unstable();
+        v.into_iter().map(|x| x.1).collect::<Vec<_>>()
+    };
+    assert!(e.draw_order().is_empty(), "an empty table");
+    for step in 0..600 {
+        match rnd(6) {
+            0 | 1 => mob(&mut e, (rnd(40) as i32) - 5),
+            2 => e.remove((rnd(40) as i32) - 5),
+            3 => {
+                let ids: Vec<i32> = e.map.keys().copied().collect();
+                if !ids.is_empty() {
+                    let id = ids[rnd(ids.len() as u64) as usize];
+                    e.map.get_mut(&id).unwrap().hidden ^= true;
+                }
+            }
+            4 => {
+                // the tick's check-out of one entity, drawn while out and put back
+                let ids: Vec<i32> = e.map.keys().copied().collect();
+                if !ids.is_empty() {
+                    let id = ids[rnd(ids.len() as u64) as usize];
+                    let r = e.map.take(&id).unwrap();
+                    let _ = e.draw_order();
+                    e.map.put(id, r);
+                }
+            }
+            _ => e.own_joined(),
+        }
+        let got: Vec<i32> = e.draw_order().iter().map(|r| r.id).collect();
+        assert_eq!(got, fresh(&e), "step {step}");
+    }
+}

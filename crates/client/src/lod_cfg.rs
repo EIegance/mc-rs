@@ -106,8 +106,28 @@ impl Params {
     }
 }
 
-/// The settings now (the store's words, live).
+/// The settings now (the store's words, live). CLI-CPU-SMALL: the words are read again only after the settings store changed ([`settings_store::generation`]):
+/// the game asks twice a tick, and each ask was 11 store lookups with a `format!` and an environment read apiece. (The environment variables are
+/// fixed for the process, and an edit of a key puts its file word over its variable anyway.) The cache is per thread, so the tests' per-thread stores
+/// do not see each other.
 pub fn params() -> Params {
+    thread_local! {
+        static CACHE: std::cell::Cell<Option<(u64, Params)>> = const { std::cell::Cell::new(None) };
+    }
+    // (the generation is read before the words: an edit between the two only makes the next call read again)
+    let generation = settings_store::generation();
+    if let Some((g, p)) = CACHE.get() {
+        if g == generation {
+            return p;
+        }
+    }
+    let p = read_params();
+    CACHE.set(Some((generation, p)));
+    p
+}
+
+/// [`params`] without the cache: every key looked up in the store now.
+fn read_params() -> Params {
     let words: Vec<(&str, Option<String>)> = KEYS.iter().map(|&k| (k, settings_store::with(|s| s.effective(k, &|name| std::env::var(name).ok())))).collect();
     Params::from_words(&|k| words.iter().find(|(n, _)| *n == k).and_then(|(_, w)| w.clone()))
 }
@@ -128,6 +148,57 @@ pub fn words() -> Vec<(String, String)> {
 mod tests {
     use super::*;
     use mc_settings::{setting, Control};
+
+    /// CLI-CPU-SMALL: the cached `params()` is the uncached read, before and after every kind of change of the store.
+    #[test]
+    fn the_params_cache_follows_every_edit_of_the_store() {
+        settings_store::install(settings_store::Store::new(Default::default(), None));
+        assert_eq!(params(), read_params());
+        assert!(!params().enabled);
+        assert_eq!(params(), params(), "a second call is the same value");
+        settings_store::with(|s| s.set("lod", Some("on")));
+        assert!(params().enabled, "an edit shows at once");
+        assert_eq!(params(), read_params());
+        settings_store::with(|s| {
+            s.set("lod_quality", Some("fine"));
+            s.set("lod_distance", Some("64"));
+        });
+        let p = params();
+        assert_eq!((p.quality, p.distance_chunks), (Quality::Fine, 64));
+        assert_eq!(p, read_params());
+        settings_store::with(|s| s.set("lod", None));
+        assert!(!params().enabled, "a removed key is the default again");
+        // another store put in its place
+        let mut file = std::collections::HashMap::new();
+        file.insert("lod".to_string(), "on".to_string());
+        file.insert("lod_fog".to_string(), "off".to_string());
+        settings_store::install(settings_store::Store::new(file, None));
+        let p = params();
+        assert!(p.enabled && p.fog == Fog::Off);
+        assert_eq!(p, read_params());
+    }
+
+    #[test]
+    fn params_follow_the_store_through_the_cache_after_installs_and_removals() {
+        // the memo must give exactly what a fresh read gives, before and after an edit, a re-install and a file take-over
+        let same = || assert_eq!(params(), read_params());
+        same();
+        settings_store::with(|s| s.set("lod", Some("on")));
+        same();
+        assert!(params().enabled);
+        settings_store::with(|s| s.set("lod_distance", Some("96")));
+        same();
+        assert_eq!(params().distance_chunks, 96);
+        settings_store::with(|s| s.set("lod", None));
+        same();
+        assert!(!params().enabled);
+        settings_store::install(settings_store::Store::new(std::collections::HashMap::from([("lod".to_string(), "on".to_string())]), None));
+        same();
+        assert!(params().enabled);
+        settings_store::install(settings_store::Store::new(std::collections::HashMap::new(), None));
+        same();
+        assert!(!params().enabled);
+    }
 
     #[test]
     fn defaults_are_the_users_answers() {

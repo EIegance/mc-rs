@@ -3614,7 +3614,7 @@ impl World {
                 self.vox_ensure_bandit(g, ts, ax);
             }
             self.vox_ensure_damage(l, ax);
-            self.vox_guard_range(l, ax);
+            self.vox_guard_range(e, l, ax);
             // VOX AI-7: a villager inside a fence keeps the gates (also in vanilla wander)
             let errand = ax.vil.vox_errand;
             self.vox_gate_pass_tick(e, nav, errand);
