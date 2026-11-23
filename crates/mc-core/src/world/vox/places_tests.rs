@@ -5,7 +5,7 @@ use super::super::places::{AnchorKey, Claim, Kind, Prio, QUEUE_WAIT, STALL_GROUP
 use super::super::schedule::PHASE_NONE;
 use super::super::walk_tests::flat;
 use super::big_tests::{bell, cfg0, villager};
-use super::spread_tests::{crowd, house, lane_world, picks, place_bell, spaced, vox_and_base, PLACINGS};
+use super::spread_tests::{crowd, house, lane_world, picks, place_bell, spaced, vox_and_base, Placing, PLACINGS};
 use super::*;
 
 const BELL: [i32; 3] = [0, 61, 0];
@@ -293,4 +293,57 @@ fn places_a_big_village_has_several_centres_and_the_rope_leaves_the_hearts_seats
     assert!(w.place_of(ringer).unwrap().0 == rope);
     let after: Vec<_> = ids.iter().skip(1).map(|id| seat_of(&w, *id)).collect();
     assert_eq!(before[1..], after[..]);
+}
+
+/// The positions of a crowd at a hung bell between houses, for the pictures (`tools/scripts/voxplaces_shots.py`): inert unless the marker file `crates/mc-core/.places_probe`
+/// exists (never committed); then it fails on purpose and prints `PROBE {json}` in its panic message (the VM test summary shows it).
+#[test]
+fn places_probe_positions() {
+    if !std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/.places_probe")).exists() {
+        return;
+    }
+    let mut w = flat(VoxConfig { hours_late_start: 2000, moon_full_watch: false, ..cfg0() });
+    lane_houses(&mut w);
+    let by = place_bell(&mut w, Placing::Hung(63));
+    super::big_tests::chest_with_bread(&mut w, [3, 61, 1]);
+    let ids: Vec<u64> = (0..20).map(|i| villager(&mut w, -22.5 + (i % 30) as f64 * 1.5, 18.5, if i % 5 == 4 { Prof::Nitwit } else { Prof::Unemployed })).collect();
+    for id in &ids {
+        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(id) {
+            if let Some(v) = m.vil.vox.as_mut() {
+                let v = std::sync::Arc::make_mut(v);
+                v.bell = Some([0, by, 0]);
+                // (hungry: the meal walks to the bell's chest)
+                v.inventory.clear();
+            }
+        }
+    }
+    let sample = |w: &World| -> String {
+        let rows: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                let b = w.entity_map[id].base();
+                format!("[{:.2},{:.2},{:.0}]", b.x, b.z, b.yaw)
+            })
+            .collect();
+        format!("[{}]", rows.join(","))
+    };
+    let phases = |w: &World| -> String { ids.iter().map(|id| super::big_tests::phase(w, *id).to_string()).collect::<Vec<_>>().join(",") };
+    let (mut gather, mut meal) = ((String::new(), String::new()), (String::new(), String::new()));
+    let mut all: Vec<String> = Vec::new();
+    for t in 9300..11500 {
+        super::super::walk_tests::run(&mut w, t, 1);
+        if t == 10100 {
+            gather = (sample(&w), phases(&w));
+        }
+        if t >= 11050 && t % 50 == 0 {
+            let ph = phases(&w);
+            all.push(format!("t{t}: {ph}"));
+            // (the picture: the moment most villagers walk to or stand at the chest)
+            let chest = |p: &str| p.split(',').filter(|x| *x == "11").count();
+            if chest(&ph) >= chest(&meal.1) {
+                meal = (sample(&w), ph);
+            }
+        }
+    }
+    panic!("PROBE {{\"gather\":{},\"meal\":{},\"gather_phases\":\"{}\",\"meal_phases\":\"{}\"}} PHASES {}", gather.0, meal.0, gather.1, meal.1, all.join(" | "));
 }
