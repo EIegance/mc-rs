@@ -582,22 +582,30 @@ impl OverworldGenerator {
 
     /// ST-REGEN: [`corner_tops`](Self::corner_tops) for only some of the 16 corner columns (`(i, j)` with `0 <= i, j < 4` is the column `(4 i, 4 j)` of the
     /// chunk), each from a density column of its own (one noise column instead of the grid's 25): a far tile whose texels sit 8 blocks apart needs 4 of
-    /// them, a coarser one 1. Returns `(ground, surface)` per requested column, or `None` when this generator's terrain reads more than the column itself
-    /// (an interior distance, rivers, ocean distance, regions, a wide blend kernel, chunk blending): then the caller takes the whole grid.
+    /// them, a coarser one 1. Every input the grid reads round a column is read for that column alone (the wide blend kernel's biome window, the
+    /// interior and ocean / river distances, the region fields, the river styles: all pure in the world position), so the answer is the grid's. Returns
+    /// `None` only when the terrain also depends on more than the column's surroundings (chunk blending, a Beta region): then the caller takes the grid.
     pub fn corner_tops_cols(&mut self, chunk_x: i32, chunk_z: i32, cols: &[(i32, i32)]) -> Option<Vec<(u16, u16)>> {
-        if self.interior.is_some() || self.rivers.is_some() || self.ocean_cap.is_some() || self.reads_regions || self.beta_regions.is_some() || self.blend.is_some() || self.shaping.as_ref().is_some_and(|s| s.margin > 2) {
+        if self.blend.is_some() || self.beta_regions.is_some() {
             return None;
         }
         let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Terrain);
         let height = self.column_height() as i32;
         let rows = rows_for(height as usize);
         let sea = self.config.terrain.sea_level;
-        let ex = Extras::default();
+        let margin = self.shaping.as_ref().map_or(2, |s| s.margin);
         let mut out = Vec::with_capacity(cols.len());
         for &(i, j) in cols {
             let (ox, oz) = (chunk_x.wrapping_mul(4).wrapping_add(i), chunk_z.wrapping_mul(4).wrapping_add(j));
-            let noise_biomes = self.biome_source.get_noise_biomes(ox.wrapping_sub(2), oz.wrapping_sub(2), 6, 6);
-            let (h, layers) = self.height_map(&noise_biomes, 2, ox, 0, oz, 1, rows, 1, rows > 17, None, &ex);
+            // (the window the grid's column `(i, j)` reads: `margin` cells each side, one more on the high side)
+            let noise_biomes = if margin > 2 {
+                self.wide_noise_window(chunk_x, chunk_z, i, j, margin, 2 * margin + 2, 2 * margin + 2)
+            } else {
+                self.biome_source.get_noise_biomes(ox.wrapping_sub(2), oz.wrapping_sub(2), 6, 6)
+            };
+            let dist = self.interior.as_mut().map(|it| vec![it.at(&mut self.biome_source, ox, oz)]);
+            let ex = self.extras(&noise_biomes, margin, ox, oz, 1, 1);
+            let (h, layers) = self.height_map(&noise_biomes, margin, ox, 0, oz, 1, rows, 1, rows > 17, dist.as_deref(), &ex);
             let mut top = 0u16;
             for k in (0..layers).rev() {
                 let mut d = h[k];
@@ -686,6 +694,13 @@ impl OverworldGenerator {
     /// they are asked for, so the window is cut from a tile of 4 x 4 chunks that is made once (a 37 x 37 window per chunk would cost a third of
     /// a chunk's terrain time).
     fn wide_noise_biomes(&mut self, chunk_x: i32, chunk_z: i32, margin: i32, w: i32, h: i32) -> Vec<i32> {
+        self.wide_noise_window(chunk_x, chunk_z, 0, 0, margin, w, h)
+    }
+
+    /// [`wide_noise_biomes`](Self::wide_noise_biomes) for the window that starts `(di, dj)` cells (0..4) further in: the cells
+    /// `(chunk * 4 + di - margin) .. + w` of a chunk's tile (a one-column read of the grid's column `(di, dj)`, `w = h = 2 * margin + 2`, lies inside the tile).
+    #[allow(clippy::too_many_arguments)]
+    fn wide_noise_window(&mut self, chunk_x: i32, chunk_z: i32, di: i32, dj: i32, margin: i32, w: i32, h: i32) -> Vec<i32> {
         const TILE: i32 = 4;
         let side = TILE * 4 + 2 * margin + 2;
         let tile_x = chunk_x.div_euclid(TILE).wrapping_mul(TILE * 4).wrapping_sub(margin);
@@ -702,7 +717,7 @@ impl OverworldGenerator {
             }
         };
         let ids = &self.noise_tiles[at].2;
-        let (ox, oz) = (chunk_x.wrapping_mul(4).wrapping_sub(margin).wrapping_sub(tile_x), chunk_z.wrapping_mul(4).wrapping_sub(margin).wrapping_sub(tile_z));
+        let (ox, oz) = (chunk_x.wrapping_mul(4).wrapping_sub(margin).wrapping_sub(tile_x).wrapping_add(di), chunk_z.wrapping_mul(4).wrapping_sub(margin).wrapping_sub(tile_z).wrapping_add(dj));
         let mut out = Vec::with_capacity((w * h) as usize);
         for j in 0..h {
             let from = (ox + (oz + j) * side) as usize;

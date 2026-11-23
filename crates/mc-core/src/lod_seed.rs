@@ -9,8 +9,8 @@
 //!   (cold biome, at the precipitation height). The Deep (y < 0) is not made: its rows are absent (slice S7).
 //! - **Level 1** (4 x 4 chunks): the level-0 sections of its eight children reduced by the mip rule (`mc_lod::mip::downsample`), exactly the chain a real
 //!   chunk goes through.
-//! - **Level 2 and up**: heights only, at the voxel spacing, from the density columns (`corner_tops_cols`, or the whole grid for a config whose density
-//!   reads its surroundings); the biome's top and filler blocks, water to the sea level, snow and ice in cold biomes. An approximation of what the mips of
+//! - **Level 2 and up**: heights only, at the voxel spacing, from the density columns (`corner_tops_cols`, one column per voxel; the whole grid only for a chunk-blended
+//!   or Beta-region config); the biome's top and filler blocks, water to the sea level, snow and ice in cold biomes. An approximation of what the mips of
 //!   the real chunks would show; a level-L node is made at level L and never pays for level 0.
 //!
 //! **Forests** (LOD v2, `docs/extensions/lod/FORESTS.md`, [`forest`]): the biome's trees stand on the seed land of every level: logs and leaves in the raw
@@ -722,14 +722,19 @@ impl Sampler {
         debug_assert!(level >= 2);
         let mut out = vec![(0u16, 0u16, None); 32 * 32];
         type Cols = Vec<(i32, i32, usize)>;
-        let mut by_chunk: HashMap<(i32, i32), Cols> = HashMap::new();
+        // (visited in a spatially coherent order, not hash order: the generator keeps a few tiles of biome windows (4 x 4 chunks) and of distance fields
+        // (32 x 32 chunks), which are built once per tile when the chunks of a tile follow each other and again and again when they do not. The key: the
+        // distance tile, the biome tile, then the chunk, row by row. The sampled numbers do not depend on the order)
+        type Key = (i32, i32, i32, i32, i32, i32);
+        let mut by_chunk: BTreeMap<Key, Cols> = BTreeMap::new();
         for vz in 0..32usize {
             for vx in 0..32usize {
                 let (wx, wz) = sample_block(level, x, vx as i32, z, vz as i32);
-                by_chunk.entry((wx >> 4, wz >> 4)).or_default().push(((wx & 15) / 4, (wz & 15) / 4, vz * 32 + vx));
+                let (cx, cz) = (wx >> 4, wz >> 4);
+                by_chunk.entry((cz >> 5, cx >> 5, cz >> 2, cx >> 2, cz, cx)).or_default().push(((wx & 15) / 4, (wz & 15) / 4, vz * 32 + vx));
             }
         }
-        for ((cx, cz), cols) in by_chunk {
+        for ((_, _, _, _, cz, cx), cols) in by_chunk {
             self.stats.samples += cols.len() as u64;
             if self.beta.is_some() || self.gen.beta_touches(cx, cz) {
                 let (ids, _) = self.raw(cx, cz);

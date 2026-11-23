@@ -926,3 +926,36 @@ fn a_cold_band_freezes_at_its_height_and_a_warm_column_stays_bare_below_it() {
     assert!(banded > 0, "the cold band snows: {banded} (chunks with band cells: {with_cells} of 8, band from y {above})");
     assert_eq!(low, 0, "nothing snows below the band (y < {above})");
 }
+
+/// WG-PERF-A: every preset the game ships (the blend / river / coast / region ones too, which used to take the whole density grid per sampled chunk): the
+/// far heights a node gets (one density column per sampled voxel, the chunks visited in sorted order) are the numbers `corner_tops` gives, for several seeds
+/// and levels. The Beta regions' chunks are made whole and are not compared here.
+#[test]
+fn far_heights_equal_the_grid_on_every_preset() {
+    big(|| {
+        let ids: Vec<&str> = mc_worldgen_config::preset_ids().chain(mc_worldgen_config::LEGACY_PRESET_IDS).collect();
+        for id in ids {
+            let cfg = mc_worldgen_config::preset(id).unwrap_or_else(|| panic!("preset {id}"));
+            if cfg.gen.beta.is_some() {
+                continue;
+            }
+            let bounds = if id.contains("tall") || cfg.gen.terrain.max_height > 256 { WorldBounds::TALL } else { WorldBounds::VANILLA };
+            for (seed, level, x, z) in [(7i64, 3u8, 0, 0), (7, 5, -1, 2), (31337, 4, 1, -1)] {
+                let i = info(seed, cfg.gen.clone(), bounds);
+                let mut s = Sampler::new(&i).unwrap_or_else(|| panic!("{id}: the sampler rejects it"));
+                let got = s.sample_cols(level, x, z);
+                let mut g = OverworldGenerator::with_config(seed, i.config.clone());
+                g.set_top(bounds.max_y);
+                for n in (0..1024usize).step_by(25) {
+                    let (wx, wz) = sample_block(level, x, (n % 32) as i32, z, (n / 32) as i32);
+                    if g.beta_touches(wx >> 4, wz >> 4) {
+                        continue;
+                    }
+                    let (ground, surface) = g.corner_tops(wx >> 4, wz >> 4);
+                    let at = (((wx & 15) / 4) | ((wz & 15) / 4) << 2) as usize;
+                    assert_eq!((got[n].0, got[n].1), (ground[at], surface[at]), "{id} seed {seed} L{level} ({x},{z}) voxel {n}");
+                }
+            }
+        }
+    });
+}
