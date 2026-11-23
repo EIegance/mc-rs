@@ -615,7 +615,11 @@ impl World {
             // (AI-5 / audit M10: at the own door the villager stands on its cell inside, not in the doorway 2 blocks short of it)
             K_DOOR => dist2(e, goto.0 as f64 + 0.5, goto.1 as f64, goto.2 as f64 + 0.5) <= 1.0,
             K_PLAY | K_SIT | K_GATE | K_VISIT => dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= 4.0 || dist2(e, goto.0 as f64 + 0.5, goto.1 as f64, goto.2 as f64 + 0.5) <= 1.0,
-            _ => dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= 9.0,
+            // (VOX places P2: at the own seat beside the block, not 3 blocks short of it; a walker stuck short of its seat within the old reach stands where it is after a while)
+            _ => {
+                dist2(e, goto.0 as f64 + 0.5, goto.1 as f64, goto.2 as f64 + 0.5) <= 2.25
+                    || (dist2(e, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5) <= 9.0 && (goto == target || (nav.is_done() && self.vox_walk_idle(e.id) >= 100)))
+            }
         };
         if !near {
             super::show::set_activity(ax, act::IDLE);

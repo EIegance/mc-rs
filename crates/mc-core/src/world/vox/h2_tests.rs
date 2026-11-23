@@ -253,3 +253,22 @@ fn vox_h2_a_night_on_duty_wears_two_pieces_a_night_of_the_guards_that_stood_it()
     assert!(worn.iter().all(|n| n % 2 == 0), "two pieces a night: {worn:?}");
     assert!((4..=5).contains(&worn.iter().filter(|n| **n > 0).count()), "the guards of the night watch wore gear, the others did not: {worn:?}");
 }
+
+#[test]
+fn zz_debug_deliver() {
+    let mut w = flat(VoxConfig::default());
+    let id = kiln_for(&mut w, 5);
+    let mut t = 6000;
+    let mut out = Vec::new();
+    for _ in 0..60 {
+        run(&mut w, t, 100);
+        t += 100;
+        let g = match &w.entity_map[&id] {
+            Entity::PathMob(m) => m.goals.goals.iter().find_map(|(_, g)| if let crate::entity::Goal::VoxSchedule { phase, target, goto, repath, crop, task } = g { Some((*phase, *target, *goto, *repath, *crop, *task)) } else { None }),
+            _ => None,
+        };
+        let v = vox_of(&w, id);
+        out.push(format!("t{t} goal{:?} pos{:?} place{:?} walks{} carry{:?} to{:?}", g, super::walk_tests::at(&w, id), w.place_of(id), v.walks, v.carry.as_ref().map(|c| c.id), v.to));
+    }
+    panic!("DBG\n{}", out.join("\n"));
+}
