@@ -15,7 +15,7 @@ default (the registry row's `.integrated(..)`). Off: the vanilla / overhaul beha
 - **Targets**: hostile mobs threatening the village; players ONLY if that player attacked villagers or guards (the village's existing aggressor list,
   `archers::vox_aggressor_active`); never other villagers, guards, golems or other minions.
 - **Implementation**: the existing mob entity types with a minion flag; the client renders it as a spectral tint (entity metadata slot 29, a protocol
-  addition: `mc_update::COMPAT` 48; an older client shows plain mobs, nobody is kicked).
+  addition: `mc_update::COMPAT` 50; an older client shows plain mobs, nobody is kicked).
 
 ## What the code does (`mc-core/src/world/vox/minions.rs`)
 

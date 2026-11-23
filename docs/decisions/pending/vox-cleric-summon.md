@@ -12,6 +12,6 @@ Decisions the brief did not settle (all in `world/vox/minions.rs` constants, eas
 - Pigmen and endermen are not enemies (neutral until hit); creepers are.
 - Minions are not saved: a chunk save skips them (they vanish with their chunk).
 - A real zombie hit by a minion cannot hit back through its melee goal (it only takes player / villager targets, as vanilla zombies vs skeleton arrows).
-- Protocol: metadata slot 29 (byte) for the minion flag and bit 18 of villager metadata 17 for the cast; `COMPAT` 47 -> 48 (merge note: another branch may also
-  take 48).
+- Protocol: metadata slot 29 (byte) for the minion flag and bit 18 of villager metadata 17 for the cast; `COMPAT` 50 (48 and 49 taken by ragdoll-v2 and integ-b31; another branch may also
+  take 50).
 - `gen_settings_doc.py` does not know the `.ext()` row method (broken before this branch): the SETTINGS.md row was added by hand.
