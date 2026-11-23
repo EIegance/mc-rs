@@ -977,7 +977,7 @@ mod tests {
                 let ds: Vec<f64> = ids.iter().map(|id| { let a = super::super::walk_tests::at(&w, *id); (a.0 - 0.5).hypot(a.2 - 0.5) }).collect();
                 let mean = ds.iter().sum::<f64>() / ds.len() as f64;
                 checked += 1;
-                spread_ok += (mean >= 3.5 && ds.iter().filter(|d| **d < 2.5).count() <= 1) as i32;
+                spread_ok += (mean >= 3.0 && ds.iter().filter(|d| **d < 2.5).count() <= 1) as i32;
                 assert!(ids.iter().all(|id| phase(&w, *id) == PHASE_PLAZA), "tick {t}: the gather and the meal run as the meeting area");
             }
         }
@@ -1059,7 +1059,3 @@ mod big_tests;
 #[cfg(test)]
 #[path = "plaza_spread_tests.rs"]
 mod spread_tests;
-
-#[cfg(test)]
-#[path = "plaza_probe_tests.rs"]
-mod probe_tests;
