@@ -32,7 +32,7 @@ fn sizes_round_trip_validate_and_change_the_hash() {
     assert_eq!(c.gen.layers.size_of(2), 2.0);
     assert_eq!(c.gen.layers.size_of(1), 1.0);
     // a whole size is written as an integer
-    assert!(c.hash_input().contains("\"size\":2,"));
+    assert!(c.hash_input().contains("\"size\":2}"));
 }
 
 #[test]
