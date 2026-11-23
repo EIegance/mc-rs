@@ -542,8 +542,8 @@ impl World {
     }
 
     /// The cell a villager on a beat walks to (VOX places P2, `places.rs`): its claim at the place the beat is for, by the beat's kind: the cell inside the own door and
-    /// a friend's doorstep (`Door`: one user, one waiting cell), a seat near the spot by the bell (the meeting area's seats, else the ring), the foot of the family bed for a
-    /// child (two at most), the beat's own cell when it is one, else a cell beside the block. `None`: the place is full or not built yet; a beat that found its place full is
+    /// a friend's doorstep (`Door`: one user, one waiting cell), the foot of the family bed for a child (two at most), the beat's own cell when it is one (a seat by the
+    /// bell, a doorstep of the play), else a cell beside the block. `None`: the place is full or not built yet; a beat that found its place full is
     /// over (the villager's own schedule runs, nobody stands on the anchor).
     pub(in crate::world) fn vox_beat_goto(&mut self, e: &EntityBase, ax: &AnimalCtx, t: (i32, i32, i32)) -> Option<(i32, i32, i32)> {
         let cur = self.vox.as_ref().and_then(|v| v.rt.beats.cur.get(&e.id)).copied();
@@ -559,16 +559,6 @@ impl World {
             K_DOOR | K_VISIT => {
                 let hint = (aim != DEAD).then_some(aim);
                 self.place_ask(vk, e.id, key(Kind::Door, at), Prio::Social, 0, 0, Ask { hint, ..ask })
-            }
-            K_SIT if bell.is_some() => {
-                let bell = bell.unwrap_or(at);
-                let day = self.day_time / 24000;
-                // (a seat of the meeting area near the spot when the village has one, else a cell of the ring round the bell)
-                if self.places_has_heart(vk, bell, day) {
-                    self.place_ask(vk, e.id, key(Kind::Heart, bell), Prio::Social, 0, 0, ask)
-                } else {
-                    self.place_ask(vk, e.id, key(Kind::Ring, bell), Prio::Social, 0, 0, Ask { near: Some((t.0 as f64 + 0.5, t.2 as f64 + 0.5)), ..Ask::default() })
-                }
             }
             K_BED | K_SHELTER if ax.age < 0 => self.place_ask(vk, e.id, key(Kind::BedFoot, at), Prio::Social, 0, 0, ask),
             _ => {

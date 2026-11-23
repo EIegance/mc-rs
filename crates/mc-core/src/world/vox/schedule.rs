@@ -500,7 +500,8 @@ impl World {
                     Some(Claim::Seat { cell, .. } | Claim::Queue { cell, .. }) => Some((cell[0], cell[1], cell[2])),
                     _ => self.vox_goto(&*e, &*ax, *phase, *target),
                 };
-                if let Some(c) = moved.filter(|c| c != goto && *phase != PHASE_CHEST) {
+                // (only the phases whose `goto` is the seat: the chest and the delivery keep their own state in the goal's fields)
+                if let Some(c) = moved.filter(|c| c != goto && matches!(*phase, PHASE_WORK | PHASE_CLAIM | PHASE_GEAR | PHASE_BEAT | PHASE_GATHER | PHASE_MEAL)) {
                     *goto = c;
                     *repath = 0;
                 }
