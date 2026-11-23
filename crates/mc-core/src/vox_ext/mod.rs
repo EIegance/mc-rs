@@ -58,7 +58,7 @@ pub struct VoxWorld {
     /// The POI index (runtime).
     pub poi: PoiIndex,
     /// Alpha 5 (A5-0): the villager-only stores of the workstations, by position (`mcrs_villages.dat` `Stores`; `world/vox/stores.rs`).
-    pub stores: std::collections::HashMap<[i32; 3], work::Store>,
+    pub stores: crate::pos_hash::PosMap<[i32; 3], work::Store>,
     /// The last `Vox` of each villager the AI ran (by network id), so a death can hand it to the zombie villager it becomes (runtime).
     pub snap: std::collections::HashMap<i32, Arc<VoxVillager>>,
     /// The `Vox` of a villager that just died (network id, state, village record index): the zombie that replaces it takes it.

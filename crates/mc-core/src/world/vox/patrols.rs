@@ -1720,6 +1720,19 @@ mod tests {
             sink += usize::from(pos.contains_key(&(i % 5 - 2, i / 5 % 5 - 2)));
         }
         let look_pos = (hw::instructions().unwrap_or(0) - a) / 20_000;
-        panic!("PKG3 finding 10 (instructions per question, 4040 entities, 40 guards): optio found {old_hit} -> {new_hit}, none {old_miss} -> {new_miss} ({sink}); finding 9: block-write hook {hook} instr (nothing listed), {hook_listed} (25 POI lists, new hasher); one chunk lookup {look_sip} (SipHash) -> {look_pos}");
+        // (the stores' key: a cell, `[i32; 3]`, looked up by every block write once a village has a store)
+        let sip3: std::collections::HashMap<[i32; 3], u8> = (0..30).map(|i| ([i, 64, -i], 0u8)).collect();
+        let pos3: crate::pos_hash::PosMap<[i32; 3], u8> = sip3.clone().into_iter().collect();
+        let a = hw::instructions().unwrap_or(0);
+        for i in 0..20_000 {
+            sink += usize::from(sip3.contains_key(&[i % 64, 64, i / 64 % 64]));
+        }
+        let cell_sip = (hw::instructions().unwrap_or(0) - a) / 20_000;
+        let a = hw::instructions().unwrap_or(0);
+        for i in 0..20_000 {
+            sink += usize::from(pos3.contains_key(&[i % 64, 64, i / 64 % 64]));
+        }
+        let cell_pos = (hw::instructions().unwrap_or(0) - a) / 20_000;
+        panic!("PKG3 finding 10 (instructions per question, 4040 entities, 40 guards): optio found {old_hit} -> {new_hit}, none {old_miss} -> {new_miss} ({sink}); finding 9: block-write hook {hook} instr (nothing listed), {hook_listed} (25 POI lists, new hasher); one chunk lookup {look_sip} (SipHash) -> {look_pos}; one cell lookup (stores) {cell_sip} -> {cell_pos}");
     }
 }
