@@ -131,7 +131,7 @@ fn a_body_floats_in_water() {
         b.tick(&mut env);
     }
     let t = b.torso();
-    assert!(t[1] > 62.5 && t[1] < 64.8, "the torso floats at the surface: {t:?}");
+    assert!(t[1] > 63.7 && t[1] < 64.5, "the torso floats at the surface (64): {t:?}");
 }
 
 #[test]

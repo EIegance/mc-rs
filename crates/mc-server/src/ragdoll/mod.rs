@@ -242,7 +242,7 @@ impl Net {
         self.tracker_send_others(nid, &pk);
     }
 
-    /// The pushes on a body from the entity's velocity (hits, knock-back) and from living entities that walk into it.
+    /// The pushes on a body from a hit's knock-back (the entity's velocity when `velocity_dirty`) and from living entities that walk into it.
     fn ragdoll_pushes(world: &mut World, rd: &mut Ragdoll) {
         if let Some(e) = world.entity_map.get_mut(&rd.eid) {
             let b = match e {
@@ -250,11 +250,12 @@ impl Net {
                 Entity::PathMob(m) => &mut m.base,
                 _ => return,
             };
-            let v = [b.velocity_x, b.velocity_y, b.velocity_z];
-            if v.iter().any(|c| c.abs() > 0.01) {
-                rd.body.kick(v);
+            // (only a hit's knock-back: `markDamaged` sets the flag; the server's own tick of the player gives it gravity, which is the body's)
+            if b.velocity_dirty {
+                rd.body.kick([b.velocity_x, b.velocity_y, b.velocity_z]);
+                b.velocity_dirty = false;
+                (b.velocity_x, b.velocity_y, b.velocity_z) = (0.0, 0.0, 0.0);
             }
-            (b.velocity_x, b.velocity_y, b.velocity_z) = (0.0, 0.0, 0.0);
         }
         let t = rd.body.torso();
         let near = Aabb::new(t[0] - 1.2, t[1] - 1.2, t[2] - 1.2, t[0] + 1.2, t[1] + 1.2, t[2] + 1.2);
