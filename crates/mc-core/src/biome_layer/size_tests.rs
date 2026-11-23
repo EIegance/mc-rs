@@ -10,7 +10,7 @@ fn area(cfg: &LayerConfig, seed: i64, x: i32, z: i32, w: i32, h: i32) -> Vec<i32
 
 fn with_size(biome: i32, size: f64) -> LayerConfig {
     let mut c = LayerConfig::vanilla(WorldGeneratorType::Default);
-    c.biome_sizes.push(BiomeSize { biome, size });
+    c.biome_sizes.push(BiomeSize { biome, size, share_draw: true });
     c
 }
 
