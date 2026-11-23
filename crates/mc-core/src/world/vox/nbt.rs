@@ -310,7 +310,7 @@ fn pos_arr(p: &BlockPos) -> Nbt {
 }
 
 /// `mcrs_villages.dat`.
-pub fn villages_to_nbt(villages: &[VoxVillage], kingdoms: &[Kingdom], stores: &std::collections::HashMap<[i32; 3], crate::vox_ext::work::Store>) -> NbtCompound {
+pub fn villages_to_nbt(villages: &[VoxVillage], kingdoms: &[Kingdom], stores: &crate::pos_hash::PosMap<[i32; 3], crate::vox_ext::work::Store>) -> NbtCompound {
     let mut root = NbtCompound::new();
     root.put("V", Nbt::Int(VILLAGES_VERSION));
     let mut list = NbtList::new();
@@ -422,7 +422,7 @@ pub fn villages_to_nbt(villages: &[VoxVillage], kingdoms: &[Kingdom], stores: &s
 }
 
 /// The stores as `Stores:[{P:[I;x,y,z], Prof:b, Items:[stacks], Fill:b}]`, sorted by position (the file is the same whatever the map's order).
-fn stores_to_nbt(stores: &std::collections::HashMap<[i32; 3], crate::vox_ext::work::Store>) -> Nbt {
+fn stores_to_nbt(stores: &crate::pos_hash::PosMap<[i32; 3], crate::vox_ext::work::Store>) -> Nbt {
     let mut keys: Vec<&[i32; 3]> = stores.keys().collect();
     keys.sort();
     let mut l = NbtList::new();
@@ -439,8 +439,8 @@ fn stores_to_nbt(stores: &std::collections::HashMap<[i32; 3], crate::vox_ext::wo
 }
 
 /// The stores of a `mcrs_villages.dat` (none in a V3 file or older); a broken entry is skipped.
-pub fn stores_from_nbt(root: &NbtCompound) -> std::collections::HashMap<[i32; 3], crate::vox_ext::work::Store> {
-    let mut out = std::collections::HashMap::new();
+pub fn stores_from_nbt(root: &NbtCompound) -> crate::pos_hash::PosMap<[i32; 3], crate::vox_ext::work::Store> {
+    let mut out = crate::pos_hash::PosMap::default();
     if let Some(l) = root.get_list("Stores") {
         for e in &l.elements {
             let Nbt::Compound(c) = e else { continue };
@@ -801,7 +801,7 @@ mod tests {
     #[test]
     fn the_moments_life_and_the_defenders_round_trip_and_a_v4_file_has_none() {
         use crate::vox_ext::moments::{kind, Defender, Due, VillageLife};
-        let none = std::collections::HashMap::new();
+        let none = crate::pos_hash::PosMap::default();
         let mut v = VoxVillage { id: 3, ..Default::default() };
         v.life = VillageLife { due: Some(Due { kind: kind::MASTER, until_day: 12, star: (-7, 99) }), seen_threat: Some(10), harvest: Some(40) };
         v.defenders = vec![Defender { name: "Alex".into(), until_day: 11, pct: 8 }];
@@ -820,7 +820,7 @@ mod tests {
     #[test]
     fn vox_a5_the_stores_round_trip_sorted_and_a_v3_file_has_none() {
         use crate::vox_ext::work::Store;
-        let mut stores: std::collections::HashMap<[i32; 3], Store> = Default::default();
+        let mut stores: crate::pos_hash::PosMap<[i32; 3], Store> = Default::default();
         let mut a = Store::new(8);
         a.put(9, &ItemStack::new(306, 1, 9));
         a.put(9, &ItemStack::new(265, 12, 0));
