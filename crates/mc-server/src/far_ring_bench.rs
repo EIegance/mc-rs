@@ -35,7 +35,7 @@ const OFF: i32 = 32;
 const SPRINT: f64 = 0.2806;
 
 #[cfg(target_os = "linux")]
-mod hw {
+pub(crate) mod hw {
     extern "C" {
         fn syscall(num: i64, ...) -> i64;
         fn clock_gettime(id: i32, ts: *mut Ts) -> i32;
@@ -113,7 +113,7 @@ mod hw {
 }
 
 #[cfg(not(target_os = "linux"))]
-mod hw {
+pub(crate) mod hw {
     pub struct Counter;
     impl Counter {
         pub fn open(_tid: i32) -> Option<Counter> {
