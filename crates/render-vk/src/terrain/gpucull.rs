@@ -304,6 +304,9 @@ pub fn layout_regions(room: &[u32]) -> (Vec<RegionInfo>, u32) {
 #[derive(Debug, Clone, Copy)]
 pub struct RegionDraw {
     pub arena: vk::Buffer,
+    /// Bytes into `arena` where the region's vertices start (the translucent layer's arenas are ranges of shared slabs; the commands' first vertices
+    /// are relative to the range, so it is the buffer's bind offset). 0 for an ordered pass: its commands hold the absolute vertex.
+    pub arena_offset: u64,
     pub cmd_offset: u64,
     pub count_offset: u64,
     pub cap: u32,
