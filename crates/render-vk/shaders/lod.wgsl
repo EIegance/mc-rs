@@ -65,6 +65,8 @@ struct Frame {
     ray0: vec4<f32>,
     rayx: vec4<f32>,
     rayy: vec4<f32>,
+    // ATM-4 (the biome atmosphere's Full fog, `parts/atmos.wgsl`): the haze block, the last of the uniform; zeros (density 0) = the output is what it was without it
+    atm: Atmos,
 }
 
 struct Pc {
@@ -142,6 +144,7 @@ fn curve_pt(i: u32) -> vec2<f32> {
 }
 //#include "parts/lod_fog.wgsl"
 //#include "parts/seam.wgsl"
+//#include "parts/atmos.wgsl"
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -945,5 +948,10 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     }
     // (the terrain's fog function, every mode: `parts/lod_fog.wgsl`)
     let f = fog_keep(u32(frame.fog.x + 0.5), frame.fog.y, frame.fog.z, frame.fog.w, fog_dist(in.rel));
-    return vec4<f32>(mix(frame.fog_color.rgb, rgb, f), a);
+    // ATM-4: the biome atmosphere's haze before the game's own fog (the camera-relative position `in.rel` is the haze's ray)
+    var hazed = rgb;
+    if (frame.atm.haze.w > 0.0) {
+        hazed = atmos_apply(frame.atm, in.rel, in.clip.xy, rgb);
+    }
+    return vec4<f32>(mix(frame.fog_color.rgb, hazed, f), a);
 }

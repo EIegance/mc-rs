@@ -78,13 +78,15 @@ pub const SIDE_SECTION_WORDS: u32 = 1 + mc_lod::mesh::OCC_WORDS as u32;
 /// LK-5: bit 0 of a section's first side word.
 const SIDE_FLAG_OCC: u32 = 1;
 /// Bytes of the per-pass uniform block (see `lod.wgsl` `Frame`).
-pub const UNIFORM_SIZE: usize = 128 + 16 * 9 + 1024 + MASK_WORDS * 4 + crate::fog_curve::PACKED_BYTES + MORPH_BYTES + DITHER_BYTES;
+pub const UNIFORM_SIZE: usize = 128 + 16 * 9 + 1024 + MASK_WORDS * 4 + crate::fog_curve::PACKED_BYTES + MORPH_BYTES + DITHER_BYTES + ATMOS_BYTES;
+/// ATM-4: the biome atmosphere's block (`Frame.atm`, `crate::atmos`), the last lane of the uniform; zeros while no haze is set.
+pub const ATMOS_BYTES: usize = crate::atmos::BYTES;
 /// V2 level morph: the two lanes after the fog curve (`Frame.morph`, `Frame.cover`; `look::MorphLanes`).
 pub const MORPH_BYTES: usize = 32;
 /// V2 thin dither: the four lanes at the end of the block (`Frame.dither`, `Frame.ray0`, `Frame.rayx`, `Frame.rayy`; `look::DitherLanes`).
 pub const DITHER_BYTES: usize = 64;
 /// The distance between the pass slots in the uniform buffer (a multiple of the 256-byte `minUniformBufferOffsetAlignment` limit).
-const UNIFORM_STRIDE: u64 = 9728;
+const UNIFORM_STRIDE: u64 = 10240;
 const _: () = assert!(UNIFORM_STRIDE as usize >= UNIFORM_SIZE && UNIFORM_STRIDE.is_multiple_of(256));
 /// Frame slots the uniform buffer serves (two layers each).
 const SLOTS: usize = 4;
@@ -519,6 +521,8 @@ pub fn uniform_bytes_lanes(
     for v in dither.sel.iter().chain(dither.ray0.iter()).chain(dither.rayx.iter()).chain(dither.rayy.iter()) {
         b.extend_from_slice(&v.to_le_bytes());
     }
+    // the biome atmosphere's block (ATM-4): the frame's, or zeros
+    b.extend_from_slice(&crate::atmos::current().to_bytes());
     debug_assert_eq!(b.len(), UNIFORM_SIZE);
     b
 }
@@ -1896,15 +1900,15 @@ mod tests {
         };
         let b = uniform_bytes(&p, [-5, 7], &new_mask());
         assert_eq!(b.len(), UNIFORM_SIZE);
-        assert_eq!(UNIFORM_SIZE, 9488 + 128 + 32 + 64, "the fog curve's 8 vec4 follow the cover mask (L1 playtest 1115), then the level morph's two lanes and the thin dither's four (V2)");
+        assert_eq!(UNIFORM_SIZE, 9488 + 128 + 32 + 64 + 128, "the fog curve's 8 vec4 follow the cover mask (L1 playtest 1115), then the level morph's two lanes and the thin dither's four (V2), then the atmosphere's eight (ATM-4)");
         // L1: the curve's points travel in the block with the curve mode (zeros otherwise)
-        let at = UNIFORM_SIZE - DITHER_BYTES - MORPH_BYTES - crate::fog_curve::PACKED_BYTES;
+        let at = UNIFORM_SIZE - ATMOS_BYTES - DITHER_BYTES - MORPH_BYTES - crate::fog_curve::PACKED_BYTES;
         assert!(b[at..].iter().all(|&x| x == 0));
         let curved = DrawParams { fog: Fog { mode: crate::terrain::pass::FogMode::Curve, ..p.fog }, ..p };
         let cb = uniform_bytes(&curved, [-5, 7], &new_mask());
         assert_eq!(&cb[at..at + crate::fog_curve::PACKED_BYTES], &crate::fog_curve::current().pack_bytes()[..]);
         // V2: the morph lanes follow the fog curve, the thin dither's lanes end the block; zeros unless given
-        let mat = UNIFORM_SIZE - DITHER_BYTES - MORPH_BYTES;
+        let mat = UNIFORM_SIZE - ATMOS_BYTES - DITHER_BYTES - MORPH_BYTES;
         assert!(b[mat..].iter().all(|&x| x == 0));
         let lanes = look::morph_lanes(2.0, 771.0, 5, Some([-512, -512, 512, 512]), 0.0, 0.0);
         let mb = uniform_bytes_morph(&p, [-5, 7], &new_mask(), false, false, (0.0, 0.0), 0.0, &lanes);
@@ -1921,7 +1925,7 @@ mod tests {
         assert!(dl.sel[1] > 0.0, "the lanes are on: {dl:?}");
         let db = uniform_bytes_lanes(&p, [-5, 7], &new_mask(), false, false, (0.0, 0.0), 0.0, &lanes, &dl);
         assert_eq!(db[..mat + MORPH_BYTES], mb[..mat + MORPH_BYTES]);
-        let dat = UNIFORM_SIZE - DITHER_BYTES;
+        let dat = UNIFORM_SIZE - ATMOS_BYTES - DITHER_BYTES;
         let dlane = |i: usize| f32::from_le_bytes(db[dat + 4 * i..dat + 4 * i + 4].try_into().unwrap());
         let want: Vec<f32> = dl.sel.iter().chain(dl.ray0.iter()).chain(dl.rayx.iter()).chain(dl.rayy.iter()).copied().collect();
         assert_eq!((0..16).map(dlane).collect::<Vec<f32>>(), want);

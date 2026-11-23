@@ -67,14 +67,26 @@ impl ParticleSetting {
     }
 }
 
-/// `atmos_fog` (ATM-3): the fog tier of the profiles' haze. `Auto` is the best tier the card handles: Simple (the game's own linear fog, tinted and
-/// shortened), until a later tier exists.
+/// `atmos_fog` (ATM-3, ATM-4): the fog tier of the profiles' haze. `Auto` is the best tier the card handles: Full (the Vulkan shaders' height fog) on a
+/// Vulkan device that is a real GPU, else Simple (the game's own linear fog, tinted and shortened). `Full` asks for the shaders' tier and falls back to
+/// Simple on the OpenGL renderer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum FogSetting {
     #[default]
     Auto,
     Off,
     Simple,
+    Full,
+}
+
+/// The fog tier that runs (the setting resolved against the renderer and the device).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FogTier {
+    Off,
+    /// The game's own linear fog, tinted and shortened (CPU only, both renderers).
+    Simple,
+    /// `parts/atmos.wgsl` in the Vulkan passes (ATM-4).
+    Full,
 }
 
 impl FogSetting {
@@ -83,6 +95,7 @@ impl FogSetting {
             FogSetting::Auto => "auto",
             FogSetting::Off => "off",
             FogSetting::Simple => "simple",
+            FogSetting::Full => "full",
         }
     }
 
@@ -91,13 +104,27 @@ impl FogSetting {
             "auto" => FogSetting::Auto,
             "off" => FogSetting::Off,
             "simple" => FogSetting::Simple,
+            "full" => FogSetting::Full,
             _ => return None,
         })
     }
 
-    /// Whether the Simple tier runs.
+    /// Whether any tier runs (the profiles' fog is read at all).
     pub fn simple(self) -> bool {
         self != FogSetting::Off
+    }
+
+    /// The tier this setting gives on a renderer (`vulkan`: the Vulkan renderer runs the passes that carry `parts/atmos.wgsl`) and a device type (the
+    /// `Auto` rule, until the shared GPU micro-bench exists, is the device class: a real GPU, integrated included, gets Full; a CPU rasteriser or an
+    /// unknown device gets Simple).
+    pub fn tier(self, vulkan: bool, device_type: &str) -> FogTier {
+        match self {
+            FogSetting::Off => FogTier::Off,
+            FogSetting::Simple => FogTier::Simple,
+            FogSetting::Full if vulkan => FogTier::Full,
+            FogSetting::Auto if vulkan && device_class(device_type) != DeviceClass::Other => FogTier::Full,
+            FogSetting::Full | FogSetting::Auto => FogTier::Simple,
+        }
     }
 }
 
@@ -135,7 +162,7 @@ pub fn resolve(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String
     if let Some(v) = value("atmos_fog") {
         match FogSetting::parse(&v) {
             Some(f) => o.fog = f,
-            None => warnings.push(format!("atmos_fog '{v}' is not auto, off or simple, using auto")),
+            None => warnings.push(format!("atmos_fog '{v}' is not auto, off, simple or full, using auto")),
         }
     }
     o
@@ -516,6 +543,22 @@ pub struct AtmosClient {
     /// `atmos_fog` is off).
     pub fog_params: Option<FogParams>,
     prev_fog_params: Option<FogParams>,
+    /// ATM-4: the Full tier runs (the setting resolved on the Vulkan renderer): the shaders draw the haze, `simple_fog` only tints the fog colour and the sky.
+    full: bool,
+    /// ATM-4: how far the haze's noise has drifted (blocks; speed and the shared wind, summed per tick) and the value a tick ago, for the frame's blend.
+    drift: [f64; 3],
+    prev_drift: [f64; 3],
+}
+
+/// What the Full tier hands the renderer once a frame: the blended haze, the camera and the drift of the noise (`render_vk::atmos` turns it into the shaders' block).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FullFrame {
+    pub fog: FogParams,
+    /// The camera's world position (the eye; third person included).
+    pub cam: [f64; 3],
+    pub drift: [f64; 3],
+    /// The world model-view matrix (column major), as the camera was set up.
+    pub modelview: [f32; 16],
 }
 
 impl Default for AtmosClient {
@@ -536,6 +579,9 @@ impl Default for AtmosClient {
             logged: None,
             fog_params: None,
             prev_fog_params: None,
+            full: false,
+            drift: [0.0; 3],
+            prev_drift: [0.0; 3],
         }
     }
 }
@@ -607,6 +653,7 @@ impl AtmosClient {
     pub fn tick(&mut self, opts: AtmosOptions, native: bool, input: &TickInput) {
         let quality = if opts.on { quality_for(opts.particles, &device_type(), native) } else { Quality::Off };
         let fog_on = opts.on && opts.fog.simple();
+        self.full = fog_on && opts.fog.tier(crate::vk_backend::fog_curve_active(), &device_type()) == FogTier::Full;
         if opts.on && quality == Quality::Off && !fog_on && self.logged != Some(false) && self::loaded().is_some() {
             self.logged = Some(false);
             eprintln!("[client] atmosphere: not drawn ({})", if native { "atmos_particles is off, or auto on a device without a GPU class" } else { "it needs the Vulkan renderer's native particle pass" });
@@ -683,6 +730,12 @@ impl AtmosClient {
         if snap {
             self.prev_fog_params = self.fog_params;
         }
+        // (ATM-4: the noise drifts with its own speed along +x and with the shared wind, a displacement per tick; it keeps going while the haze is faded out)
+        self.prev_drift = self.drift;
+        if let Some(p) = self.fog_params.as_ref() {
+            self.drift[0] += f64::from(p.noise_speed) * 0.05 + f64::from(self.env.wind[0] * p.noise_wind);
+            self.drift[2] += f64::from(self.env.wind[1] * p.noise_wind);
+        }
         set_f3(self.f3_text(&set, particles));
     }
 
@@ -704,7 +757,28 @@ impl AtmosClient {
     /// profile fog here (the master or `atmos_fog` off, no pack, no fog block at the camera): the game's fog is then untouched.
     pub fn simple_fog(&self, partial: f32, cam_y: f64, far: f32) -> Option<mc_content::atmos::fog::SimpleFog> {
         let p = mc_content::atmos::fog::lerp_params(self.prev_fog_params.as_ref(), self.fog_params.as_ref(), partial)?;
+        if self.full {
+            // (ATM-4: the shaders do the haze; the game's fog colour and the sky take its tint, and the fog's end stays where the game put it)
+            return Some(mc_content::atmos::fog::full_tint(&p, cam_y as f32, far));
+        }
         Some(mc_content::atmos::fog::simple_tier(&p, cam_y as f32, far))
+    }
+
+    /// Whether the Full tier runs now (the renderer's block is worth building).
+    pub fn full_active(&self) -> bool {
+        self.full
+    }
+
+    /// The Full tier's frame between two ticks at `partial`: the blended haze, the camera and the noise's drift. `None`: the Full tier is not running, or no
+    /// profile's fog is on at the camera (the renderer then gets no block and every shader skips the part).
+    pub fn full_frame(&self, partial: f32, cam: [f64; 3], modelview: [f32; 16]) -> Option<FullFrame> {
+        if !self.full {
+            return None;
+        }
+        let fog = mc_content::atmos::fog::lerp_params(self.prev_fog_params.as_ref(), self.fog_params.as_ref(), partial)?;
+        let t = f64::from(partial.clamp(0.0, 1.0));
+        let drift = std::array::from_fn(|i| self.prev_drift[i] + (self.drift[i] - self.prev_drift[i]) * t);
+        Some(FullFrame { fog, cam, drift, modelview })
     }
 
     /// The frame's draw list: the simulation's particles at `partial`, tinted and lit, alpha ones first. Nothing while the atmosphere is not

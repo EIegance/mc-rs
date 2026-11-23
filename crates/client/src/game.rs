@@ -498,6 +498,8 @@ pub struct Game {
     atmos_base_far: Cell<Option<f32>>,
     /// ATM-3: the partial tick of the frame's `sky_env` (the fog tier is interpolated between two client ticks).
     atmos_partial: Cell<f32>,
+    /// ATM-4: the Vulkan renderer holds a Full-tier haze block now (so the next frame that has none clears it, and a game that never uses the tier never calls it).
+    atmos_sent: Cell<bool>,
     /// DEEP-FOG-EDGE: the share of the render-distance fog's distance the void clamp of a Deep world leaves, as the last frame eased it, and when.
     void_fog_ease: Cell<Option<(f32, std::time::Instant)>>,
     /// `GameRenderer.fogBrightness` / `lastFogBrightness` (smoothed per tick towards the camera cell's brightness).
@@ -935,6 +937,7 @@ impl Game {
             sky_fog_end: Cell::new(None),
             atmos_base_far: Cell::new(None),
             atmos_partial: Cell::new(1.0),
+            atmos_sent: Cell::new(false),
             void_fog_ease: Cell::new(None),
             fog_state: Cell::new(crate::terrain_sink::FogState { kind: crate::terrain_sink::FogKind::Off, start: 0.0, end: 0.0, density: 0.0, color: [0.0; 3], radial: false }),
             fog_brightness: 0.0,
@@ -1637,6 +1640,39 @@ impl Game {
     /// The duration left of the player's Blindness (id 15), when it has it.
     fn blindness_ticks(&self) -> Option<i32> {
         self.player.borrow().effects.iter().find(|e| e.0 == 15).map(|e| e.2)
+    }
+
+    /// ATM-4 (not vanilla): hands the Vulkan renderer this frame's Full-tier haze (`atmos_client::FullFrame`: the blended profile fog, the camera and the noise's
+    /// drift), once, after the camera is set up and before anything is drawn. Under water or lava or with Blindness (the game's own fog takes over there), with
+    /// the tier off, and with no profile fog at the camera, the renderer gets no block and every shader skips the haze. A game that never runs the tier makes
+    /// one `Cell` read and one flag test here and nothing else.
+    fn atmos_full_frame(&self, cam: (f64, f64, f64), partial: f32) {
+        let want = self.atmos.full_active();
+        if !want && !self.atmos_sent.get() {
+            return;
+        }
+        let frame = if want && self.blindness_ticks().is_none() && !matches!(self.liquid_inside(cam), 8..=11) {
+            crate::cam_matrix::current().and_then(|(_, mv)| {
+                let o = self.camera_offset.get();
+                let mut f = self.atmos.full_frame(partial, [cam.0 + o.0, cam.1 + o.1, cam.2 + o.2], mv)?;
+                // the shader mixes toward a fixed colour, so the colour is lit here the way the game's fog colour is: the profile's colour is the haze at noon, and the
+                // time of day, rain and storm dim it (`SkyEnv::fog_color` with the whole fog taken by the haze), then the depth darkens it as it darkens the fog
+                // (`setup_clear_color`: the Deep's tint turns black at its floor, and a Deep profile's haze must follow)
+                let lit = crate::sky::SkyEnv { atmos: Some(crate::sky::AtmosSky { color: f.fog.color, fog_mix: 1.0, sky_tint: 0.0 }), ..self.sky_env(partial) };
+                let min_y = f64::from(self.bounds().min_y);
+                let fog_size = if self.flat_world() { 1.0 } else { 0.03125 };
+                let term = crate::depth_fog::scale((cam.1 - min_y) * fog_size, crate::gfx_options::depth_fog());
+                f.fog.color = crate::depth_fog::darken(lit.fog_color(partial), term);
+                Some(f)
+            })
+        } else {
+            None
+        };
+        if frame.is_none() && !self.atmos_sent.get() {
+            return;
+        }
+        crate::vk_backend::set_atmos(frame.as_ref());
+        self.atmos_sent.set(frame.is_some());
     }
 
     /// `hudstate=...` of a viewed scene (GUI-AUDIT): the survival HUD with that state (see `hud_scene.rs`).
@@ -3547,6 +3583,8 @@ impl Game {
         }
         self.camera_offset.set(third.map_or((0.0, 0.0, 0.0), |d| self.third_person_offset(d)));
         crate::frame_log::lap("l_camera");
+        // ATM-4 (not vanilla): the frame's Full-tier haze goes to the renderer here, before the first draw of the frame
+        self.atmos_full_frame(cam, partial);
         self.sky_fog_end.set(None);
         // SOD-22 (`vk_sky_after_opaque`, not vanilla's order, the same picture): the sky is drawn after the opaque terrain, on the pixels it left clear.
         // The native terrain does not read the GL state the sky leaves.

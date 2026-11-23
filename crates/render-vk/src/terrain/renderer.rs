@@ -54,7 +54,7 @@ use crate::frame::{PassTarget, WorldPass};
 /// Passes a frame can record (more are dropped with one warning).
 const MAX_PASSES: usize = 32;
 /// Bytes between the pass uniform blocks of a slot's buffer (the largest `minUniformBufferOffsetAlignment` Vulkan allows).
-const UNIFORM_STRIDE: u64 = 2048;
+const UNIFORM_STRIDE: u64 = 2304;
 const _: () = assert!(UNIFORM_STRIDE as usize >= pass::UNIFORM_SIZE && UNIFORM_STRIDE.is_multiple_of(256));
 /// Bytes of a section table entry (`SectionEntry` of `terrain.wgsl`).
 pub const TABLE_ENTRY_SIZE: usize = 32;
@@ -3103,6 +3103,7 @@ impl Inner {
                 }
                 pass::set_glow_lanes(&mut block, self.glow, emis_levels);
                 pass::set_seam_lane(&mut block, self.seam_rect);
+                pass::set_atmos_lane(&mut block);
                 pass::set_fade_lanes(&mut block, self.fade_seconds, clock, variant(p.params.layer, p.params.depth_only, p.solid) == 1);
                 if target.a2c && variant(p.params.layer, p.params.depth_only, p.solid) == 0 {
                     pass::set_a2c(&mut block, target.samples.as_raw() as u8);
