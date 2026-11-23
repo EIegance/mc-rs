@@ -53,6 +53,7 @@ pub mod respawn;
 pub mod singleplayer;
 pub mod skin_share;
 pub mod ench_net;
+pub mod pending_chunks;
 pub mod vox_net;
 pub mod sort_net;
 pub mod vox_patrol_net;
@@ -87,6 +88,10 @@ pub mod shared_chunks;
 mod shared_chunks_tests;
 #[cfg(test)]
 mod far_ring_bench;
+#[cfg(test)]
+mod pkg3_bench;
+#[cfg(test)]
+mod menu_viewer_tests;
 #[cfg(test)]
 mod far_ring_tests;
 #[cfg(test)]
@@ -183,7 +188,7 @@ pub struct ServerPlayer {
     /// as for the oracle's in-process connections).
     pub ip: Option<String>,
     /// `pendingChunks` (a `LinkedList<ChunkPos>`).
-    pub pending_chunks: Vec<(i32, i32)>,
+    pub pending_chunks: pending_chunks::PendingChunks,
     /// The performance layer: packets sent whose compression is still on a worker (`deferred.rs`).
     #[cfg(feature = "perf-layer")]
     pub(crate) deferred: Vec<deferred::Deferred>,
@@ -373,7 +378,7 @@ impl ServerPlayer {
             network_id,
             name,
             ip: None,
-            pending_chunks: Vec::new(),
+            pending_chunks: Default::default(),
             far: Default::default(),
             lod: Default::default(),
             #[cfg(feature = "perf-layer")]
@@ -551,6 +556,8 @@ pub struct Net {
     log_tick: Option<i32>,
     /// `AlphaWorldStorage.playerDataDir` (`players/`): player files are read on login and written on leaving / saving.
     pub player_dir: Option<std::path::PathBuf>,
+    /// The minute scan of the saved players' spawn points (VOX A4-6): only changed files are read again.
+    pub(crate) saved_spawns: vox_net::SavedSpawnCache,
     /// Console lines queued for the end of the tick's worlds (`DedicatedServer.queueCommand`; `console::run`).
     pub pending_console: Vec<String>,
     /// Test hook (crash safety): handling a packet with this id panics, with the player taken out of the world's entity map.
@@ -826,6 +833,7 @@ impl Net {
             former_eids: std::collections::HashMap::new(),
             log_tick: None,
             player_dir: None,
+            saved_spawns: Default::default(),
             pending_console: Vec::new(),
             test_panic_packet: None,
             test_panic_tick: None,
@@ -1515,7 +1523,7 @@ impl Net {
         self.menu_update_player(p, idx, true);
         self.furnace_properties(world, idx, p, false);
         self.brewing_properties(world, idx, p, 0);
-        if !self.check_open_menu(world, p) {
+        if !self.check_open_menu(world, &menu_net::MenuViewer::of(p)) {
             world.entity_map.insert(eid, Entity::Player(Box::new(p.clone())));
             self.close_menu(world, idx);
             if let Some(Entity::Player(q)) = world.entity_map.get(&eid) {

@@ -68,6 +68,8 @@ pub use surface2::{meta_get, meta_set};
 #[cfg(test)]
 mod tall_tests;
 #[cfg(test)]
+mod lazy_limit_tests;
+#[cfg(test)]
 mod id_tests;
 pub use blend_gen::BlendLink;
 use blend_gen::CarvePlan;
@@ -139,6 +141,29 @@ struct Extras {
     regions: Vec<regions::RegionCol>,
     river_dist: Vec<f32>,
     river_styles: Vec<u8>,
+}
+
+/// Columns whose noise [`OverworldGenerator::lod_columns`] evaluates together.
+const LOD_BATCH: usize = 32;
+
+/// One column the far-terrain sampler asks [`OverworldGenerator::lod_columns`] for: the density column `(i, j)` (`0 <= i, j < 4`; the cell
+/// `(4 * chunk_x + i, 4 * chunk_z + j)`) and the block `(x, z)` its biome is wanted at.
+#[derive(Clone, Copy, Debug)]
+pub struct LodJob {
+    pub chunk_x: i32,
+    pub chunk_z: i32,
+    pub i: i32,
+    pub j: i32,
+    pub x: i32,
+    pub z: i32,
+}
+
+/// The answer for one [`LodJob`]: the ground and surface heights, and the block biome when asked for and readable (see `lod_columns`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LodCol {
+    pub ground: u16,
+    pub surface: u16,
+    pub biome: Option<i32>,
 }
 
 /// The shape of one column of the density grid (see `height_map`).
@@ -582,39 +607,92 @@ impl OverworldGenerator {
 
     /// ST-REGEN: [`corner_tops`](Self::corner_tops) for only some of the 16 corner columns (`(i, j)` with `0 <= i, j < 4` is the column `(4 i, 4 j)` of the
     /// chunk), each from a density column of its own (one noise column instead of the grid's 25): a far tile whose texels sit 8 blocks apart needs 4 of
-    /// them, a coarser one 1. Returns `(ground, surface)` per requested column, or `None` when this generator's terrain reads more than the column itself
-    /// (an interior distance, rivers, ocean distance, regions, a wide blend kernel, chunk blending): then the caller takes the whole grid.
+    /// them, a coarser one 1. Returns `(ground, surface)` per requested column, or `None` when the terrain also depends on more than the column's
+    /// surroundings (see [`lod_columns`](Self::lod_columns)): then the caller takes the whole grid.
     pub fn corner_tops_cols(&mut self, chunk_x: i32, chunk_z: i32, cols: &[(i32, i32)]) -> Option<Vec<(u16, u16)>> {
-        if self.interior.is_some() || self.rivers.is_some() || self.ocean_cap.is_some() || self.reads_regions || self.beta_regions.is_some() || self.blend.is_some() || self.shaping.as_ref().is_some_and(|s| s.margin > 2) {
+        let jobs: Vec<LodJob> = cols.iter().map(|&(i, j)| LodJob { chunk_x, chunk_z, i, j, x: 0, z: 0 }).collect();
+        Some(self.lod_columns(&jobs, false)?.into_iter().map(|c| (c.ground, c.surface)).collect())
+    }
+
+    /// The far-terrain sampler's columns (WG-PERF-A): for each job the ground and surface heights [`corner_tops`](Self::corner_tops) gives at its column
+    /// (the density at the column `(4 i, 4 j)` of its chunk, from a density column of its own), and with `biomes` the block biome `get_biomes(x, z, 1, 1)`
+    /// gives at the job's block, read from the noise-biome window the density column fetched (one layer-stack descent per column, not two). Every input the
+    /// grid reads round a column is read for that column alone (the wide blend kernel's window, the interior and ocean / river distances, the region fields and
+    /// the river styles are all pure in the world position), so the answer is the grid's; the noise of up to 32 columns is evaluated together, a
+    /// column to a SIMD lane, with the bits of a lone column. Visit the jobs in a spatially coherent order (the generator's tile caches follow it).
+    ///
+    /// `None` when the terrain also depends on more than the column's surroundings (chunk blending, a Beta region): the caller takes the grid. A job's
+    /// `biome` is `None` when the layer stack has no plain Voronoi step to read it from (a Beta region's block wrapper, a fixed source).
+    #[allow(clippy::needless_range_loop)]
+    pub fn lod_columns(&mut self, jobs: &[LodJob], biomes: bool) -> Option<Vec<LodCol>> {
+        if self.blend.is_some() || self.beta_regions.is_some() {
             return None;
         }
         let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Terrain);
+        let config = self.config.clone();
+        let t = &config.terrain;
         let height = self.column_height() as i32;
         let rows = rows_for(height as usize);
-        let sea = self.config.terrain.sea_level;
-        let ex = Extras::default();
-        let mut out = Vec::with_capacity(cols.len());
-        for &(i, j) in cols {
-            let (ox, oz) = (chunk_x.wrapping_mul(4).wrapping_add(i), chunk_z.wrapping_mul(4).wrapping_add(j));
-            let noise_biomes = self.biome_source.get_noise_biomes(ox.wrapping_sub(2), oz.wrapping_sub(2), 6, 6);
-            let (h, layers) = self.height_map(&noise_biomes, 2, ox, 0, oz, 1, rows, 1, rows > 17, None, &ex);
-            let mut top = 0u16;
-            for k in (0..layers).rev() {
-                let mut d = h[k];
-                let step = (h[k + 1] - d) * 0.125;
-                let mut best: Option<usize> = None;
-                for y8 in 0..8 {
-                    if d > 0.0 {
-                        best = Some(k * 8 + y8);
-                    }
-                    d += step;
-                }
-                if let Some(y) = best {
-                    top = y as u16;
-                    break;
-                }
+        let sea = t.sea_level;
+        let margin = self.shaping.as_ref().map_or(2, |s| s.margin);
+        let warp = self.shaping.as_ref().is_some_and(|sh| sh.has_y_curve());
+        let pivot = t.sea_level as f64 / 8.0;
+        let horizontal = t.horizontal_scale;
+        let vertical = if t.height_scale != 1.0 { t.vertical_scale / t.height_scale } else { t.vertical_scale };
+        let stride = 2 * margin + 2;
+        let mut out = Vec::with_capacity(jobs.len());
+        for batch in jobs.chunks(LOD_BATCH) {
+            let cells: Vec<(i32, i32)> = batch.iter().map(|j| (j.chunk_x.wrapping_mul(4).wrapping_add(j.i), j.chunk_z.wrapping_mul(4).wrapping_add(j.j))).collect();
+            // (scaleNoise is sampled by the original too, but its values are never used)
+            let depth = self.depth.get_columns(&cells, 10, 1, t.depth_scale, 1.0, t.depth_scale);
+            let mut cols: Vec<Column> = Vec::with_capacity(batch.len());
+            let mut shares: Vec<shaping::Shares> = Vec::new();
+            let mut block_biomes: Vec<Option<i32>> = Vec::with_capacity(batch.len());
+            for (k, job) in batch.iter().enumerate() {
+                let (ox, oz) = cells[k];
+                // (the window the grid's column `(i, j)` reads: `margin` cells each side, one more on the high side)
+                let noise_biomes = if margin > 2 {
+                    self.wide_noise_window(job.chunk_x, job.chunk_z, job.i, job.j, margin, stride, stride)
+                } else {
+                    self.biome_source.get_noise_biomes(ox.wrapping_sub(2), oz.wrapping_sub(2), 6, 6)
+                };
+                block_biomes.push(if biomes { self.biome_source.block_biome_in(&noise_biomes, ox.wrapping_sub(margin), oz.wrapping_sub(margin), stride, job.x, job.z) } else { None });
+                let dist = self.interior.as_mut().map(|it| vec![it.at(&mut self.biome_source, ox, oz)]);
+                let ex = self.extras(&noise_biomes, margin, ox, oz, 1, 1);
+                let (shaped, sh) = self.shape_columns(&noise_biomes, margin, ox, oz, 1, 1, dist.as_deref(), &ex, &depth[k..k + 1]);
+                cols.push(shaped[0]);
+                shares.extend(sh);
             }
-            out.push((top, top.max((sea.min(height) - 1).max(0) as u16)));
+            let rows_eval = if rows > 17 && !warp { self.air_rows(&cols, pivot, rows) } else { rows };
+            let n = rows_eval as usize;
+            let main = self.main.get_columns(&cells, 0, rows_eval, horizontal / t.main_xz_div, vertical / t.main_y_div, horizontal / t.main_xz_div);
+            let min = self.min_limit.get_columns(&cells, 0, rows_eval, horizontal, vertical, horizontal);
+            let max = self.max_limit.get_columns(&cells, 0, rows_eval, horizontal, vertical, horizontal);
+            let mut h = vec![0f64; n];
+            for k in 0..batch.len() {
+                let col_shares = if warp { shares.get(k) } else { None };
+                let from = k * n;
+                self.column_density(&cols[k], col_shares, &main[from..from + n], &min[from..from + n], &max[from..from + n], pivot, rows, &mut h);
+                // (the highest solid block of the column: the cells from the top down, as `corner_tops`)
+                let mut top = 0u16;
+                for cell in (0..n - 1).rev() {
+                    let mut d = h[cell];
+                    let step = (h[cell + 1] - d) * 0.125;
+                    let mut best: Option<usize> = None;
+                    for y8 in 0..8 {
+                        if d > 0.0 {
+                            best = Some(cell * 8 + y8);
+                        }
+                        d += step;
+                    }
+                    if let Some(y) = best {
+                        top = y as u16;
+                        break;
+                    }
+                }
+                // (water fills the air below the sea level, up to the column's top)
+                out.push(LodCol { ground: top, surface: top.max((sea.min(height) - 1).max(0) as u16), biome: block_biomes[k] });
+            }
         }
         Some(out)
     }
@@ -686,6 +764,13 @@ impl OverworldGenerator {
     /// they are asked for, so the window is cut from a tile of 4 x 4 chunks that is made once (a 37 x 37 window per chunk would cost a third of
     /// a chunk's terrain time).
     fn wide_noise_biomes(&mut self, chunk_x: i32, chunk_z: i32, margin: i32, w: i32, h: i32) -> Vec<i32> {
+        self.wide_noise_window(chunk_x, chunk_z, 0, 0, margin, w, h)
+    }
+
+    /// [`wide_noise_biomes`](Self::wide_noise_biomes) for the window that starts `(di, dj)` cells (0..4) further in: the cells
+    /// `(chunk * 4 + di - margin) .. + w` of a chunk's tile (a one-column read of the grid's column `(di, dj)`, `w = h = 2 * margin + 2`, lies inside the tile).
+    #[allow(clippy::too_many_arguments)]
+    fn wide_noise_window(&mut self, chunk_x: i32, chunk_z: i32, di: i32, dj: i32, margin: i32, w: i32, h: i32) -> Vec<i32> {
         const TILE: i32 = 4;
         let side = TILE * 4 + 2 * margin + 2;
         let tile_x = chunk_x.div_euclid(TILE).wrapping_mul(TILE * 4).wrapping_sub(margin);
@@ -702,7 +787,7 @@ impl OverworldGenerator {
             }
         };
         let ids = &self.noise_tiles[at].2;
-        let (ox, oz) = (chunk_x.wrapping_mul(4).wrapping_sub(margin).wrapping_sub(tile_x), chunk_z.wrapping_mul(4).wrapping_sub(margin).wrapping_sub(tile_z));
+        let (ox, oz) = (chunk_x.wrapping_mul(4).wrapping_sub(margin).wrapping_sub(tile_x).wrapping_add(di), chunk_z.wrapping_mul(4).wrapping_sub(margin).wrapping_sub(tile_z).wrapping_add(dj));
         let mut out = Vec::with_capacity((w * h) as usize);
         for j in 0..h {
             let from = (ox + (oz + j) * side) as usize;
@@ -808,8 +893,94 @@ impl OverworldGenerator {
         let vertical = t.vertical_scale;
         // scaleNoise is sampled by the original too, but its values are never used.
         let depth = self.depth.get_region_2d(None, x, z, sx, sz, t.depth_scale, t.depth_scale, 0.5);
-        // the shape of every column (they do not depend on the row)
         let pivot = t.sea_level as f64 / 8.0;
+        let (cols, shares) = self.shape_columns(biomes, margin, x, z, sx, sz, interior, ex, &depth);
+        let warp = self.shaping.as_ref().is_some_and(|sh| sh.has_y_curve());
+        let rows_eval = if early_out && !warp { self.air_rows(&cols, pivot, sy) } else { sy };
+        let vertical = if t.height_scale != 1.0 { vertical / t.height_scale } else { vertical };
+        let main = self.main.get_region(
+            None,
+            x,
+            y,
+            z,
+            sx,
+            rows_eval,
+            sz,
+            horizontal / t.main_xz_div,
+            vertical / t.main_y_div,
+            horizontal / t.main_xz_div,
+        );
+        // `lerp(lo, hi, mix)` below reads only `lo` when `mix < 0` and only `hi` when `mix > 1` (a NaN mix reads both): the limit
+        // noise a point does not read is skipped (`PerlinNoise::get_region_masked`, bit-identical at the points that are read).
+        let (need_lo, need_hi) = limit_need_masks(&main, t.main_div);
+        let min = self.min_limit.get_region_masked(x, y, z, sx, rows_eval, sz, horizontal, vertical, horizontal, &need_lo);
+        let max = self.max_limit.get_region_masked(x, y, z, sx, rows_eval, sz, horizontal, vertical, horizontal, &need_hi);
+        let mut out = vec![if rows_eval < sy { f64::NEG_INFINITY } else { 0f64 }; (sx * sy * sz) as usize];
+        let n = rows_eval as usize;
+        let mut col = 0usize;
+        for i in 0..sx {
+            for j in 0..sz {
+                let col_shares = if warp { shares.get(col) } else { None };
+                let base = ((i * sz + j) * sy) as usize;
+                let from = col * n;
+                self.column_density(&cols[col], col_shares, &main[from..from + n], &min[from..from + n], &max[from..from + n], pivot, sy, &mut out[base..base + n]);
+                col += 1;
+            }
+        }
+        (out, rows_eval as usize - 1)
+    }
+
+    /// The density of the rows `0..main.len()` of one column (`main` / `min` / `max`: the three noises at those rows; `out` the same length): the column function of
+    /// [`height_map`](Self::height_map), for any caller that has the column's shape and noises (`sy`: the rows of the whole grid).
+    #[allow(clippy::too_many_arguments)]
+    fn column_density(&self, column: &Column, col_shares: Option<&shaping::Shares>, main: &[f64], min: &[f64], max: &[f64], pivot: f64, sy: i32, out: &mut [f64]) {
+        let t = &self.config.terrain;
+        let Column { center_y, v, stretch, shaped, noise_mul, damp } = *column;
+        for k in 0..main.len() as i32 {
+            let ku = k as usize;
+            let kf = k as f64;
+            // (a y curve shifts the world up before the column function is read)
+            let kf = match (col_shares, &self.shaping) {
+                (Some(cs), Some(sh)) => kf - sh.warp_rows(cs, kf * 8.0),
+                _ => kf,
+            };
+            let ky = if stretch != 1.0 && kf > pivot { pivot + (kf - pivot) / stretch } else { kf };
+            let mut falloff = (ky - center_y) * t.falloff * 128.0 / 128.0 / v;
+            if falloff < 0.0 {
+                falloff *= t.falloff_below_mult;
+            }
+            let lo = min[ku] / t.limit_div;
+            let hi = max[ku] / t.limit_div;
+            let mix = limit_mix(main[ku], t.main_div);
+            let mut mixed = if mix < 0.0 {
+                lo
+            } else if mix > 1.0 {
+                hi
+            } else {
+                lo + (hi - lo) * mix
+            };
+            if shaped {
+                mixed *= damp;
+                if mixed > 0.0 {
+                    mixed *= noise_mul;
+                }
+            }
+            let mut value = mixed - falloff;
+            if k > sy - t.top_blend {
+                let top = ((k - (sy - t.top_blend)) as f32 / (t.top_blend - 1) as f32) as f64;
+                value = value * (1.0 - top) + t.top_value * top;
+            }
+            out[ku] = value;
+        }
+    }
+
+    /// The shape of every column of a `sx * sz` grid whose first cell is `(x, z)` (index `i * sz + j`): the blended biome height and variation, the depth noise
+    /// (`depth`: the noise of those columns), the shaped biomes' terms, the interior rise and the rivers, and the shares each shaped biome has (empty without
+    /// [`Shaping`]). Nothing here depends on the row of the density, or on which other columns are asked with it.
+    #[allow(clippy::too_many_arguments)]
+    fn shape_columns(&self, biomes: &[i32], margin: i32, x: i32, z: i32, sx: i32, sz: i32, interior: Option<&[f32]>, ex: &Extras, depth: &[f64]) -> (Vec<Column>, Vec<shaping::Shares>) {
+        let t = &self.config.terrain;
+        // the shape of every column (they do not depend on the row)
         let mut cols: Vec<Column> = Vec::with_capacity((sx * sz) as usize);
         // (WG-F2) the shares each shaped biome has in a column, and the tables the wide kernel's shortcuts read
         let mut shares: Vec<shaping::Shares> = Vec::new();
@@ -918,71 +1089,7 @@ impl OverworldGenerator {
                 }
             }
         }
-        let warp = self.shaping.as_ref().is_some_and(|sh| sh.has_y_curve());
-        let rows_eval = if early_out && !warp { self.air_rows(&cols, pivot, sy) } else { sy };
-        let vertical = if t.height_scale != 1.0 { vertical / t.height_scale } else { vertical };
-        let main = self.main.get_region(
-            None,
-            x,
-            y,
-            z,
-            sx,
-            rows_eval,
-            sz,
-            horizontal / t.main_xz_div,
-            vertical / t.main_y_div,
-            horizontal / t.main_xz_div,
-        );
-        let min = self.min_limit.get_region(None, x, y, z, sx, rows_eval, sz, horizontal, vertical, horizontal);
-        let max = self.max_limit.get_region(None, x, y, z, sx, rows_eval, sz, horizontal, vertical, horizontal);
-        let mut out = vec![if rows_eval < sy { f64::NEG_INFINITY } else { 0f64 }; (sx * sy * sz) as usize];
-        let mut i3 = 0usize;
-        let mut col = 0usize;
-        for i in 0..sx {
-            for j in 0..sz {
-                let Column { center_y, v, stretch, shaped, noise_mul, damp } = cols[col];
-                let col_shares = if warp { shares.get(col) } else { None };
-                col += 1;
-                let base = ((i * sz + j) * sy) as usize;
-                for k in 0..rows_eval {
-                    let kf = k as f64;
-                    // (a y curve shifts the world up before the column function is read)
-                    let kf = match (col_shares, &self.shaping) {
-                        (Some(cs), Some(sh)) => kf - sh.warp_rows(cs, kf * 8.0),
-                        _ => kf,
-                    };
-                    let ky = if stretch != 1.0 && kf > pivot { pivot + (kf - pivot) / stretch } else { kf };
-                    let mut falloff = (ky - center_y) * t.falloff * 128.0 / 128.0 / v;
-                    if falloff < 0.0 {
-                        falloff *= t.falloff_below_mult;
-                    }
-                    let lo = min[i3] / t.limit_div;
-                    let hi = max[i3] / t.limit_div;
-                    let mix = (main[i3] / t.main_div + 1.0) / 2.0;
-                    let mut mixed = if mix < 0.0 {
-                        lo
-                    } else if mix > 1.0 {
-                        hi
-                    } else {
-                        lo + (hi - lo) * mix
-                    };
-                    if shaped {
-                        mixed *= damp;
-                        if mixed > 0.0 {
-                            mixed *= noise_mul;
-                        }
-                    }
-                    let mut value = mixed - falloff;
-                    if k > sy - t.top_blend {
-                        let top = ((k - (sy - t.top_blend)) as f32 / (t.top_blend - 1) as f32) as f64;
-                        value = value * (1.0 - top) + t.top_value * top;
-                    }
-                    out[base + k as usize] = value;
-                    i3 += 1;
-                }
-            }
-        }
-        (out, rows_eval as usize - 1)
+        (cols, shares)
     }
 
     /// How many rows of the grid the noise has to be evaluated for (WG-D7): from the first row on where every column of the chunk is
@@ -1952,4 +2059,33 @@ fn carve_ellipsoid(
         }
     }
     true
+}
+
+// Tests: force the old path (both limit noises everywhere) on this thread.
+#[cfg(test)]
+thread_local! {
+    static FULL_LIMIT_NOISE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The blend factor of the two limit noises at a point (vanilla: `(main / mainDiv + 1) / 2`).
+#[inline]
+fn limit_mix(main: f64, main_div: f64) -> f64 {
+    (main / main_div + 1.0) / 2.0
+}
+
+/// Which points read the low (`.0`) and the high (`.1`) limit noise: `mix < 0` reads only the low one, `mix > 1` only the high
+/// one, anything else (the lerp range, NaN) both.
+fn limit_need_masks(main: &[f64], main_div: f64) -> (Vec<bool>, Vec<bool>) {
+    #[cfg(test)]
+    if FULL_LIMIT_NOISE.with(|f| f.get()) {
+        return (vec![true; main.len()], vec![true; main.len()]);
+    }
+    let mut lo = Vec::with_capacity(main.len());
+    let mut hi = Vec::with_capacity(main.len());
+    for &m in main {
+        let mix = limit_mix(m, main_div);
+        lo.push(!(mix > 1.0));
+        hi.push(!(mix < 0.0));
+    }
+    (lo, hi)
 }
