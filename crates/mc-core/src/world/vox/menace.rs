@@ -2,9 +2,10 @@
 //! (`docs/extensions/villagers/GUARDS-DESIGN.md` section 11, `docs/decisions/pending/vox-guard-defend-2.md`).
 //!
 //! 1. **Creepers.** Archer guards (a bow kit in the post store) take a creeper as a target and shoot it (`combat.rs` `vox_guard_cands`, `targets.rs` `track_can_target`, `archers.rs`
-//!    `vox_bow_now`: at any range, never the sword). Every other guard never runs up to one: a guard within [`KEEP`] blocks of a creeper ([`KEEP_HISS`] once it hisses) steps back
-//!    ([`World::vox_menace_backoff`] in the pursuit hooks of the attack goals, [`World::vox_menace_guard_cell`] for a guard with no target). A villager flees a hissing creeper, or one that
-//!    hunts a villager (`villagers.rs` `FleeZombie`, [`World::vox_menace_flee_creepers`]).
+//!    `vox_bow_now`: at any range, never the sword). Every other guard never runs up to one. VOX-GUARD-FIGHT-3 (playtest 0.7.19 P19-V5, user 2026-11-22): a creeper is a constraint on
+//!    a fighting guard's place, never a reason to stop fighting: every guard steps out of a lit fuse ([`KEEP_HISS`], straight back, one cell for the whole fuse) and comes back
+//!    ([`World::vox_menace_backoff`] in the pursuit hooks of the attack goals); a guard with no target also keeps [`KEEP`] from an unlit one ([`World::vox_menace_guard_cell`]).
+//!    A villager flees a hissing creeper, or one that hunts a villager (`villagers.rs` `FleeZombie`, [`World::vox_menace_flee_creepers`]).
 //! 2. **The crater.** A creeper that blows inside a village with a guard of the village near records the blocks it destroys in the village's damage ledger (the sapper's
 //!    machinery: `vox_ext/threat/damage.rs`, the masons rebuild them over the next work windows for nothing but their time), but only the blocks of the village's buildings
 //!    ([`STRUCT_RADIUS`] of a registered door), never a protected block, at most the ledger's caps. A recorded block drops nothing (the ledger is where it is). Everything else is
@@ -28,7 +29,7 @@ pub const KEEP: f64 = 6.5;
 pub const KEEP_HISS: f64 = 9.0;
 /// The distances a guard backs off by (tried in this order), and the ticks a retreat cell is kept.
 pub const BACK_STEPS: [f64; 3] = [7.0, 5.0, 9.0];
-pub const BACK_KEEP_TICKS: i64 = 10;
+pub const BACK_KEEP_TICKS: i64 = 30;
 /// A retreat cell must be this much further from the creeper than the guard is.
 pub const BACK_GAIN: f64 = 2.5;
 /// A creeper blast is recorded when a guard of the village is within this many blocks of it.
@@ -203,13 +204,18 @@ impl World {
         self.vox_menace_on() && ax.vil.vox.as_deref().is_some_and(|v| v.prof == Prof::Guard && !v.bandit && v.flags & crate::vox_ext::types::flag::ARCHER != 0)
     }
 
-    /// The nearest creeper of a village that a guard at `p` must keep out of the blast range of: `(creeper, horizontal distance)`.
-    fn vox_menace_near_creeper(&self, p: [f64; 3]) -> Option<(Creeper, f64)> {
+    /// The nearest creeper of a village that a guard at `p` must keep out of the blast range of: `(creeper, horizontal distance)`. `lit_only` (a fighting guard, P19-V5): only a
+    /// lit fuse counts. The creepers are the scan's; their place and fuse are read now (the scan is up to `SCAN_EVERY` ticks old).
+    fn vox_menace_near_creeper(&self, p: [f64; 3], lit_only: bool) -> Option<(Creeper, f64)> {
         let m = &self.vox.as_ref()?.rt.menace;
         m.creepers
             .iter()
-            .filter(|c| (c.pos[1] - p[1]).abs() <= 5.0)
-            .map(|c| (*c, horiz(c.pos, p)))
+            .filter_map(|c| match self.entity_map.get(&c.id) {
+                Some(Entity::PathMob(o)) if !o.base.removed && o.living.health > 0.0 => Some(Creeper { pos: [o.base.x, o.base.y, o.base.z], hiss: o.living.creeper_dir > 0, ..*c }),
+                _ => None,
+            })
+            .filter(|c| (c.pos[1] - p[1]).abs() <= 5.0 && (c.hiss || !lit_only))
+            .map(|c| (c, horiz(c.pos, p)))
             .filter(|(c, d)| *d < if c.hiss { KEEP_HISS } else { KEEP })
             .min_by(|a, b| a.1.total_cmp(&b.1))
     }
@@ -240,7 +246,8 @@ impl World {
     fn vox_menace_back_cell(&mut self, e: &EntityBase, c: &Creeper) -> Option<[i32; 3]> {
         let now = self.time;
         if let Some(&(cell, until)) = self.vox.as_ref().and_then(|v| v.rt.menace.back.get(&e.id)) {
-            if until > now {
+            // (one cell for the whole fuse, straight back: a cell picked anew every few ticks from the side turns was an orbit, review R4)
+            if until > now && horiz(c.pos, [f64::from(cell[0]) + 0.5, f64::from(cell[1]), f64::from(cell[2]) + 0.5]) >= horiz(c.pos, [e.x, e.y, e.z]) {
                 return Some(cell);
             }
         }
@@ -258,7 +265,7 @@ impl World {
         if !self.vox.as_ref().is_some_and(|v| !v.rt.menace.creepers.is_empty()) || !self.vox_menace_on() {
             return false;
         }
-        let Some((c, _)) = self.vox_menace_near_creeper([e.x, e.y, e.z]) else { return false };
+        let Some((c, _)) = self.vox_menace_near_creeper([e.x, e.y, e.z], true) else { return false };
         let Some(cell) = self.vox_menace_back_cell(e, &c) else { return false };
         let to = (f64::from(cell[0]) + 0.5, f64::from(cell[1]), f64::from(cell[2]) + 0.5);
         if !self.vox_walk_to(e, l, nav, to, super::guards::COMBAT_SPEED, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
@@ -275,7 +282,7 @@ impl World {
         if !self.vox.as_ref().is_some_and(|v| !v.rt.menace.creepers.is_empty()) || !self.vox_menace_on() {
             return None;
         }
-        let (c, _) = self.vox_menace_near_creeper([e.x, e.y, e.z])?;
+        let (c, _) = self.vox_menace_near_creeper([e.x, e.y, e.z], false)?;
         let cell = self.vox_menace_back_cell(e, &c)?;
         Some((cell[0], cell[1], cell[2]))
     }
