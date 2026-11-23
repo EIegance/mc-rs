@@ -311,9 +311,15 @@ Set-up, as done: the Civo steps 1, 3, 4, 5 (no step 2: the root disk is big): th
 
 Set-up, as done: the Civo steps 1, 3, 4, 5 (no bind mounts: one disk), plus the user (`adduser mcrs`, the akamai_build PUBLIC key in `authorized_keys`, `/etc/ssh/sshd_config.d/00-mcrs.conf`), the 8 GB swapfile, the apt list incl. clang lld, `git init ~/mc-rs`, `remote.py sync HEAD --vm akamai`, `cloud_setup.sh -j 4` (80 s). . Goldens: VM-to-VM rsync pulled on akamai from `oracle` (idle; civo was too loaded: 3.5 MB/s under `ionice`, oracle gave 77 MB/s) with a temporary key pair, removed from both VMs afterwards. The cross build self-installs llvm-mingw on its first use.
 
-## OVH build VM `ovh` (2026-11-23): big overflow, set-up unfinished
+## OVH build VM `ovh` (2026-11-23): second auto VM
 
-`ubuntu@135.148.170.55`, key `~/.ssh/ovh_build`, Ubuntu 24.04, 16 vCPU (may become 32), 61 GB RAM, 400 GB root + 500 GB second disk. `remote.py` row `ovh`: 1 heavy slot (`OVH_SLOTS`; 2 at 32 vCPU) x 8 jobs, floor 40 GB, in `AUTO_VMS` (tier 1, after civo) and `GOLDENS_VMS`. Done: sdb formatted ext4 (label `mcrsdata`), `/data` in fstab by LABEL, `/home` and `/tmp` bind-mounted onto it (the civo layout), ufw ssh-only, root login off. NOT done: the host key then changed and the key was rejected (probably a resize / reinstall), so apt, `cloud_setup.sh` and the goldens copy are still to do on the VM (docs/decisions/pending/vm-akamai.md). Until then auto sees it as "does not answer".
+| | |
+|---|---|
+| Machine | OVH instance, 32 vCPU, 61 GB RAM, Ubuntu 24.04, 400 GB root (`sda`) + 500 GB second disk (`sdb`, ext4, label `mcrsdata`, fstab `/data` by LABEL `nofail,noatime`; `/home` and `/tmp` are bind mounts of it, like civo) + 8 GB swapfile |
+| Login | `ssh -i ~/.ssh/ovh_build ubuntu@40.160.15.198` (root login and password SSH off, ufw ssh-only); `remote.py` name `ovh`: `OVH_SLOTS` = 2 heavy slots x 12 jobs, floor 40 GB, in `AUTO_VMS` (tier 1, after civo) and `GOLDENS_VMS` |
+| History | the first instance (16 vCPU, 135.148.170.55) was replaced by this one the same day after the user's resize; its host key changed and was removed from known_hosts |
+
+Set-up: the Civo steps 1-5 with user `ubuntu`; goldens rsynced from oracle with a temporary key pair (removed again; 1165 entries, same names as civo). `OVH_SLOTS` is the one number to change if the VM is resized.
 
 ## Oracle as overflow (2026-11-23)
 

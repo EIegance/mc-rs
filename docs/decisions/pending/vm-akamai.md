@@ -11,9 +11,7 @@
   a HEAVY job goes to a small VM only when every big VM is full AND the target dir is warm there. When all are full, queues rank
   weighted (akamai weight 4). Affinity: stay on the VM with the warm target unless its slot is busy while another is free (this
   replaces QUEUE_SLACK); `last_vm` per agent in the probe cache breaks ties.
-- **OVH is blocked**: ubuntu@135.148.170.55 was reachable, sdb was formatted (label mcrsdata, mounted /data, /home and /tmp bind-mounted,
-  ufw on), then during the apt install the host key CHANGED and the ovh_build key is now rejected (publickey). Probably the user's resize /
-  reinstall; not verified, strict host checking left on, known_hosts untouched. The row, AUTO_VMS / GOLDENS_VMS entries and tests are in;
-  an unreachable VM simply "does not answer" in auto. To finish: confirm the VM, re-add the key, `ssh-keygen -R`, then the setup steps of
-  docs/CLOUD.md (user ubuntu; apt list; `git init ~/mc-rs`; `remote.py sync HEAD --vm ovh`; `cloud_setup.sh -j 8`; goldens rsync from oracle).
+- **OVH** (first instance 135.148.170.55 was replaced by 40.160.15.198, 32 vCPU, after the user's resize): set up like civo (sdb -> /data by
+  LABEL, /home + /tmp bind mounts, 8 GB swap, ufw, root login off; user ubuntu), goldens from oracle (temporary key removed), smoke passed,
+  in AUTO_VMS (tier 1) and GOLDENS_VMS. 2 slots x 12 jobs, floor 40 (`OVH_SLOTS` is the one number to change).
 - Not done: sccache cap for akamai; llvm-mingw pre-install (cross_build installs it on first use).

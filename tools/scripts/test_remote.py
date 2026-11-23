@@ -544,11 +544,12 @@ class OverflowOrder(unittest.TestCase):
         self.assertEqual(self.pick(self.pr(civo=5))[0], "oracle")
 
     def test_ovh_is_second_big_then_oracle_then_akamai(self):
+        # ovh has 2 slots: 1 job = 0.5 per slot (a free slot), 2 jobs = taken
         self.assertEqual(self.pick(self.pr(ovh=0))[0], "civo")
-        self.assertEqual(self.pick(self.pr(civo=1, ovh=0))[0], "ovh")  # before oracle
-        self.assertEqual(self.pick(self.pr(civo=1, ovh=1))[0], "oracle")
-        self.assertEqual(self.pick(self.pr(civo=1, ovh=1, oracle=1, held="akamai"))[0], "akamai")  # all big full, warm akamai
-        self.assertEqual(self.pick(self.pr(civo=1, ovh=1, oracle=1))[0], "civo")  # all full, cold akamai: a big queue
+        self.assertEqual(self.pick(self.pr(civo=1, ovh=1))[0], "ovh")  # before oracle
+        self.assertEqual(self.pick(self.pr(civo=1, ovh=2))[0], "oracle")
+        self.assertEqual(self.pick(self.pr(civo=1, ovh=2, oracle=1, held="akamai"))[0], "akamai")  # all big full, warm akamai
+        self.assertEqual(self.pick(self.pr(civo=1, ovh=2, oracle=1))[0], "civo")  # all full, cold akamai: a big queue
         self.assertEqual(self.pick(self.pr(ovh=0), size=remote.LIGHT)[0], "akamai")
 
     def test_a_heavy_job_never_goes_to_a_cold_akamai_while_a_big_vm_qualifies(self):
@@ -613,7 +614,7 @@ class OverflowOrder(unittest.TestCase):
         self.addCleanup(td.cleanup)
         now = time.time()
         table = {v: {"free": 400 * GB, "total": 0, "goldens": 1165, "dirs": {}, "tp": 0, "load": 0.5, "cores": 16, "probe_t": now}
-                 for v in ("civo", "oracle", "akamai")}
+                 for v in ("civo", "ovh", "oracle", "akamai")}
         with mock.patch.object(remote, "PROBE_FILE", Path(td.name) / "probe.json"), \
                 mock.patch.object(remote, "gc_agent_dirs", lambda vm, free, root=None: free), \
                 mock.patch.object(remote, "probe_vm", side_effect=lambda vm, n: table[vm]):
@@ -628,7 +629,7 @@ class OverflowOrder(unittest.TestCase):
         self.assertIn("ovh", remote.GOLDENS_VMS)
         self.assertFalse(remote.vm_small("ovh"))
         self.assertTrue(remote.vm_small("akamai") and not remote.vm_small("civo"))
-        self.assertEqual(remote.VMS["ovh"]["slots"], remote.OVH_SLOTS)  # 1 at 16 vCPU, 2 at 32
+        self.assertEqual((remote.VMS["ovh"]["slots"], remote.OVH_SLOTS), (2, 2))  # 2 at 32 vCPU
         self.assertEqual((remote.VMS["ovh"]["user"], remote.VMS["ovh"]["key"]), ("ubuntu", "~/.ssh/ovh_build"))
         with mock.patch.dict(remote.VMS, {"ovh": dict(remote.VMS["ovh"], host="")}), self.assertRaises(SystemExit):  # a row without a host refuses ssh
             remote._ssh_base("ovh")
@@ -841,7 +842,7 @@ class OracleOnly(unittest.TestCase):
         self.assertEqual(remote.AUTO_VMS, ("civo", "ovh", "oracle", "akamai"))  # overflow order
         self.assertEqual(remote.GOLDENS_VMS, ("oracle", "civo", "ovh", "akamai"))
         self.assertEqual([remote.vm_tier(v) for v in remote.AUTO_VMS], [0, 1, 2, 3])
-        self.assertEqual((remote.vm_slots("ovh"), remote.vm_jobs("ovh"), remote.vm_floor_gb("ovh")), (remote.OVH_SLOTS, 8, 40))
+        self.assertEqual((remote.vm_slots("ovh"), remote.vm_jobs("ovh"), remote.vm_floor_gb("ovh")), (2, 12, 40))
         self.assertEqual((remote.vm_slots("oracle"), remote.vm_jobs("oracle"), remote.vm_floor_gb("oracle")), (1, 10, 25))
         self.assertEqual((remote.vm_slots("akamai"), remote.vm_jobs("akamai"), remote.vm_floor_gb("akamai"), remote.vm_weight("akamai")), (1, 3, 10, 4))
         self.assertEqual((remote.VMS["akamai"]["user"], remote.VMS["akamai"]["key"]), ("mcrs", "~/.ssh/akamai_build"))
