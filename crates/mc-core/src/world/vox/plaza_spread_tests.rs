@@ -5,7 +5,6 @@ use super::super::schedule::{PHASE_GATHER, PHASE_NONE};
 use super::super::walk_tests::{at, flat, put, run};
 use super::big_tests::{bell, cfg0, villager};
 use super::*;
-use crate::entity::Goal;
 
 /// Solid blocks of one house box (x0..=x1, z0..=z1, y 61..=65), hollow inside when `hollow` (roof at y 65), with an open doorway (no door) when given.
 fn house(w: &mut World, x0: i32, x1: i32, z0: i32, z1: i32, hollow: bool, doorway: Option<(i32, i32)>) {

@@ -136,10 +136,7 @@ fn spread_spots(order: &[[i32; 3]], heart: [i32; 3], cap: usize, gap: i64, round
     spots
 }
 
-/// Two seats are at least this far apart (squared, blocks): 2 blocks, so nobody stands on another's shoulder.
-const SEAT_GAP2: i64 = 4;
-
-/// Whether a seat held in `taken` (by x, z) is closer than [`SEAT_GAP2`] to the cell.
+/// Whether a seat held in `taken` (by x, z) is closer than 2 blocks to the cell.
 fn seat_crowded(taken: &HashSet<(i32, i32)>, c: [i32; 3]) -> bool {
     (-1..=1).any(|dx| (-1..=1).any(|dz| taken.contains(&(c[0] + dx, c[2] + dz))))
 }
@@ -297,7 +294,7 @@ impl World {
         let floor_y = if floor == tup(heart) { heart[1] } else { floor.1 };
         let mut centres = vec![[heart[0], floor_y, heart[2]]];
         if gatherers > 24 {
-            let k = ((gatherers + 19) / 20).clamp(2, 3) as usize;
+            let k = gatherers.div_ceil(20).clamp(2, 3) as usize;
             let out = f64::from((radius / 2).clamp(7, 14));
             for i in 1..k {
                 let a = (i as f64) * std::f64::consts::TAU / (k as f64) + (day.rem_euclid(7) as f64) * 0.4;
