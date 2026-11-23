@@ -161,7 +161,7 @@ fn plan(radius: i32) -> Vec<(u8, i32, i32)> {
     out
 }
 
-/// `--preset ID`: per level, the mean ms per node over a few nodes of a world gen preset, and an FNV hash of the nodes' blocks, metadata and sky light
+/// `--preset ID`: per level, the mean ms per node over a few nodes of a world gen preset, and an FNV hash of the nodes' sections (voxels and fill plane)
 /// (the same on every build that keeps the LOD data: the before / after proof of a seedgen speed-up).
 fn preset_bench(id: &str, quick: bool) {
     let cfg = mc_worldgen_config::preset(id).unwrap_or_else(|| panic!("preset {id}"));
@@ -183,13 +183,10 @@ fn preset_bench(id: &str, quick: bool) {
         for m in &nodes {
             for (row, sec) in m {
                 h = (h ^ *row as u64).wrapping_mul(0x100000001b3);
-                for y in 0..16 {
-                    for z in 0..16 {
-                        for x in 0..16 {
-                            let v = sec.get_block(x, y, z) as u64 | (sec.get_metadata(x, y, z) as u64) << 16 | (sec.get_sky_light(x, y, z) as u64) << 24;
-                            h = (h ^ v).wrapping_mul(0x100000001b3);
-                        }
-                    }
+                // (`version` hashes the voxels and the fill plane of the section)
+                h = (h ^ u64::from(sec.version())).wrapping_mul(0x100000001b3);
+                for b in sec.fill().unwrap_or(&[]) {
+                    h = (h ^ u64::from(*b)).wrapping_mul(0x100000001b3);
                 }
             }
         }
