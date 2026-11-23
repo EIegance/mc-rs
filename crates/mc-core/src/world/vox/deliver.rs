@@ -280,7 +280,19 @@ impl World {
                 return;
             }
             if spot.is_none() {
-                *spot = Some(self.vox_chest_stand(dest));
+                // (VOX places P2: a seat beside the chest or the station; with them all taken the carrier waits where it stands until the delivery is given up)
+                let bell = ax.vil.vox.as_deref().and_then(|v| v.bell);
+                let at = [dest.0, dest.1, dest.2];
+                let claim = if self.vox_block(dest.0, dest.1, dest.2) == 54 {
+                    self.vox_chest_claim(e, bell, at, super::places::Prio::Social)
+                } else {
+                    let ask = super::places::Ask { near: Some((e.x, e.z)), heart: bell, ..Default::default() };
+                    self.place_ask(bell.map_or(i32::MIN, super::plaza::plaza_key), e.id, super::places::AnchorKey { kind: super::places::Kind::Station, at }, super::places::Prio::Social, 0, 0, ask)
+                };
+                match claim {
+                    super::places::Claim::Seat { cell, .. } | super::places::Claim::Queue { cell, .. } => *spot = Some((cell[0], cell[1], cell[2])),
+                    _ => return,
+                }
             }
             if nav.is_done() || *timer % 40 == 1 {
                 let (x, y, z) = spot.unwrap_or(dest);

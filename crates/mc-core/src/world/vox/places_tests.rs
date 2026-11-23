@@ -296,28 +296,32 @@ fn places_a_big_village_has_several_centres_and_the_rope_leaves_the_hearts_seats
 }
 
 /// The positions of a crowd at a hung bell between houses, for the pictures (`tools/scripts/voxplaces_shots.py`): inert unless the marker file `crates/mc-core/.places_probe`
-/// exists (never committed); then it fails on purpose and prints `PROBE {json}` in its panic message (the VM test summary shows it).
+/// exists (never committed); then it fails on purpose and prints `PROBE {json}` in its panic message (the VM test summary shows it). The gathering is one world from 9300, the
+/// meal another that starts at the meal hour with hungry villagers (the first one at the chest, the others queue; P2).
 #[test]
 fn places_probe_positions() {
     if !std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/.places_probe")).exists() {
         return;
     }
-    let mut w = flat(VoxConfig { hours_late_start: 2000, moon_full_watch: false, ..cfg0() });
-    lane_houses(&mut w);
-    let by = place_bell(&mut w, Placing::Hung(63));
-    super::big_tests::chest_with_bread(&mut w, [3, 61, 1]);
-    let ids: Vec<u64> = (0..20).map(|i| villager(&mut w, -22.5 + (i % 30) as f64 * 1.5, 18.5, if i % 5 == 4 { Prof::Nitwit } else { Prof::Unemployed })).collect();
-    for id in &ids {
-        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(id) {
-            if let Some(v) = m.vil.vox.as_mut() {
-                let v = std::sync::Arc::make_mut(v);
-                v.bell = Some([0, by, 0]);
-                // (hungry: the meal walks to the bell's chest)
-                v.inventory.clear();
+    let scene = |n: usize| -> (World, Vec<u64>, i32) {
+        let mut w = flat(VoxConfig { hours_late_start: 2000, moon_full_watch: false, ..cfg0() });
+        lane_houses(&mut w);
+        let by = place_bell(&mut w, Placing::Hung(63));
+        super::big_tests::chest_with_bread(&mut w, [3, 61, 1]);
+        let ids: Vec<u64> = (0..n).map(|i| villager(&mut w, -22.5 + (i % 30) as f64 * 1.5, 18.5, if i % 5 == 4 { Prof::Nitwit } else { Prof::Unemployed })).collect();
+        for id in &ids {
+            if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(id) {
+                if let Some(v) = m.vil.vox.as_mut() {
+                    let v = std::sync::Arc::make_mut(v);
+                    v.bell = Some([0, by, 0]);
+                    // (hungry: the meal walks to the bell's chest)
+                    v.inventory.clear();
+                }
             }
         }
-    }
-    let sample = |w: &World| -> String {
+        (w, ids, by)
+    };
+    let sample = |w: &World, ids: &[u64]| -> String {
         let rows: Vec<String> = ids
             .iter()
             .map(|id| {
@@ -327,21 +331,27 @@ fn places_probe_positions() {
             .collect();
         format!("[{}]", rows.join(","))
     };
-    let phases = |w: &World| -> String { ids.iter().map(|id| super::big_tests::phase(w, *id).to_string()).collect::<Vec<_>>().join(",") };
-    let (mut gather, mut meal) = ((String::new(), String::new()), (String::new(), String::new()));
-    let mut all: Vec<String> = Vec::new();
-    for t in 9300..11500 {
+    let phases = |w: &World, ids: &[u64]| -> String { ids.iter().map(|id| super::big_tests::phase(w, *id).to_string()).collect::<Vec<_>>().join(",") };
+    let (mut w, ids, _) = scene(20);
+    let mut gather = (String::new(), String::new());
+    for t in 9300..10200 {
         super::super::walk_tests::run(&mut w, t, 1);
         if t == 10100 {
-            gather = (sample(&w), phases(&w));
+            gather = (sample(&w, &ids), phases(&w, &ids));
         }
-        if t >= 11050 && t % 50 == 0 {
-            let ph = phases(&w);
+    }
+    let (mut w, ids, _) = scene(20);
+    let mut meal = (String::new(), String::new());
+    let mut all: Vec<String> = Vec::new();
+    for t in 11000..11900 {
+        super::super::walk_tests::run(&mut w, t, 1);
+        if t % 50 == 0 {
+            let ph = phases(&w, &ids);
             all.push(format!("t{t}: {ph}"));
             // (the picture: the moment most villagers walk to or stand at the chest)
             let chest = |p: &str| p.split(',').filter(|x| *x == "11").count();
             if chest(&ph) >= chest(&meal.1) {
-                meal = (sample(&w), ph);
+                meal = (sample(&w, &ids), ph);
             }
         }
     }

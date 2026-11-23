@@ -120,7 +120,8 @@ fn vox_h2_an_l5_armorer_delivers_three_pieces_in_one_day_and_an_l1_armorer_one()
             }
         }
         let armour = |st: &ItemStack| gear_of(st.id).is_some_and(|g| g.0 != crate::vox_ext::work::GearSlot::Weapon);
-        assert_eq!(count_in(&w, super::chain_tests::POST, armour), want, "level {level}: post {:?}, trace {trace:?}, villager {:?}, items {:?}", super::chain_tests::store_ids(&w, super::chain_tests::POST), { let v = vox_of(&w, id); (v.carry, v.to, v.inventory, v.flags, super::walk_tests::at(&w, id)) }, w.entity_map.values().filter_map(|e| if let Entity::Item(i) = e { Some((i.stack.id, i.base.x as i32, i.base.z as i32)) } else { None }).collect::<Vec<_>>());
+        let delivered = count_in(&w, super::chain_tests::POST, armour);
+        assert_eq!(delivered, want, "level {level}: post {:?}, trace {trace:?}, villager {:?}, items {:?}", super::chain_tests::store_ids(&w, super::chain_tests::POST), { let v = vox_of(&w, id); (v.carry, v.to, v.inventory, v.flags, super::walk_tests::at(&w, id)) }, w.entity_map.values().filter_map(|e| if let Entity::Item(i) = e { Some((i.stack.id, i.base.x as i32, i.base.z as i32)) } else { None }).collect::<Vec<_>>());
         assert_eq!(vox_of(&w, id).walks as i32, want, "level {level}: the walks of the day");
     }
 }
