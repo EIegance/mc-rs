@@ -37,7 +37,7 @@ fn dump(s: &mut Stage, idx: usize) -> String {
         st.inflight.len(),
         st.ready.len(),
         st.unload.len(),
-        st.cells.len(),
+        st.offsets.len(),
         st.cursor,
         st.ticket,
         p.pending_chunks.len(),
