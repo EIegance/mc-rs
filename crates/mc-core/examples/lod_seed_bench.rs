@@ -41,6 +41,12 @@ pub fn main() {
     let arg = |name: &str, default: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| default.to_string());
     let radius: i32 = arg("--radius", if quick { "24" } else { "80" }).parse().unwrap();
     let name = arg("--world", "vanilla");
+    if let Some(id) = args.iter().position(|a| a == "--preset").and_then(|i| args.get(i + 1)) {
+        for id in id.split(',') {
+            preset_bench(id, quick);
+        }
+        return;
+    }
     let info = world(&name);
     println!("world {name}: seed {}, bounds {}..{}, config stamp {:08x}", info.seed, info.bounds.min_y, info.bounds.max_y, info.stamp());
 
@@ -153,4 +159,42 @@ fn plan(radius: i32) -> Vec<(u8, i32, i32)> {
     }
     out.sort_by_key(|&(l, x, z)| (std::cmp::Reverse(l), (x * x + z * z) as i64));
     out
+}
+
+/// `--preset ID`: per level, the mean ms per node over a few nodes of a world gen preset, and an FNV hash of the nodes' blocks, metadata and sky light
+/// (the same on every build that keeps the LOD data: the before / after proof of a seedgen speed-up).
+fn preset_bench(id: &str, quick: bool) {
+    let cfg = mc_worldgen_config::preset(id).unwrap_or_else(|| panic!("preset {id}"));
+    let bounds = if id.contains("tall") || cfg.gen.terrain.max_height > 256 { WorldBounds::TALL } else { WorldBounds::VANILLA };
+    let info = SeedInfo::new(4242, Arc::new(cfg.gen.clone()), bounds);
+    let mut s = Sampler::new(&info).expect("supported");
+    let _ = s.node(2, 7, 7);
+    let n = if quick { 2 } else { 4 };
+    println!("preset {id}: bounds {}..{}", bounds.min_y, bounds.max_y);
+    let mut all = 0xcbf29ce484222325u64;
+    for level in 0..=5u8 {
+        let mut h = 0xcbf29ce484222325u64;
+        let t0 = Instant::now();
+        let mut nodes = Vec::new();
+        for k in 0..n {
+            nodes.push(s.node(level, 11 + 3 * k, -9 + 2 * k));
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        for m in &nodes {
+            for (row, sec) in m {
+                h = (h ^ *row as u64).wrapping_mul(0x100000001b3);
+                for y in 0..16 {
+                    for z in 0..16 {
+                        for x in 0..16 {
+                            let v = sec.get_block(x, y, z) as u64 | (sec.get_metadata(x, y, z) as u64) << 16 | (sec.get_sky_light(x, y, z) as u64) << 24;
+                            h = (h ^ v).wrapping_mul(0x100000001b3);
+                        }
+                    }
+                }
+            }
+        }
+        all = (all ^ h).wrapping_mul(0x100000001b3);
+        println!("BENCH {id} L{level} ms/node {ms:.2} hash {h:016x}");
+    }
+    println!("BENCH {id} HASH {all:016x}");
 }
