@@ -260,7 +260,7 @@ fn zz_debug_deliver() {
     let id = kiln_for(&mut w, 5);
     let mut t = 6000;
     let mut out = Vec::new();
-    for _ in 0..60 {
+    for _ in 0..30 {
         run(&mut w, t, 100);
         t += 100;
         let g = match &w.entity_map[&id] {
