@@ -475,6 +475,7 @@ impl DedicatedSettings {
             guards: vox_part("vox-guards"),
             patrols: vox_part("vox-patrols"),
             cleric_magic: vox_part("vox-cleric-magic"),
+            summon: vox_part("vox-cleric-summon"),
             village_life: vox_part("vox-village-life"),
             hostile: vox_part("vox-hostile-villages"),
             work: vox_part("vox-village-work"),

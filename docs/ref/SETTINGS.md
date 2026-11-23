@@ -236,6 +236,7 @@ Every key of the settings registry: 347 rows on 9 pages, in registry order, one 
 | `vox_guards` | Guards | `on` | on / off | - | Next world | - | The guard profession and the guard post; the smiths of the village arm the guards. |
 | `vox_patrols` | Guard Patrols | `on` | on / off | - | Next world | - | Guards form ranked patrol groups that march out at dusk and keep monsters away from the walls. |
 | `vox_cleric_magic` | Cleric Magic | `on` | on / off | - | Next world | - | Clerics splash potions to defend the village by day; high-level clerics support a patrol at night. |
+| `vox_cleric_summon` | Cleric Summons | `on` | on / off | - | Next world | - | In a village fight, a master cleric conjures two or three spectral minions that fight the monsters for half a minute. |
 | `vox_village_life` | Village Life | `on` | on / off | - | Next world | - | Funerals, feasts, village tiers, a food chest at the bell, animal pens, moving house and clothing. |
 | `vox_hostile` | Hostile Villages | `on` | on / off | - | Next world | - | About one new village in twenty is held by bandits; kill their guards to conquer it and open its vault. |
 | `vox_village_work` | Village Work | `on` | on / off | - | Next world | - | Villagers meet on open ground, hand out food, keep workstation stores, deliver goods and farm like 1.14. |

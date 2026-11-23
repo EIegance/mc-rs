@@ -3186,6 +3186,9 @@ pub struct LivingBase {
     pub custom_name_visible: bool,
     /// The content-pack entity variant this mob is (ST-5): the tag stays on a mob whose pack is gone (then inert, see `variants`).
     pub variant: Option<std::sync::Arc<crate::variants::VariantTag>>,
+    /// VOX-CLERIC-SUMMON: a spectral minion a master cleric conjured (not a real monster: no drops, no XP, no daylight burning, no mob cap, never saved; the clients
+    /// draw it tinted). Set before the mob is added to the world; `world/vox/summon.rs`.
+    pub minion: bool,
     /// `MobEntity.leashed` and `leashHolder` (an entity id, its network id for the packets, and what `writeCustomNbt` saves of
     /// it), the `Leash` tag a loaded mob still has to resolve (`leashNbt`), and `PathFinderMobEntity.leechedNavigation`.
     pub leashed: bool,
@@ -3366,6 +3369,7 @@ impl Clone for LivingBase {
             custom_name: self.custom_name.clone(),
             custom_name_visible: self.custom_name_visible.clone(),
             variant: self.variant.clone(),
+            minion: self.minion,
             leashed: self.leashed.clone(),
             leash_holder: self.leash_holder.clone(),
             leash_holder_nid: self.leash_holder_nid.clone(),
@@ -3534,6 +3538,7 @@ impl LivingBase {
             custom_name: _,
             custom_name_visible: _,
             variant: _,
+            minion: _,
             leashed: _,
             leash_holder: _,
             leash_holder_nid: _,
@@ -3682,6 +3687,7 @@ impl LivingBase {
         self.custom_name.clone_from(&source.custom_name);
         self.custom_name_visible.clone_from(&source.custom_name_visible);
         self.variant.clone_from(&source.variant);
+        self.minion = source.minion;
         self.leashed.clone_from(&source.leashed);
         self.leash_holder.clone_from(&source.leash_holder);
         self.leash_holder_nid.clone_from(&source.leash_holder_nid);
@@ -4001,6 +4007,7 @@ impl LivingBase {
             custom_name: mc_jvm::JString::new(),
             custom_name_visible: false,
             variant: None,
+            minion: false,
             leashed: false,
             leash_holder: None,
             leash_holder_nid: -1,

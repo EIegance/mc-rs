@@ -95,6 +95,7 @@ pub const KEYS: &[&str] = &[
     "vox_guards",
     "vox_patrols",
     "vox_cleric_magic",
+    "vox_cleric_summon",
     "vox_village_life",
     "vox_hostile",
     "vox_village_work",
@@ -280,6 +281,7 @@ pub struct ExtOptions {
     /// Alpha 2 (`vox-patrols`, `vox-cleric-magic`, `vox-village-life`, `vox-hostile-villages`; default on).
     pub vox_patrols: bool,
     pub vox_cleric_magic: bool,
+    pub vox_cleric_summon: bool,
     pub vox_village_life: bool,
     pub vox_hostile: bool,
     /// Alpha 5 (`vox-village-work`, A5-0; default on): the meeting area, food hand-outs, workstation stores, 1.14 farming, visible pens.
@@ -429,6 +431,7 @@ impl Default for ExtOptions {
             vox_guards: true,
             vox_patrols: true,
             vox_cleric_magic: true,
+            vox_cleric_summon: true,
             vox_village_life: true,
             vox_hostile: true,
             vox_village_work: true,
@@ -548,6 +551,7 @@ impl ExtOptions {
             "vox_guards" => on_off(self.vox_guards),
             "vox_patrols" => on_off(self.vox_patrols),
             "vox_cleric_magic" => on_off(self.vox_cleric_magic),
+            "vox_cleric_summon" => on_off(self.vox_cleric_summon),
             "vox_village_life" => on_off(self.vox_village_life),
             "vox_hostile" => on_off(self.vox_hostile),
             "vox_village_work" => on_off(self.vox_village_work),
@@ -661,6 +665,7 @@ impl ExtOptions {
             "vox_guards" => parse_bool(value).map(|v| self.vox_guards = v).is_some(),
             "vox_patrols" => parse_bool(value).map(|v| self.vox_patrols = v).is_some(),
             "vox_cleric_magic" => parse_bool(value).map(|v| self.vox_cleric_magic = v).is_some(),
+            "vox_cleric_summon" => parse_bool(value).map(|v| self.vox_cleric_summon = v).is_some(),
             "vox_village_life" => parse_bool(value).map(|v| self.vox_village_life = v).is_some(),
             "vox_hostile" => parse_bool(value).map(|v| self.vox_hostile = v).is_some(),
             "vox_village_work" => parse_bool(value).map(|v| self.vox_village_work = v).is_some(),
@@ -1235,6 +1240,7 @@ mod tests {
             vox_guards: false,
             vox_patrols: false,
             vox_cleric_magic: false,
+            vox_cleric_summon: false,
             vox_village_life: false,
             vox_hostile: false,
             vox_village_work: false,
@@ -1621,6 +1627,7 @@ taau_sharpness=30");
             want.vox_guards = true;
             want.vox_patrols = true;
             want.vox_cleric_magic = true;
+            want.vox_cleric_summon = true;
             want.vox_village_life = true;
             want.vox_hostile = true;
             want.vox_village_work = true;

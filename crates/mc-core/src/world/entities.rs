@@ -117,6 +117,8 @@ pub mod section_class {
     pub fn of(e: &Entity) -> u8 {
         match e {
             Entity::Player(_) => PLAYER,
+            // (VOX-CLERIC-SUMMON: a spectral minion is a plain mob: not a monster, nothing flees from it)
+            Entity::PathMob(m) if m.living.minion => MOB,
             Entity::PathMob(m) if matches!(m.kind, crate::entity::MobKind::Zombie | crate::entity::MobKind::ZombiePigman) => MOB | FLEE | MONSTER,
             Entity::PathMob(m) if matches!(m.kind, crate::entity::MobKind::Ocelot) => MOB | FLEE,
             Entity::PathMob(m) if crate::world::targets::is_monster_kind(m.kind) => MOB | MONSTER,
@@ -286,7 +288,7 @@ impl World {
             _ => 0.0f32,
         };
         self.removed_eyes.insert(id, eye);
-        if matches!(gone, Entity::PathMob(c) if super::targets::is_monster_kind(c.kind)) {
+        if matches!(gone, Entity::PathMob(c) if super::targets::is_monster_kind(c.kind) && !c.living.minion) {
             self.removed_monster.insert(id);
         }
     }

@@ -113,6 +113,8 @@ impl World {
                     None
                 }
             }
+            // (VOX-CLERIC-SUMMON: a spectral minion takes its target from its cleric's village, never a player of its own accord)
+            MobKind::Spider | MobKind::CaveSpider if l.minion => None,
             MobKind::Spider | MobKind::CaveSpider => {
                 let b = self.entity_brightness(e);
                 let found = if b < 0.5f32 { self.old_nearest_player(detect, e.x, e.y, e.z, 16.0) } else { None };
@@ -216,7 +218,7 @@ impl World {
         if matches!(kind, MobKind::Spider | MobKind::CaveSpider) {
             let b = self.entity_brightness(e);
             // (DEEP-HUNT: a hunting spider does not lose interest in the light)
-            if b > 0.5f32 && !self.hunting && l.random.next_int_bounded(100) == 0 {
+            if b > 0.5f32 && !self.hunting && !l.minion && l.random.next_int_bounded(100) == 0 {
                 m.walk_target = None;
                 return;
             }

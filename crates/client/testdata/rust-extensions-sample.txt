@@ -46,6 +46,7 @@ vox_happiness=off
 vox_guards=off
 vox_patrols=off
 vox_cleric_magic=off
+vox_cleric_summon=off
 vox_village_life=off
 vox_hostile=off
 vox_village_work=off

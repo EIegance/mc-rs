@@ -256,11 +256,17 @@ fn registration(e: &Entity) -> Vec<(i32, SyncedValue)> {
     if let Some(key) = variant_key(e) {
         v.push((VARIANT_DATA, Str(mc_net::JString::from(key))));
     }
+    // (VOX-CLERIC-SUMMON) a spectral minion: the clients draw it tinted; an older client stores the unknown slot and draws a plain mob
+    if matches!(e, Entity::PathMob(m) if m.living.minion) {
+        v.push((MINION_DATA, Byte(1)));
+    }
     v
 }
 
 /// The synced data slot that carries an entity variant's key (`pack_id:name`) to our clients (vanilla's mobs use up to 22).
 pub const VARIANT_DATA: i32 = 30;
+/// The synced data slot (a byte) of a spectral minion of a master cleric (VOX-CLERIC-SUMMON); only a minion has it.
+pub const MINION_DATA: i32 = 29;
 
 /// The key of the active entity variant a mob is.
 fn variant_key(e: &Entity) -> Option<&str> {
@@ -409,6 +415,9 @@ fn current_into(e: &Entity, v: &mut Vec<(i32, SyncedValue)>) {
     }
     if let Some(key) = variant_key(e) {
         v.push((VARIANT_DATA, Str(mc_net::JString::from(key))));
+    }
+    if matches!(e, Entity::PathMob(m) if m.living.minion) {
+        v.push((MINION_DATA, Byte(1)));
     }
 }
 

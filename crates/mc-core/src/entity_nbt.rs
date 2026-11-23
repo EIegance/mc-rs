@@ -378,6 +378,10 @@ pub fn write_entity_for_chunk(world: &World, e: &Entity) -> Option<NbtCompound> 
 /// sits on (`writeNbtWithoutId`: the vehicle's own `writeNbt`, so its vehicle in turn; never a rider). None for an entity
 /// that is removed or has no saved form. The differential tests' per-tick entity record (`enbt`) is made from it.
 pub fn write_entity_riding(world: &World, e: &Entity) -> Option<NbtCompound> {
+    // VOX-CLERIC-SUMMON: a spectral minion is never saved (it is gone with its chunk, its fight or its half minute)
+    if matches!(e, Entity::PathMob(m) if m.living.minion) {
+        return None;
+    }
     let mut n = write_entity_with_rider(e)?;
     if let Some(v) = e.base().vehicle {
         if let Some(ve) = world.entity_map.get(&v) {

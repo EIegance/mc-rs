@@ -134,6 +134,10 @@ impl World {
         if cfg.parts.cleric_magic && ax.vil.vox.as_ref().is_some_and(|v| v.prof == Prof::Cleric) {
             self.vox_cleric_tick(&cfg, e, l, ax);
         }
+        // VOX-CLERIC-SUMMON: a master cleric conjures minions in a village fight (`minions.rs`)
+        if cfg.parts.summon && ax.vil.vox.as_ref().is_some_and(|v| v.prof == Prof::Cleric) {
+            self.vox_cleric_summon_tick(&cfg, e, ax);
+        }
         if cfg.parts.village_life && self.time % 10 == 0 {
             if ax.age < 0 && cfg.parts.work {
                 // K2/K3 (children, `kids.rs`): a child's hand holds what its beat gave it (a token of a trade it watches, a snowball)

@@ -1289,6 +1289,12 @@ pub static SETTINGS: &[Setting] = &[
         .parent("villager_overhaul")
         .hint("Clerics splash potions to defend the village by day; high-level clerics support a patrol at night.")
         .at(U::Gameplay, "Villagers"),
+    tog("vox_cleric_summon", Villagers, "Cleric Summons", "on", NextWorld)
+        .ext()
+        .integrated("vox-cleric-summon")
+        .parent("villager_overhaul")
+        .hint("In a village fight, a master cleric conjures two or three spectral minions that fight the monsters for half a minute.")
+        .at(U::Gameplay, "Villagers"),
     tog("vox_village_life", Villagers, "Village Life", "on", NextWorld)
         .ext()
         .integrated("vox-village-life")
