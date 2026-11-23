@@ -711,8 +711,8 @@ class OracleOnly(unittest.TestCase):
 
     def test_defaults_name_civo_gcp_retired(self):
         self.assertEqual(remote.DEFAULT_VM, "civo")
-        self.assertEqual(remote.AUTO_VMS, ("civo", "aws"))
-        self.assertEqual(remote.GOLDENS_VMS, ("oracle", "civo", "aws"))
+        self.assertEqual(remote.AUTO_VMS, ("civo",))
+        self.assertEqual(remote.GOLDENS_VMS, ("oracle", "civo"))
         self.assertIn("gcp", remote.VMS)  # still named: its draining jobs attach and status
         self.assertNotIn("gcp", remote.RETIRED_VMS)  # a retired name refuses every ssh from its day, which would stop the draining jobs
         self.assertEqual((remote.vm_slots("civo"), remote.vm_jobs("civo"), remote.vm_floor_gb("civo")), (1, 14, 40))
