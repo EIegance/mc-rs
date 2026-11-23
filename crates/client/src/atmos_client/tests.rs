@@ -552,13 +552,11 @@ fn the_full_tier_hands_the_renderer_the_haze_and_leaves_the_fog_end_to_the_game(
     assert!(!off.full_active() && off.full_frame(1.0, cam, ident).is_none());
     assert!(off.simple_fog(1.0, 70.0, 160.0).unwrap().far < 160.0, "Simple shortens the fog end");
     // no profile at the camera: no frame, no tint
-    let mut at = AtmosClient::default();
-    at.full = true;
+    let mut at = AtmosClient { full: true, ..Default::default() };
     at.tick_with(Quality::Off, true, Some(loaded.clone()), &input(&plains, &lit));
     assert!(at.full_frame(1.0, cam, ident).is_none() && at.simple_fog(1.0, 70.0, 160.0).is_none());
     // in the desert: the haze goes to the renderer as the profile has it, the fog end is the game's, the colour and the sky take the tint
-    let mut at = AtmosClient::default();
-    at.full = true;
+    let mut at = AtmosClient { full: true, ..Default::default() };
     for _ in 0..10 {
         at.tick_with(Quality::Off, true, Some(loaded.clone()), &input(&desert, &lit));
     }
