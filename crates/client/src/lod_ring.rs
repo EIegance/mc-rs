@@ -558,7 +558,7 @@ mod tests {
         assert!(!drop_is_covered(old, cam, 9, &every, &none), "nothing ready: the drop waits");
         assert!(drop_is_covered(old, cam, 9, &every, &every));
         assert!(drop_is_covered(old, cam, 9, &none, &none), "no real mesh to lose: nothing to wait for");
-        assert!(drop_is_covered(old, cam, 9, &every, &inside) == false, "the inside columns being ready is no help");
+        assert!(!drop_is_covered(old, cam, 9, &every, &inside), "the inside columns being ready is no help");
         assert!(drop_is_covered(old, cam, 33, &every, &none), "no drop: nothing to wait for");
         assert!(drop_is_covered(old, cam, 41, &every, &none), "a bigger window: nothing to wait for");
         // one annulus column not ready

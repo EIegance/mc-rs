@@ -568,7 +568,7 @@ mod real {
         /// True when the window does not shrink.
         fn drop_is_covered(&self, a: &DrawArgs<'_>, player: (i32, i32)) -> bool {
             let Some(w) = a.window else { return true };
-            if a.target_count <= 0 || a.target_count >= w.1 - w.0 + 1 {
+            if a.target_count <= 0 || a.target_count > w.1 - w.0 {
                 return true;
             }
             let reach = (a.distance_chunks as i32).max(1);
