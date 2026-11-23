@@ -82,6 +82,33 @@ pub fn read_pack(pack: &ContentPack) -> PackAtmos {
     read_entries(&pack.entries)
 }
 
+/// ATM-6: what the atmosphere of these packs is, as a hash: the pack ids and their `particles/`, `atmosphere/` and `textures/particle/` entries in
+/// order, nothing else. `None` when no pack brings an atmosphere entry. A live re-offer of packs whose key did not change leaves the running
+/// atmosphere alone (an entity or loot change of the same pack is not an atmosphere change).
+pub fn atmos_key<'a>(packs: impl IntoIterator<Item = &'a ContentPack>) -> Option<String> {
+    let mut all = Vec::new();
+    for p in packs {
+        let mut any = false;
+        for (name, data) in &p.entries {
+            if !(name.starts_with("particles/") || name.starts_with("atmosphere/") || name.starts_with("textures/particle/")) {
+                continue;
+            }
+            if !any {
+                any = true;
+                all.extend_from_slice(b"pack\0");
+                all.extend_from_slice(p.manifest.id.as_bytes());
+                all.push(0);
+            }
+            all.extend_from_slice(name.as_bytes());
+            all.push(0);
+            all.extend_from_slice(data.len().to_string().as_bytes());
+            all.push(0);
+            all.extend_from_slice(data);
+        }
+    }
+    (!all.is_empty()).then(|| mc_worldgen_config::canonical::sha256_hex(&all))
+}
+
 /// As [`read_pack`], over the entries of a pack by name.
 pub fn read_entries(entries: &BTreeMap<String, Vec<u8>>) -> PackAtmos {
     let mut out = PackAtmos::default();
