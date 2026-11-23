@@ -235,8 +235,8 @@ impl World {
         let now = self.time;
         !vox.rt.warden.posts.iter().any(|w| w.guard == id)
             && !vox.rt.rally.joined.contains_key(&id)
-            && !vox.rt.tactics.of.get(&id).is_some_and(|t| t.stance.pins())
-            && !vox.rt.menace.back.get(&id).is_some_and(|(_, until)| *until > now)
+            && !vox.rt.tactics.fights.get(&id).is_some_and(|t| t.stance.pins())
+            && !vox.rt.tactics.fights.get(&id).and_then(|f| f.back).is_some_and(|(_, until)| until > now)
     }
 
     /// Whether guard `id` holds a door now.

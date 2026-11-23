@@ -4,7 +4,7 @@
 //! 1. **Creepers.** Archer guards (a bow kit in the post store) take a creeper as a target and shoot it (`combat.rs` `vox_guard_cands`, `targets.rs` `track_can_target`, `archers.rs`
 //!    `vox_bow_now`: at any range, never the sword). Every other guard never runs up to one. VOX-GUARD-FIGHT-3 (playtest 0.7.19 P19-V5, user 2026-11-22): a creeper is a constraint on
 //!    a fighting guard's place, never a reason to stop fighting: every guard steps out of a lit fuse ([`KEEP_HISS`], straight back, one cell for the whole fuse) and comes back
-//!    ([`World::vox_menace_backoff`] in the pursuit hooks of the attack goals); a guard with no target also keeps [`KEEP`] from an unlit one ([`World::vox_menace_guard_cell`]).
+//!    ([`World::vox_menace_backoff`] in the pursuit hooks of the attack goals); a guard with no target also keeps [`KEEP`] from an unlit one (`tactics.rs` `vox_fight_idle_tick`).
 //!    A villager flees a hissing creeper, or one that hunts a villager (`villagers.rs` `FleeZombie`, [`World::vox_menace_flee_creepers`]).
 //! 2. **The crater.** A creeper that blows inside a village with a guard of the village near records the blocks it destroys in the village's damage ledger (the sapper's
 //!    machinery: `vox_ext/threat/damage.rs`, the masons rebuild them over the next work windows for nothing but their time), but only the blocks of the village's buildings
@@ -125,8 +125,6 @@ pub struct MenaceRt {
     pub houses: Vec<House>,
     /// The monsters inside or at an infested house.
     pub house_mobs: HashSet<u64>,
-    /// Guard -> (the cell it backs off to, until).
-    pub back: HashMap<u64, ([i32; 3], i64)>,
     pub blast: Option<Blast>,
     /// House door -> the world time of its last alert.
     pub alerted: HashMap<[i32; 3], i64>,
@@ -181,6 +179,9 @@ impl World {
         let mut houses: Vec<House> = Vec::new();
         let mut mobs: HashSet<u64> = HashSet::new();
         let mut alerts: Vec<Alert> = Vec::new();
+        // (VOX-FIGHT-RB23: each village's monsters, for its threat board)
+        let board = super::combat::ab::on(super::combat::ab::BOARD);
+        let mut board_mons: Vec<super::board::VillageMons> = Vec::new();
         for &a in &self.villages.list {
             let v = &self.villages.arena[a];
             let (c, r) = (v.center, f64::from(v.radius.max(16)));
@@ -192,12 +193,16 @@ impl World {
             let doors: Vec<DoorPoint> = v.doors.iter().filter_map(|&d| self.villages.doors.get(d)).map(|d| ([d.x, d.y, d.z], inside_of(d.x, d.y, d.z, d.indoors_offset_x, d.indoors_offset_z), (f64::from(d.indoors_offset_x), f64::from(d.indoors_offset_z)))).collect();
             let b = Aabb::new(cx - rr, cy - 24.0, cz - rr, cx + rr, cy + 24.0, cz + rr);
             let em = &self.entity_map;
+            let mut bm: Vec<super::board::Mon> = Vec::new();
             self.for_each_in_box_of(&b, section_class::MONSTER, |id, en| {
                 let Entity::PathMob(m) = en else { return };
                 if m.base.removed || m.living.health <= 0.0 || !super::super::targets::is_monster_kind(m.kind) || m.kind == MobKind::Enderman {
                     return;
                 }
                 let p = [m.base.x, m.base.y, m.base.z];
+                if board {
+                    bm.push((id, p, m.kind, m.mob.attack_target));
+                }
                 if m.kind == MobKind::Creeper {
                     let hiss = m.living.creeper_fuse.is_some() && m.living.creeper_dir > 0;
                     let hunts = m.mob.attack_target.is_some_and(|t| matches!(em.get(&t), Some(Entity::PathMob(o)) if o.kind == MobKind::Villager));
@@ -218,6 +223,9 @@ impl World {
                     }
                 }
             });
+            if !bm.is_empty() {
+                board_mons.push((a, b, bm));
+            }
         }
         creepers.sort_by_key(|c| c.id);
         creepers.dedup_by_key(|c| c.id);
@@ -228,9 +236,6 @@ impl World {
             m.creepers = creepers;
             m.houses = houses;
             m.house_mobs = mobs;
-            if m.back.len() > 64 {
-                m.back.retain(|_, (_, until)| *until > now);
-            }
             let open: Vec<[i32; 3]> = m.houses.iter().map(|h| h.door).collect();
             m.alerted.retain(|d, _| open.contains(d));
             for (a, door, cell) in alerts {
@@ -243,6 +248,9 @@ impl World {
         for (a, cell) in due {
             self.vox_guard_alert(a, cell);
             self.vox_menace_dispatch(a, cell);
+        }
+        if board {
+            self.vox_board_build(board_mons, None);
         }
     }
 
@@ -294,7 +302,7 @@ impl World {
     /// The retreat cell of guard `e` from the creeper `c` (the cell kept `BACK_KEEP_TICKS`, so the guard walks one way).
     fn vox_menace_back_cell(&mut self, e: &EntityBase, c: &Creeper) -> Option<[i32; 3]> {
         let now = self.time;
-        if let Some(&(cell, until)) = self.vox.as_ref().and_then(|v| v.rt.menace.back.get(&e.id)) {
+        if let Some((cell, until)) = self.vox.as_ref().and_then(|v| v.rt.tactics.fights.get(&e.id)).and_then(|f| f.back) {
             // (one cell for the whole fuse, straight back: a cell picked anew every few ticks from the side turns was an orbit, review R4)
             if until > now && horiz(c.pos, [f64::from(cell[0]) + 0.5, f64::from(cell[1]), f64::from(cell[2]) + 0.5]) >= horiz(c.pos, [e.x, e.y, e.z]) {
                 return Some(cell);
@@ -302,40 +310,51 @@ impl World {
         }
         let cell = self.vox_menace_clear_cell([e.x, e.y, e.z], c.pos)?;
         if let Some(v) = self.vox.as_mut() {
-            v.rt.menace.back.insert(e.id, (cell, now + BACK_KEEP_TICKS));
+            // (VOX-FIGHT-RB1: the step-out is part of the guard's fight record)
+            let f = v.rt.tactics.fights.entry(e.id).or_default();
+            f.back = Some((cell, now + BACK_KEEP_TICKS));
+            f.seen = now;
             v.rt.menace.backoffs += 1;
         }
         Some(cell)
     }
 
-    /// The pursuit hook of the attack goals (`tactics.rs` `vox_tactics_move`): a guard within blast range of a creeper walks away from it instead of fighting on. `true` when it
-    /// moved (the goal's own chase is skipped; it still strikes and shoots from where it is).
-    pub(in crate::world) fn vox_menace_backoff(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, ax: &AnimalCtx) -> bool {
+    /// The `Evade` intent of a guard's fight record (`tactics.rs`: the pursuit hook of the attack goals with `lit_only`, the idle executor without): a guard within blast
+    /// range of a creeper walks away from it instead of fighting on. `Some(the creeper's feet)` when it moved (the goal's own chase is skipped; it still looks at its target,
+    /// strikes and shoots from where it is).
+    pub(in crate::world) fn vox_menace_backoff(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, ax: &AnimalCtx, lit_only: bool) -> Option<[f64; 3]> {
         if !self.vox.as_ref().is_some_and(|v| !v.rt.menace.creepers.is_empty()) || !self.vox_menace_on() {
-            return false;
+            return None;
         }
-        let Some((c, _)) = self.vox_menace_near_creeper([e.x, e.y, e.z], true) else { return false };
-        let Some(cell) = self.vox_menace_back_cell(e, &c) else { return false };
+        let (c, _) = self.vox_menace_near_creeper([e.x, e.y, e.z], lit_only)?;
+        let cell = self.vox_menace_back_cell(e, &c)?;
         let to = (f64::from(cell[0]) + 0.5, f64::from(cell[1]), f64::from(cell[2]) + 0.5);
         // (P19-V2: the step out is the plain navigation to the cell, not the villager walk: its path budget and retry pause left a guard standing at a lit fuse)
         let going = nav.path.as_ref().is_some_and(|p| p.length > 0 && p.nodes.get(p.length as usize - 1) == Some(&(cell[0], cell[1], cell[2])));
         if !going && !self.nav_move_to(e, l, nav, to.0, to.1, to.2, super::guards::COMBAT_SPEED, ax.safe_fall) {
-            if let Some(v) = self.vox.as_mut() {
-                v.rt.menace.back.remove(&e.id);
+            if let Some(f) = self.vox.as_mut().and_then(|v| v.rt.tactics.fights.get_mut(&e.id)) {
+                f.back = None;
             }
-            return false;
-        }
-        true
-    }
-
-    /// The pick of a guard with no target (`guards.rs` `vox_guard_pick`): a creeper within blast range sends it to a cell out of it.
-    pub(in crate::world) fn vox_menace_guard_cell(&mut self, e: &EntityBase) -> Option<(i32, i32, i32)> {
-        if !self.vox.as_ref().is_some_and(|v| !v.rt.menace.creepers.is_empty()) || !self.vox_menace_on() {
             return None;
         }
-        let (c, _) = self.vox_menace_near_creeper([e.x, e.y, e.z], false)?;
-        let cell = self.vox_menace_back_cell(e, &c)?;
-        Some((cell[0], cell[1], cell[2]))
+        if let Some(f) = self.vox.as_mut().and_then(|v| v.rt.tactics.fights.get_mut(&e.id)) {
+            f.intent = super::tactics::Intent::Evade;
+        }
+        Some(c.pos)
+    }
+
+    /// The nearest live creeper within `r` blocks (horizontal; 5 up or down) of `p` that hunts nobody: its feet (VOX-FIGHT-RB1: the hold of a guard that stepped out of
+    /// its range; a creeper that hunts walks in, the guard keeps backing off instead).
+    pub(in crate::world) fn vox_menace_creeper_within(&self, p: [f64; 3], r: f64) -> Option<[f64; 3]> {
+        let m = &self.vox.as_ref()?.rt.menace;
+        m.creepers
+            .iter()
+            .filter_map(|c| match self.entity_map.get(&c.id) {
+                Some(Entity::PathMob(o)) if !o.base.removed && o.living.health > 0.0 && o.mob.attack_target.is_none() => Some([o.base.x, o.base.y, o.base.z]),
+                _ => None,
+            })
+            .filter(|c| (c[1] - p[1]).abs() <= 5.0 && horiz(*c, p) < r)
+            .min_by(|a, b| horiz(*a, p).total_cmp(&horiz(*b, p)))
     }
 
     /// The creepers a villager flees (`villagers.rs`, the `FleeZombie` of the zombie class): a hissing one, or one that hunts a villager, within `range` of the villager.

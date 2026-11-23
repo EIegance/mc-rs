@@ -106,7 +106,7 @@ fn voxtact_an_archer_with_no_line_to_a_creeper_walks_to_a_cell_with_one_and_shoo
                 target_of(&w, g),
                 health(&w, c),
                 mob(&w, g).is_some_and(|m| m.vil.vox.as_deref().is_some_and(|v| v.flags & crate::vox_ext::types::flag::ARCHER != 0)),
-                w.vox.as_ref().unwrap().rt.vantage.go.get(&g),
+                w.vox.as_ref().unwrap().rt.tactics.fights.get(&g).and_then(|f| f.go),
                 w.vox.as_ref().unwrap().rt.menace.creepers.len()
             ));
         }
@@ -208,7 +208,7 @@ fn voxtact_an_archer_takes_a_creeper_in_the_open_at_any_distance_in_its_detectio
             hold_at(&mut w, c, 0.5, 61.0, cz);
             run(&mut w, 13000 + t, 1);
             if t % 50 == 0 {
-                trace.push(format!("t{t} g {:?} tgt {:?} c {} go {:?}", mob(&w, g).map(|m| (m.base.x.round(), m.base.z.round())), target_of(&w, g), health(&w, c), w.vox.as_ref().unwrap().rt.vantage.go.get(&g)));
+                trace.push(format!("t{t} g {:?} tgt {:?} c {} go {:?}", mob(&w, g).map(|m| (m.base.x.round(), m.base.z.round())), target_of(&w, g), health(&w, c), w.vox.as_ref().unwrap().rt.tactics.fights.get(&g).and_then(|f| f.go)));
             }
             took |= target_of(&w, g) == Some(c);
             if mob(&w, c).is_none() {

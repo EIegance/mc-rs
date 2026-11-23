@@ -328,6 +328,7 @@ pub(super) struct Run {
     /// Guards that ever carried the archer flag (a fletcher kit in their post's store).
     pub archers_flagged: usize,
     pub trace: String,
+    pub sched_fighting: u32,
 }
 
 fn raw(w: &World, id: u64) -> Option<&PathMob> {
@@ -361,6 +362,7 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
     let mut flagged: HashSet<u64> = HashSet::new();
     let creepers: HashSet<u64> = mons.iter().copied().filter(|&i| raw(&w, i).is_some_and(|m| m.kind == MobKind::Creeper)).collect();
     let mut trace = vec![];
+    let mut sw_trace: Vec<String> = vec![];
     for &id in guards.iter().chain(folk.iter()).chain(mons.iter()) {
         if let Some(m) = live(&w, id) {
             hp.insert(id, m.living.health);
@@ -449,9 +451,16 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
             let tgt = m.mob.attack_target.and_then(|x| live(&w, x).map(|o| (x, o)));
             if let Some((tid, o)) = tgt {
                 if mons.contains(&tid) {
+                    if m.goals.active.iter().any(|&i| matches!(m.goals.goals[i].1, crate::entity::Goal::VoxSchedule { .. })) {
+                        out.sched_fighting += 1;
+                    }
                     if let Some(prev) = last_target.insert(g, tid) {
                         if prev != tid && live(&w, prev).is_some() {
                             out.switches += 1;
+                            if sw_trace.len() < 24 {
+                                let dp = live(&w, prev).map_or(-1.0, |p| flat_d(m, p));
+                                sw_trace.push(format!("sw t{t} g{g} {prev}({dp:.1})->{tid}({:.1}) hp{:.0}", flat_d(m, o), m.living.health));
+                            }
                         }
                     }
                     if o.kind == MobKind::Creeper && !archer {
@@ -481,6 +490,9 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
             let drawing = tgt.is_some() && m.living.equipment[0].as_ref().is_some_and(|s| s.id == BOW);
             if still && near && !contact && !drawing {
                 out.idle += 1;
+                if sw_trace.len() < 24 && out.idle % 20 == 1 {
+                    sw_trace.push(format!("idle t{t} g{g} {:.0},{:.0} tg{:?}", pos.0, pos.2, m.mob.attack_target));
+                }
             }
         }
         if in_door >= 2 {
@@ -492,15 +504,28 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
         if live_mons.iter().any(|o| lf.iter().any(|f| flat_d(f, o) <= 6.0) && !lg.iter().any(|g| flat_d(g, o) <= 8.0)) {
             out.uncovered += 1;
         }
-        if t % 100 == 0 && trace.len() < 12 {
+        // (VOX-FIGHT-RB23B: `FIGHT_SCENE_AT=<tick>`: the scene line of the screenshot tool, `tools/scripts/voxcombat_shots.py` `--siege`, at that tick)
+        if std::env::var("FIGHT_SCENE_AT").ok().and_then(|v| v.parse::<i64>().ok()) == Some(t) {
+            let all: Vec<u64> = guards.iter().chain(folk.iter()).chain(mons.iter()).copied().collect();
+            trace.insert(0, format!("SCENE t{t} {}", super::combat_tests::scene_dump(&w, &all)));
+        }
+        if t == 12 || t == 32 {
+            let v = w.vox.as_ref().unwrap();
+            let bs: Vec<String> = v.rt.combat.boards.iter().map(|b| format!("rec{} g{:?} a{:?} t{:?}", b.rec, b.guards.iter().map(|g| (g.id, g.target)).collect::<Vec<_>>(), b.assign, b.threats.iter().map(|x| (x.id, x.vill_d.min(999.0) as i32)).collect::<Vec<_>>())).collect();
+            trace.push(format!("t{t} boards[{}] patrol{:?}", bs.join(" "), v.rt.assign));
+        }
+        // (`FIGHT_EVERY=<ticks>`: the trace's step, default 100)
+        let every: i64 = std::env::var("FIGHT_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
+        if t % every == 0 && trace.len() < 60 {
             let gs: Vec<String> = guards
                 .iter()
                 .map(|&g| match live(&w, g) {
-                    Some(m) => format!("{:.0},{:.0}h{:.0}{}", m.base.x, m.base.z, m.living.health, if m.mob.attack_target.is_some() { "*" } else { "" }),
+                    Some(m) => format!("{:.0},{:.0}h{:.0}{}", m.base.x, m.base.z, m.living.health, m.mob.attack_target.map_or(String::new(), |x| format!("*{x}"))),
                     None => "dead".into(),
                 })
                 .collect();
-            trace.push(format!("t{t} m{} g[{}]", live_mons.len(), gs.join(" ")));
+            let c = &w.vox.as_ref().unwrap().rt;
+            trace.push(format!("t{t} m{} g[{}] s{} u{} cv{}", live_mons.len(), gs.join(" "), c.combat.searches, c.combat.unreach.len(), c.vantage.cover_taken));
         }
         if live_mons.is_empty() {
             out.clear = t;
@@ -513,6 +538,7 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
     out.folk_dead = folk.iter().filter(|&&f| live(&w, f).is_none()).count();
     out.guards_dead = guards.iter().filter(|&&g| live(&w, g).is_none()).count();
     out.archers_flagged = flagged.len();
+    trace.extend(sw_trace);
     out.trace = trace.join(" | ");
     out
 }
@@ -549,6 +575,8 @@ enum M {
     Uncovered,
     Passive,
     DoorJam,
+    /// Guard-ticks with a monster as target while the schedule goal ran (VOX-FIGHT-RB1: the fight record owns a fighting guard, always 0).
+    Sched,
 }
 
 impl Agg {
@@ -578,6 +606,7 @@ impl Agg {
             M::Uncovered => self.sum(|r| r.uncovered as f64),
             M::Passive => self.sum(|r| r.passive as f64),
             M::DoorJam => self.sum(|r| r.door_jam as f64),
+            M::Sched => self.sum(|r| r.sched_fighting as f64),
         }
     }
 }
@@ -592,7 +621,7 @@ fn agg(scene: Scene) -> Agg {
 fn row(scene: Scene, a: &Agg) -> String {
     let mons: usize = a.runs.iter().map(|r| r.mons).sum();
     format!(
-        "{:<4} {:<28} {:>2}/{:<2} {}/5 {:>5.0} {:>5.0} {:>2} {:>2} {:>5.1} {:>4.0} {:>6.1} {:>3.0} {:>5.0} {:>4.0} {:>2}/{:<2} {:>3.0} {:>4.0} {:>5.0} {:>2.0} {:>4.0} {}",
+        "{:<4} {:<28} {:>2}/{:<2} {}/5 {:>5.0} {:>5.0} {:>2} {:>2} {:>5.1} {:>4.0} {:>6.1} {:>3.0} {:>5.0} {:>4.0} {:>2}/{:<2} {:>3.0} {:>4.0} {:>5.0} {:>2.0} {:>4.0} {:>3.0} {}",
         scene.name(),
         scene.what(),
         a.get(M::Kills),
@@ -615,11 +644,12 @@ fn row(scene: Scene, a: &Agg) -> String {
         a.get(M::Uncovered),
         a.get(M::Passive),
         a.get(M::DoorJam),
+        a.get(M::Sched),
         scene.known_bad()
     )
 }
 
-const HEADER: &str = "scn  what                         kills clr clear  kill vd gd dmg/k up% path/k sw  idle fac% blast  swC swCt uncov pas jam known-bad";
+const HEADER: &str = "scn  what                         kills clr clear  kill vd gd dmg/k up% path/k sw  idle fac% blast  swC swCt uncov pas jam sch known-bad";
 
 /// A band: the metric may not get worse than `limit` (`Hi`: at most, `Lo`: at least).
 #[derive(Clone, Copy)]
@@ -631,33 +661,34 @@ enum B {
 /// The bands of a scene: the baseline of 2026-11-22 (vox-guard-tactics + main b2b1a9dc9) with room on the worse side (COMBAT-BENCH.md). The user's
 /// decisions are bands of their own: no sword on a creeper (D1, 2026-11-21) is 0 everywhere.
 fn bands(scene: Scene) -> Vec<B> {
-    let mut b = vec![B::Hi(M::SwordOnCreeper, 0.0), B::Hi(M::CreeperSwordTarget, 0.0)];
+    // (VOX-FIGHT-RB1: the schedule goal never runs for a guard with a target, in every scene)
+    let mut b = vec![B::Hi(M::SwordOnCreeper, 0.0), B::Hi(M::CreeperSwordTarget, 0.0), B::Hi(M::Sched, 0.0)];
     // (known-bad scenes: the band holds today's bad number; the goal of the rebuild is in COMBAT-BENCH.md)
     let extra: Vec<B> = match scene {
         Scene::A1 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 110.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 7.0), B::Hi(M::Switches, 1.0), B::Hi(M::Idle, 20.0), B::Hi(M::FacingPct, 10.0)],
-        Scene::A2 => vec![B::Lo(M::Kills, 6.0), B::Hi(M::GuardsDead, 5.0), B::Hi(M::DmgPerKill, 25.0), B::Lo(M::Uptime, 40.0), B::Hi(M::Switches, 12.0), B::Hi(M::FacingPct, 16.0)],
+        Scene::A2 => vec![B::Lo(M::Kills, 8.0), B::Hi(M::GuardsDead, 5.0), B::Hi(M::DmgPerKill, 16.0), B::Lo(M::Uptime, 40.0), B::Hi(M::Switches, 12.0), B::Hi(M::FacingPct, 16.0)],
         Scene::A3 => vec![
             B::Lo(M::Kills, 38.0),
             B::Lo(M::Cleared, 5.0),
-            B::Hi(M::Clear, 270.0),
+            B::Hi(M::Clear, 250.0),
             B::Hi(M::FolkDead, 0.0),
             B::Hi(M::GuardsDead, 0.0),
             B::Hi(M::DmgPerKill, 9.0),
             B::Lo(M::Uptime, 50.0),
-            B::Hi(M::Switches, 22.0),
+            B::Hi(M::Switches, 14.0),
             B::Hi(M::Idle, 60.0),
         ],
-        Scene::A4 => vec![B::Lo(M::Kills, 30.0), B::Lo(M::Cleared, 5.0), B::Hi(M::Clear, 340.0), B::Hi(M::FolkDead, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Uncovered, 550.0), B::Hi(M::Switches, 18.0), B::Hi(M::Idle, 40.0)],
-        Scene::A5 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::KillTime, 90.0), B::Hi(M::PathPerKill, 110.0), B::Hi(M::FacingPct, 10.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Booms, 0.0)],
+        Scene::A4 => vec![B::Lo(M::Kills, 30.0), B::Lo(M::Cleared, 5.0), B::Hi(M::Clear, 300.0), B::Hi(M::FolkDead, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Uncovered, 200.0), B::Hi(M::Switches, 18.0), B::Hi(M::Idle, 40.0)],
+        Scene::A5 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::KillTime, 90.0), B::Hi(M::PathPerKill, 25.0), B::Hi(M::FacingPct, 10.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Booms, 0.0)],
         // (user decision 2026-11-23: on a lit fuse every guard steps out: nobody in the blast)
         Scene::A6 => vec![B::Hi(M::GuardsDead, 0.0), B::Hi(M::InBlast, 0.0), B::Hi(M::Booms, 0.0), B::Hi(M::PathPerKill, 1500.0)],
         Scene::A7 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 240.0), B::Hi(M::Booms, 0.0), B::Hi(M::InBlast, 0.0), B::Hi(M::GuardsDead, 0.0)],
-        Scene::A8a => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 630.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 2.0)],
+        Scene::A8a => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 530.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 2.0)],
         Scene::A8b => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 760.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Idle, 4800.0)],
         Scene::A8c => vec![B::Hi(M::GuardsDead, 0.0), B::Hi(M::Idle, 4800.0)],
         Scene::A9 => vec![B::Lo(M::Kills, 10.0), B::Hi(M::Clear, 165.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 8.0), B::Hi(M::Switches, 8.0), B::Hi(M::FacingPct, 16.0)],
-        Scene::A10 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 110.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DoorJam, 0.0), B::Hi(M::Idle, 100.0)],
-        Scene::A11 => vec![B::Lo(M::Kills, 28.0), B::Lo(M::Cleared, 5.0), B::Hi(M::Clear, 320.0), B::Hi(M::FolkDead, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Passive, 2.0)],
+        Scene::A10 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 90.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DoorJam, 0.0), B::Hi(M::Idle, 60.0)],
+        Scene::A11 => vec![B::Lo(M::Kills, 28.0), B::Lo(M::Cleared, 5.0), B::Hi(M::Clear, 260.0), B::Hi(M::FolkDead, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Passive, 2.0)],
     };
     b.extend(extra);
     b
@@ -757,23 +788,58 @@ fn voxfight_bench_is_deterministic() {
     assert_eq!(format!("{a:?}"), format!("{b:?}"));
 }
 
+/// A scene's row and its rows with parts off (mask, numbers).
+type AbRow = (Scene, Agg, Vec<(u32, Agg)>);
+
 /// The whole table (`FIGHT_BENCH=1`; `=2` adds a trace per scene): every scene on its own thread.
 #[test]
 fn voxfight_bench_table() {
     let Ok(rep) = std::env::var("FIGHT_BENCH") else { return };
     let seed: usize = std::env::var("FIGHT_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
-    let rows: Vec<(Scene, Agg)> = std::thread::scope(|s| {
-        let hs: Vec<_> = Scene::ALL.iter().map(|&sc| s.spawn(move || (sc, agg(sc)))).collect();
+    // (VOX-FIGHT-RB23: `FIGHT_AB=<mask>` adds each scene again with the parts of `combat::ab` in the mask off, on the same thread)
+    // (a comma list: one more row per mask)
+    let masks: Vec<u32> = std::env::var("FIGHT_AB").map(|v| v.split(',').filter_map(|m| m.trim().parse().ok()).collect()).unwrap_or_default();
+    let rows: Vec<AbRow> = std::thread::scope(|s| {
+        // (`FIGHT_SCENES=A2,A4`: only those)
+        let only: Option<Vec<String>> = std::env::var("FIGHT_SCENES").ok().map(|v| v.split(',').map(|x| x.trim().to_string()).collect());
+        let hs: Vec<_> = Scene::ALL
+            .iter()
+            .filter(|sc| only.as_ref().is_none_or(|o| o.contains(&sc.name())))
+            .map(|&sc| {
+                let masks = masks.clone();
+                s.spawn(move || {
+                    let a = agg(sc);
+                    let b: Vec<(u32, Agg)> = masks
+                        .iter()
+                        .map(|&mask| {
+                            super::combat::ab::OFF.with(|o| o.set(mask));
+                            let b = agg(sc);
+                            super::combat::ab::OFF.with(|o| o.set(0));
+                            (mask, b)
+                        })
+                        .collect();
+                    (sc, a, b)
+                })
+            })
+            .collect();
         hs.into_iter().map(|h| h.join().expect("a scene")).collect()
     });
     let mut lines = vec![HEADER.to_string()];
-    for (sc, a) in &rows {
+    for (sc, a, b) in &rows {
         lines.push(row(*sc, a));
+        for (mask, b) in b {
+            lines.push(format!("{} (off {mask})", row(*sc, b)));
+        }
     }
     if rep == "2" {
-        for (sc, a) in &rows {
+        for (sc, a, b) in &rows {
             let r = &a.runs[seed.saturating_sub(1).min(4)];
-            lines.push(format!("{sc:?} seed {seed}: {}", r.trace.chars().take(300).collect::<String>()));
+            lines.push(format!("{sc:?} seed {seed}: {}", r.trace.chars().take(6000).collect::<String>()));
+            // (the rows with parts off: their trace too)
+            for (mask, b) in b {
+                let r = &b.runs[seed.saturating_sub(1).min(4)];
+                lines.push(format!("{sc:?} (off {mask}) seed {seed}: {}", r.trace.chars().take(6000).collect::<String>()));
+            }
         }
     }
     panic!("FIGHT BENCH\n{}", lines.join("\n"));
