@@ -106,8 +106,26 @@ impl Params {
     }
 }
 
-/// The settings now (the store's words, live).
+/// The settings now (the store's words, live). Memoised per thread on the store's edit generation (the environment is a process constant, so a
+/// word only changes through an edit or a re-read of the file, and both bump it): the per-tick callers pay one atomic load, not 11 store lookups
+/// with an environment read and a `String` each.
 pub fn params() -> Params {
+    thread_local! {
+        static MEMO: std::cell::Cell<Option<(u64, Params)>> = const { std::cell::Cell::new(None) };
+    }
+    let generation = settings_store::edit_generation();
+    if let Some((g, p)) = MEMO.with(|m| m.get()) {
+        if g == generation {
+            return p;
+        }
+    }
+    let p = params_uncached();
+    MEMO.with(|m| m.set(Some((generation, p))));
+    p
+}
+
+/// [`params`] read from the store every time.
+fn params_uncached() -> Params {
     let words: Vec<(&str, Option<String>)> = KEYS.iter().map(|&k| (k, settings_store::with(|s| s.effective(k, &|name| std::env::var(name).ok())))).collect();
     Params::from_words(&|k| words.iter().find(|(n, _)| *n == k).and_then(|(_, w)| w.clone()))
 }
@@ -128,6 +146,28 @@ pub fn words() -> Vec<(String, String)> {
 mod tests {
     use super::*;
     use mc_settings::{setting, Control};
+
+    #[test]
+    fn params_follow_the_store_through_the_memo() {
+        // the memo must give exactly what a fresh read gives, before and after an edit, a re-install and a file take-over
+        let same = || assert_eq!(params(), params_uncached());
+        same();
+        settings_store::with(|s| s.set("lod", Some("on")));
+        same();
+        assert!(params().enabled);
+        settings_store::with(|s| s.set("lod_distance", Some("96")));
+        same();
+        assert_eq!(params().distance_chunks, 96);
+        settings_store::with(|s| s.set("lod", None));
+        same();
+        assert!(!params().enabled);
+        settings_store::install(settings_store::Store::new(std::collections::HashMap::from([("lod".to_string(), "on".to_string())]), None));
+        same();
+        assert!(params().enabled);
+        settings_store::install(settings_store::Store::new(std::collections::HashMap::new(), None));
+        same();
+        assert!(!params().enabled);
+    }
 
     #[test]
     fn defaults_are_the_users_answers() {

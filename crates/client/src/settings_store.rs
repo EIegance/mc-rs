@@ -20,6 +20,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, SystemTime};
 
@@ -60,6 +61,19 @@ fn alias_key(name: &str) -> Option<&'static str> {
         .copied()
 }
 
+/// Counts every change of any store's words or edited keys (an edit, a re-read of the file, a take-over at save, a new or installed store): a view
+/// derived from the store (`lod_cfg::params`) is valid while this has not moved. Only ever grows, so a stale read errs on the side of re-deriving.
+static EDIT_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// The current edit generation (see [`EDIT_GENERATION`]).
+pub fn edit_generation() -> u64 {
+    EDIT_GENERATION.load(Ordering::Acquire)
+}
+
+fn bump_generation() {
+    EDIT_GENERATION.fetch_add(1, Ordering::AcqRel);
+}
+
 // ---- the store ----------------------------------------------------------------------------------------------------------------------
 
 /// The settings file as the game edits it: the `key=value` map of the file (so a key this build does not know survives), whether it changed since
@@ -84,6 +98,7 @@ pub struct Store {
 
 impl Store {
     pub fn new(file: HashMap<String, String>, path: Option<PathBuf>) -> Store {
+        bump_generation();
         Store { start: file.clone(), file, path, dirty: false, edited: HashSet::new(), stamp: None, unsaved: HashSet::new(), carried: Vec::new() }
     }
 
@@ -114,6 +129,7 @@ impl Store {
     /// Sets a key (`None`: removes it). True when that changed the options: the map, or an environment variable that no longer wins.
     pub fn set(&mut self, key: &str, value: Option<&str>) -> bool {
         let key = key.trim().to_ascii_lowercase();
+        bump_generation();
         let first = self.edited.insert(key.clone());
         let key_copy = key.clone();
         let changed = match value {
@@ -196,6 +212,7 @@ impl Store {
         self.edited.extend(taken.iter().cloned());
         self.carried.extend(taken);
         self.file = new;
+        bump_generation();
     }
 
     /// Takes the file over when its modification time is not the one this store wrote or read (a launcher edit during play). Returns the keys whose
@@ -218,6 +235,7 @@ impl Store {
         changed.dedup();
         self.edited.extend(changed.iter().cloned());
         self.file = new;
+        bump_generation();
         changed
     }
 }
@@ -404,6 +422,7 @@ pub fn with<R>(f: impl FnOnce(&mut Store) -> R) -> R {
 /// Replaces the store (a test).
 #[cfg(test)]
 pub fn install(store: Store) {
+    bump_generation();
     slot(|g| *g = Some(store));
 }
 
