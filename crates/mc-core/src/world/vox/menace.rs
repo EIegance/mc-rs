@@ -268,7 +268,9 @@ impl World {
         let Some((c, _)) = self.vox_menace_near_creeper([e.x, e.y, e.z], true) else { return false };
         let Some(cell) = self.vox_menace_back_cell(e, &c) else { return false };
         let to = (f64::from(cell[0]) + 0.5, f64::from(cell[1]), f64::from(cell[2]) + 0.5);
-        if !self.vox_walk_to(e, l, nav, to, super::guards::COMBAT_SPEED, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
+        // (P19-V2: the step out is the plain navigation to the cell, not the villager walk: its path budget and retry pause left a guard standing at a lit fuse)
+        let going = nav.path.as_ref().is_some_and(|p| p.length > 0 && p.nodes.get(p.length as usize - 1) == Some(&(cell[0], cell[1], cell[2])));
+        if !going && !self.nav_move_to(e, l, nav, to.0, to.1, to.2, super::guards::COMBAT_SPEED, ax.safe_fall) {
             if let Some(v) = self.vox.as_mut() {
                 v.rt.menace.back.remove(&e.id);
             }

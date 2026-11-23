@@ -58,116 +58,6 @@ fn hp(w: &World, id: u64) -> f32 {
     mob(w, id).map_or(0.0, |m| m.living.health)
 }
 
-#[test]
-fn fight3diag_crowd() {
-    let mut w = village_world();
-    w.ambient_darkness = 11;
-    let gs = [armed_at(&mut w, [2, 61, -4], 0.5, -2.5), armed_at(&mut w, [2, 61, 4], 0.5, 2.5), armed_at(&mut w, [-2, 61, 0], -1.5, 0.5)];
-    run(&mut w, NIGHT - 200, 200);
-    let zs: Vec<u64> = (0..6).map(|i| monster(&mut w, MobKind::Zombie, 16.5 + f64::from(i % 2) * 1.5, 61.0, -2.5 + f64::from(i / 2) * 2.0, true)).collect();
-    let mut out = vec![];
-    let mut path = [0.0f64; 3];
-    let mut last: Vec<(f64, f64, f64)> = gs.iter().map(|&g| at(&w, g)).collect();
-    for t in 0..1200 {
-        run(&mut w, NIGHT + t, 1);
-        for (i, &g) in gs.iter().enumerate() {
-            if alive(&w, g) {
-                let p = at(&w, g);
-                path[i] += (p.0 - last[i].0).hypot(p.2 - last[i].2);
-                last[i] = p;
-            }
-        }
-        if t % 10 == 0 {
-            let zl: Vec<String> = zs.iter().filter(|&&z| alive(&w, z)).map(|&z| {
-                let p = at(&w, z);
-                format!("{}:({:.1},{:.1})h{:.0}t{}", z % 1000, p.0, p.2, hp(&w, z), target_of(&w, z).map_or(0, |x| x % 1000))
-            }).collect();
-            out.push(format!("t{t} Z[{}]", zl.join(" ")));
-            for (i, &g) in gs.iter().enumerate() {
-                out.push(format!("  G{i}:{} {}", g % 1000, line(&w, g)));
-            }
-        }
-        if zs.iter().all(|&z| !alive(&w, z)) {
-            out.push(format!("cleared t{t}"));
-            break;
-        }
-    }
-    panic!("TRACE path {path:?}\n{}", out.join("\n"));
-}
-
-#[test]
-fn fight3diag_creeper() {
-    let mut w = village_world();
-    w.ambient_darkness = 11;
-    let a = armed_at(&mut w, [-6, 61, -6], -3.5, -3.5);
-    give_kit(&mut w, [-6, 61, -6]);
-    let gs = [a, armed_at(&mut w, [2, 61, -4], 0.5, -2.5), armed_at(&mut w, [2, 61, 4], 0.5, 2.5)];
-    let folk: Vec<u64> = (0..3).map(|i| villager_at(&mut w, -8.0 + f64::from(i) * 2.0, 6.5, false, [-8 + i * 2, 61, 9])).collect();
-    run(&mut w, NIGHT - 200, 200);
-    let c = monster(&mut w, MobKind::Creeper, 15.5, 61.0, 0.5, true);
-    let zs: Vec<u64> = (0..3).map(|i| monster(&mut w, MobKind::Zombie, 16.5, 61.0, -2.5 + f64::from(i) * 2.0, true)).collect();
-    let mut out = vec![];
-    for t in 0..1200 {
-        run(&mut w, NIGHT + t, 1);
-        if t % 10 == 0 {
-            let mut zl: Vec<String> = zs.iter().filter(|&&z| alive(&w, z)).map(|&z| {
-                let p = at(&w, z);
-                format!("{}:({:.1},{:.1})h{:.0}t{}", z % 1000, p.0, p.2, hp(&w, z), target_of(&w, z).map_or(0, |x| x % 1000))
-            }).collect();
-            if let Some(m) = mob(&w, c) {
-                zl.push(format!("C:({:.1},{:.1})h{:.0}t{} fuse{:?}/{}", m.base.x, m.base.z, m.living.health, target_of(&w, c).map_or(0, |x| x % 1000), m.living.creeper_fuse, m.living.creeper_dir));
-            }
-            out.push(format!("t{t} Z[{}] folk{}", zl.join(" "), folk.iter().filter(|&&f| alive(&w, f)).count()));
-            for (i, &g) in gs.iter().enumerate() {
-                out.push(format!("  G{i}:{} {}", g % 1000, line(&w, g)));
-            }
-        }
-        if zs.iter().all(|&z| !alive(&w, z)) && !alive(&w, c) {
-            out.push(format!("cleared t{t}"));
-            break;
-        }
-    }
-    panic!("TRACE\n{}", out.join("\n"));
-}
-
-#[test]
-fn fight3diag_pillar() {
-    let mut w = village_world();
-    w.ambient_darkness = 11;
-    for x in -1..=1 {
-        for z in -15..=-13 {
-            for y in 61..=64 {
-                put(&mut w, x, y, z, 1, 0);
-            }
-        }
-    }
-    let a = armed_at(&mut w, [-6, 61, -6], -3.5, -3.5);
-    give_kit(&mut w, [-6, 61, -6]);
-    let gs = [a, armed_at(&mut w, [2, 61, -4], 0.5, -2.5)];
-    run(&mut w, NIGHT - 200, 200);
-    let s = monster(&mut w, MobKind::Skeleton, 0.5, 65.0, -13.5, true);
-    let mut out = vec![];
-    for t in 0..900 {
-        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&s) {
-            let yaw = m.base.yaw;
-            World::set_position_and_angles(&mut m.base, &mut m.living, 0.5, 65.0, -13.5, yaw, 0.0);
-            (m.base.velocity_x, m.base.velocity_z) = (0.0, 0.0);
-        }
-        run(&mut w, NIGHT + t, 1);
-        if t % 10 == 0 {
-            out.push(format!("t{t} S h{:.0} t{}", hp(&w, s), target_of(&w, s).map_or(0, |x| x % 1000)));
-            for (i, &g) in gs.iter().enumerate() {
-                out.push(format!("  G{i}:{} {}", g % 1000, line(&w, g)));
-            }
-        }
-        if !alive(&w, s) {
-            out.push(format!("dead t{t}"));
-            break;
-        }
-    }
-    panic!("TRACE\n{}", out.join("\n"));
-}
-
 // ---------------------------------------------------------------- the scene tests
 
 /// The blocks a guard walked (horizontal), tick by tick.
@@ -208,7 +98,7 @@ fn fight3_three_guards_kill_a_crowd_of_six_zombies_without_circling() {
     let mut w = village_world();
     w.ambient_darkness = 11;
     let gs = [armed_at(&mut w, [2, 61, -4], 0.5, -2.5), armed_at(&mut w, [2, 61, 4], 0.5, 2.5), armed_at(&mut w, [-2, 61, 0], -1.5, 0.5)];
-    run(&mut w, NIGHT - 200, 200);
+    run(&mut w, NIGHT - 20, 20);
     let zs: Vec<u64> = (0..6).map(|i| monster(&mut w, MobKind::Zombie, 16.5 + f64::from(i % 2) * 1.5, 61.0, -2.5 + f64::from(i / 2) * 2.0, true)).collect();
     let mut walked = Walked::new(&w, &gs);
     let mut out = vec![];
@@ -240,7 +130,7 @@ fn fight3_guards_keep_killing_zombies_beside_a_creeper_and_the_bow_guard_shoots_
     let swords = [armed_at(&mut w, [2, 61, -4], 0.5, -2.5), armed_at(&mut w, [2, 61, 4], 0.5, 2.5)];
     let gs = [a, swords[0], swords[1]];
     let folk: Vec<u64> = (0..3).map(|i| villager_at(&mut w, -8.0 + f64::from(i) * 2.0, 6.5, false, [-8 + i * 2, 61, 9])).collect();
-    run(&mut w, NIGHT - 200, 200);
+    run(&mut w, NIGHT - 20, 20);
     let zs: Vec<u64> = (0..3).map(|i| monster(&mut w, MobKind::Zombie, 14.5, 61.0, -2.5 + f64::from(i) * 2.0, true)).collect();
     let mut c = 0;
     let mut out = vec![];
@@ -296,7 +186,7 @@ fn fight3_the_bow_guard_shoots_up_at_a_skeleton_on_a_pillar_and_the_swordsman_ta
     let a = armed_at(&mut w, [-6, 61, -6], -3.5, -3.5);
     give_kit(&mut w, [-6, 61, -6]);
     let sw = armed_at(&mut w, [2, 61, -4], 0.5, -2.5);
-    run(&mut w, NIGHT - 200, 200);
+    run(&mut w, NIGHT - 20, 20);
     let s = monster(&mut w, MobKind::Skeleton, 0.5, 65.0, -13.5, true);
     let z = monster(&mut w, MobKind::Zombie, 12.5, 61.0, 6.5, true);
     let mut out = vec![];

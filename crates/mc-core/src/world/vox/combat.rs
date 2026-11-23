@@ -342,7 +342,8 @@ impl World {
                 return Some(c.id);
             }
             // (VOX-GUARD-TACTICS: no guard can walk to it, an archer shoots it: a skeleton on a hill or across water; every other check of the pick passes)
-            if flag == 2 && kit && c.dist <= super::archers::RANGE_MAX + 2.0 && self.vox_menace_on() && self.mob_can_see_cached(e, l, c.id) && self.track_can_target(e, l, m, nav, ax, Some(c.id), false, None) {
+            // (P19-V3: at any distance of its detection: a far bow guard walks to a cell with a line within the bow's reach, `vantage.rs`)
+            if flag == 2 && kit && self.vox_menace_on() && self.mob_can_see_cached(e, l, c.id) && self.track_can_target(e, l, m, nav, ax, Some(c.id), false, None) {
                 self.vox_vantage_mark(e.id, c.id);
                 (*nav_flag, *nav_cooldown) = (1, cooldown);
                 return Some(c.id);
