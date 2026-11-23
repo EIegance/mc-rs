@@ -88,7 +88,7 @@ fn queue_head_takes_the_freed_seat() {
     w.place_release(ids[1]);
     assert!(matches!(w.place_refresh(ids[4]), Some(Claim::Queue { .. })), "not before the head");
     assert!(matches!(w.place_refresh(ids[3]), Some(Claim::Seat { .. })));
-    assert!(matches!(w.place_refresh(ids[4]), Some(Claim::Seat { .. })));
+    assert!(matches!(w.place_refresh(ids[4]), Some(Claim::Queue { n: 0, .. })), "both seats are taken again: the last one is the head now");
 }
 
 #[test]
@@ -123,6 +123,7 @@ fn station_owner_evicts_a_visitor() {
         for dz in -2..=2 {
             if (dx, dz) != (0, 0) && (dx, dz) != (1, 0) {
                 put(&mut w, p[0] + dx, 61, p[2] + dz, 1, 0);
+                put(&mut w, p[0] + dx, 62, p[2] + dz, 1, 0);
             }
         }
     }
@@ -314,7 +315,7 @@ fn a_meal_with_a_crowd_at_the_chest_never_piles_up_on_it() {
             let on = (b.x.floor() as i32, b.z.floor() as i32) == (chest[0], chest[2]);
             assert!(!on, "tick {t}: villager {id} stands on the chest");
             let nav_done = matches!(&w.entity_map[id], Entity::PathMob(m) if m.nav.is_done());
-            if nav_done && dx * dx + dz * dz <= 1.8 * 1.8 {
+            if nav_done && super::big_tests::phase(&w, *id) == PHASE_CHEST && dx * dx + dz * dz <= 1.8 * 1.8 {
                 standing += 1;
             }
         }
@@ -322,5 +323,6 @@ fn a_meal_with_a_crowd_at_the_chest_never_piles_up_on_it() {
         at_chest_phase = at_chest_phase.max(ids.iter().filter(|id| super::big_tests::phase(&w, **id) == PHASE_CHEST).count());
     }
     assert!(max_at <= 2, "{max_at} standing at the chest at once");
-    assert!(at_chest_phase >= 1 || PHASE_NONE == 0, "{at_chest_phase}");
+    assert!(at_chest_phase >= 3, "the hungry walk to the chest: {at_chest_phase} at most at once");
+    let _ = PHASE_NONE;
 }

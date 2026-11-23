@@ -615,7 +615,7 @@ impl World {
                     if now - h.since > QUEUE_WAIT {
                         // (it waited long enough: its own day, and this kind of target is left alone for a while)
                         release_hold(vp, id);
-                        vp.full_until.insert((id, idx as u16), now - 1);
+                        vp.full_until.insert((id, idx as u16), now + mingle);
                         return (Claim::Full, true);
                     }
                     queued = true;
