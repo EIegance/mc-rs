@@ -17,6 +17,8 @@ use std::collections::{HashMap, HashSet};
 
 /// The cells of the search lie within this many blocks of the guard (the other bound: the target's range).
 pub const SEARCH_RADIUS: i32 = 10;
+/// VOX-FIGHT-POLISH: an archer's walk with its creeper within this many blocks faces the creeper (strafe: it does not turn its back on it).
+pub const FACE_NEAR: f64 = 8.0;
 /// A vantage cell is at most this far (horizontal) from the target (the bow's reach less a margin), and at least this far from every creeper.
 pub const SHOOT_FROM: f64 = 18.0;
 pub const KEEP_AWAY: f64 = super::menace::KEEP + 1.5;
@@ -328,6 +330,10 @@ impl World {
                 }
             }
             return true;
+        }
+        if creeper && dist <= FACE_NEAR {
+            // (VOX-FIGHT-POLISH: a walk with a creeper this near faces it)
+            self.vox_face(e.id, tx, tz);
         }
         if !self.vox_walk_to(e, l, nav, to, super::guards::COMBAT_SPEED, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
             let now = self.time;

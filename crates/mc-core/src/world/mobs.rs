@@ -3654,7 +3654,12 @@ impl World {
             // AnimalEntity.mobAiTick
             ax.in_love = 0;
         }
+        let yaw0 = e.yaw;
         Self::move_control_tick(e, l, mv, l.speed_attribute(), &mut m.jump_active);
+        if ax.kind == MobKind::Villager && self.vox.is_some() {
+            // VOX-FIGHT-POLISH: a guard's walk out of a creeper's way faces the creeper (strafe); else no sideways speed, as vanilla never gives a villager one
+            self.vox_strafe(e, l, yaw0, (mv.x, mv.z));
+        }
         Self::look_control_tick(e, l, look, nav.is_done());
         l.jumping = m.jump_active;
         m.jump_active = false;

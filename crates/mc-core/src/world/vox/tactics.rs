@@ -75,6 +75,10 @@ pub const ARRIVE: f64 = 1.2;
 /// VOX-FIGHT-RB1: a guard with no target that stepped out of a creeper's range stays out while the creeper is within this many blocks past the range (it does not walk
 /// back to its round into the range and out again: A5's path per kill).
 pub const EVADE_HOLD: f64 = 3.0;
+/// VOX-FIGHT-POLISH: a guard lets a melee monster that comes at it walk the last blocks into its blow (whoever closes the gap is struck first): it holds while the
+/// monster is within this many blocks (flat) and out of reach, at most [`RECEIVE_MAX`] ticks in a row.
+pub const RECEIVE: f64 = 3.5;
+pub const RECEIVE_MAX: i64 = 30;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Stance {
@@ -110,6 +114,8 @@ pub enum Intent {
     Stance,
     /// The attack goal's own chase.
     Chase,
+    /// VOX-FIGHT-POLISH: a melee monster comes at the guard: it stands and lets it walk into its blow ([`RECEIVE`]).
+    Receive,
     /// No target: the watch after a fight.
     Watch,
 }
@@ -144,6 +150,12 @@ pub struct Fight {
     pub fell_back: bool,
     /// No stand before this world time.
     pub no_hold_until: i64,
+    /// VOX-FIGHT-POLISH: `Receive`: the tick the guard began to let its target come (0: not holding).
+    pub recv: i64,
+    /// VOX-FIGHT-POLISH: the point a walk faces this tick (`(x, z)`, the tick): the walk strafes (`World::vox_strafe`).
+    pub face: Option<([f64; 2], i64)>,
+    /// VOX-FIGHT-POLISH: `Evade` from a creeper that hunted this guard (no bow kit can stop it): it went out of the creeper's follow range and holds out of it.
+    pub shake: bool,
 }
 
 /// `VoxRuntime.tactics`.
@@ -486,9 +498,75 @@ impl World {
         }
         // 3. the stance
         if self.vox_stance_move(e, l, nav, ax) {
-            Intent::Stance
-        } else {
-            Intent::Chase
+            return Intent::Stance;
+        }
+        // 4. VOX-FIGHT-POLISH: receive a melee monster that comes at the guard
+        if self.vox_receive(e, l, ax) {
+            nav.path = None;
+            return Intent::Receive;
+        }
+        Intent::Chase
+    }
+
+    /// The `Receive` intent: the guard's target is a melee monster (no ranged or creeper kind) after this guard, level with it, within [`RECEIVE`] blocks and out of
+    /// reach, and the guard holds no bow: it stands still (the goal still looks and strikes), at most [`RECEIVE_MAX`] ticks in a row. Whoever walks into reach is
+    /// struck first: the guard that walks in takes the monster's blow before its own lands (both blows wait 20 ticks).
+    fn vox_receive(&mut self, e: &EntityBase, l: &LivingBase, ax: &AnimalCtx) -> bool {
+        if !super::combat::ab::on(super::combat::ab::RECEIVE) {
+            return false;
+        }
+        let now = self.time;
+        let ok = (|| {
+            let t = ax.attack_target?;
+            if l.equipment[0].as_ref().is_some_and(|s| s.id == super::fletcher::BOW) {
+                return None;
+            }
+            let Some(Entity::PathMob(o)) = self.entity_map.get(&t) else { return None };
+            if o.mob.attack_target != Some(e.id) || matches!(o.kind, MobKind::Skeleton | MobKind::Witch | MobKind::Creeper | MobKind::Blaze | MobKind::Ghast) {
+                return None;
+            }
+            let d = (o.base.x - e.x).hypot(o.base.z - e.z);
+            let w = f64::from(e.width) * 2.0;
+            let reach = (w * w + f64::from(o.base.width)).sqrt();
+            (d > reach && d <= RECEIVE && (o.base.y - e.y).abs() < 1.0).then_some(())
+        })()
+        .is_some();
+        let Some(f) = self.vox.as_mut().and_then(|v| v.rt.tactics.fights.get_mut(&e.id)) else { return false };
+        if !ok {
+            f.recv = 0;
+            return false;
+        }
+        if f.recv == 0 {
+            f.recv = now;
+        }
+        now - f.recv < RECEIVE_MAX
+    }
+
+    /// VOX-FIGHT-POLISH: the walk of a guard whose record faces a point this tick (`Fight::face`) strafes: the body turns to the point (30 degrees a tick, as the
+    /// movement control turns) and the forward speed is split into forward and sideways along the walk. `yaw0`: the yaw before the movement control, `walk`: its
+    /// target. Runs after the movement control (`mobs.rs`), for villagers of the overhaul only; any other tick the sideways speed is 0 (as it always is for them).
+    pub(in crate::world) fn vox_strafe(&self, e: &mut EntityBase, l: &mut LivingBase, yaw0: f32, walk: (f64, f64)) {
+        let now = self.time;
+        let face = self.vox.as_ref().and_then(|v| v.rt.tactics.fights.get(&e.id)).and_then(|f| f.face).filter(|f| f.1 == now);
+        let Some((p, _)) = face.filter(|_| l.forward_speed > 0.0 && super::combat::ab::on(super::combat::ab::STRAFE)) else {
+            l.sideways_speed = 0.0;
+            return;
+        };
+        let deg = 180.0 / std::f64::consts::PI;
+        let walk_yaw = ((walk.1 - e.z).atan2(walk.0 - e.x) * deg) as f32 - 90.0;
+        let want = ((p[1] - e.z).atan2(p[0] - e.x) * deg) as f32 - 90.0;
+        e.yaw = super::super::mobs::clamp_and_wrap(yaw0, want, 30.0);
+        let d = crate::math_helper::wrap_degrees_f(walk_yaw - e.yaw) * std::f32::consts::PI / 180.0;
+        let s = l.forward_speed;
+        l.forward_speed = s * crate::math_helper::cos(d);
+        l.sideways_speed = -s * crate::math_helper::sin(d);
+    }
+
+    /// VOX-FIGHT-POLISH: the walk of guard `id` faces `(x, z)` this tick.
+    pub(in crate::world) fn vox_face(&mut self, id: u64, x: f64, z: f64) {
+        let now = self.time;
+        if let Some(f) = self.vox.as_mut().and_then(|v| v.rt.tactics.fights.get_mut(&id)) {
+            f.face = Some(([x, z], now));
         }
     }
 
@@ -525,16 +603,18 @@ impl World {
             look.look_at(c[0], c[1] + 1.0, c[2], 30.0, 30.0);
             return true;
         }
-        // stepped out: it stays out, facing the creeper, while that is near
-        if self.vox.as_ref().and_then(|v| v.rt.tactics.fights.get(&e.id)).is_some_and(|f| f.back.is_some()) {
+        // stepped out: it stays out, facing the creeper, while that is near (VOX-FIGHT-POLISH: out of its follow range after it hunted this guard)
+        if let Some(shake) = self.vox.as_ref().and_then(|v| v.rt.tactics.fights.get(&e.id)).filter(|f| f.back.is_some()).map(|f| f.shake) {
             let now = self.time;
-            let near = self.vox_menace_creeper_within([e.x, e.y, e.z], super::menace::KEEP + EVADE_HOLD);
+            let r = if shake { super::menace::KEEP_HUNTED } else { super::menace::KEEP } + EVADE_HOLD;
+            let near = self.vox_menace_creeper_within([e.x, e.y, e.z], r);
             if let Some(f) = self.vox.as_mut().and_then(|v| v.rt.tactics.fights.get_mut(&e.id)) {
                 if near.is_some() {
                     f.seen = now;
                     f.intent = Intent::Evade;
                 } else {
                     f.back = None;
+                    f.shake = false;
                 }
             }
             if let Some(c) = near {

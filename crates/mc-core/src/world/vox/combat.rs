@@ -110,6 +110,12 @@ pub mod ab {
     pub const BOARD: u32 = 2;
     /// Slice 2: the strike in reach at every ready blow, in front of the guard (before: every 4th tick, all round).
     pub const STRIKE: u32 = 4;
+    /// VOX-FIGHT-POLISH: the `Receive` intent (a melee monster walks into the guard's blow).
+    pub const RECEIVE: u32 = 8;
+    /// VOX-FIGHT-POLISH: a walk away from a creeper faces it (strafe).
+    pub const STRAFE: u32 = 16;
+    /// VOX-FIGHT-POLISH: a creeper that hunts a guard with no bow kit is shaken off past its follow range.
+    pub const SHAKE: u32 = 32;
 
     #[cfg(test)]
     thread_local! {
@@ -128,6 +134,29 @@ pub mod ab {
     pub fn on(_bit: u32) -> bool {
         true
     }
+
+    #[cfg(test)]
+    thread_local! {
+        /// The bench's debug log (`FIGHT_PICK`): lines the scene trace takes.
+        pub static LOG: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// A line for the bench's trace (tests only, with `FIGHT_PICK` set).
+    #[cfg(test)]
+    pub fn log(f: impl FnOnce() -> String) {
+        if std::env::var("FIGHT_PICK").is_ok() {
+            LOG.with(|l| {
+                let mut l = l.borrow_mut();
+                if l.len() < 40 {
+                    l.push(f());
+                }
+            });
+        }
+    }
+
+    #[cfg(not(test))]
+    #[inline(always)]
+    pub fn log(_f: impl FnOnce() -> String) {}
 }
 
 /// The detection range (blocks) of a guard of `level` on duty.
@@ -399,6 +428,7 @@ impl World {
             }
             let (mut flag, mut cooldown) = (0, 0);
             let ok = self.track_can_target(e, l, m, nav, ax, Some(c.id), false, Some((&mut flag, &mut cooldown)));
+            ab::log(|| format!("pick t{} g{} c{} d{:.1} as{} ok{ok} fl{flag}", self.time, e.id, c.id, c.dist, c.assigned));
             if ok {
                 (*nav_flag, *nav_cooldown) = (flag, cooldown);
                 return Some(c.id);

@@ -348,6 +348,7 @@ fn flat_d(a: &PathMob, b: &PathMob) -> f64 {
 
 pub(super) fn bench(scene: Scene, seed: u64) -> Run {
     let Built { mut w, guards, folk, mons, holds } = build(scene, seed);
+    super::combat::ab::LOG.with(|l| l.borrow_mut().clear());
     let limit = scene.limit();
     let guard_set: HashSet<u64> = guards.iter().copied().collect();
     let people: HashSet<u64> = guards.iter().chain(folk.iter()).copied().collect();
@@ -552,6 +553,7 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
     out.guards_dead = guards.iter().filter(|&&g| live(&w, g).is_none()).count();
     out.archers_flagged = flagged.len();
     trace.extend(sw_trace);
+    super::combat::ab::LOG.with(|l| trace.extend(l.borrow_mut().drain(..)));
     out.trace = trace.join(" | ");
     out
 }
