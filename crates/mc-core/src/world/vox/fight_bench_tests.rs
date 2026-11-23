@@ -287,6 +287,8 @@ pub(super) struct Run {
     /// The tick the last monster died (or blew up), else the limit.
     pub clear: i64,
     pub cleared: bool,
+    /// The tick the last monster other than a creeper died (the limit if one lived; 0 with none): a creeper no guard may sword does not hold it up.
+    pub kill_time: i64,
     pub folk_dead: usize,
     pub guards_dead: usize,
     /// Health the guards lost.
@@ -342,7 +344,7 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
     let limit = scene.limit();
     let guard_set: HashSet<u64> = guards.iter().copied().collect();
     let people: HashSet<u64> = guards.iter().chain(folk.iter()).copied().collect();
-    let mut out = Run { mons: mons.len(), clear: limit, ..Default::default() };
+    let mut out = Run { mons: mons.len(), clear: limit, kill_time: limit, ..Default::default() };
     let mut hp: HashMap<u64, f32> = HashMap::new();
     let mut last_pos: HashMap<u64, (f64, f64, f64)> = HashMap::new();
     let mut hist: HashMap<u64, std::collections::VecDeque<(f64, f64)>> = HashMap::new();
@@ -413,6 +415,9 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
             }
         }
         let live_mons: Vec<&PathMob> = mons.iter().filter_map(|&i| live(&w, i)).collect();
+        if out.kill_time == limit && live_mons.iter().all(|m| m.kind == MobKind::Creeper) {
+            out.kill_time = t;
+        }
         // the guards
         let mut in_door = 0;
         for &g in &guards {
@@ -496,7 +501,8 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
             break;
         }
     }
-    out.passive = mons.iter().filter(|m| !aimed.contains(m)).count();
+    // (only the siege's mobs are meant to go for the village by themselves: a vanilla creeper or zombie in the other scenes has nobody to hunt)
+    out.passive = if scene == Scene::A11 { mons.iter().filter(|m| !aimed.contains(m)).count() } else { 0 };
     out.folk_dead = folk.iter().filter(|&&f| live(&w, f).is_none()).count();
     out.guards_dead = guards.iter().filter(|&&g| live(&w, g).is_none()).count();
     out.archers_flagged = flagged.len();
@@ -518,6 +524,8 @@ enum M {
     Cleared,
     /// Mean ticks to clear (the limit for a seed that did not).
     Clear,
+    /// Mean ticks until every monster but the creepers is dead.
+    KillTime,
     FolkDead,
     GuardsDead,
     DmgPerKill,
@@ -528,6 +536,7 @@ enum M {
     Idle,
     FacingPct,
     InBlast,
+    Booms,
     SwordOnCreeper,
     CreeperSwordTarget,
     Uncovered,
@@ -546,6 +555,7 @@ impl Agg {
             M::Kills => kills,
             M::Cleared => self.sum(|r| f64::from(u8::from(r.cleared))),
             M::Clear => self.sum(|r| r.clear as f64) / self.runs.len().max(1) as f64,
+            M::KillTime => self.sum(|r| r.kill_time as f64) / self.runs.len().max(1) as f64,
             M::FolkDead => self.sum(|r| r.folk_dead as f64),
             M::GuardsDead => self.sum(|r| r.guards_dead as f64),
             M::DmgPerKill => self.sum(|r| r.dmg_taken) / kills.max(1.0),
@@ -555,6 +565,7 @@ impl Agg {
             M::Idle => self.sum(|r| r.idle as f64),
             M::FacingPct => 100.0 * self.sum(|r| r.facing_bad as f64) / self.sum(|r| r.facing_n as f64).max(1.0),
             M::InBlast => self.sum(|r| r.in_blast),
+            M::Booms => self.sum(|r| r.booms),
             M::SwordOnCreeper => self.sum(|r| r.sword_on_creeper),
             M::CreeperSwordTarget => self.sum(|r| r.creeper_sword_target as f64),
             M::Uncovered => self.sum(|r| r.uncovered as f64),
@@ -566,6 +577,9 @@ impl Agg {
 
 const SEEDS: [u64; 5] = [1, 2, 3, 4, 5];
 
+/// A5's band on the zombie's kill time (mean ticks).
+const KT_A5: f64 = 9999.0;
+
 fn agg(scene: Scene) -> Agg {
     Agg { runs: SEEDS.iter().map(|&s| bench(scene, s)).collect() }
 }
@@ -573,15 +587,15 @@ fn agg(scene: Scene) -> Agg {
 /// One row of the table.
 fn row(scene: Scene, a: &Agg) -> String {
     let mons: usize = a.runs.iter().map(|r| r.mons).sum();
-    let booms: u32 = a.runs.iter().map(|r| r.booms).sum();
     format!(
-        "{:<4} {:<28} {:>2}/{:<2} {}/5 {:>5.0} {:>2} {:>2} {:>5.1} {:>4.0} {:>6.1} {:>3.0} {:>5.0} {:>4.0} {:>2}/{:<2} {:>3.0} {:>4.0} {:>5.0} {:>2.0} {:>4.0} {}",
+        "{:<4} {:<28} {:>2}/{:<2} {}/5 {:>5.0} {:>5.0} {:>2} {:>2} {:>5.1} {:>4.0} {:>6.1} {:>3.0} {:>5.0} {:>4.0} {:>2}/{:<2} {:>3.0} {:>4.0} {:>5.0} {:>2.0} {:>4.0} {}",
         format!("{scene:?}"),
         scene.what(),
         a.get(M::Kills),
         mons,
         a.get(M::Cleared),
         a.get(M::Clear),
+        a.get(M::KillTime),
         a.get(M::FolkDead),
         a.get(M::GuardsDead),
         a.get(M::DmgPerKill),
@@ -591,7 +605,7 @@ fn row(scene: Scene, a: &Agg) -> String {
         a.get(M::Idle),
         a.get(M::FacingPct),
         a.get(M::InBlast),
-        booms,
+        a.get(M::Booms),
         a.get(M::SwordOnCreeper),
         a.get(M::CreeperSwordTarget),
         a.get(M::Uncovered),
@@ -601,7 +615,7 @@ fn row(scene: Scene, a: &Agg) -> String {
     )
 }
 
-const HEADER: &str = "scn  what                         kills clr clear vd gd dmg/k up% path/k sw  idle fac% blast  swC swCt uncov pas jam known-bad";
+const HEADER: &str = "scn  what                         kills clr clear  kill vd gd dmg/k up% path/k sw  idle fac% blast  swC swCt uncov pas jam known-bad";
 
 /// A band: the metric may not get worse than `limit` (`Hi`: at most, `Lo`: at least).
 #[derive(Clone, Copy)]
@@ -614,8 +628,32 @@ enum B {
 /// decisions are bands of their own: no sword on a creeper (D1, 2026-11-21) is 0 everywhere.
 fn bands(scene: Scene) -> Vec<B> {
     let mut b = vec![B::Hi(M::SwordOnCreeper, 0.0), B::Hi(M::CreeperSwordTarget, 0.0)];
+    // (known-bad scenes: the band holds today's bad number; the goal of the rebuild is in COMBAT-BENCH.md)
     let extra: Vec<B> = match scene {
-        _ => vec![],
+        Scene::A1 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 110.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 7.0), B::Hi(M::Switches, 1.0), B::Hi(M::Idle, 20.0), B::Hi(M::FacingPct, 10.0)],
+        Scene::A2 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::GuardsDead, 5.0), B::Hi(M::DmgPerKill, 25.0), B::Lo(M::Uptime, 40.0), B::Hi(M::Switches, 12.0), B::Hi(M::FacingPct, 16.0)],
+        Scene::A3 => vec![
+            B::Lo(M::Kills, 38.0),
+            B::Lo(M::Cleared, 5.0),
+            B::Hi(M::Clear, 320.0),
+            B::Hi(M::FolkDead, 0.0),
+            B::Hi(M::GuardsDead, 2.0),
+            B::Hi(M::DmgPerKill, 9.0),
+            B::Lo(M::Uptime, 50.0),
+            B::Hi(M::Switches, 28.0),
+            B::Hi(M::Idle, 60.0),
+        ],
+        Scene::A4 => vec![B::Lo(M::Kills, 30.0), B::Lo(M::Cleared, 5.0), B::Hi(M::Clear, 340.0), B::Hi(M::FolkDead, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Uncovered, 550.0), B::Hi(M::Switches, 18.0), B::Hi(M::Idle, 40.0)],
+        Scene::A5 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::KillTime, KT_A5), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Booms, 0.0)],
+        // (user decision 2026-11-23: on a lit fuse every guard steps out: nobody in the blast)
+        Scene::A6 => vec![B::Hi(M::GuardsDead, 0.0), B::Hi(M::InBlast, 0.0), B::Hi(M::PathPerKill, 1500.0)],
+        Scene::A7 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 260.0), B::Hi(M::Booms, 0.0), B::Hi(M::InBlast, 0.0), B::Hi(M::GuardsDead, 0.0)],
+        Scene::A8a => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 630.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 2.0)],
+        Scene::A8b => vec![B::Lo(M::Kills, 4.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Idle, 4800.0)],
+        Scene::A8c => vec![B::Hi(M::GuardsDead, 0.0), B::Hi(M::Idle, 4800.0)],
+        Scene::A9 => vec![B::Lo(M::Kills, 10.0), B::Hi(M::Clear, 180.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 8.0), B::Hi(M::Switches, 8.0), B::Hi(M::FacingPct, 16.0)],
+        Scene::A10 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 110.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DoorJam, 0.0), B::Hi(M::Idle, 100.0)],
+        Scene::A11 => vec![B::Lo(M::Kills, 28.0), B::Lo(M::Cleared, 5.0), B::Hi(M::Clear, 320.0), B::Hi(M::FolkDead, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Passive, 15.0)],
     };
     b.extend(extra);
     b
