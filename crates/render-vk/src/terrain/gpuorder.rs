@@ -34,23 +34,28 @@ pub const GROUP: u32 = 128;
 const UNIFORM_STRIDE: u64 = 256;
 /// Bytes of a command of the buffer.
 const CMD_BYTES: u64 = super::draw::CMD_SIZE as u64;
+/// Words of a list entry.
+pub const LIST_WORDS: usize = 3;
+/// Entries of a segment at most (its draw's `maxDrawCount`; the device's `maxDrawIndirectCount` is at least this).
+pub const MAX_SEGMENT: u32 = super::draw::MAX_COUNT as u32;
 /// Bytes of an entry's scratch record (four words).
 const SCRATCH_BYTES: u64 = 16;
 
-/// A run of list entries in one region: one vertex buffer, one `vkCmdDrawIndexedIndirectCount`.
+/// A run of list entries in one vertex buffer (the arenas of several regions can share one: `slab`), one `vkCmdDrawIndexedIndirectCount`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Segment {
     /// The list index of its first entry: where its commands are packed from and where its count is written.
     pub first: u32,
     /// Its entries.
     pub len: u32,
-    /// The region's slot (`Book::region_in_slot`).
+    /// The slot of the region the segment began in (`Book::region_in_slot`).
     pub region_slot: u32,
-    /// The region's arena for the layer.
+    /// The vertex buffer of the entries (a region's own arena, or the slab it lies in).
     pub arena: vk::Buffer,
 }
 
-/// The list the compute passes read: two words per entry (the section's table slot, the list index its segment starts at) and the segments.
+/// The list the compute passes read: [`LIST_WORDS`] words per entry (the section's table slot, the list index its segment starts at, the vertex
+/// its region's arena starts at in the segment's buffer) and the segments.
 #[derive(Debug, Default)]
 pub struct OrderedList {
     pub words: Vec<u32>,
@@ -65,23 +70,29 @@ impl OrderedList {
 
     /// Entries in the list.
     pub fn len(&self) -> usize {
-        self.words.len() / 2
+        self.words.len() / LIST_WORDS
     }
 
     pub fn is_empty(&self) -> bool {
         self.words.is_empty()
     }
 
-    /// Starts a segment in region slot `region_slot` (its vertices are in `arena`); the entries pushed from now on belong to it.
+    /// Starts a segment (its vertices are in `arena`; `region_slot` is the region of its first entry); the entries pushed from now on belong to it.
     pub fn open(&mut self, region_slot: u32, arena: vk::Buffer) {
         self.segments.push(Segment { first: self.len() as u32, len: 0, region_slot, arena });
     }
 
-    /// Adds the section in table slot `slot` to the open segment.
-    pub fn push(&mut self, slot: u32) {
+    /// Whether the open segment can take another entry in vertex buffer `arena`: it is that buffer and not at [`MAX_SEGMENT`] entries.
+    pub fn open_takes(&self, arena: vk::Buffer) -> bool {
+        self.segments.last().is_some_and(|g| g.arena == arena && g.len < MAX_SEGMENT)
+    }
+
+    /// Adds the section in table slot `slot` (its region's arena starts at vertex `base` of the segment's buffer) to the open segment.
+    pub fn push(&mut self, slot: u32, base: u32) {
         let seg = self.segments.last_mut().expect("a segment is open before an entry is pushed");
         self.words.push(slot);
         self.words.push(seg.first);
+        self.words.push(base);
         seg.len += 1;
     }
 }
@@ -195,7 +206,7 @@ impl GpuOrder {
         }
         let p = &mut s.passes[index];
         let storage = vk::BufferUsageFlags::STORAGE_BUFFER;
-        GpuCull::ensure(&mut p.list, dev, "terrain order list", (n * 8).max(16), storage, MemoryLocation::CpuToGpu)?;
+        GpuCull::ensure(&mut p.list, dev, "terrain order list", (n * 4 * LIST_WORDS as u64).max(16), storage, MemoryLocation::CpuToGpu)?;
         GpuCull::ensure(&mut p.scratch, dev, "terrain order scratch", (n * SCRATCH_BYTES).max(16), storage, MemoryLocation::GpuOnly)?;
         GpuCull::ensure(&mut p.sums, dev, "terrain order sums", groups * 4, storage, MemoryLocation::GpuOnly)?;
         GpuCull::ensure(&mut p.counts, dev, "terrain order counts", (n * 4).max(16), storage | vk::BufferUsageFlags::INDIRECT_BUFFER, gpu_loc)?;
@@ -423,17 +434,33 @@ mod tests {
     }
 
     #[test]
+    fn a_segment_takes_entries_of_one_buffer_up_to_the_maximum() {
+        use ash::vk::Handle;
+        let (a, b) = (vk::Buffer::from_raw(1), vk::Buffer::from_raw(2));
+        let mut l = OrderedList::default();
+        assert!(!l.open_takes(a), "no segment yet");
+        l.open(0, a);
+        assert!(l.open_takes(a) && !l.open_takes(b));
+        for i in 0..MAX_SEGMENT {
+            l.push(i, 0);
+        }
+        assert!(!l.open_takes(a), "full");
+        l.open(0, a);
+        assert!(l.open_takes(a));
+    }
+
+    #[test]
     fn a_list_builder_cuts_segments_where_the_region_changes() {
         let mut l = OrderedList::default();
         l.open(3, vk::Buffer::null());
-        l.push(10);
-        l.push(11);
+        l.push(10, 0);
+        l.push(11, 0);
         l.open(5, vk::Buffer::null());
-        l.push(12);
+        l.push(12, 7);
         l.open(3, vk::Buffer::null());
-        l.push(13);
-        l.push(14);
-        assert_eq!(l.words, vec![10, 0, 11, 0, 12, 2, 13, 3, 14, 3]);
+        l.push(13, 0);
+        l.push(14, 0);
+        assert_eq!(l.words, vec![10, 0, 0, 11, 0, 0, 12, 2, 7, 13, 3, 0, 14, 3, 0]);
         assert_eq!(l.segments.iter().map(|s| (s.first, s.len, s.region_slot)).collect::<Vec<_>>(), vec![(0, 2, 3), (2, 1, 5), (3, 2, 3)]);
         assert_eq!(l.len(), 5);
         l.clear();
