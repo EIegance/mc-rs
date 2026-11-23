@@ -53,6 +53,8 @@ fn host_config(dir: &std::path::Path) -> mc_server::host::HostConfig {
         dry_nether_end: false,
         announce_sleep: false,
         spectator_mode: false,
+        ragdoll_physics: false,
+        ragdoll_mob_death_odds: 0,
         modern_commands: false,
         enchanting_rework: None,
         max_players: 8,

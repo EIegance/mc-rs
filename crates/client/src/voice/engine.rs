@@ -313,6 +313,66 @@ impl MicWatch {
         }
         self.known_devices = Some(names);
     }
+
+    /// Tries the open at once, not after the backoff (the system default moved to another device).
+    pub(crate) fn retry_now(&mut self) {
+        self.last_try = None;
+        self.delay = FIRST_OPEN_DELAY;
+    }
+}
+
+/// Whether the open microphone is no longer the system default's: the player chose "Default" ("follows the system") and the OS now names another
+/// device as the default (a headset plugged in, the default changed in the sound settings). `probed` is the default's name now.
+pub(crate) fn default_moved(open_device: &DeviceSel, open_name: &str, probed: Option<&str>) -> bool {
+    *open_device == DeviceSel::Default && probed.is_some_and(|p| p != open_name)
+}
+
+/// Work the voice loop must not wait for (a driver can take seconds to open or list devices: THREADS-AUDIT, V4 of the voice audit 1122): one job at a time
+/// on a helper thread, its result polled from the loop. A job whose result nobody polls any more (the engine stopped) finishes and drops it.
+pub(crate) struct Background<T> {
+    rx: Option<std::sync::mpsc::Receiver<T>>,
+}
+
+impl<T: Send + 'static> Background<T> {
+    pub(crate) fn new() -> Self {
+        Background { rx: None }
+    }
+
+    pub(crate) fn busy(&self) -> bool {
+        self.rx.is_some()
+    }
+
+    pub(crate) fn start(&mut self, work: impl FnOnce() -> T + Send + 'static) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        match std::thread::Builder::new().name("voice-bg".into()).spawn(move || {
+            let _ = tx.send(work());
+        }) {
+            Ok(_) => self.rx = Some(rx),
+            Err(e) => eprintln!("[voice] cannot start a helper thread: {e}"),
+        }
+    }
+
+    /// The result, once the job is done.
+    pub(crate) fn poll(&mut self) -> Option<T> {
+        let rx = self.rx.as_ref()?;
+        match rx.try_recv() {
+            Ok(v) => {
+                self.rx = None;
+                Some(v)
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.rx = None;
+                None
+            }
+        }
+    }
+}
+
+/// What a device probe found: the list (when asked for) and the system default's name (when asked for).
+struct Probed {
+    names: Option<Vec<String>>,
+    default: Option<Option<String>>,
 }
 
 impl Drop for Engine {
@@ -375,6 +435,9 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
     let mut mic: Option<MicInput> = None;
     let mut capture: Option<Capture> = None;
     let mut watch_mic = MicWatch::new();
+    // (the microphone open and the device probes run on helper threads: a slow driver must not stop the voice loop's 20 ms clock and the link's pongs)
+    let mut opening: Background<(DeviceSel, Result<MicInput, String>)> = Background::new();
+    let mut probe: Background<Probed> = Background::new();
     let mut stream = match SpeakerStream::new() {
         Ok(s) => s,
         Err(e) => {
@@ -423,7 +486,7 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
             if b.generation != link_gen {
                 link_gen = b.generation;
                 link = b.hello.as_ref().map(|(h, ip)| {
-                    range = RangeParams::new(h.range as f32, h.shout_range as f32);
+                    range = RangeParams::capped(h.range as f32, h.shout_range as f32, h.shout_range as f32);
                     whisper_range = RangeParams::whisper(h.whisper_range as f32);
                     Link::new(h.clone(), *ip, now_ms)
                 });
@@ -455,26 +518,38 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
             watch_mic.died(Instant::now());
         }
         // (the list of devices, now and then, while the microphone is missing or only a stand-in for the chosen one: a plugged-in headset is
-        // used at once, not after the backoff)
+        // used at once, not after the backoff; and the name of the system default while "Default" is open: V3, a headset the OS made the default
+        // is followed. The query runs on a helper thread, its answer is read here.)
         let now_i = Instant::now();
-        if mic.as_ref().is_none_or(|m| m.fell_back) && watch_mic.poll_due(now_i) {
-            let names = super::mic::input_device_names();
-            if mic.as_ref().is_some_and(|m| m.fell_back && resolve_device(&s.device, &names) != Resolved::Missing) {
-                mic = None;
-                capture = None;
-            }
-            watch_mic.devices_seen(names);
+        let want_list = mic.as_ref().is_none_or(|m| m.fell_back);
+        let want_default = mic.as_ref().is_some_and(|m| m.device == DeviceSel::Default);
+        if (want_list || want_default) && !probe.busy() && watch_mic.poll_due(now_i) {
+            probe.start(move || Probed { names: want_list.then(super::mic::input_device_names), default: want_default.then(super::mic::default_input_name) });
         }
-        // (re)open the microphone when there is none or the device changed
-        watch_mic.want(&s.device);
-        if watch_mic.due(mic.as_ref().is_some_and(|m| m.device == s.device), now_i) {
-            watch_mic.attempt(&s.device, now_i);
-            mic = None;
-            capture = None;
-            match MicInput::open(&s.device) {
+        if let Some(p) = probe.poll() {
+            if let Some(names) = p.names {
+                if mic.as_ref().is_some_and(|m| m.fell_back && resolve_device(&s.device, &names) != Resolved::Missing) {
+                    mic = None;
+                    capture = None;
+                }
+                watch_mic.devices_seen(names);
+            }
+            if let Some(default) = p.default {
+                if mic.as_ref().is_some_and(|m| default_moved(&m.device, &m.name, default.as_deref())) {
+                    eprintln!("[voice] the system's default microphone changed to {}: reopening", default.as_deref().unwrap_or("?"));
+                    crate::flight::event("voice", format_args!("default microphone changed: {}", default.as_deref().unwrap_or("?")));
+                    mic = None;
+                    capture = None;
+                    watch_mic.retry_now();
+                }
+            }
+        }
+        // (the result of an open that ran on its helper thread)
+        if let Some((_, result)) = opening.poll() {
+            match result {
                 Ok(m) => {
                     eprintln!("[voice] microphone: {} ({} Hz)", m.name, m.rate);
-                    watch_mic.opened(now_i);
+                    watch_mic.opened(Instant::now());
                     shared.mic_state.store(1, Ordering::Relaxed);
                     shared.stats.mic_opens.fetch_add(1, Ordering::Relaxed);
                     crate::flight::event("voice", format_args!("microphone opened: {} ({} Hz)", m.name, m.rate));
@@ -487,6 +562,18 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
                     shared.mic_state.store(2, Ordering::Relaxed);
                 }
             }
+        }
+        // (re)open the microphone when there is none or the device changed (never two opens at once: the loop goes on while one runs)
+        watch_mic.want(&s.device);
+        if !opening.busy() && watch_mic.due(mic.as_ref().is_some_and(|m| m.device == s.device), now_i) {
+            watch_mic.attempt(&s.device, now_i);
+            mic = None;
+            capture = None;
+            let device = s.device.clone();
+            opening.start(move || {
+                let r = MicInput::open(&device);
+                (device, r)
+            });
         }
         if let (Some(m), Some(c)) = (&mic, &mut capture) {
             let cfg = s.capture_config(m.rate);
@@ -933,8 +1020,26 @@ mod ptt_tests {
         settings.mic_test = true;
         let engine = Engine::start(settings.clone(), Some(mixer.clone()));
         let presses = [300u64..700, 1200..1500, 1900..2000];
+        let st = &engine.shared.stats;
         let mut out: Vec<f32> = Vec::new();
         let mut buf = vec![0.0f32; 480 * 2];
+        // One 10 ms audio callback of the test thread (the mixer is pulled from here, like a device would).
+        let mut pump = |out: &mut Vec<f32>| {
+            mixer.fill(&mut buf);
+            out.extend(buf.iter().step_by(2));
+        };
+        // The voice thread sees the key by polling its level, so on a loaded machine (the test runs beside others) a short press can fall
+        // between two of its passes. The test therefore never changes the key before the engine has seen the last edge (and, for a release,
+        // has opened the gate for the press): each press is held for at least its nominal time, and the counts below do not depend on the load.
+        let wait_for = |out: &mut Vec<f32>, pump: &mut dyn FnMut(&mut Vec<f32>), what: &str, cond: &dyn Fn() -> bool| {
+            let w0 = Instant::now();
+            while !cond() {
+                assert!(w0.elapsed() < Duration::from_secs(10), "the voice thread never saw: {what}");
+                pump(out);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let (mut down, mut n_press) = (false, 0u32);
         let t0 = Instant::now();
         let mut next = t0;
         loop {
@@ -942,13 +1047,24 @@ mod ptt_tests {
             if ms > 3000 {
                 break;
             }
-            engine.shared.set(settings.clone(), presses.iter().any(|r| r.contains(&ms)), false, 1.0);
-            mixer.fill(&mut buf);
-            out.extend(buf.iter().step_by(2));
+            let want = presses.iter().any(|r| r.contains(&ms));
+            if want != down {
+                if want {
+                    wait_for(&mut out, &mut pump, "the release", &|| st.ptt_releases.load(Relaxed) == n_press && st.gate_ends.load(Relaxed) == n_press);
+                    n_press += 1;
+                } else {
+                    wait_for(&mut out, &mut pump, "the press", &|| st.ptt_presses.load(Relaxed) == n_press && st.gate_starts.load(Relaxed) == n_press);
+                }
+                down = want;
+            }
+            engine.shared.set(settings.clone(), want, false, 1.0);
+            pump(&mut out);
             next += Duration::from_millis(10);
             std::thread::sleep(next.saturating_duration_since(Instant::now()));
         }
-        let st = &engine.shared.stats;
+        // the last release and the end of the last spurt
+        engine.shared.set(settings.clone(), false, false, 1.0);
+        wait_for(&mut out, &mut pump, "the last release", &|| st.ptt_presses.load(Relaxed) == n_press && st.ptt_releases.load(Relaxed) == n_press && st.gate_ends.load(Relaxed) == n_press);
         let (opens, presses_seen, releases) = (st.mic_opens.load(Relaxed), st.ptt_presses.load(Relaxed), st.ptt_releases.load(Relaxed));
         let (starts, ends) = (st.gate_starts.load(Relaxed), st.gate_ends.load(Relaxed));
         let ms = &mixer.stats;
@@ -1051,6 +1167,48 @@ mod open_delay_tests {
         assert!(!w.due(false, later), "the first list is only remembered");
         w.devices_seen(vec!["X".into(), "B".into()]);
         assert!(w.due(false, later));
+    }
+
+    #[test]
+    fn a_default_microphone_follows_the_system_default_but_a_named_one_does_not() {
+        // V3
+        assert!(default_moved(&DeviceSel::Default, "Laptop Mic", Some("USB Headset")));
+        assert!(!default_moved(&DeviceSel::Default, "USB Headset", Some("USB Headset")));
+        assert!(!default_moved(&DeviceSel::Default, "Laptop Mic", None), "no default device, or a null microphone: nothing to follow");
+        assert!(!default_moved(&DeviceSel::Named("Laptop Mic".into()), "Laptop Mic", Some("USB Headset")));
+        assert!(!default_moved(&DeviceSel::Index(2), "Laptop Mic", Some("USB Headset")));
+        // the reopen is not held back by a backoff
+        let t0 = Instant::now();
+        let mut w = MicWatch::new();
+        w.attempt(&DeviceSel::Default, t0);
+        w.failed();
+        w.failed();
+        assert!(!w.due(false, at(t0, 1000)));
+        w.retry_now();
+        assert!(w.due(false, at(t0, 1000)));
+    }
+
+    #[test]
+    fn a_slow_job_does_not_block_the_loop_and_one_runs_at_a_time() {
+        // V4: a microphone open that takes seconds in the driver runs on a helper thread; the loop only polls
+        let mut bg: Background<u32> = Background::new();
+        assert!(!bg.busy() && bg.poll().is_none());
+        let t = Instant::now();
+        bg.start(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            7
+        });
+        assert!(t.elapsed() < Duration::from_millis(100), "start returns at once");
+        assert!(bg.busy());
+        assert!(bg.poll().is_none(), "not done yet: the loop goes on");
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut got = None;
+        while got.is_none() && Instant::now() < end {
+            got = bg.poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(got, Some(7));
+        assert!(!bg.busy(), "free for the next job");
     }
 
     #[test]

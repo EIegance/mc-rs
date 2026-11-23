@@ -309,6 +309,10 @@ fn an_edit_of_every_stored_row_reads_back_and_the_waiting_ones_are_pending() {
         if s.apply != Apply::Live {
             waiting.push(s.key);
         }
+        // a world that opened after the edit applied it: the next-world line no longer lists it (a restart row still waits for the restart)
+        let (restart, world) = super::pending_since(Some(super::world_base_now()));
+        assert!(!world.contains(&s.key), "{}: still on the next-world line after a world opened", s.key);
+        assert_eq!(restart.contains(&s.key), s.apply == Apply::Restart, "{}: restart line after a world opened", s.key);
         // (back to the start: the next row sees only its own edit)
         apply_edits(&mut |_| {}, &[(s, Edit::Set(current.clone()))], env);
         let (restart, world) = pending();
@@ -330,7 +334,7 @@ fn the_gameplay_list_has_one_villager_switch_and_the_parts_are_in_their_own_wind
         assert!(keys.contains(&"villager_overhaul") && keys.contains(&"villager_editor"), "{env:?}");
         assert!(!keys.iter().any(|k| mc_settings::setting(k).is_some_and(|s| s.is_sub_option())), "{env:?}: {keys:?}");
         // the old villager rows are still rows of the page for the model (search, Defaults)
-        assert!(model::ui_rows(UiPage::Gameplay, env).iter().filter(|r| r.is_sub_option()).count() == 9);
+        assert!(model::ui_rows(UiPage::Gameplay, env).iter().filter(|r| r.is_sub_option()).count() == 10);
         // a search names a part
         assert!(model::search("patrol", env).iter().any(|r| r.key == "vox_patrols"));
     }

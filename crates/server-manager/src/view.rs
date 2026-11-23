@@ -25,6 +25,8 @@ pub struct ProfileView {
     /// The egui clock when server.properties was last compared with the file.
     pub props_polled: f64,
     pub worlds: Vec<WorldInfo>,
+    /// The background size scan of `worlds` (a big world or LOD store takes seconds to walk): polled by [`Self::poll_sizes`].
+    size_rx: Option<std::sync::mpsc::Receiver<Vec<(String, u64, u64)>>>,
     pub backups: Vec<(PathBuf, u64)>,
     pub files: FilesState,
     pub new_key: String,
@@ -104,6 +106,7 @@ impl ProfileView {
             lists_read: f64::NEG_INFINITY,
             props_polled: 0.0,
             worlds: Vec::new(),
+            size_rx: None,
             backups: Vec::new(),
             files: FilesState::default(),
             new_key: String::new(),
@@ -242,9 +245,57 @@ impl ProfileView {
         self.lists_read = now;
     }
 
+    /// The worlds again (names at once; the sizes follow from a background scan, see [`Self::poll_sizes`]).
     pub fn reload_worlds(&mut self) {
-        self.worlds = worlds::list(&self.dir);
+        self.worlds = worlds::list_quick(&self.dir);
         self.backups = worlds::list_backups(&self.backups_dir);
+        let names: Vec<String> = self.worlds.iter().map(|w| w.name.clone()).collect();
+        let dir = self.dir.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(worlds::measure(&dir, &names));
+        });
+        self.size_rx = Some(rx);
+    }
+
+    /// Takes the finished size scan; true while one is still running (the UI repaints again soon).
+    pub fn poll_sizes(&mut self) -> bool {
+        let Some(rx) = &self.size_rx else { return false };
+        match rx.try_recv() {
+            Ok(sizes) => {
+                for (n, files, bytes) in sizes {
+                    if let Some(w) = self.worlds.iter_mut().find(|w| w.name == n) {
+                        (w.files, w.size, w.sized) = (files, bytes, true);
+                    }
+                }
+                self.size_rx = None;
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(_) => {
+                self.size_rx = None;
+                false
+            }
+        }
+    }
+
+    /// Unsaved edits of server.properties or of an extension page.
+    pub fn edits_pending(&self) -> bool {
+        self.props_dirty() || self.ext_dirty() > 0
+    }
+
+    /// Writes server.properties and every extension page with edits; the first error (the files that could not be written stay dirty).
+    pub fn save_edits(&mut self) -> Result<(), String> {
+        if self.props_dirty() {
+            self.save_props();
+            if let Some(e) = &self.props_error {
+                return Err(e.clone());
+            }
+        }
+        for p in self.ext_pages.iter_mut().filter(|p| p.dirty()) {
+            p.save()?;
+        }
+        Ok(())
     }
 
     pub fn reload_files(&mut self) {

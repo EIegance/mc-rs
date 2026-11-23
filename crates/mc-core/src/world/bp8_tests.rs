@@ -346,6 +346,26 @@ fn a_burst_of_driver_moves_in_one_tick_keeps_the_boats_together() {
     assert!((boat(&w, b).base.x - x).abs() < 0.1, "server {} client {x}", boat(&w, b).base.x);
 }
 
+/// DS1: the server stalls for about a second and the 20 moves the client sent meanwhile reach it in one tick: all are taken (each chains to the
+/// one before), so the two boats end together and no correction is sent.
+#[test]
+fn a_server_stall_backlog_of_twenty_moves_is_taken_whole() {
+    let (mut w, p) = lake(modern());
+    let b = boat_at(&mut w, 8.5, 64.0, 8.5);
+    let pid = drive(&mut w, p, b, 0.0, 0.0);
+    let mut x = 8.5;
+    for round in 0..3 {
+        for i in 0..20 {
+            x += 0.4;
+            let mv = DriveMove { x, y: 63.6, z: 8.5, yaw: 0.0, velocity: (0.4, 0.0, 0.0), on_ground: false };
+            assert!(w.boat_accept_drive(pid, mv), "move {i} of the backlog after stall {round} is taken at x {x}");
+        }
+        // a stalled server runs its ticks late: a few quick ones, the credit refills
+        tick(&mut w, b, 3);
+    }
+    assert!((boat(&w, b).base.x - x).abs() < 0.1, "server {} client {x}", boat(&w, b).base.x);
+}
+
 /// DESYNC-1: a move that is refused (here more than the bucket) leaves the server's boat where it is, and `boat_drive_state` is what the server
 /// tells the driver; a player who drives nothing has none.
 #[test]
@@ -361,7 +381,7 @@ fn a_refused_move_names_the_servers_boat() {
     assert!((s.x - 8.9).abs() < 1e-9 && s.yaw == 5.0 && s.velocity.0 == 0.4);
     // a flood past the bucket is refused too, and the bucket refills with the ticks
     let mut taken = 0;
-    for i in 0..40 {
+    for i in 0..120 {
         taken += w.boat_accept_drive(pid, m(8.9 + 0.001 * i as f64)) as u32;
     }
     assert!(taken <= crate::bp_ext::boats::MOVE_CREDIT_CAP as u32, "{taken}");

@@ -645,6 +645,8 @@ impl HostConfig {
             dry_nether_end: false,
             announce_sleep: false,
             spectator_mode: false,
+            ragdoll_physics: false,
+            ragdoll_mob_death_odds: 0,
             modern_commands: false,
             enchanting_rework: None,
             mob_difficulty: None,
@@ -1338,6 +1340,8 @@ mod tests {
                 dry_nether_end: false,
             announce_sleep: false,
                 spectator_mode: false,
+                ragdoll_physics: false,
+                ragdoll_mob_death_odds: 0,
                 modern_commands: false,
                 enchanting_rework: None,
                 mob_difficulty: None,
@@ -1491,6 +1495,30 @@ mod tests {
         }
         assert_eq!(seen, 1, "the relay got the owner's frame");
         assert_eq!(s.host.server.net().players.len(), 1, "no 'Protocol error, unexpected packet' kick");
+    }
+
+    #[test]
+    fn open_to_lan_with_voice_on_registers_the_host_without_a_hand_made_register() {
+        // V1: the host's REGISTER arrives at login (no relay yet); the relay starts at Open to LAN and must give the host its session
+        let tmp = Temp::new("voice-lan-host");
+        let mut s = open(tmp.0.as_path());
+        let pipe = s.pipe().clone();
+        s.host.server.net().voice_cfg = crate::voice_net::VoiceConfig { enabled: true, ..Default::default() };
+        pipe.connect("steve");
+        s.step();
+        let list = mc_net::ench_channel::register_list(&[mc_voice::control::CHANNEL]);
+        let size = list.len() as i32;
+        pipe.send(frame(&mc_net::packets::CustomPayload { channel: JString::from("REGISTER"), size, data: Some(list) }));
+        s.step();
+        assert!(s.host.server.net().voice.is_none(), "no relay before Open to LAN");
+        pipe.publish(0, false);
+        s.step();
+        let net = s.host.server.net();
+        let conn = net.players[0].conn;
+        let registered = net.voice.as_ref().is_some_and(|v| v.host.has_session(conn));
+        let lan = net.lan.clone().unwrap();
+        lan.borrow_mut().close();
+        assert!(registered, "the host has a voice session after Open to LAN");
     }
 
     #[test]

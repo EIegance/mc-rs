@@ -56,6 +56,16 @@ fn the_setting_scales_with_the_cores() {
 }
 
 #[test]
+fn the_env_override_caps_the_workers() {
+    assert_eq!(thread_count_env(0, 16, None), 4);
+    assert_eq!(thread_count_env(0, 16, Some("2")), 2);
+    assert_eq!(thread_count_env(5, 16, Some(" 2 ")), 2);
+    assert_eq!(thread_count_env(0, 16, Some("0")), 1);
+    assert_eq!(thread_count_env(0, 16, Some("99")), 16);
+    assert_eq!(thread_count_env(3, 16, Some("garbage")), 3);
+}
+
+#[test]
 fn the_workers_fill_the_cache_and_answer_the_nodes() {
     let (_d, ing) = ingest();
     let i = info(5);
@@ -237,4 +247,40 @@ fn a_new_stamp_purges_the_old_seed_sections() {
         std::thread::sleep(Duration::from_millis(5));
     }
     drop(src);
+}
+
+/// WG-PERF-A: a level-1 node was made from its four level-0 children; the ones in the queue are put with it (no second generation: no level-0 node is made
+/// for them), the others are made as before, and every ask is answered once.
+#[test]
+fn a_level_one_node_puts_the_level_zero_children_the_view_waits_for() {
+    let (_d, ing) = ingest();
+    let i = info(11);
+    let stamp = i.stamp();
+    let src = SeedSource::start(i.clone(), ing.seed_sink(), 1, Duration::ZERO).unwrap();
+    src.set_paused(true);
+    // (the children of L1 (0, 0) are L0 (0..1, 0..1); L0 (2, 0) is not one of them)
+    let nodes: Vec<Node> = vec![(1, 0, 0), (0, 0, 0), (0, 1, 0), (0, 0, 1), (0, 1, 1), (0, 2, 0)];
+    src.want(&nodes);
+    src.set_paused(false);
+    wait_idle(&src);
+    let st = src.stats();
+    assert_eq!((st.made, st.skipped), (6, 0));
+    assert_eq!((st.by_level[1].0, st.by_level[0].0), (1, 1), "one level-1 node, and only L0 (2, 0) was made on its own");
+    let mut done = ing.take_remote_done();
+    done.sort_unstable();
+    let mut want: Vec<_> = nodes.iter().map(|&(l, x, z)| (0i8, l, x, z)).collect();
+    want.sort_unstable();
+    assert_eq!(done, want, "every ask is answered");
+    let mut fresh = Sampler::new(&i).unwrap();
+    for (kx, kz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        let key = SectionKey::new(0, 0, kx, 0, kz);
+        let m = ing.store().meta(key).unwrap_or_else(|| panic!("child ({kx},{kz}) is stored"));
+        assert_eq!((m.source, m.stamp), (Source::Seed, stamp));
+        let got = ing.store().get(key).unwrap().unwrap();
+        assert_eq!(got.to_dense(), fresh.node(0, kx, kz)[&0].to_dense(), "child ({kx},{kz}) holds what its own node would");
+    }
+    // a child nobody asked for is not stored
+    src.want(&[(1, 5, 5)]);
+    wait_idle(&src);
+    assert!(ing.store().meta(SectionKey::new(0, 0, 10, 0, 10)).is_none());
 }

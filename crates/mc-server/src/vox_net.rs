@@ -32,7 +32,15 @@ const ENTER_PERIOD: i32 = 20;
 /// Ticks between two reads of the saved players' spawn points (A4-6).
 const SAVED_SPAWN_PERIOD: i32 = 1200;
 
-/// The spawn points (`SpawnX/Y/Z`) of the player files in `dir`; a file that does not read is skipped.
+/// The spawn point (`SpawnX/Y/Z`) of one player file; `None` when the file does not read or has no spawn.
+fn read_spawn_of(path: &std::path::Path) -> Option<(i32, i32, i32)> {
+    let root = std::fs::read(path).ok().and_then(|b| mc_core::nbt::read_compressed(&b).ok())?;
+    let c = &root.compound;
+    Some((c.get_int("SpawnX")?, c.get_int("SpawnY")?, c.get_int("SpawnZ")?))
+}
+
+/// The spawn points (`SpawnX/Y/Z`) of the player files in `dir`; a file that does not read is skipped (the uncached reference of [`SavedSpawnCache`]).
+#[cfg(test)]
 pub(crate) fn read_saved_spawns(dir: &std::path::Path) -> Vec<(i32, i32, i32)> {
     let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut out = Vec::new();
@@ -41,13 +49,62 @@ pub(crate) fn read_saved_spawns(dir: &std::path::Path) -> Vec<(i32, i32, i32)> {
         if path.extension().is_none_or(|x| x != "dat") {
             continue;
         }
-        let Some(root) = std::fs::read(&path).ok().and_then(|b| mc_core::nbt::read_compressed(&b).ok()) else { continue };
-        let c = &root.compound;
-        if let (Some(x), Some(y), Some(z)) = (c.get_int("SpawnX"), c.get_int("SpawnY"), c.get_int("SpawnZ")) {
-            out.push((x, y, z));
-        }
+        out.extend(read_spawn_of(&path));
     }
     out
+}
+
+/// A file's length, modification time and the spawn it held.
+type CachedSpawn = (u64, std::time::SystemTime, Option<(i32, i32, i32)>);
+
+/// SRV-TICK-PKG3 finding 6: the minute scan of `players/*.dat` re-reads (and inflates and parses) only the files whose length or modification time changed; the
+/// server writes its own files at each save, so after the first pass only logouts change. A file modified less than [`FRESH`] before the scan is read again
+/// (its time stamp may not have moved between two writes). The list is the same as reading every file, in directory order.
+#[derive(Default)]
+pub struct SavedSpawnCache {
+    files: std::collections::HashMap<std::ffi::OsString, CachedSpawn>,
+}
+
+/// A file younger than this (relative to the scan) is never served from the cache.
+const FRESH: std::time::Duration = std::time::Duration::from_secs(3);
+
+impl SavedSpawnCache {
+    pub(crate) fn read(&mut self, dir: &std::path::Path) -> Vec<(i32, i32, i32)> {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            self.files.clear();
+            return Vec::new();
+        };
+        let now = std::time::SystemTime::now();
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for e in rd.flatten() {
+            let path = e.path();
+            if path.extension().is_none_or(|x| x != "dat") {
+                continue;
+            }
+            let name = e.file_name();
+            let meta = std::fs::metadata(&path).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+            let spawn = match (meta, self.files.get(&name)) {
+                (Some((len, mt)), Some(&(l, t, sp))) if l == len && t == mt && now.duration_since(mt).is_ok_and(|d| d >= FRESH) => sp,
+                (meta, _) => {
+                    let sp = read_spawn_of(&path);
+                    match meta {
+                        Some((len, mt)) => {
+                            self.files.insert(name.clone(), (len, mt, sp));
+                        }
+                        None => {
+                            self.files.remove(&name);
+                        }
+                    }
+                    sp
+                }
+            };
+            seen.insert(name);
+            out.extend(spawn);
+        }
+        self.files.retain(|k, _| seen.contains(k));
+        out
+    }
 }
 
 /// Per player (that listed `MCRS|Vox.Enter`): the village record it stood in at the last look and the tick each village's title was last shown.
@@ -691,7 +748,10 @@ impl Net {
             return;
         }
         let Some(dir) = self.player_dir.clone() else { return };
-        world.vox_set_saved_spawns(read_saved_spawns(&dir));
+        // (SRV-SAVE-THREAD: the saved player files are on disk before they are read)
+        crate::save_writer::drain_pending();
+        let spawns = self.saved_spawns.read(&dir);
+        world.vox_set_saved_spawns(spawns);
     }
 
     /// `MCRS|Vox` from player `idx`: a Pick, a VillageEdit or an Inspect. Anything that does not decode, comes from a player the Hello was never sent to, or
@@ -916,6 +976,65 @@ mod tests {
         std::fs::write(dir.join("steve.achievements"), b"1").unwrap();
         assert_eq!(read_saved_spawns(&dir), vec![(8, 61, 8)]);
         assert!(read_saved_spawns(&dir.join("missing")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SRV-TICK-PKG3 finding 6: the cached scan returns what reading every file returns, through new, changed, removed and broken files and a missing dir.
+    #[test]
+    fn the_saved_spawn_cache_equals_a_full_read() {
+        let dir = std::env::temp_dir().join(format!("vox-pkg3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let write = |name: &str, spawn: Option<(i32, i32, i32)>, age: std::time::SystemTime| {
+            let mut n = mc_core::nbt::NbtCompound::new();
+            if let Some((x, y, z)) = spawn {
+                n.put("SpawnX", mc_core::nbt::Nbt::Int(x));
+                n.put("SpawnY", mc_core::nbt::Nbt::Int(y));
+                n.put("SpawnZ", mc_core::nbt::Nbt::Int(z));
+            }
+            let raw = mc_core::nbt::write_ref(&JString::new(), &n).unwrap();
+            let f = std::fs::File::create(dir.join(name)).unwrap();
+            std::io::Write::write_all(&mut &f, &mc_core::compression::gzip_compress(&raw)).unwrap();
+            f.set_modified(age).unwrap();
+        };
+        let sorted = |mut v: Vec<(i32, i32, i32)>| {
+            v.sort();
+            v
+        };
+        let mut cache = SavedSpawnCache::default();
+        let check = |cache: &mut SavedSpawnCache, what: &str| {
+            let a = cache.read(&dir);
+            let b = read_saved_spawns(&dir);
+            // (the same directory order: the two scans list the same directory)
+            assert_eq!(a, b, "{what}");
+            sorted(a)
+        };
+        write("a.dat", Some((1, 60, 1)), old);
+        write("b.dat", Some((2, 61, 2)), old);
+        write("c.dat", None, old);
+        std::fs::write(dir.join("bad.dat"), b"nope").unwrap();
+        std::fs::write(dir.join("a.achievements"), b"1").unwrap();
+        assert_eq!(check(&mut cache, "first").len(), 2);
+        assert_eq!(check(&mut cache, "again (all served from the cache)").len(), 2);
+        // a file written again with another mtime is read again
+        write("a.dat", Some((10, 70, 10)), old + std::time::Duration::from_secs(5));
+        assert_eq!(check(&mut cache, "changed").first(), Some(&(2, 61, 2)));
+        // a new file, a file that gets its spawn, a broken file that turns good
+        write("d.dat", Some((4, 64, 4)), old);
+        write("c.dat", Some((3, 63, 3)), old + std::time::Duration::from_secs(9));
+        write("bad.dat", Some((5, 65, 5)), old);
+        assert_eq!(check(&mut cache, "new + changed").len(), 5);
+        // a file just written (younger than the cache's trust window) is never served stale
+        write("b.dat", Some((20, 80, 20)), std::time::SystemTime::now());
+        assert!(check(&mut cache, "fresh").contains(&(20, 80, 20)));
+        write("b.dat", Some((21, 81, 21)), std::time::SystemTime::now());
+        assert!(check(&mut cache, "fresh again").contains(&(21, 81, 21)));
+        // a removed file goes; a missing dir is empty
+        std::fs::remove_file(dir.join("d.dat")).unwrap();
+        assert_eq!(check(&mut cache, "removed").len(), 4);
+        assert!(cache.read(&dir.join("missing")).is_empty());
+        assert!(cache.read(&dir).len() == 4, "the dir is back after a missing one");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

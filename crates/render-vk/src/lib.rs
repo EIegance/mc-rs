@@ -6,6 +6,7 @@
 //! emulator behind it (`emu`). VK9 adds the native terrain (`terrain`): region arenas, compact vertices, a section table and per-section
 //! draws, drawn through the frame's `WorldPass` hook.
 
+pub mod atmos;
 pub mod bindless;
 pub mod depth;
 pub mod caps;
@@ -29,6 +30,7 @@ pub mod present;
 pub mod shaders;
 pub mod studio;
 pub mod terrain;
+pub mod uma;
 
 pub use caps::{Caps, Tier, TierRequest};
 pub use device::Device;

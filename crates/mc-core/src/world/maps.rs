@@ -312,7 +312,98 @@ pub struct MapFrame {
     pub dir: i32,
 }
 
+/// What `tickHolder` reads of a player: who it is, whether it is gone, where it is and what it carries.
+#[derive(Clone, Debug)]
+pub struct MapPlayerView {
+    pub id: u64,
+    pub nid: i32,
+    removed: bool,
+    dimension: i32,
+    x: f64,
+    z: f64,
+    yaw: f32,
+    name: String,
+    /// `(id, metadata)` of the armour and the main inventory's stacks.
+    stacks: Vec<(i32, i32)>,
+}
+
+impl MapPlayerView {
+    /// The view of a player (a player of another dimension, as the server keeps it for the maps' holders).
+    pub fn of(p: &PlayerEntity) -> Self {
+        Self {
+            id: p.base.id,
+            nid: p.base.network_id,
+            removed: p.base.removed,
+            dimension: p.base.dimension,
+            x: p.base.x,
+            z: p.base.z,
+            yaw: p.base.yaw,
+            name: p.name.to_string(),
+            stacks: p.inventory.armor.iter().flatten().chain(p.inventory.items.iter().flatten()).map(|s| (s.id, s.metadata)).collect(),
+        }
+    }
+}
+
+/// A player as `tickHolder` sees it: one of this world (or the one being ticked), or one of another dimension.
+#[derive(Clone, Copy)]
+enum MapSeen<'a> {
+    Here(&'a PlayerEntity),
+    Away(&'a MapPlayerView),
+}
+
+impl MapSeen<'_> {
+    fn nid(&self) -> i32 {
+        match self {
+            MapSeen::Here(p) => p.base.network_id,
+            MapSeen::Away(v) => v.nid,
+        }
+    }
+
+    fn removed(&self) -> bool {
+        match self {
+            MapSeen::Here(p) => p.base.removed,
+            MapSeen::Away(v) => v.removed,
+        }
+    }
+
+    fn dimension(&self) -> i32 {
+        match self {
+            MapSeen::Here(p) => p.base.dimension,
+            MapSeen::Away(v) => v.dimension,
+        }
+    }
+
+    fn name(&self) -> String {
+        match self {
+            MapSeen::Here(p) => p.name.to_string(),
+            MapSeen::Away(v) => v.name.clone(),
+        }
+    }
+
+    /// (x, z, yaw)
+    fn place(&self) -> (f64, f64, f32) {
+        match self {
+            MapSeen::Here(p) => (p.base.x, p.base.z, p.base.yaw),
+            MapSeen::Away(v) => (v.x, v.z, v.yaw),
+        }
+    }
+
+    /// Whether the player carries a stack of the item (id and metadata) in the armour slots or the main inventory.
+    fn carries(&self, item: &ItemStack) -> bool {
+        match self {
+            MapSeen::Here(p) => p.inventory.armor.iter().flatten().chain(p.inventory.items.iter().flatten()).any(|s| s.id == item.id && s.metadata == item.metadata),
+            MapSeen::Away(v) => v.stacks.iter().any(|&(id, metadata)| id == item.id && metadata == item.metadata),
+        }
+    }
+}
+
 impl World {
+    /// Whether a map has a holder that is the player `pid` (network id `nid`): the server keeps the view of a player of another dimension
+    /// only for those (see [`World::foreign_map_players`]).
+    pub fn map_has_holder(&self, pid: u64, nid: i32) -> bool {
+        self.maps.values().any(|d| d.holders.iter().any(|h| h.player == pid && h.nid == nid))
+    }
+
     /// `SavedDataStorage.getNextCount("map")`: the next id, and the counters go to `data/idcounts.dat` at once (an uncompressed
     /// compound of shorts; a failure is only reported, as the original prints its stack trace and goes on).
     pub fn saved_data_count_map(&mut self) -> i32 {
@@ -520,16 +611,16 @@ impl World {
     /// The player `pid` (network id `nid`) as `tickHolder` sees it: the player being ticked (`cur`, live), the world's entity, or - the maps
     /// being the dimensions' common storage and a holder a Java object that lives wherever its player is - a player of another dimension
     /// (`World::foreign_map_players`, kept by the server): its object is the same one, its state as of its last tick.
-    fn map_player<'a>(entity_map: &'a crate::pos_hash::PosMap<u64, Entity>, cur: Option<&'a PlayerEntity>, foreign: &'a [PlayerEntity], pid: u64, nid: i32) -> Option<&'a PlayerEntity> {
+    fn map_player<'a>(entity_map: &'a crate::pos_hash::PosMap<u64, Entity>, cur: Option<&'a PlayerEntity>, foreign: &'a [MapPlayerView], pid: u64, nid: i32) -> Option<MapSeen<'a>> {
         if let Some(c) = cur {
             if c.base.id == pid && c.base.network_id == nid {
-                return Some(c);
+                return Some(MapSeen::Here(c));
             }
         }
         // (the ids are each world's own: an entity of this world with that id is the player only when the network id says so)
         match entity_map.get(&pid) {
-            Some(Entity::Player(p)) if p.base.network_id == nid => Some(p),
-            _ => foreign.iter().find(|p| p.base.id == pid && p.base.network_id == nid),
+            Some(Entity::Player(p)) if p.base.network_id == nid => Some(MapSeen::Here(p)),
+            _ => foreign.iter().find(|p| p.id == pid && p.nid == nid).map(MapSeen::Away),
         }
     }
 
@@ -553,12 +644,11 @@ impl World {
         let day_time = self.day_time;
         let data = self.maps.get_mut(&key).expect("map data");
         let me = Self::map_player(em, cur, foreign, player, Self::map_nid_of(em, cur, player).expect("the player of the holder")).expect("the player of the holder");
-        if data.holder_index(me.base.network_id).is_none() {
-            data.holders.push(MapHolder::new(player, me.base.network_id));
+        if data.holder_index(me.nid()).is_none() {
+            data.holders.push(MapHolder::new(player, me.nid()));
         }
-        let contains = |p: &PlayerEntity| p.inventory.armor.iter().flatten().chain(p.inventory.items.iter().flatten()).any(|s| s.id == item.id && s.metadata == item.metadata);
-        if !contains(me) {
-            let name = me.name.to_string();
+        if !me.carries(item) {
+            let name = me.name();
             data.decorations.retain(|(k, _)| *k != name);
         }
         let mut i = 0;
@@ -566,14 +656,15 @@ impl World {
             let (pid, pnid) = (data.holders[i].player, data.holders[i].nid);
             let view = Self::map_player(em, cur, foreign, pid, pnid);
             let keep = match view {
-                Some(v) => !v.base.removed && (contains(v) || frame.is_some()),
+                Some(v) => !v.removed() && (v.carries(item) || frame.is_some()),
                 None => false,
             };
             if keep {
                 let v = view.expect("a holder's player");
-                if frame.is_none() && v.base.dimension == data.dimension as i32 {
-                    let name = v.name.to_string();
-                    data.add_decoration(0, &name, v.base.x, v.base.z, v.base.yaw as f64, day_time);
+                if frame.is_none() && v.dimension() == data.dimension as i32 {
+                    let name = v.name();
+                    let (x, z, yaw) = v.place();
+                    data.add_decoration(0, &name, x, z, yaw as f64, day_time);
                 }
             } else {
                 data.holders.remove(i);
@@ -779,6 +870,9 @@ impl crate::crafting::MapAccess for World {
         Some(self.maps[&key].scale)
     }
 }
+
+#[cfg(test)]
+mod foreign_view_tests;
 
 #[cfg(test)]
 mod update_tests {

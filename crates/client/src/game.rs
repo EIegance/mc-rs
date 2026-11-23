@@ -71,6 +71,9 @@ fn reach(creative: bool) -> f64 {
 /// The performance layer's group budget for a frame without a time limit (frame rate "max": vanilla makes one
 /// `compileChunks` call; the layer merges up to this many milliseconds of calls into it).
 const MESH_GROUP_MS: f64 = 4.0;
+/// P19-9: the most ticks a lower render distance is held back (10 s).
+#[cfg(feature = "vulkan")]
+const RD_HOLD_MAX_TICKS: u32 = 200;
 /// How often (ticks) `prune_render_window` looks.
 const PRUNE_TICKS: i32 = 20;
 /// GPU-COST-1: the vignette quad changes no pixel while its brightness is under this (a quarter of an 8-bit step at most: `render_vignette`).
@@ -498,6 +501,8 @@ pub struct Game {
     atmos_base_far: Cell<Option<f32>>,
     /// ATM-3: the partial tick of the frame's `sky_env` (the fog tier is interpolated between two client ticks).
     atmos_partial: Cell<f32>,
+    /// ATM-4: the Vulkan renderer holds a Full-tier haze block now (so the next frame that has none clears it, and a game that never uses the tier never calls it).
+    atmos_sent: Cell<bool>,
     /// DEEP-FOG-EDGE: the share of the render-distance fog's distance the void clamp of a Deep world leaves, as the last frame eased it, and when.
     void_fog_ease: Cell<Option<(f32, std::time::Instant)>>,
     /// `GameRenderer.fogBrightness` / `lastFogBrightness` (smoothed per tick towards the camera cell's brightness).
@@ -540,6 +545,8 @@ pub struct Game {
     /// RAGDOLL (not vanilla): the bodies that went limp (the own player's, `game/limp.rs`) and the perspective the collapse replaced.
     ragdoll: crate::ragdoll::Bodies,
     ragdoll_perspective: Option<i32>,
+    /// RAGDOLL V2: a movement key was held last tick (a new press while limp asks for the get-up).
+    ragdoll_moves_down: bool,
     /// `Camera.x / y / z` of a third person view (the camera's offset from the eye), as the last frame's setup left it.
     camera_offset: Cell<(f64, f64, f64)>,
     /// A viewed scene's chunks as a world, for the third person camera's rays (made when first needed).
@@ -652,6 +659,8 @@ pub struct Game {
     view_distance: i32,
     /// VK-RD: a window key the render distance slider moved to and for how many ticks it has stayed (`tick`).
     rd_pending: (i32, u32),
+    /// P19-9: the ticks a lower render distance has been held back for the distant terrain to load under the columns it gives up.
+    rd_hold_ticks: u32,
     /// RD80-1: what `prune_render_window` last ran at (the world's removed chunks, the renderer's window epoch) and how many looks have skipped since.
     prune_at: Option<(u64, u64)>,
     prune_skipped: u32,
@@ -935,6 +944,7 @@ impl Game {
             sky_fog_end: Cell::new(None),
             atmos_base_far: Cell::new(None),
             atmos_partial: Cell::new(1.0),
+            atmos_sent: Cell::new(false),
             void_fog_ease: Cell::new(None),
             fog_state: Cell::new(crate::terrain_sink::FogState { kind: crate::terrain_sink::FogKind::Off, start: 0.0, end: 0.0, density: 0.0, color: [0.0; 3], radial: false }),
             fog_brightness: 0.0,
@@ -1004,6 +1014,7 @@ impl Game {
             orbit_clock: None,
             ragdoll: Default::default(),
             ragdoll_perspective: None,
+            ragdoll_moves_down: false,
             screen_request: false,
             book_request: false,
             sign_request: None,
@@ -1021,6 +1032,7 @@ impl Game {
             last_eased_pitch: 0.0,
             view_distance: ctx.options.window_key(),
             rd_pending: (0, 0),
+            rd_hold_ticks: 0,
             prune_at: None,
             prune_skipped: 0,
             live_gen: (crate::gfx_options::relight_generation(), crate::gfx_options::slab_generation()),
@@ -1499,7 +1511,19 @@ impl Game {
             // are made again once the value has stayed for half a second (a slider drag passes many values), as `loadRenderers` does for a preset
             let (pending, apply) = crate::rd_state::debounce(self.rd_pending, key);
             self.rd_pending = pending;
-            if apply {
+            if apply && self.rd_drop_waits(key) {
+                // (P19-9: the columns the lower render distance gives up are drawn by the real terrain until the distant terrain draws them: the window is made smaller
+                // once it does, or after `RD_HOLD_MAX_TICKS`)
+                self.rd_pending = (key, crate::rd_state::TICKS_TO_APPLY - 1);
+                self.rd_hold_ticks += 1;
+                if self.rd_hold_ticks == 1 && std::env::var_os("MC_LOD_LOG").is_some() {
+                    eprintln!("[lod-rd] the window of {} columns is held while the distant terrain takes the columns a window of {} gives up", render_world::chunk_count(self.view_distance), render_world::chunk_count(key));
+                }
+            } else if apply {
+                if std::env::var_os("MC_LOD_LOG").is_some() {
+                    eprintln!("[lod-rd] window of {} columns made after {} held ticks (age {})", render_world::chunk_count(key), self.rd_hold_ticks, self.age);
+                }
+                self.rd_hold_ticks = 0;
                 self.view_distance = key;
                 self.rebuild_chunks(ctx);
             }
@@ -1637,6 +1661,39 @@ impl Game {
     /// The duration left of the player's Blindness (id 15), when it has it.
     fn blindness_ticks(&self) -> Option<i32> {
         self.player.borrow().effects.iter().find(|e| e.0 == 15).map(|e| e.2)
+    }
+
+    /// ATM-4 (not vanilla): hands the Vulkan renderer this frame's Full-tier haze (`atmos_client::FullFrame`: the blended profile fog, the camera and the noise's
+    /// drift), once, after the camera is set up and before anything is drawn. Under water or lava or with Blindness (the game's own fog takes over there), with
+    /// the tier off, and with no profile fog at the camera, the renderer gets no block and every shader skips the haze. A game that never runs the tier makes
+    /// one `Cell` read and one flag test here and nothing else.
+    fn atmos_full_frame(&self, cam: (f64, f64, f64), partial: f32) {
+        let want = self.atmos.full_active();
+        if !want && !self.atmos_sent.get() {
+            return;
+        }
+        let frame = if want && self.blindness_ticks().is_none() && !matches!(self.liquid_inside(cam), 8..=11) {
+            crate::cam_matrix::current().and_then(|(_, mv)| {
+                let o = self.camera_offset.get();
+                let mut f = self.atmos.full_frame(partial, [cam.0 + o.0, cam.1 + o.1, cam.2 + o.2], mv)?;
+                // the shader mixes toward a fixed colour, so the colour is lit here the way the game's fog colour is: the profile's colour is the haze at noon, and the
+                // time of day, rain and storm dim it (`SkyEnv::fog_color` with the whole fog taken by the haze), then the depth darkens it as it darkens the fog
+                // (`setup_clear_color`: the Deep's tint turns black at its floor, and a Deep profile's haze must follow)
+                let lit = crate::sky::SkyEnv { atmos: Some(crate::sky::AtmosSky { color: f.fog.color, fog_mix: 1.0, sky_tint: 0.0 }), ..self.sky_env(partial) };
+                let min_y = f64::from(self.bounds().min_y);
+                let fog_size = if self.flat_world() { 1.0 } else { 0.03125 };
+                let term = crate::depth_fog::scale((cam.1 - min_y) * fog_size, crate::gfx_options::depth_fog());
+                f.fog.color = crate::depth_fog::darken(lit.fog_color(partial), term);
+                Some(f)
+            })
+        } else {
+            None
+        };
+        if frame.is_none() && !self.atmos_sent.get() {
+            return;
+        }
+        crate::vk_backend::set_atmos(frame.as_ref());
+        self.atmos_sent.set(frame.is_some());
     }
 
     /// `hudstate=...` of a viewed scene (GUI-AUDIT): the survival HUD with that state (see `hud_scene.rs`).
@@ -1856,6 +1913,29 @@ impl Game {
 
     /// The window key the terrain passes are made for: the options' (as vanilla reads it each frame), but while the render distance slider is
     /// still moving (VK-RD, `tick`) the window the game last made.
+    /// P19-9: the window key the distant terrain's plan follows: the render distance the player has set once it has held for a few ticks (the window itself follows
+    /// half a second later, or when the distant terrain has the columns a lower one gives up), else the key the window has.
+    #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+    fn lod_target_key(&self, ctx: &Ctx) -> i32 {
+        let key = ctx.options.window_key();
+        if self.rd_pending.0 == key && self.rd_pending.1 >= 2 {
+            key
+        } else {
+            self.pass_key(ctx)
+        }
+    }
+
+    /// P19-9: a lower render distance (window key `key`) waits for the distant terrain to draw the columns it gives up, at most `RD_HOLD_MAX_TICKS`.
+    #[cfg(feature = "vulkan")]
+    fn rd_drop_waits(&self, key: i32) -> bool {
+        render_world::chunk_count(key) < render_world::chunk_count(self.view_distance) && self.rd_hold_ticks < RD_HOLD_MAX_TICKS && self.lod.as_ref().is_some_and(|l| !l.drop_covered())
+    }
+
+    #[cfg(not(feature = "vulkan"))]
+    fn rd_drop_waits(&self, _key: i32) -> bool {
+        false
+    }
+
     fn pass_key(&self, ctx: &Ctx) -> i32 {
         let key = ctx.options.window_key();
         if crate::rd_state::custom_involved(key, self.view_distance) {
@@ -3547,6 +3627,8 @@ impl Game {
         }
         self.camera_offset.set(third.map_or((0.0, 0.0, 0.0), |d| self.third_person_offset(d)));
         crate::frame_log::lap("l_camera");
+        // ATM-4 (not vanilla): the frame's Full-tier haze goes to the renderer here, before the first draw of the frame
+        self.atmos_full_frame(cam, partial);
         self.sky_fog_end.set(None);
         // SOD-22 (`vk_sky_after_opaque`, not vanilla's order, the same picture): the sky is drawn after the opaque terrain, on the pixels it left clear.
         // The native terrain does not read the GL state the sky leaves.

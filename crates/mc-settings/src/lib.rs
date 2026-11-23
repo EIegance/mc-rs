@@ -117,6 +117,8 @@ pub enum PageId {
     MobRules,
     /// Mobs > Mob Caps: the natural spawner's caps (the sky / underground split and the Deep's own caps).
     MobCaps,
+    /// Mobs > Ragdolls (RAGDOLL V2): the server-simulated ragdoll of the key and the odds of a mob dying as one (World Rules and Mobs were full).
+    Ragdolls,
     /// The dedicated server's client update service (Server Manager only; the Server page holds twelve already).
     ClientUpdates,
     /// The dedicated server's proximity voice chat (Server Manager only): the switch, the port and the ranges.
@@ -396,7 +398,8 @@ pub struct Setting {
     pub needs: Option<&'static str>,
     /// The toggle key this row is a sub-option of (VOX one switch, user 2026-11-18): the row is not listed on its own, the lists show only the parent
     /// and reach the sub-options through it (the game's "Customize Villagers..." window, the launcher's and the Server Manager's fold-out). The key,
-    /// the default and the file are unchanged, and a sub-option also `needs` its parent, so it is greyed while the parent is off.
+    /// the default and the file are unchanged, and a sub-option also `needs` its parent, so it is greyed while the parent is off (a client part such as
+    /// `vox_looks` names the parent but has no `needs`: it stays usable).
     pub parent: Option<&'static str>,
     /// One short sentence, shown only with Option Hints on.
     pub hint: &'static str,
@@ -530,6 +533,12 @@ impl Setting {
     /// A sub-option of the toggle `key` (also `needs` it).
     const fn parent(self, key: &'static str) -> Setting {
         Setting { parent: Some(key), needs: Some(key), ..self }
+    }
+
+    /// A part of the toggle `key` that works without it (`vox_looks`, user 2026-11-22: a client part inside the Customize Villagers window, kept on
+    /// while the overhaul is off): listed inside the parent like a sub-option, but not greyed with it.
+    const fn part_of(self, key: &'static str) -> Setting {
+        Setting { parent: Some(key), ..self }
     }
 
     const fn integrated(self, server_key: &'static str) -> Setting {

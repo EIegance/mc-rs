@@ -162,6 +162,7 @@ docs/QUEUE.md").
   below-normal), `MCR_PC_GATE=0` (off; off Windows it is off by default). **A/B benchmarks measure both arms under the SAME cap** (do not
   switch `MCR_PC_FULL_CPU` between A and B; the `[pc-gate]` line logged at each launch shows the mask); a bench that needs the full CPU
   sets `MCR_PC_FULL_CPU=1` for both arms.
+  Since 2026-11-23 every session is also LOW POWER (EcoQoS, 4 cores, 2 LOD / mesh / seed threads, 30 fps background cap); `--full-power` / `MCR_PC_FULL_POWER=1` restores the plain behaviour (see COMMANDS.md); frame-time benches must run full power and say so.
   `python -I tools/scripts/pc_gate.py status` shows the slots in use (bench or not) and the queue. Only processes the scripts start are touched, never the user's
   launcher, their own game or their installed build's server.
 - Never push on top of a failed land; read the land's line first.

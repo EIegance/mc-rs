@@ -747,6 +747,24 @@ impl World {
         }
     }
 
+    /// RAGDOLL V2 easter egg (not vanilla; odds 0 = never): the dice for a mob a player just killed (`ragdoll_mob_odds`: 1 in N); a hit holds
+    /// its body for the server's corpse (`ragdoll_hold`, `ragdoll_corpses_new`). A hash of the entity and the time, no Random draw. True: a corpse.
+    pub fn ragdoll_death_dice(&mut self, id: u64) -> bool {
+        if self.ragdoll_mob_odds == 0 || self.is_multiplayer {
+            return false;
+        }
+        let mut h = id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (self.time as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+        h ^= h >> 29;
+        h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        h ^= h >> 32;
+        let hit = h.is_multiple_of(u64::from(self.ragdoll_mob_odds));
+        if hit {
+            self.ragdoll_hold.insert(id);
+            self.ragdoll_corpses_new.push(id);
+        }
+        hit
+    }
+
     /// `LivingEntity.die(source)`: the killer's score and stat (`takeKillScore`: score 0, mobs killed), `onKill` (a
     /// monster: the killEnemy achievement - not ported), the drops (the player attacker's Looting level) and, when a player hit it, the rare drop's
     /// roll; entity event 3.
@@ -790,6 +808,11 @@ impl World {
             }
         }
         l.dead = true;
+        // RAGDOLL V2 easter egg (not vanilla; odds 0 = never): a mob a player killed may die as a physics ragdoll. The dice is a hash of the
+        // entity and the time, no Random draw.
+        if attacker.is_some_and(|a| a.player) && l.dragon.is_none() {
+            self.ragdoll_death_dice(e.id);
+        }
         // `bp_wither_rose`: a mob the wither killed leaves a wither rose
         if self.backports.is(mc_backports::Feature::WitherRose) && !self.is_multiplayer {
             self.wither_rose_on_kill(e, l, attacker);
@@ -1045,6 +1068,10 @@ impl World {
             // EnderDragonEntity.tickPostDeath
             return self.dragon_tick_post_death(e, l);
         }
+        // RAGDOLL V2 (not vanilla; the set is empty unless a ragdoll shows this body): the body stays after its experience, until released
+        if l.death_ticks >= 20 && self.ragdoll_hold.contains(&e.id) {
+            return;
+        }
         l.death_ticks += 1;
         if l.death_ticks == 20 {
             // (`bp_baby_zombies`: a zombie-type baby gives experience as an adult; the child's factor is on the base, before the equipment bonus)
@@ -1074,6 +1101,9 @@ impl World {
                     let o = crate::entity::XpOrbEntity::new(e.x, e.y, e.z, r, self.entity_randoms);
                     self.add_entity(Entity::XpOrb(o));
                 }
+            }
+            if self.ragdoll_hold.contains(&e.id) {
+                return;
             }
             // SlimeEntity.remove(): a big slime that died splits (2 to 4 half-size slimes), then Entity.remove()
             if let Loot::Slime { size } | Loot::MagmaCube { size } = l.loot {
@@ -3584,7 +3614,7 @@ impl World {
                 self.vox_ensure_bandit(g, ts, ax);
             }
             self.vox_ensure_damage(l, ax);
-            self.vox_guard_range(l, ax);
+            self.vox_guard_range(e, l, ax);
             // VOX AI-7: a villager inside a fence keeps the gates (also in vanilla wander)
             let errand = ax.vil.vox_errand;
             self.vox_gate_pass_tick(e, nav, errand);
@@ -3782,6 +3812,17 @@ impl World {
                             self.vox_villager_try_damage(e, l, t);
                         } else {
                             self.monster_try_damage(e, l, &mut super::reinforce::MonsterParts::goal(m), ax.kind, t);
+                        }
+                    } else if *attack_cooldown <= 0 && ax.kind == MobKind::Villager && self.vox.is_some() {
+                        // VOX-GUARD-FIGHT-3 (P19-V1): a guard whose target is out of reach strikes a monster that is in reach on its way
+                        if let Some(o) = self.vox_guard_reach_strike(e, ax, t, (w * 2.0f32 * (w * 2.0f32)) as f64) {
+                            *attack_cooldown = 20;
+                            if !l.arm_swinging || l.arm_swinging_ticks >= l.arm_swing_duration() / 2 || l.arm_swinging_ticks < 0 {
+                                l.arm_swinging_ticks = -1;
+                                l.arm_swinging = true;
+                                self.entity_notify(EntityEvent::Animation { entity: e.network_id, action: 1 });
+                            }
+                            self.vox_villager_try_damage(e, l, o);
                         }
                     }
                 }
@@ -4166,6 +4207,10 @@ impl World {
     fn goal_can_use(g: &GoalSelector, i: usize) -> bool {
         let (p, ref goal) = g.goals[i];
         let c = goal.controls();
+        if c == 0 {
+            // (no control bit: nothing can share one)
+            return true;
+        }
         // (only the active goals can block: the same test as over all goals with `active.contains`, in the few active ones' order)
         for &j in &g.active {
             if j != i {
@@ -4302,7 +4347,9 @@ impl World {
                     return true;
                 }
                 *path = self.nav_find_path_entity(e, l, nav, aim, ax.safe_fall);
-                path.is_some()
+                // VOX-GUARD-FIGHT-3 (P19-V1, review R1): a guard's attack goal starts on its target, path or not (the schedule goal no longer walks it away from the
+                // monster it fights; the target goal lets a target with no way to it go, `vox_guard_target_keep`)
+                path.is_some() || (ax.kind == MobKind::Villager && self.vox.is_some() && super::vox::combat::is_guard(ax))
             }
             // ProjectileAttackGoal.canStart: the attack target, kept as the goal's own
             Goal::ProjectileAttack { target, .. } => {

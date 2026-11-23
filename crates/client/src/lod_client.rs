@@ -10,7 +10,7 @@
 use mc_core::chunk::Chunk;
 use mc_core::lod_ingest::{ImportPlan, LodIngest};
 use mc_core::lod_seed::SeedInfo;
-use mc_core::lod_seed_src::{thread_count, SeedSource, SeedStats};
+use mc_core::lod_seed_src::{thread_count_env, SeedSource, SeedStats};
 use mc_core::lod_vox::ChunkSnapshot;
 use mc_core::world::World;
 use std::collections::HashMap;
@@ -260,6 +260,8 @@ pub struct LodClient {
     /// source made from an older one ends).
     seed_wire_id: u64,
     seed_gen: u64,
+    /// WORLDGEN-FIX-A: the `seed_gen` whose stamps are not all here yet (the source starts when they are; logged once per message).
+    seed_stamp_wait: u64,
     dim: i32,
     has_sky: bool,
     /// The save to import (single player); None on a server.
@@ -350,6 +352,7 @@ impl LodClient {
             seed: None,
             seed_wire_id: 0,
             seed_gen: 0,
+            seed_stamp_wait: 0,
             dim: dimension,
             has_sky,
             region_dir: Some(region_dir),
@@ -456,6 +459,7 @@ impl LodClient {
                 seed: None,
                 seed_wire_id: 0,
                 seed_gen: 0,
+            seed_stamp_wait: 0,
                 dim: dimension,
                 has_sky,
                 region_dir: None,
@@ -593,12 +597,22 @@ impl LodClient {
                 }
             }
         }
-        if want && self.seed.is_none() && self.seed_async.start.is_none() {
+        // (WORLDGEN-FIX-A: a world whose config refers to stamps this client does not have yet (the pack's `MCRS|Content` may still be arriving, or the server is
+        // older and sends none) makes nothing from the seed until all are in the library: terrain without them would differ from the server's chunks. Retried every call.)
+        let stamps_wait = want && self.seed.is_none() && self.seed_async.start.is_none() && self.seed_info.as_ref().is_some_and(|i| {
+            let missing = i.missing_stamps();
+            if !missing.is_empty() && self.seed_stamp_wait != self.seed_gen {
+                self.seed_stamp_wait = self.seed_gen;
+                eprintln!("[lod] terrain from the seed waits for {} stamp(s) of the world's generator ({})", missing.len(), missing.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", "));
+            }
+            !missing.is_empty()
+        });
+        if want && !stamps_wait && self.seed.is_none() && self.seed_async.start.is_none() {
             let (Some(info), Some(ingest)) = (self.seed_info.clone(), self.ingest.as_ref()) else { return };
             let sink = ingest.seed_sink();
             sink.set_has_save(self.region_dir.is_some());
             let logical = std::thread::available_parallelism().map_or(1, |n| n.get());
-            let threads = thread_count(threads_setting, logical);
+            let threads = thread_count_env(threads_setting, logical, std::env::var("MC_LOD_SEED_THREADS").ok().as_deref());
             let (tx, rx) = std::sync::mpsc::channel();
             // (`supported()` builds a generator and `stamp()` formats the whole config: both inside `start`, on this thread)
             if let Ok(handle) = std::thread::Builder::new().name("lod-seed-start".into()).spawn(move || drop(tx.send(SeedSource::start(info, sink, threads, SEED_PAUSE)))) {
@@ -735,13 +749,18 @@ impl LodClient {
             }
             if r.age.is_multiple_of(4) {
                 r.session.purge(now);
-                let room = crate::lod_remote::IN_FLIGHT.saturating_sub(r.session.in_flight());
-                if room > 0 {
-                    let asks = d.asks(&|n| r.session.is_asked(n), room);
-                    if !asks.is_empty() {
-                        return r.session.wants(asks, now);
-                    }
+                // (LOD-MEM-E: the whole unanswered plan in the view's priority order (seen and near first); the session cancels the asks that fell out of the
+                // first of it and asks the first ones it has not asked)
+                let center = self.center;
+                let plan = d.asks(&|_| false, usize::MAX);
+                if plan.is_empty() && r.session.in_flight() == 0 {
+                    return Vec::new();
                 }
+                let mut nodes: Vec<(u8, i32, i32)> = plan.iter().map(|p| p.0).collect();
+                d.order_seed_asks(&mut nodes, center);
+                let have: HashMap<(u8, i32, i32), u32> = plan.into_iter().collect();
+                let ordered: Vec<((u8, i32, i32), u32)> = nodes.into_iter().map(|n| (n, have.get(&n).copied().unwrap_or(0))).collect();
+                return r.session.round(&ordered, now);
             }
         }
         #[cfg(not(feature = "vulkan"))]
@@ -907,14 +926,20 @@ impl LodClient {
         }
     }
 
+    /// P19-9: the columns a lower render distance gives up are drawn by the distant terrain already (true when nothing is drawn: nothing to wait for).
+    #[cfg(feature = "vulkan")]
+    pub fn drop_covered(&self) -> bool {
+        self.draw.as_ref().is_none_or(|d| d.drop_covered())
+    }
+
     /// The debug line of the drawing side.
     #[cfg(feature = "vulkan")]
     pub fn draw_line(&self) -> Option<String> {
         let d = self.draw.as_ref()?;
         let (v, r) = (d.stats(), d.renderer_stats());
         Some(format!(
-            "view {:?} | pass {} sections {} quads {} arenas, {} dropped | AO side data {} sections {:.1} MB | {} columns meshed",
-            v, r.resident, r.resident_quads, r.arenas, r.dropped_uploads, r.side_sections, r.side_words as f64 * 4.0 / 1e6, d.meshed_columns
+            "view {:?} | pass {} sections {} quads {} arenas, {} dropped | AO side data {} sections {:.1} MB ({} evicted, {} without AO) | {} columns meshed",
+            v, r.resident, r.resident_quads, r.arenas, r.dropped_uploads, r.side_sections, r.side_words as f64 * 4.0 / 1e6, r.side_evicted, r.side_dropped, d.meshed_columns
         ))
     }
 
@@ -1196,6 +1221,44 @@ mod tests {
         wait(&mut lod, &|l| l.seed_stats().is_some());
         lod.apply_seed(false, 1);
         assert!(lod.seed_stats().is_none());
+        drop(lod.ingest.take());
+    }
+
+    /// WORLDGEN-FIX-A: a message whose config names a stamp this client does not have (the pack still arriving, or an older server that sends none) builds nothing from
+    /// the seed; the source starts by itself once the stamp is in the library (nothing is made, so nothing is stored under the stamp short).
+    #[test]
+    fn a_source_waits_for_a_stamp_that_has_not_arrived() {
+        use mc_core::lod_seed::stamped_world_for_tests;
+        let (info, sha) = stamped_world_for_tests(5, 21);
+        use mc_core::worldgen_ext::stamps;
+        let bytes = stamps::raw(&sha).expect("registered").to_vec();
+        // (an older server's message: made while the sender had no copy)
+        stamps::forget(&sha);
+        let wire = std::sync::Arc::new(info.to_wire());
+
+        let game = tempfile::tempdir().unwrap();
+        let mut lod = LodClient::start_remote(RemoteStart { game_dir: game.path(), server_key: "host_25565", world_key: "client-built", dimension: 0, has_sky: true, distance_chunks: 80, cache_mb: 256, caps: None, wipe: true, seed_wire: None }).expect("the cache opens");
+        lod.offer_seed_wire(1, &wire);
+        let t = Instant::now();
+        while lod.seed_info.is_none() {
+            lod.apply_seed(true, 1);
+            assert!(t.elapsed() < Duration::from_secs(60), "the message was read");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for _ in 0..5 {
+            lod.apply_seed(true, 1);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(lod.seed_stats().is_none() && lod.seed_async.start.is_none(), "no source while the stamp is missing");
+        assert!(lod.seed_info.is_some(), "the world is kept: the source is only waiting");
+        // the pack's copy arrives
+        stamps::register(&bytes).unwrap();
+        let t = Instant::now();
+        while lod.seed_stats().is_none() {
+            lod.apply_seed(true, 1);
+            assert!(t.elapsed() < Duration::from_secs(60), "the source started after the stamp arrived");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         drop(lod.ingest.take());
     }
 

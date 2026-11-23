@@ -324,6 +324,9 @@ pub fn end_session() {
 
 /// Once a frame from the main loop: starts the engine while the mic test is on (and `voice_enabled`), stops it when it is not, and hands it the
 /// push-to-talk key, the settings and the listener's player choices. With the feature off this is one settings lookup.
+///
+/// `view` builds the game's view (every other player's place, the roster): it is called only when the sync is due, never on the frames in between
+/// (V6 of the voice audit 1122: it walked the whole entity map every frame, voice on or off).
 pub fn frame(ctx: &Ctx, view: impl FnOnce() -> Option<WorldView>, no_screen: bool) {
     // (the keys come from `key_event` at the moment of the key; the rest of this (settings, roster, places, the server's state) follows the game at
     // `SYNC_EVERY` of real time, not once per frame: 800 times a second was 800 clones and locks. A change of `no_screen` is not waited for.)
@@ -331,10 +334,9 @@ pub fn frame(ctx: &Ctx, view: impl FnOnce() -> Option<WorldView>, no_screen: boo
         static LAST_SYNC: std::cell::Cell<Option<(std::time::Instant, bool)>> = const { std::cell::Cell::new(None) };
     }
     let now = std::time::Instant::now();
-    let due = sync_due(LAST_SYNC.get().map(|(t, ns)| (now.saturating_duration_since(t), ns)), no_screen);
-    let Some(view) = view_when_due(due, view) else {
+    if !sync_due(LAST_SYNC.get().map(|(t, ns)| (now.saturating_duration_since(t), ns)), no_screen) {
         return;
-    };
+    }
     LAST_SYNC.set(Some((now, no_screen)));
     static FIRST: std::sync::Once = std::sync::Once::new();
     FIRST.call_once(|| {
@@ -348,7 +350,7 @@ pub fn frame(ctx: &Ctx, view: impl FnOnce() -> Option<WorldView>, no_screen: boo
         load_mic_name(&ctx.game_dir);
     });
     // (the server's address keys the player choices; the roster feeds the Players tab)
-    let (places, roster, server) = match view {
+    let (places, roster, server) = match view() {
         Some(v) => (v.places, Some(v.roster), v.server),
         None => (Default::default(), None, String::new()),
     };
@@ -404,11 +406,6 @@ const SYNC_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Whether `frame` does its sync now: the last one (the time since it and its `no_screen`) is older than [`SYNC_EVERY`], or there was none, or
 /// `no_screen` changed (a screen opening closes the push-to-talk gate at once).
-/// CLI-CPU-SMALL: the view of the game (every entity walked, names cloned) is built only when the sync is due.
-fn view_when_due<T>(due: bool, view: impl FnOnce() -> T) -> Option<T> {
-    due.then(view)
-}
-
 fn sync_due(last: Option<(std::time::Duration, bool)>, no_screen: bool) -> bool {
     last.is_none_or(|(age, ns)| age >= SYNC_EVERY || ns != no_screen)
 }
@@ -524,22 +521,6 @@ pub fn group_header(name: &str, kind: mc_voice::control::GroupKind) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// CLI-CPU-SMALL: a frame between two syncs does not build the game's view; a due one builds it once and gets the same value as before.
-    #[test]
-    fn the_world_view_is_built_only_when_the_sync_is_due() {
-        let built = std::cell::Cell::new(0);
-        let view = || {
-            built.set(built.get() + 1);
-            Some(WorldView { places: Default::default(), roster: vec!["a".into()], server: "h:1".into() })
-        };
-        assert!(view_when_due(false, view).is_none());
-        assert_eq!(built.get(), 0, "not due: nothing built");
-        let v = view_when_due(true, view).expect("due").expect("a view");
-        assert_eq!(built.get(), 1);
-        assert_eq!((v.roster, v.server), (vec!["a".to_string()], "h:1".to_string()));
-        assert!(!sync_due(Some((std::time::Duration::ZERO, true)), true), "(the gate itself is unchanged)");
-    }
 
     /// Voice audit 2026-11-11 (1): the Mic Test plays the voice back to its owner and sends nothing to the server.
     #[test]

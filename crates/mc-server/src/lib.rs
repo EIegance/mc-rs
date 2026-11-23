@@ -6,6 +6,7 @@
 //! `World.tickEntities`, the chunk map's inside `ServerWorld.tick`); [`Server`] is the handle.
 
 pub mod chunk_map;
+pub mod save_writer;
 pub mod crash;
 pub mod crash_watch;
 pub mod data;
@@ -53,11 +54,13 @@ pub mod respawn;
 pub mod singleplayer;
 pub mod skin_share;
 pub mod ench_net;
+pub mod pending_chunks;
 pub mod vox_net;
 pub mod sort_net;
 pub mod vox_patrol_net;
 pub mod ext_net;
 pub mod spectator;
+pub mod ragdoll;
 pub mod chan_gate;
 pub mod pick_net;
 pub mod vehicle_net;
@@ -88,7 +91,13 @@ mod shared_chunks_tests;
 #[cfg(test)]
 mod far_ring_bench;
 #[cfg(test)]
+mod pkg3_bench;
+#[cfg(test)]
+mod menu_viewer_tests;
+#[cfg(test)]
 mod far_ring_tests;
+#[cfg(test)]
+mod tracker_moved_tests;
 #[cfg(test)]
 mod fix_traveller_tests;
 #[cfg(test)]
@@ -181,7 +190,7 @@ pub struct ServerPlayer {
     /// as for the oracle's in-process connections).
     pub ip: Option<String>,
     /// `pendingChunks` (a `LinkedList<ChunkPos>`).
-    pub pending_chunks: Vec<(i32, i32)>,
+    pub pending_chunks: pending_chunks::PendingChunks,
     /// The performance layer: packets sent whose compression is still on a worker (`deferred.rs`).
     #[cfg(feature = "perf-layer")]
     pub(crate) deferred: Vec<deferred::Deferred>,
@@ -227,6 +236,8 @@ pub struct ServerPlayer {
     /// ROBUST-NET: the outbox of a socket connection reached [`MAX_TICK_OUTBOX`] inside one tick; what came after was dropped and the socket layer
     /// closes the connection at its next write (`disconnect.overflow`).
     pub send_overflow: bool,
+    /// ROBUST-NET (audit 1122 #7): the bytes of packets that are not chunk data in the outbox since it was last emptied (counted against [`MAX_TICK_ANSWER_OUTBOX`]).
+    pub answer_bytes: usize,
     /// The bytes handed to the socket and not yet written at the end of the last flush (set by the transport; the far ring keeps it small so a real
     /// chunk is not queued behind far data).
     pub write_backlog: usize,
@@ -278,11 +289,22 @@ pub struct ServerPlayer {
     /// [`hardening::VOX_EDIT_GAP`] / [`hardening::VOICE_GAP`] ticks).
     pub vox_edit_tick: i32,
     pub voice_change_tick: i32,
+    /// VOICE: the player's REGISTER listed `MCRS|Voice` (kept with voice off, so an Open to LAN that starts the relay later can register it), and a State
+    /// change that the one-per-second gate held back from the broadcast (flushed by `voice_publish`).
+    pub voice_listed: bool,
+    pub voice_state_pending: bool,
     pub art_action_tick: i32,
+    /// `server-hardening` (audit 1122 #1): the tick of the player's last Guards-tab patrol edit (at most one per [`hardening::VOX_EDIT_GAP`] ticks).
+    pub vox_patrol_tick: i32,
+    /// `server-hardening` (audit 1122 #3): the ticks of the player's last art upload start and My Art listing.
+    pub art_begin_tick: i32,
+    pub art_list_tick: i32,
     /// `server-hardening`: the tick of the last accepted Proto2 deep-view toggle, and the tab completions answered in the tick `tab_tick`.
     pub deep_toggle_tick: i32,
     pub tab_tick: i32,
     pub tab_count: u8,
+    /// `server-hardening` (audit 1122 #6): the REGISTER messages of the connection taken so far.
+    pub register_count: u8,
     /// `MCRS|Vox.Enter` (A3-4): the client listed it, so it is sent Title kind 2 (the village entered); the throttle of those titles.
     pub vox_enter: Option<crate::vox_net::EnterTracker>,
     /// The client lists `MCRS|Vox.Setup`: it draws the Ledger setup screen (2026-11-15).
@@ -317,6 +339,8 @@ pub struct ServerPlayer {
     /// ENCH-5: the last anvil quote line sent to a vanilla client as chat and the tick it was sent (at most one line a second).
     pub ench_quote_text: String,
     pub ench_quote_tick: i32,
+    /// The newest quote line held back by that limit with the window it belongs to; sent once the window is over (`ench_quote_flush`).
+    pub ench_quote_pending: Option<(i32, String)>,
     pub skin: Option<Vec<u8>>,
     pub skin_uploads: u8,
     /// `MCRS|Proto2` (WG-D5): the protocol v2 negotiation and the band sections this client has (see `proto2_net`).
@@ -356,7 +380,7 @@ impl ServerPlayer {
             network_id,
             name,
             ip: None,
-            pending_chunks: Vec::new(),
+            pending_chunks: Default::default(),
             far: Default::default(),
             lod: Default::default(),
             #[cfg(feature = "perf-layer")]
@@ -389,6 +413,7 @@ impl ServerPlayer {
             disconnected: false,
             closed_at: None,
             send_overflow: false,
+            answer_bytes: 0,
             write_backlog: 0,
             interaction: Default::default(),
             menu_tracked: vec![None; 45],
@@ -410,10 +435,16 @@ impl ServerPlayer {
             vox_registered: false,
             vox_edit_tick: i32::MIN / 2,
             voice_change_tick: i32::MIN / 2,
+            voice_listed: false,
+            voice_state_pending: false,
             art_action_tick: i32::MIN / 2,
+            vox_patrol_tick: i32::MIN / 2,
+            art_begin_tick: i32::MIN / 2,
+            art_list_tick: i32::MIN / 2,
             deep_toggle_tick: i32::MIN / 2,
             tab_tick: i32::MIN / 2,
             tab_count: 0,
+            register_count: 0,
             vox_enter: None,
             vox_setup: false,
             vox_station: false,
@@ -434,6 +465,7 @@ impl ServerPlayer {
             fb_hidden: Default::default(),
             ench_quote_text: String::new(),
             ench_quote_tick: i32::MIN,
+            ench_quote_pending: None,
             skin: None,
             skin_uploads: 0,
             v2: Default::default(),
@@ -457,6 +489,9 @@ pub const MAX_PLUGIN_PAYLOAD: usize = 32766;
 /// ROBUST-NET: the most bytes a socket player's outbox may gather inside one tick (a login chunk burst is some MB; 1001 queued big answers are
 /// hundreds). Past it the connection is closed with "disconnect.overflow" and nothing more is kept for it.
 pub const MAX_TICK_OUTBOX: usize = 64 * 1024 * 1024;
+/// ROBUST-NET (audit 1122 #7): the most bytes of one tick's packets other than chunk data (51, 56): answers, plugin messages, chat. A request that is answered with far
+/// more than it cost (a listing, a tab completion) forced 64 MB of allocation a tick per connection before the overflow kick; a real tick sends well under 1 MB of these.
+pub const MAX_TICK_ANSWER_OUTBOX: usize = 8 * 1024 * 1024;
 
 /// A dimension waiting out of the server's world slot (see [`Net::other`]).
 pub struct OtherDimension {
@@ -523,6 +558,8 @@ pub struct Net {
     log_tick: Option<i32>,
     /// `AlphaWorldStorage.playerDataDir` (`players/`): player files are read on login and written on leaving / saving.
     pub player_dir: Option<std::path::PathBuf>,
+    /// The minute scan of the saved players' spawn points (VOX A4-6): only changed files are read again.
+    pub(crate) saved_spawns: vox_net::SavedSpawnCache,
     /// Console lines queued for the end of the tick's worlds (`DedicatedServer.queueCommand`; `console::run`).
     pub pending_console: Vec<String>,
     /// Test hook (crash safety): handling a packet with this id panics, with the player taken out of the world's entity map.
@@ -631,6 +668,14 @@ pub struct Net {
     /// `spectator-mode` (SPECTATOR, extension, default on in the servers, off in the core): game mode 3 exists (`/gamemode spectator`,
     /// `/defaultgamemode`, a saved `playerGameType` 3); off is vanilla's three modes (`spectator.rs`).
     pub spectator_mode: bool,
+    /// `ragdoll-physics` (RAGDOLL V2, extension, default on in the servers, off in the core): the ragdoll key's collapse is simulated here and
+    /// streamed on `MCRS|Ragdoll` (`ragdoll/`).
+    pub ragdoll_physics: bool,
+    /// `ragdoll-mob-death-odds` (RAGDOLL V2): a mob a player kills dies as a ragdoll, 1 in this (0 = never, the core's default).
+    pub ragdoll_mob_odds: u32,
+    /// The ragdolls by network id (players and mob corpses), and each player's `MCRS|Ragdoll` messages in the current second.
+    pub(crate) ragdolls: std::collections::BTreeMap<i32, ragdoll::Ragdoll>,
+    pub(crate) ragdoll_rate: std::collections::HashMap<i32, (i32, u8)>,
     /// `server-hardening` (extension, default on in the servers, off in the core): the limits of `hardening.rs` on what one client can ask of the server in
     /// a packet: a move that is too far, a far block use that would load chunks, a book of too many pages. Off is vanilla 1.6.4.
     pub hardening: bool,
@@ -798,6 +843,7 @@ impl Net {
             former_eids: std::collections::HashMap::new(),
             log_tick: None,
             player_dir: None,
+            saved_spawns: Default::default(),
             pending_console: Vec::new(),
             test_panic_packet: None,
             test_panic_tick: None,
@@ -849,6 +895,10 @@ impl Net {
             entity_net_smooth: false,
             fix_traveller_position: false,
             spectator_mode: false,
+            ragdoll_physics: false,
+            ragdoll_mob_odds: 0,
+            ragdolls: Default::default(),
+            ragdoll_rate: Default::default(),
             hardening: false,
             network_io_threads: false,
             modern_commands: false,
@@ -962,14 +1012,15 @@ impl Net {
             })
             .collect();
         // the maps are the dimensions' common storage: a holder is the very player object, wherever it is
+        // (only the players some map has a holder for are looked up by `tickHolder`, and only what it reads of them is kept)
         world.foreign_map_players = if world.maps.is_empty() {
             Vec::new()
         } else {
             self.players
                 .iter()
-                .filter(|p| p.dim != world.dimension)
+                .filter(|p| p.dim != world.dimension && world.map_has_holder(p.eid, p.network_id))
                 .filter_map(|p| match self.others.iter().find(|o| o.world.dimension == p.dim)?.world.entity_map.get(&p.eid) {
-                    Some(mc_core::entity::Entity::Player(pl)) => Some((**pl).clone()),
+                    Some(mc_core::entity::Entity::Player(pl)) => Some(mc_core::world::maps::MapPlayerView::of(pl)),
                     _ => None,
                 })
                 .collect()
@@ -984,10 +1035,14 @@ impl Net {
             return;
         }
         let dim = world.dimension;
-        for p in self.players.iter().filter(|p| p.dim != dim) {
-            if let Some(e) = self.others.iter().find(|o| o.world.dimension == p.dim).and_then(|o| o.world.entity_map.get(&p.eid)) {
-                world.refresh_ghost_player(p.network_id, e);
-            }
+        let away: Vec<(i32, &mc_core::entity::Entity)> = self
+            .players
+            .iter()
+            .filter(|p| p.dim != dim)
+            .filter_map(|p| Some((p.network_id, self.others.iter().find(|o| o.world.dimension == p.dim).and_then(|o| o.world.entity_map.get(&p.eid))?)))
+            .collect();
+        if !away.is_empty() {
+            world.refresh_ghost_players(&away);
         }
     }
 
@@ -1095,9 +1150,19 @@ impl Net {
         let p = &mut self.players[player];
         if self.net_mode {
             // ROBUST-NET: the 2 MB limit of the socket layer is measured after a write, so within one tick the outbox of a socket player had no bound
-            if !p.memory && p.outbox.len() + bytes.len() > MAX_TICK_OUTBOX {
-                p.send_overflow = true;
-                return;
+            if !p.memory {
+                if p.outbox.is_empty() {
+                    // (emptied since the last packet: by the end-of-tick write or a mid-tick flush)
+                    p.answer_bytes = 0;
+                }
+                let chunk = id == 51 || id == 56;
+                if p.outbox.len() + bytes.len() > MAX_TICK_OUTBOX || (!chunk && p.answer_bytes + bytes.len() > MAX_TICK_ANSWER_OUTBOX) {
+                    p.send_overflow = true;
+                    return;
+                }
+                if !chunk {
+                    p.answer_bytes += bytes.len() + 1;
+                }
             }
             p.outbox.push(id);
             p.outbox.extend_from_slice(bytes);
@@ -1421,9 +1486,8 @@ impl Net {
         let dat = dir.join(format!("{name}.dat"));
         // SAVE-AUDIT 6: the file is replaced in one step (vanilla deletes `NAME.dat` and then renames the temporary file in: a failed rename
         // or a crash in between lost the player's inventory); a failure is reported, the old file stays
-        if let Err(e) = mc_core::session_lock::guard_file(&dat).and_then(|()| mc_core::atomic_io::write_atomic(&dat, &bytes)) {
-            crate::slog!("Failed to save player data for {name}: {e}");
-        }
+        // (SRV-SAVE-THREAD: queued by the autosave, written at once otherwise)
+        crate::save_writer::write_guarded(&dat, bytes, &format!("Failed to save player data for {name}"));
     }
 
     /// `PlayerManager.saveAll()`.
@@ -1472,7 +1536,7 @@ impl Net {
         self.menu_update_player(p, idx, true);
         self.furnace_properties(world, idx, p, false);
         self.brewing_properties(world, idx, p, 0);
-        if !self.check_open_menu(world, p) {
+        if !self.check_open_menu(world, &menu_net::MenuViewer::of(p)) {
             world.entity_map.insert(eid, Entity::Player(Box::new(p.clone())));
             self.close_menu(world, idx);
             if let Some(Entity::Player(q)) = world.entity_map.get(&eid) {
@@ -2194,6 +2258,8 @@ impl Server {
                 }
                 crate::slog!("loading single player");
             } else if let Some(dir) = net.player_dir.as_ref().filter(|_| path_safe(name)) {
+                // (SRV-SAVE-THREAD: an autosave may still have this player's file queued)
+                crate::save_writer::drain_pending();
                 if let Ok(bytes) = std::fs::read(dir.join(format!("{name}.dat"))) {
                     match mc_core::nbt::read_compressed(&bytes) {
                         Ok(root) => {
@@ -2430,6 +2496,8 @@ impl Server {
         self.with_net(|net, world| net.refresh_ghost_players(world));
         self.world.tick_entities();
         self.with_net(|net, world| net.process_transfers(world));
+        // (RAGDOLL V2: nothing while no ragdoll exists)
+        self.with_net(|net, world| net.ragdoll_tick(world));
         self.with_net(|net, world| net.entity_map_tick(world));
         // (SPAWN-SONAR: the pings the overworld asked for, and this tick's share of the scans; nothing with the switch off)
         self.with_net(|net, world| net.sonar_tick(world));
@@ -2457,6 +2525,7 @@ impl Server {
             self.with_net(|net, world| net.refresh_ghost_players(world));
             self.world.tick_entities();
             self.with_net(|net, world| net.process_transfers(world));
+            self.with_net(|net, world| net.ragdoll_tick(world));
             self.with_net(|net, world| net.entity_map_tick(world));
             // (SPAWN-SONAR: a Sonar of this dimension does nothing: its requests are dropped)
             self.with_net(|net, world| net.sonar_tick(world));

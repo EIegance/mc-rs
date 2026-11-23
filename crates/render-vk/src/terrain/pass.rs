@@ -145,7 +145,9 @@ pub fn split_camera(cam: (f64, f64, f64)) -> ([i32; 3], [f32; 3]) {
 
 /// The bytes of the pass uniform block of `terrain.wgsl` (std140: 7 vec4 + a mat4 = 192 bytes, then the fog curve's 8 vec4, then the big sprites'
 /// [`MAX_BIG_TILES`] vec4, then the anti-aliasing vec4, then the render-origin block, then the dynamic lights' count and the lights).
-pub const UNIFORM_SIZE: usize = UNIFORM_OFF_SEAM + 16;
+pub const UNIFORM_SIZE: usize = UNIFORM_OFF_ATMOS + crate::atmos::BYTES;
+/// Where the atmosphere block is (`atm`, the biome atmosphere's Full fog, 8 vec4, the last of the block; ATM-4): zeros = off, the shader does exactly what it did before.
+pub const UNIFORM_OFF_ATMOS: usize = UNIFORM_OFF_SEAM + 16;
 /// Where the LOD seam lane is (`seam`, a vec4, the last of the block): the outer edge of the real terrain in blocks, `[min x, min z, max x, max z]`; zeros = none.
 pub const UNIFORM_OFF_SEAM: usize = UNIFORM_OFF_DYN_CONES + super::dynlight::MAX_LIGHTS * 16;
 /// Where the anti-aliasing lanes are (F2): `x` = 1 when the pass draws into multisampled targets and its cut-out fragments output
@@ -269,12 +271,38 @@ pub fn water_rgba(texel: [f32; 4], tint: [f32; 3], shade: f32, lm: [f32; 4], alp
     [texel[0] * tint[0] * shade * lm[0], texel[1] * tint[1] * shade * lm[1], texel[2] * tint[2] * shade * lm[2], texel[3] * alpha_k * lm[3]]
 }
 
+/// Writes the frame's atmosphere block (`crate::atmos::current`) into a pass block made by [`uniform_bytes`]; with none set the lane stays the zeros the shader skips on.
+pub fn set_atmos_lane(block: &mut [u8]) {
+    crate::atmos::put_current(block, UNIFORM_OFF_ATMOS);
+}
+
 /// Writes the seam lane of a pass block made by [`uniform_bytes`]; `None` leaves the zeros (no distant terrain: the shader does exactly what it did before).
 pub fn set_seam_lane(block: &mut [u8], rect: Option<[f32; 4]>) {
     let Some(r) = rect else { return };
     for (i, v) in r.iter().enumerate() {
         block[UNIFORM_OFF_SEAM + i * 4..UNIFORM_OFF_SEAM + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
     }
+}
+
+/// The weight of the distant water under the real water, `d` blocks inside the real terrain's edge (`seam_water_weight` of `parts/seam.wgsl`): 1 at the edge, 0 from
+/// [`SEAM_WATER_BAND`] in.
+pub fn seam_water_weight(d: f32) -> f32 {
+    let t = (d / SEAM_WATER_BAND).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+/// The real water's alpha that leaves one layer of water over the distant water's `a * w` (`seam_real_alpha` of `parts/seam.wgsl`): `(1 - a w) (1 - result) = 1 - a`.
+pub fn seam_real_alpha(a: f32, w: f32) -> f32 {
+    a * (1.0 - w) / (1.0 - a * w).max(1.0e-4)
+}
+
+/// The width in blocks of the water's complementary alpha ramp (`SEAM_WATER_BAND` of `parts/seam.wgsl`, LOD-SEAM-WATER).
+pub const SEAM_WATER_BAND: f32 = 8.0;
+
+/// Marks the translucent colour pass of a block made by [`uniform_bytes`] as the one that lets its water's alpha ramp out over the last [`SEAM_WATER_BAND`] blocks beside
+/// distant terrain (`aa.x` = -1; the opaque / cut-out layer keeps its multisample count there, the depth-only pass its 0).
+pub fn set_water_seam(block: &mut [u8]) {
+    block[UNIFORM_OFF_AA..UNIFORM_OFF_AA + 4].copy_from_slice(&(-1.0f32).to_le_bytes());
 }
 
 /// The clock lane that holds every section at a fixed progress (`Terrain::set_fade_hold`, a hook for screenshots): `-1 - progress`, which no real clock is.
@@ -633,7 +661,8 @@ mod tests {
         assert_eq!((big(0), big(1), big(2)), ([32.0, 0.0, 32.0], [0.0, 64.0, 48.0], [0.0; 3]), "the sprites bigger than the tile follow the fog curve; unused entries have edge 0");
         assert_eq!(f(UNIFORM_OFF_ANISOTROPY), 8.0, "cam_frac.w");
         assert_eq!(UNIFORM_OFF_BIG, 320);
-        assert_eq!(UNIFORM_SIZE, 448 + 16 + 16 + 25 * 16 + 16 + 32 * 16 + 32 * 16 + 16, "the 32 lights, then their 32 cones (LIGHT-HELMET), then the seam lane");
+        assert_eq!(UNIFORM_SIZE, 448 + 16 + 16 + 25 * 16 + 16 + 32 * 16 + 32 * 16 + 16 + 128, "the 32 lights, then their 32 cones (LIGHT-HELMET), then the seam lane, then the atmosphere block (ATM-4)");
+        assert_eq!(UNIFORM_OFF_ATMOS % 16, 0, "a std140 struct member starts on 16");
         assert_eq!((UNIFORM_OFF_DYN, UNIFORM_OFF_DYN_LIGHTS), (880, 896), "the dynamic lights' count (a uvec4) and the 32 lights follow the render origins' translations");
         assert_eq!(UNIFORM_OFF_AA, 448);
         // (the anti-aliasing lane is 0 until a pass for a multisampled world sets it)
@@ -676,7 +705,7 @@ mod tests {
         let g = |at: usize| f32::from_le_bytes(c[at..at + 4].try_into().unwrap());
         assert_eq!([g(UNIFORM_OFF_DYN_CONES), g(UNIFORM_OFF_DYN_CONES + 4), g(UNIFORM_OFF_DYN_CONES + 8), g(UNIFORM_OFF_DYN_CONES + 12)], [0.0, 0.0, 1.0, 28.0]);
         assert_eq!(g(UNIFORM_OFF_DYN_CONES + 28), 0.0);
-        assert_eq!(UNIFORM_SIZE, UNIFORM_OFF_DYN_CONES + 512 + 16, "the cones, then the seam lane");
+        assert_eq!(UNIFORM_OFF_ATMOS, UNIFORM_OFF_DYN_CONES + 512 + 16, "the cones, then the seam lane, then the atmosphere block");
     }
 
     #[test]
@@ -859,10 +888,11 @@ mod tests {
         let mut b = [0u8; UNIFORM_SIZE];
         set_seam_lane(&mut b, None);
         assert!(b[UNIFORM_OFF_SEAM..].iter().all(|v| *v == 0));
+        assert_eq!(UNIFORM_OFF_ATMOS + crate::atmos::BYTES, UNIFORM_SIZE, "the atmosphere block is the last of the block (ATM-4)");
         set_seam_lane(&mut b, Some([-32.0, -48.0, 96.0, 112.0]));
         let f = |at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
         assert_eq!([f(UNIFORM_OFF_SEAM), f(UNIFORM_OFF_SEAM + 4), f(UNIFORM_OFF_SEAM + 8), f(UNIFORM_OFF_SEAM + 12)], [-32.0, -48.0, 96.0, 112.0]);
-        assert_eq!(UNIFORM_OFF_SEAM + 16, UNIFORM_SIZE, "the lane is the last of the block (`Pass.seam`)");
+        assert_eq!(UNIFORM_OFF_SEAM + 16, UNIFORM_OFF_ATMOS, "the atmosphere block (ATM-4) follows the lane (`Pass.seam`)");
         let part = include_str!("../../shaders/parts/seam.wgsl");
         assert!(part.contains(&format!("const SEAM_RAMP_BLOCKS: f32 = {SEAM_RAMP_BLOCKS:.1};")));
         assert!(part.contains("clamp(1.0 - d / SEAM_RAMP_BLOCKS, 0.0, 1.0)"));
@@ -872,5 +902,47 @@ mod tests {
             assert!(shader.contains("water_rgba("));
         }
         assert!(include_str!("../../shaders/terrain.wgsl").contains("mix(f.light, f.light_flat, f.ramp)"));
+    }
+
+    #[test]
+    fn the_water_ramp_leaves_one_layer_of_water_over_the_seam_and_the_wgsl_twins_agree() {
+        // the weight: all distant water at the edge (and outside), none a band in, in between smooth and falling
+        assert_eq!(seam_water_weight(-3.0), 1.0);
+        assert_eq!(seam_water_weight(0.0), 1.0);
+        assert_eq!(seam_water_weight(SEAM_WATER_BAND), 0.0);
+        assert_eq!(seam_water_weight(300.0), 0.0, "the rest of the real water is untouched");
+        assert!((seam_water_weight(SEAM_WATER_BAND / 2.0) - 0.5).abs() < 1e-6);
+        let mut last = 1.0;
+        for i in 0..=80 {
+            let w = seam_water_weight(i as f32 * 0.1);
+            assert!(w <= last + 1e-6, "monotone");
+            last = w;
+        }
+        // the two layers together (the distant one first, `a w`, then the real one over it) are the one layer of alpha `a`, for any weight (the transmittance is exact)
+        for a in [0.2f32, 0.5, 0.7, 0.9] {
+            assert_eq!(seam_real_alpha(a, 0.0), a, "no distant water: the real alpha is untouched");
+            assert_eq!(seam_real_alpha(a, 1.0), 0.0, "all distant water: the real water is gone");
+            for i in 0..=10 {
+                let w = i as f32 / 10.0;
+                let through = (1.0 - a * w) * (1.0 - seam_real_alpha(a, w));
+                assert!((through - (1.0 - a)).abs() < 1e-5, "a {a} w {w}: {through}");
+            }
+        }
+        let part = include_str!("../../shaders/parts/seam.wgsl");
+        assert!(part.contains(&format!("const SEAM_WATER_BAND: f32 = {SEAM_WATER_BAND:.1};")));
+        assert!(part.contains("1.0 - smoothstep(0.0, SEAM_WATER_BAND, d)"));
+        assert!(part.contains("a * (1.0 - w) / max(1.0 - a * w, 1.0e-4)"));
+        let terrain = include_str!("../../shaders/terrain.wgsl");
+        assert!(terrain.contains("seam_real_alpha(c.a, seam_water_weight(SEAM_RAMP_BLOCKS * (1.0 - f.ramp)))"));
+        let lod = include_str!("../../shaders/lod.wgsl");
+        assert!(lod.contains("water_k = seam_water_weight(d)") && lod.contains("a = water.a * water_k;"));
+    }
+
+    #[test]
+    fn only_the_translucent_colour_pass_with_a_seam_marks_the_water_ramp() {
+        let mut b = [0u8; UNIFORM_SIZE];
+        set_water_seam(&mut b);
+        assert_eq!(f32::from_le_bytes(b[UNIFORM_OFF_AA..UNIFORM_OFF_AA + 4].try_into().unwrap()), -1.0);
+        assert!(b[UNIFORM_OFF_AA + 4..UNIFORM_OFF_GRP].iter().all(|v| *v == 0), "the fade lanes are not touched");
     }
 }

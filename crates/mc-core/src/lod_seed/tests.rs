@@ -926,3 +926,189 @@ fn a_cold_band_freezes_at_its_height_and_a_warm_column_stays_bare_below_it() {
     assert!(banded > 0, "the cold band snows: {banded} (chunks with band cells: {with_cells} of 8, band from y {above})");
     assert_eq!(low, 0, "nothing snows below the band (y < {above})");
 }
+
+/// WG-PERF-A: every preset the game ships (the blend / river / coast / region ones too, which used to take the whole density grid per sampled chunk): the
+/// far heights a node gets (one density column per sampled voxel, the chunks visited in sorted order) are the numbers `corner_tops` gives, for several seeds
+/// and levels. The Beta regions' chunks are made whole and are not compared here.
+#[test]
+fn far_heights_equal_the_grid_on_every_preset() {
+    big(|| {
+        let ids: Vec<&str> = mc_worldgen_config::preset_ids().chain(mc_worldgen_config::LEGACY_PRESET_IDS).collect();
+        for id in ids {
+            let cfg = mc_worldgen_config::preset(id).unwrap_or_else(|| panic!("preset {id}"));
+            if cfg.gen.beta.is_some() {
+                continue;
+            }
+            let bounds = if id.contains("tall") || cfg.gen.terrain.max_height > 256 { WorldBounds::TALL } else { WorldBounds::VANILLA };
+            for (seed, level, x, z) in [(7i64, 3u8, 0, 0), (7, 5, -1, 2), (31337, 4, 1, -1)] {
+                let i = info(seed, cfg.gen.clone(), bounds);
+                let mut s = Sampler::new(&i).unwrap_or_else(|| panic!("{id}: the sampler rejects it"));
+                let got = s.sample_cols(level, x, z);
+                let mut g = OverworldGenerator::with_config(seed, i.config.clone());
+                g.set_top(bounds.max_y);
+                for n in (0..1024usize).step_by(25) {
+                    let (wx, wz) = sample_block(level, x, (n % 32) as i32, z, (n / 32) as i32);
+                    if g.beta_touches(wx >> 4, wz >> 4) {
+                        continue;
+                    }
+                    let (ground, surface) = g.corner_tops(wx >> 4, wz >> 4);
+                    let at = (((wx & 15) / 4) | ((wz & 15) / 4) << 2) as usize;
+                    assert_eq!((got[n].0, got[n].1), (ground[at], surface[at]), "{id} seed {seed} L{level} ({x},{z}) voxel {n}");
+                    // (the block biome read from the density column's window is the layers' own)
+                    let want = g.biome_source.get_biomes(wx, wz, 1, 1)[0];
+                    assert_eq!(got[n].2.unwrap_or(want), want, "{id} seed {seed} L{level} ({x},{z}) voxel {n}: biome");
+                }
+            }
+        }
+    });
+}
+
+fn same_sections(a: &BTreeMap<i32, Section>, b: &BTreeMap<i32, Section>) -> bool {
+    a.keys().eq(b.keys()) && a.values().zip(b.values()).all(|(x, y)| x.key == y.key && x.to_dense() == y.to_dense())
+}
+
+/// WG-PERF-A: a level-1 node is made from its four level-0 children; `node_with_children` hands them over exactly as `node(0, ..)` makes them, and the 16 chunks
+/// are generated once (the children used to be generated again when the view asked for them).
+#[test]
+fn a_level_one_node_hands_over_its_children_and_makes_each_chunk_once() {
+    big(|| {
+        let i = vanilla(61);
+        let mut s = Sampler::new(&i).unwrap();
+        let (l1, kids) = s.node_with_children(1, -1, 2);
+        assert_eq!(s.stats.chunks, 16, "4 children x 4 chunks, nothing twice");
+        assert_eq!(kids.len(), 4);
+        let mut fresh = Sampler::new(&i).unwrap();
+        assert!(same_sections(&l1, &fresh.node(1, -1, 2)), "the level-1 node is the one node() makes");
+        for (kx, kz, k) in &kids {
+            assert!(same_sections(k, &fresh.node(0, *kx, *kz)), "child ({kx},{kz}) is node(0, ..)");
+        }
+        let mut cs: Vec<(i32, i32)> = kids.iter().map(|k| (k.0, k.1)).collect();
+        cs.sort_unstable();
+        assert_eq!(cs, vec![(-2, 4), (-2, 5), (-1, 4), (-1, 5)]);
+        // (the other levels have no children)
+        assert!(s.node_with_children(2, 0, 0).1.is_empty());
+        assert!(s.node_with_children(0, 0, 0).1.is_empty());
+    });
+}
+
+/// WG-PERF-A: the block biome read from a noise-biome window (the Voronoi step over its four cells) is what the layer stack gives for the block, negative
+/// coordinates included; a window without the cells gives nothing.
+#[test]
+fn the_block_biome_read_from_a_noise_window_is_the_layers() {
+    let mut src = crate::biome_source::BiomeSource::new(77, WorldGeneratorType::Default);
+    for k in 0..600i32 {
+        let (x, z) = (k * 37 - 11000 + (k % 7) * 3, (k * 53) % 9000 - 4500 + (k % 5));
+        let (ox, oz) = (x >> 2, z >> 2);
+        let win = src.get_noise_biomes(ox - 2, oz - 2, 6, 6);
+        let got = src.block_biome_in(&win, ox - 2, oz - 2, 6, x, z).expect("the vanilla layers end in the Voronoi step");
+        assert_eq!(got, src.get_biomes(x, z, 1, 1)[0], "block ({x}, {z})");
+    }
+    assert!(src.block_biome_in(&[1, 2, 3], 0, 0, 3, 0, 0).is_none());
+}
+
+/// WG-PERF-A: a vanilla world reads every far column's biome from the density column's window (none is left for the layers), and a node's biomes are the layers'.
+#[test]
+fn far_nodes_take_their_biomes_from_the_density_windows() {
+    big(|| {
+        let i = vanilla(63);
+        let mut s = Sampler::new(&i).unwrap();
+        let cols = s.sample_cols(4, 2, -3);
+        assert!(cols.iter().all(|c| c.2.is_some()));
+        let mut g = OverworldGenerator::with_config(63, i.config.clone());
+        for n in (0..1024usize).step_by(7) {
+            let (wx, wz) = sample_block(4, 2, (n % 32) as i32, -3, (n / 32) as i32);
+            assert_eq!(cols[n].2, Some(g.biome_source.get_biomes(wx, wz, 1, 1)[0]), "voxel {n}");
+        }
+    });
+}
+
+use super::stamped_world_for_tests as stamped_world;
+
+/// The chunks the stamp tests compare (a spread: the stamps are 64 apart).
+const STAMP_CHUNKS: [(i32, i32); 9] = [(0, 0), (-3, 2), (3, -3), (6, 6), (-6, -6), (1, 5), (-5, 1), (4, 0), (0, -4)];
+
+/// A server that published a stamp sends it with the generator message: a client whose library is empty gets it from `from_wire`, then its seed sections equal the
+/// chunks the server makes (the stamps shape the ground); without the stamp the sampler refuses to run instead of making terrain without the peaks.
+#[test]
+fn a_stamp_on_the_wire_makes_the_clients_seed_terrain_equal_the_servers_chunks() {
+    let (server_info, sha) = stamped_world(4711, 11);
+    let wire = server_info.to_wire();
+    let wanted: Vec<ChunkColumn> = STAMP_CHUNKS.iter().map(|&(cx, cz)| reference(&server_info, cx, cz)).collect();
+
+    // the client: no stamp in its library
+    mc_worldgen_config::stamps::forget(&sha);
+    let without: Vec<ChunkColumn> = STAMP_CHUNKS.iter().map(|&(cx, cz)| reference(&server_info, cx, cz)).collect();
+    assert!(wanted.iter().zip(&without).any(|(a, b)| a.slabs != b.slabs), "the stamp shapes some of the chunks (else the test proves nothing)");
+    assert_eq!(server_info.missing_stamps().len(), 1);
+    assert!(Sampler::new(&server_info).is_none(), "no sampler while the stamp is missing");
+    assert!(!server_info.supported());
+
+    let client = SeedInfo::from_wire(&wire).expect("decodes");
+    assert!(client.missing_stamps().is_empty(), "the wire form brought the stamp");
+    assert_eq!(client.stamp(), server_info.stamp());
+    assert_eq!(*client.config, *server_info.config);
+    let mut s = Sampler::new(&client).expect("every stamp is here");
+    for (&(cx, cz), want) in STAMP_CHUNKS.iter().zip(&wanted) {
+        let mine = s.column_with(cx, cz, false);
+        for sy in mine.min_sy.max(0)..=(client.bounds.max_y - 1).div_euclid(32) {
+            let (a, b) = (row(&mine, sy), row(want, sy));
+            assert_eq!(a.is_some(), b.is_some(), "chunk ({cx},{cz}) row {sy}: present");
+            if let (Some(a), Some(b)) = (a, b) {
+                assert!(a == &shaded(sy, b)[..], "chunk ({cx},{cz}) row {sy} differs from the server's chunk");
+            }
+        }
+    }
+}
+
+/// A message of a server that sends no stamps (an older one) and a library that gets the stamp later (the pack arriving): the sampler waits, then runs, and the
+/// stamp of the sections is the same before and after (they are only made once the stamp is here, so none is stored short).
+#[test]
+fn a_stamp_that_arrives_later_is_waited_for() {
+    let (server_info, sha) = stamped_world(4712, 12);
+    let raw = mc_worldgen_config::stamps::raw(&sha).expect("registered").to_vec();
+    // (the older server's form: the message made while the sender's library did not have the stamp: no stamp section)
+    mc_worldgen_config::stamps::forget(&sha);
+    let old_wire = server_info.to_wire();
+    assert!(!old_wire.windows(4).any(|w| w == WIRE_STAMPS), "nothing to send for a stamp the sender does not have");
+    let client = SeedInfo::from_wire(&old_wire).expect("decodes");
+    assert_eq!(client.missing_stamps().len(), 1);
+    assert!(Sampler::new(&client).is_none());
+    let before = client.stamp();
+    mc_worldgen_config::stamps::register(&raw).unwrap();
+    assert!(client.missing_stamps().is_empty());
+    assert!(Sampler::new(&client).is_some(), "the stamp arrived: the sampler runs");
+    assert_eq!(client.stamp(), before);
+    // a world with no stamps is untouched
+    let plain = SeedInfo::vanilla(4712);
+    assert!(plain.missing_stamps().is_empty());
+    assert!(Sampler::new(&plain).is_some());
+    assert_eq!(plain.stamp(), SeedInfo::from_wire(&plain.to_wire()).unwrap().stamp());
+}
+
+/// An older client reads the deflated config and ignores what follows (the stamp section and the world id); a damaged stamp section is none.
+#[test]
+fn the_stamp_section_does_not_hurt_an_older_reader_and_junk_is_ignored() {
+    let (i, sha) = stamped_world(4713, 13);
+    let i = i.with_world_id(Some(0x1234_5678_9ABC_DEF0));
+    let wire = i.to_wire();
+    assert!(wire.windows(4).any(|w| w == WIRE_STAMPS), "the stamp is in it");
+    let mut json = Vec::new();
+    std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&wire[24..]), &mut json).expect("an older reader copes");
+    assert!(serde_json::from_slice::<GenConfig>(&json).is_ok());
+    assert_eq!(SeedInfo::from_wire(&wire).unwrap().world_id, Some(0x1234_5678_9ABC_DEF0), "the world id still comes after the stamps");
+    // a section whose length lies, or one that is cut: the config is still read
+    let at = wire.len() - 12;
+    let mut lie = wire.clone();
+    lie[at - 8..at - 4].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert!(SeedInfo::from_wire(&lie).is_some());
+    assert!(SeedInfo::from_wire(&wire[..wire.len() - 5]).is_some());
+    // a section that holds garbage for a stamp registers nothing
+    mc_worldgen_config::stamps::forget(&sha);
+    let mut junk = wire.clone();
+    let start = at - 8 - (u32::from_be_bytes(wire[at - 8..at - 4].try_into().unwrap()) as usize);
+    for b in &mut junk[start + 4..at - 8] {
+        *b ^= 0x5A;
+    }
+    let back = SeedInfo::from_wire(&junk).expect("the config is whole");
+    assert_eq!(back.missing_stamps().len(), 1, "a damaged stamp is not registered");
+}

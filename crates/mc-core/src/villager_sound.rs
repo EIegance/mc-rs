@@ -98,12 +98,11 @@ pub fn child_voice(name: &'static str, baby: bool) -> &'static str {
     }
 }
 
-/// The plain name and the tag of a name from the wire. A name without a tag, or with one this build does not know, comes back whole.
+/// The plain name and the tag of a name from the wire. A name without a tag comes back whole; a tag this build does not know (a newer server's kind)
+/// is cut off and the sound plays as its plain name, with no kind.
 pub fn split(name: &str) -> (Option<Kind>, &str) {
     if let Some((tag, plain)) = name.strip_prefix(PREFIX).and_then(|r| r.split_once('|')) {
-        if let Some(k) = Kind::from_tag(tag) {
-            return (Some(k), plain);
-        }
+        return (Kind::from_tag(tag), plain);
     }
     (None, name)
 }
@@ -136,7 +135,8 @@ mod tests {
         assert!(std::ptr::eq(t, tagged(Kind::Doors, "random.door_open")));
         assert_eq!(split(t), (Some(Kind::Doors), "random.door_open"));
         assert_eq!(split("random.door_open"), (None, "random.door_open"));
-        assert_eq!(split("vox:nonsense|x"), (None, "vox:nonsense|x"), "an unknown tag leaves the name whole");
+        assert_eq!(split("vox:nonsense|x"), (None, "x"), "an unknown tag (a newer server's kind) plays as the plain name");
+        assert_eq!(kind_of("vox:newkind|mob.villager.yes"), Some(Kind::Voices), "and has the plain name's own kind");
         assert_eq!(split("vox:doors"), (None, "vox:doors"));
     }
 

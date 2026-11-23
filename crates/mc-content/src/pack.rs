@@ -84,6 +84,9 @@ impl Section {
             "loot" => Section::Loot,
             "structures" => Section::Structures,
             "textures" => Section::Textures,
+            "particles" => Section::Particles,
+            "atmosphere" => Section::Atmosphere,
+            "particle textures" => Section::ParticleTextures,
             _ => return None,
         })
     }
@@ -868,4 +871,19 @@ fn check_entry(name: &str, section: Section, data: &[u8]) -> Result<(), PackErro
         _ => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod section_key_tests {
+    use super::Section;
+
+    /// `merge.replace` carries `Section::label()` (World Studio's publish after "Load from this world's packs"): the server must read every one back.
+    #[test]
+    fn from_key_reads_every_label_a_studio_page_sends() {
+        for s in [Section::Entities, Section::Spawns, Section::Loot, Section::Structures, Section::Textures, Section::Particles, Section::Atmosphere, Section::ParticleTextures] {
+            assert_eq!(Section::from_key(s.label()), Some(s), "{}", s.label());
+        }
+        assert_eq!(Section::from_key("nonsense"), None);
+        assert_eq!(Section::from_key("manifest"), None);
+    }
 }

@@ -1039,6 +1039,13 @@ pub struct World {
     pub played_ticks: i64,
     /// The server sets it each tick: a player is online (in any dimension), so the world's played time runs.
     pub played_active: bool,
+    /// RAGDOLL V2 (not vanilla; empty = vanilla): living entities whose dead body stays (no removal at the 20th death tick) while a ragdoll
+    /// shows it: a player who died limp (until the respawn), a mob corpse (until it rested). The server and the client keep their own.
+    pub ragdoll_hold: std::collections::BTreeSet<u64>,
+    /// RAGDOLL V2 easter egg (server): a mob a player kills dies as a ragdoll with odds 1 in this (0 = never, vanilla).
+    pub ragdoll_mob_odds: u32,
+    /// The mobs that just died as ragdolls (the server takes them each tick).
+    pub ragdoll_corpses_new: Vec<u64>,
     /// Client: the played time the server sent (`MCRS|Day`); None on a server without the channel (F3 then counts the world age).
     pub played_net: Option<i64>,
     /// Weather (`WorldData` rain / thunder times and flags, `World.rain` / `thunder` gradients).
@@ -1061,7 +1068,7 @@ pub struct World {
     pub foreign_throwers: Vec<ForeignThrower>,
     /// The players that are in other dimensions, as the maps' holders see them (`SavedMapData.Holder.player` is a Java object that lives where
     /// its player is): kept by the server while a map exists.
-    pub foreign_map_players: Vec<crate::entity::PlayerEntity>,
+    pub foreign_map_players: Vec<maps::MapPlayerView>,
     /// The players in other dimensions whose `fishingBobber` a bobber of this world cleared (`remove()`): the server does it.
     pub foreign_hook_clears: Vec<u64>,
     /// The fishing bobbers whose chunk unloaded (they leave the entity list, nobody ticks them, `thrower.fishingBobber` still names them),
@@ -1447,6 +1454,9 @@ impl World {
             day_time: 0,
             played_ticks: 0,
             played_active: false,
+            ragdoll_hold: Default::default(),
+            ragdoll_mob_odds: 0,
+            ragdoll_corpses_new: Vec::new(),
             played_net: None,
             weather: Weather::default(),
             ambient_darkness: 0,
@@ -1767,10 +1777,11 @@ impl World {
     }
 
     /// `getSurfaceHeight(x, z)`: one above the highest block that blocks movement and is not leaves, scanning down
-    /// from the top of the highest section; -1 if none.
+    /// from the top of the highest section (of the high bands too in a tall world: `highest_offset_all`, equal to the core
+    /// band's top in a vanilla-height world); -1 if none.
     pub fn get_surface_height(&mut self, x: i32, z: i32) -> i32 {
         let c = self.chunk_at(x >> 4, z >> 4);
-        let mut y = c.highest_section_offset() + 15;
+        let mut y = c.highest_offset_all() + 15;
         while y > 0 {
             let id = c.get_block(x & 15, y, z & 15);
             if id != 0 {
@@ -3752,6 +3763,9 @@ mod bp2_tests;
 #[cfg(test)]
 #[path = "world/bp4_tests.rs"]
 mod bp4_tests;
+#[cfg(test)]
+#[path = "world/ghost_refresh_tests.rs"]
+mod ghost_refresh_tests;
 #[cfg(test)]
 #[path = "world/bp5_tests.rs"]
 mod bp5_tests;

@@ -18,6 +18,9 @@ pub struct EntityTable {
     slots: Vec<(i32, Option<Box<RemoteEntity>>)>,
     /// How many slots hold an entity.
     live: usize,
+    /// The slot indices in [`RemoteEntity::seq`] order, kept between frames ([`EntityTable::in_seq_order_where`] checks it is still the order and
+    /// sorts again when it is not). A `Mutex` so the table stays `Sync`; only the frame thread takes it.
+    seq_order: std::sync::Mutex<Vec<u32>>,
 }
 
 impl EntityTable {
@@ -102,6 +105,39 @@ impl EntityTable {
         let r = self.slots[k].1.take()?;
         self.live -= 1;
         Some(r)
+    }
+
+    /// The entities `keep` accepts, in `seq` order (the order they joined the world). The order of the slots by seq only changes when an entity is
+    /// added or removed, so the last order is reused: one pass checks it still holds (every seq at least the one before; the checked-out slots
+    /// have none) and the walk is the same pass. Anything else (a new entity, a removal that shifted the slots) sorts again.
+    pub fn in_seq_order_where(&self, keep: impl Fn(&RemoteEntity) -> bool) -> Vec<&RemoteEntity> {
+        let mut order = self.seq_order.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::with_capacity(self.live);
+        if order.len() == self.slots.len() {
+            let mut prev = 0u64;
+            let mut valid = true;
+            for &i in order.iter() {
+                if let Some(r) = self.slots[i as usize].1.as_deref() {
+                    if r.seq < prev {
+                        valid = false;
+                        break;
+                    }
+                    prev = r.seq;
+                    if keep(r) {
+                        out.push(r);
+                    }
+                }
+            }
+            if valid {
+                return out;
+            }
+            out.clear();
+        }
+        order.clear();
+        order.extend(0..self.slots.len() as u32);
+        order.sort_unstable_by_key(|&i| self.slots[i as usize].1.as_deref().map_or(u64::MAX, |r| r.seq));
+        out.extend(order.iter().filter_map(|&i| self.slots[i as usize].1.as_deref()).filter(|r| keep(r)));
+        out
     }
 
     /// The ids in order (what the entity tick walks).

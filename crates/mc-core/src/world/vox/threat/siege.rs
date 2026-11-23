@@ -53,24 +53,33 @@ pub fn class_of(r: Role) -> sg::Class {
 }
 
 /// Shapes a released siege mob's vanilla target set by its focus. Every siege mob: its revenge no longer calls the others (one hit must
-/// not turn the whole horde on the player). A raider: no player target goal (it still hits back through its revenge goal); a raider
-/// skeleton gets a villager target instead, or it would have nothing to shoot at inside. Spiders (old AI) and witches are left as they are.
+/// not turn the whole horde on the player). A raider: no player target goal (it still hits back through its revenge goal). VOX-GUARD-FIGHT-3
+/// (playtest 0.7.19 P19-V4: "siege mobs that aren't zombies don't attack guards or villagers until attacked"): every siege mob with target goals
+/// (skeletons, witches; zombies have it already) takes villagers and guards as a zombie does, the hunter after the players; a spider (old AI)
+/// looks for them in `old_ai.rs` (`vox_siege_mob_focus`).
 pub fn apply_focus(m: &mut PathMob, f: sg::Focus) {
     for (_, g) in m.targets.goals.iter_mut() {
         if let TargetGoal::Revenge { call_others, .. } = g {
             *call_others = false;
         }
     }
-    if f != sg::Focus::Raider || !matches!(m.kind, MobKind::Zombie | MobKind::Skeleton) {
+    if m.targets.goals.is_empty() {
         return;
     }
-    m.targets.goals.retain(|(_, g)| !matches!(g, TargetGoal::ActiveTarget { kind: TargetKind::Player, .. }));
+    if f == sg::Focus::Raider {
+        m.targets.goals.retain(|(_, g)| !matches!(g, TargetGoal::ActiveTarget { kind: TargetKind::Player, .. }));
+    }
     let villagers = m.targets.goals.iter().any(|(_, g)| matches!(g, TargetGoal::ActiveTarget { kind: TargetKind::Villager, .. }));
     if !villagers {
         m.targets.goals.push((2, TargetGoal::ActiveTarget { kind: TargetKind::Villager, chance: 0, check_visibility: true, target: None, time_without_visibility: 0 }));
     }
     m.targets.active.clear();
 }
+
+/// A steered siege mob fights the villagers and guards it meets (P19-V4): one that a villager hit, or with a villager within this many blocks in
+/// sight (a ranged one or a witch: `ENGAGE_RANGED`), is released with its focus; its target goals take them.
+pub const ENGAGE_MELEE: f64 = 8.0;
+pub const ENGAGE_RANGED: f64 = 14.0;
 
 impl World {
     /// Whether a mob appearing in `cell` would pop in for some player (`sg::in_view`).
@@ -229,6 +238,52 @@ impl World {
         last.filter(|l| strike && self.nearest_player(f64::from(l[0]) + 0.5, f64::from(l[1]), f64::from(l[2]) + 0.5, sg::NEAR_PLAYER).is_none())
     }
 
+    /// P19-V4: whether the steered siege mob `id` at `p` meets a villager: one hit it, or one is within `ENGAGE_MELEE` (`ENGAGE_RANGED` for a ranged mob) and in its sight.
+    fn vox_siege_meets_villager(&mut self, id: u64, p: [f64; 3], ranged: bool) -> bool {
+        let Some(Entity::PathMob(m)) = self.entity_map.get(&id) else { return false };
+        if m.living.attacker.is_some_and(|a| matches!(self.entity_map.get(&a), Some(Entity::PathMob(v)) if v.kind == MobKind::Villager)) {
+            return true;
+        }
+        let r = if ranged { ENGAGE_RANGED } else { ENGAGE_MELEE };
+        let mut near: Vec<(f64, [f64; 3])> = self
+            .vox_villagers_near(p[0], p[1], p[2], r, 4.0)
+            .into_iter()
+            .filter_map(|v| match self.entity_map.get(&v) {
+                Some(Entity::PathMob(o)) if !o.base.removed && o.living.health > 0.0 && o.vil.vox.as_deref().is_none_or(|x| !x.bandit) => {
+                    Some(((o.base.x - p[0]).powi(2) + (o.base.z - p[2]).powi(2), [o.base.x, o.base.y + 1.62, o.base.z]))
+                }
+                _ => None,
+            })
+            .filter(|(d, _)| *d <= r * r)
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let eye = (p[0], p[1] + 1.6, p[2]);
+        near.into_iter().take(3).any(|(_, q)| {
+            self.vec3_pool.create_n(2);
+            self.ray_trace(eye, (q[0], q[1], q[2])).is_none()
+        })
+    }
+
+    /// P19-V4: the focus of a siege mob (`old_ai.rs`: a siege spider looks for villagers). `None`: not a mob of a siege.
+    pub(in crate::world) fn vox_siege_mob_focus(&self, id: u64) -> Option<sg::Focus> {
+        self.vox_siege_focus_of(id)
+    }
+
+    /// P19-V4: the target of a siege spider (old AI): the nearest villager or guard within 16 blocks that it sees (no bandit).
+    pub(in crate::world) fn vox_siege_spider_villager(&mut self, e: &EntityBase, l: &LivingBase) -> Option<u64> {
+        let mut near: Vec<(f64, u64)> = self
+            .vox_villagers_near(e.x, e.y, e.z, 16.0, 4.0)
+            .into_iter()
+            .filter_map(|v| match self.entity_map.get(&v) {
+                Some(Entity::PathMob(o)) if !o.base.removed && o.living.health > 0.0 && o.vil.vox.as_deref().is_none_or(|x| !x.bandit) => Some(((o.base.x - e.x).powi(2) + (o.base.y - e.y).powi(2) + (o.base.z - e.z).powi(2), v)),
+                _ => None,
+            })
+            .filter(|(d, _)| *d <= 256.0)
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        near.into_iter().take(4).map(|(_, v)| v).find(|&v| self.mob_can_see(e, l, v))
+    }
+
     /// The focus a released mob gets: a peeled mob hunts; else what it was given at its spawn. `None`: not a siege mob (wolves, plain threats).
     pub(super) fn vox_siege_focus_of(&self, id: u64) -> Option<sg::Focus> {
         let rt = &self.vox.as_ref()?.rt.threat;
@@ -253,6 +308,11 @@ impl World {
         let class = class_of(mr.role);
         if matches!(class, sg::Class::Works | sg::Class::Climber) {
             return false;
+        }
+        // VOX-GUARD-FIGHT-3 (P19-V4): a villager or a guard in reach, or one that hit it: it fights, as a zombie of the horde does
+        if self.vox_siege_meets_villager(id, p, matches!(class, sg::Class::Ranged | sg::Class::Witch)) {
+            self.vox_threat_release(id, None);
+            return true;
         }
         let near = self.nearest_player(p[0], p[1], p[2], sg::PEEL_RANGE);
         let hit = match self.entity_map.get(&id) {
@@ -774,5 +834,130 @@ mod tests {
         assert!(!m.base.removed && m.living.can_despawn && m.goals.goals.iter().all(|(_, g)| matches!(g, Goal::Swim)), "seen: harmless, walking off");
         let z = w.vox_threat_spawn(1, Role::Zombie, [8, 64, -40], [8, 64, 8], 2).expect("a zombie");
         assert!(!w.vox_siege_straggler(z), "a zombie is an ordinary monster again");
+    }
+
+    // ---- VOX-GUARD-FIGHT-3 (playtest 0.7.19 P19-V4): siege mobs that are not zombies go for the villagers and guards unprovoked
+
+    fn add(w: &mut World, m: PathMob) -> u64 {
+        w.add_loaded_entity(Entity::PathMob(Box::new(m)));
+        w.next_entity_id
+    }
+
+    fn villager(w: &mut World, x: f64, z: f64) -> u64 {
+        let mut v = w.new_animal(MobKind::Villager, x, 64.0, z);
+        World::set_position_and_angles(&mut v.base, &mut v.living, x, 64.0, z, 0.0, 0.0);
+        add(w, v)
+    }
+
+    fn monster_at(w: &mut World, kind: MobKind, x: f64, z: f64, focus: Option<sg::Focus>) -> u64 {
+        let mut m = w.new_animal(kind, x, 64.0, z);
+        World::set_position_and_angles(&mut m.base, &mut m.living, x, 64.0, z, 0.0, 0.0);
+        m.living.equipment[4] = Some(crate::item::ItemStack::new(298, 1, 0));
+        if kind == MobKind::Skeleton {
+            m.living.equipment[0] = Some(crate::item::ItemStack::new(261, 1, 0));
+            World::skeleton_update_attack_type(&mut m.goals, &mut m.nav, m.living.equipment[0].as_ref());
+        }
+        if let Some(f) = focus {
+            apply_focus(&mut m, f);
+        }
+        add(w, m)
+    }
+
+    fn enlist(w: &mut World, id: u64, role: Role, focus: sg::Focus) {
+        let rt = &mut w.vox.as_mut().unwrap().rt.threat;
+        rt.mobs.insert(id, MobRt { vid: 1, role, released: true });
+        rt.siege.entry(1).or_default().mobs.insert(id, SiegeMob { focus, ..Default::default() });
+    }
+
+    fn tick(w: &mut World, n: i64) {
+        for _ in 0..n {
+            w.time += 1;
+            w.idle_timeout = 0;
+            w.tick_entities();
+        }
+    }
+
+    fn target(w: &World, id: u64) -> Option<u64> {
+        match w.entity_map.get(&id) {
+            Some(Entity::PathMob(m)) => m.mob.attack_target.or(m.mob.walk_target),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn fight3_every_siege_mob_takes_a_villager_goal_raider_or_hunter() {
+        let mut w = world();
+        let villager_goal = |m: &PathMob| m.targets.goals.iter().any(|(_, g)| matches!(g, TargetGoal::ActiveTarget { kind: TargetKind::Villager, .. }));
+        let player_goal = |m: &PathMob| m.targets.goals.iter().any(|(_, g)| matches!(g, TargetGoal::ActiveTarget { kind: TargetKind::Player, .. }));
+        for kind in [MobKind::Skeleton, MobKind::Witch] {
+            let mut r = w.new_animal(kind, 0.5, 64.0, 0.5);
+            assert!(!villager_goal(&r), "{kind:?}: vanilla has none");
+            apply_focus(&mut r, sg::Focus::Raider);
+            assert!(villager_goal(&r) && !player_goal(&r), "{kind:?} raider");
+            let mut h = w.new_animal(kind, 0.5, 64.0, 0.5);
+            apply_focus(&mut h, sg::Focus::Hunter);
+            assert!(villager_goal(&h) && player_goal(&h), "{kind:?} hunter: the players first, then the villagers");
+        }
+        // (a spider has no target goals: the old AI looks for its villager)
+        let mut sp = w.new_animal(MobKind::Spider, 0.5, 64.0, 0.5);
+        apply_focus(&mut sp, sg::Focus::Raider);
+        assert!(sp.targets.goals.is_empty());
+    }
+
+    #[test]
+    fn fight3_a_siege_skeleton_witch_and_spider_go_for_a_villager_unprovoked() {
+        for (kind, role, focus) in [
+            (MobKind::Skeleton, Role::Skeleton, sg::Focus::Raider),
+            (MobKind::Skeleton, Role::Skeleton, sg::Focus::Hunter),
+            (MobKind::Witch, Role::Witch, sg::Focus::Raider),
+            (MobKind::Spider, Role::Spider, sg::Focus::Raider),
+            (MobKind::Spider, Role::Spider, sg::Focus::Hunter),
+        ] {
+            let mut w = world();
+            let v = villager(&mut w, 8.5, 8.5);
+            let m = monster_at(&mut w, kind, 8.5, 18.5, Some(focus));
+            enlist(&mut w, m, role, focus);
+            let mut got = false;
+            for _ in 0..80 {
+                tick(&mut w, 1);
+                got |= target(&w, m) == Some(v);
+            }
+            assert!(got, "{kind:?} {focus:?}: it went for the villager (target {:?})", target(&w, m));
+        }
+    }
+
+    #[test]
+    fn fight3_a_plain_skeleton_and_spider_leave_the_villager_alone() {
+        for kind in [MobKind::Skeleton, MobKind::Spider] {
+            let mut w = world();
+            let v = villager(&mut w, 8.5, 8.5);
+            let m = monster_at(&mut w, kind, 8.5, 18.5, None);
+            for _ in 0..80 {
+                tick(&mut w, 1);
+                assert_ne!(target(&w, m), Some(v), "{kind:?}: vanilla, players only");
+            }
+        }
+    }
+
+    #[test]
+    fn fight3_a_steered_siege_mob_meets_a_villager_in_reach_and_in_sight() {
+        let mut w = world();
+        let s = monster_at(&mut w, MobKind::Skeleton, 8.5, 20.5, Some(sg::Focus::Raider));
+        assert!(!w.vox_siege_meets_villager(s, [8.5, 64.0, 20.5], true), "nobody near");
+        let v = villager(&mut w, 8.5, 9.5);
+        assert!(w.vox_siege_meets_villager(s, [8.5, 64.0, 20.5], true), "a villager 11 blocks off, in sight: a ranged mob fights");
+        assert!(!w.vox_siege_meets_villager(s, [8.5, 64.0, 20.5], false), "out of a zombie's reach");
+        // a wall between them
+        for x in 0..=16 {
+            for y in 64..=67 {
+                w.set_block_with_metadata(x, y, 15, 1, 0, 2);
+            }
+        }
+        assert!(!w.vox_siege_meets_villager(s, [8.5, 64.0, 20.5], true), "no sight");
+        // the villager hits it: it fights whatever the distance
+        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&s) {
+            m.living.attacker = Some(v);
+        }
+        assert!(w.vox_siege_meets_villager(s, [8.5, 64.0, 20.5], true));
     }
 }

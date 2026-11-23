@@ -203,6 +203,8 @@ pub enum Event {
     Time { time: i64, day_time: i64 },
     /// `MCRS|Day`: the world's played time, the ticks the F3 day counter reads.
     Played(i64),
+    /// `MCRS|Ragdoll` (RAGDOLL V2): a body's pose or its end, simulated by the server.
+    Ragdoll(mc_net::ragdoll_channel::Down),
     SpawnPoint(i32, i32, i32),
     SelectSlot(i32),
     GameMode(i32),
@@ -377,6 +379,9 @@ pub struct Remote {
     /// False for a vanilla server, a Rust one without the switch and a client that never registers (it then predicts vanilla). The
     /// world is set from it on every login and dimension change (`game::remote`).
     pub modern_trapdoors: bool,
+    /// `MCRS|Ext` (RAGDOLL V2): the server announced `ragdoll-physics`: the ragdoll key asks it for the collapse (`MCRS|Ragdoll`); without it the
+    /// key is the client's own RD-1 collapse.
+    pub ragdoll_physics: bool,
     /// `MCRS|Ext` v2 (BP-1): the backports the server announced; the world predicts only these. None for a vanilla server, an older one and
     /// a client that never registers.
     pub backports: mc_backports::Backports,
@@ -522,6 +527,7 @@ impl Remote {
         }
         // (a new connection has not been announced yet: the grid shift-click is asked for only after its `MCRS|Ext`)
         mc_core::menu::set_craft_shift_announced(false);
+        crate::settings_screens::world_applied();
         Remote {
             conn,
             phase,
@@ -554,11 +560,14 @@ impl Remote {
                 crate::custom_painting::new_connection();
                 crate::my_art::new_connection();
                 crate::vox_ui::new_connection();
-                mc_net::art_client::ArtClient::new(mc_net::art_client::ArtCache::new(art_cache_dir(), mc_net::art_client::DEFAULT_CACHE_BYTES))
+                let cache = mc_net::art_client::ArtCache::new(art_cache_dir(), mc_net::art_client::DEFAULT_CACHE_BYTES);
+                cache.sweep();
+                mc_net::art_client::ArtClient::new(cache)
             },
             art_remote: false,
             content_packs: Vec::new(),
             modern_trapdoors: false,
+            ragdoll_physics: false,
             backports: mc_backports::Backports::none(),
             proto2: None,
             proto2_off: false,
@@ -904,6 +913,8 @@ impl Remote {
             channels.push(mc_net::hook_channel::BITE_CHANNEL);
             // (the F3 day counter: the world's played time)
             channels.push(mc_net::day_channel::CHANNEL);
+            // (RAGDOLL V2: the bodies the server simulates; a server sends them to no client without this)
+            channels.push(mc_net::ragdoll_channel::CHANNEL);
             // (VOX: a server with the overhaul off ignores it and sends no Hello)
             channels.push(mc_net::vox_channel::CHANNEL);
             // (A3-4: this client draws Title kind 2, the village entered; a server sends it to no client without this)
@@ -952,6 +963,7 @@ impl Remote {
             return;
         };
         self.modern_trapdoors = mc_net::ext_channel::modern_trapdoors(flags);
+        self.ragdoll_physics = mc_net::ext_channel::ragdoll(flags);
         world.modern_trapdoors = self.modern_trapdoors;
         mc_core::menu::set_craft_shift_announced(mc_net::ext_channel::craft_shift_grid(flags));
         // (the Sonar and Illumination: the creative tabs, the crafting preview and the helmet cones follow what the server announced)
@@ -1089,7 +1101,7 @@ impl Remote {
                 mc_core::client_bands::set(
                     defs.into_iter()
                         .map(|d| {
-                            let biome = mc_core::biome::Biome::custom_raw(i32::from(d.id), &d.title, d.temperature, d.rainfall, 1, 1, d.snowy, d.rainy);
+                            let biome = mc_core::biome::Biome::custom_raw(i32::from(d.id), if d.title.is_empty() { &d.name } else { &d.title }, d.temperature, d.rainfall, 1, 1, d.snowy, d.rainy);
                             (d.id, mc_core::client_bands::ClientBand { biome, grass: d.grass, foliage: d.foliage, water: d.water, sky: d.sky, fog: d.fog })
                         })
                         .collect(),
@@ -1909,6 +1921,12 @@ impl Remote {
                 if p.channel.to_string() == mc_net::proto2::CHANNEL {
                     self.proto2_message(p.data.as_deref(), world);
                 }
+                if p.channel.to_string() == mc_net::ragdoll_channel::CHANNEL {
+                    // (RAGDOLL V2) a body's pose or end; a payload that does not decode is ignored
+                    if let Some(m) = p.data.as_deref().and_then(mc_net::ragdoll_channel::decode_down) {
+                        ev.push(Event::Ragdoll(m));
+                    }
+                }
                 if p.channel.to_string() == mc_net::day_channel::CHANNEL {
                     if let Some(played) = p.data.as_deref().and_then(mc_net::day_channel::decode) {
                         ev.push(Event::Played(played));
@@ -2160,6 +2178,14 @@ impl Remote {
     }
 
     /// `InventoryMenuConfirmPacket(window, id, true)`: the answer to a refused click.
+    /// `MCRS|Ragdoll` to the server (RAGDOLL V2): collapse or get up. Only to a server that announced `ragdoll-physics`.
+    pub fn send_ragdoll(&mut self, m: mc_net::ragdoll_channel::Up) {
+        if self.ragdoll_physics {
+            let data = mc_net::ragdoll_channel::encode_up(m);
+            self.send(&CustomPayload { channel: JString::from(mc_net::ragdoll_channel::CHANNEL), size: data.len() as i32, data: Some(data) });
+        }
+    }
+
     pub fn send_confirm(&mut self, window: i32, id: i16) {
         self.send(&InventoryMenuConfirm { menuId: window, interactionId: id, accepted: true });
     }
@@ -2696,6 +2722,8 @@ mod tests {
             dry_nether_end: false,
             announce_sleep: false,
             spectator_mode: false,
+            ragdoll_physics: false,
+            ragdoll_mob_death_odds: 0,
             modern_commands: false,
             enchanting_rework: None,
             mob_difficulty: None,

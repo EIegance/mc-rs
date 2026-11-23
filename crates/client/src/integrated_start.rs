@@ -125,6 +125,8 @@ fn host_config(
     villagers: Option<std::sync::Arc<mc_core::vox_ext::VoxConfig>>,
 ) -> HostConfig {
     let ext = crate::ext_options::current();
+    // (the next-world options as they stand are applied by this world: the options screen's "Applies to the next world" line starts over)
+    crate::settings_screens::world_applied();
     // (LIGHT-HELMET: the single-player server offers Illumination when the world opens; this process holds the switch)
     mc_core::illum::set_active(ext.illumination_enchant);
     // (CUSTOM-ART: the Easel and the Disc Lathe, recipes and creative entries)
@@ -150,6 +152,8 @@ fn host_config(
         dry_nether_end: ext.dry_nether_end,
         announce_sleep: ext.announce_sleep,
         spectator_mode: ext.spectator_mode,
+        ragdoll_physics: ext.ragdoll_physics,
+        ragdoll_mob_death_odds: ext.ragdoll_mob_death_odds,
         modern_commands: ext.modern_commands,
         modern_trapdoors: ext.modern_trapdoors,
         // (Shift-Click to Grid is the player's own choice: the single-player server always serves the button, the client asks or not)

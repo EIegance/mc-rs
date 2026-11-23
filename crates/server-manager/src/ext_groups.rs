@@ -62,7 +62,7 @@ pub fn group_of(key: &str) -> &'static str {
     match prop_tree::page_of(key) {
         Some(PageId::Gameplay | PageId::WorldRules | PageId::InventorySorting | PageId::QualityOfLife | PageId::Fixes) => "gameplay",
         Some(PageId::WorldGen | PageId::Structures) => "world",
-        Some(PageId::MobRules | PageId::MobCaps) => "mobs",
+        Some(PageId::MobRules | PageId::MobCaps | PageId::Ragdolls) => "mobs",
         Some(PageId::Villagers) => "villagers",
         Some(PageId::Server | PageId::ClientUpdates) => "network",
         Some(PageId::VoiceServer | PageId::CustomArtServer | PageId::CustomArtFallbacks) => "media",

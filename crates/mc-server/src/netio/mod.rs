@@ -885,7 +885,7 @@ impl Listener {
         if let Some(eid) = c.player {
             if let Some(p) = net.players.iter_mut().find(|p| p.conn == eid) {
                 if p.send_overflow {
-                    eprintln!("{} lost connection: disconnect.overflow (more than {} bytes queued in one tick)", who(c), crate::MAX_TICK_OUTBOX);
+                    eprintln!("{} lost connection: disconnect.overflow (more than {} bytes, or {} of them not chunks, queued in one tick)", who(c), crate::MAX_TICK_OUTBOX, crate::MAX_TICK_ANSWER_OUTBOX);
                     p.outbox.clear();
                     c.wbuf.clear();
                     c.state = State::Closed;

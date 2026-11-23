@@ -55,7 +55,7 @@ use crate::frame::{PassTarget, WorldPass};
 /// Passes a frame can record (more are dropped with one warning).
 const MAX_PASSES: usize = 32;
 /// Bytes between the pass uniform blocks of a slot's buffer (the largest `minUniformBufferOffsetAlignment` Vulkan allows).
-const UNIFORM_STRIDE: u64 = 2048;
+const UNIFORM_STRIDE: u64 = 2304;
 const _: () = assert!(UNIFORM_STRIDE as usize >= pass::UNIFORM_SIZE && UNIFORM_STRIDE.is_multiple_of(256));
 /// Bytes of a section table entry (`SectionEntry` of `terrain.wgsl`).
 pub const TABLE_ENTRY_SIZE: usize = 32;
@@ -90,6 +90,9 @@ pub struct TerrainStats {
     /// The draw list of the last frame (VK10).
     pub frame: DrawStats,
     pub uploaded_bytes: u64,
+    /// GP-6: of `uploaded_bytes`, the bytes written straight into the arenas (unified memory: no staging copy), the last frame's and the total.
+    pub direct_bytes: u64,
+    pub total_direct_bytes: u64,
     /// The size of the indirect command buffers (all frame slots).
     pub indirect_bytes: u64,
     /// Totals since the start.
@@ -399,6 +402,9 @@ struct PhysArena {
     capacity: u32,
     /// Bytes a vertex of the buffer takes: [`VERTEX_SIZE`] or [`PALETTE_VERTEX_SIZE`] (the mode the buffer was made in).
     stride: u32,
+    /// GP-6: the frame whose command buffer holds the growth copy of the older contents into this buffer (0: none). Until that frame is done a write
+    /// from the host could land before the copy and be overwritten by the old bytes, so the uploads of those frames go through the staging copy.
+    copy_frame: u64,
 }
 
 #[derive(Default)]
@@ -451,6 +457,13 @@ struct Inner {
     /// The sections' palettes (SOD-5), one buffer for all regions; `pal_capacity` words long.
     pal: Buf,
     pal_capacity: u32,
+    /// GP-6: [`PhysArena::copy_frame`] of the palette buffer.
+    pal_copy_frame: u64,
+    /// GP-6: where the vertex arenas and the palette buffer are made: `CpuToGpu` (device-local host-visible memory, written in place) on unified memory,
+    /// else `GpuOnly` (staged copies). A buffer that comes out unmapped is staged whatever this says.
+    arena_loc: MemoryLocation,
+    /// GP-6: the newest frame known to be done (the last release threshold).
+    done_upto: u64,
     /// `vk_vertex_palette` (SOD-5): the sections are uploaded as 16-byte palette vertices. Changing it drops every section (the arenas change their stride).
     palette: bool,
     /// The cull entries (`gpucull`), one per table slot: what the compute pass reads (host-visible, written when a section is uploaded).
@@ -700,7 +713,13 @@ impl Terrain {
     /// A terrain whose atlas is filtered as `filter` says (F5). The filter is fixed for the terrain's life (the sampler is part of the
     /// descriptor set layout).
     pub fn with_filter(dev: Arc<Device>, filter: TerrainFilter) -> Result<Terrain, VkError> {
-        let inner = Inner::new(dev, filter)?;
+        Self::with_in_place(dev, filter, None)
+    }
+
+    /// [`Terrain::with_filter`] with GP-6's in-place arenas decided by the caller (`Some(true)`: arenas in device-local host-visible memory written in
+    /// place, `Some(false)`: the staged copies; None: by the device and the `MC_CP3_OFF=gp6` / `MC_GP6_FORCE_UMA=1` switches, see [`crate::uma`]).
+    pub fn with_in_place(dev: Arc<Device>, filter: TerrainFilter, in_place: Option<bool>) -> Result<Terrain, VkError> {
+        let inner = Inner::new(dev, filter, in_place)?;
         let audit = Arc::clone(&inner.audit);
         let ghost_mask = Arc::clone(&inner.ghost_mask);
         Ok(Terrain { inner: Mutex::new(inner), ghost_mask, ids: Mutex::default(), audit, lod: Mutex::new(None) })
@@ -1269,7 +1288,13 @@ fn stage_atlas(a: &mut AtlasState, mapped: &mut [u8], cursor: &mut u64, image_co
 }
 
 impl Inner {
-    fn new(dev: Arc<Device>, filter: TerrainFilter) -> Result<Inner, VkError> {
+    fn new(dev: Arc<Device>, filter: TerrainFilter, in_place: Option<bool>) -> Result<Inner, VkError> {
+        let want_in_place = in_place.unwrap_or_else(|| dev.arena_in_place());
+        if want_in_place {
+            let caps = dev.instance().caps();
+            eprintln!("[render-vk] gp6: terrain arenas written in place (device {}, uma {}, device-local host-coherent heap {} MiB)", caps.device_name, caps.memory.uma, caps.memory.device_local_host_coherent_bytes >> 20);
+        }
+        let arena_loc = crate::uma::arena_location(want_in_place);
         let d = dev.raw();
         let mk_sampler = |filter: vk::Filter, mode: vk::SamplerAddressMode| -> Result<vk::Sampler, VkError> {
             let info = vk::SamplerCreateInfo::default()
@@ -1321,14 +1346,17 @@ impl Inner {
             translucent_no_depth: false,
             translucent_cull: false,
             seam_rect: None,
-            pal: Buf::new(
+            pal: Self::arena_buf(
                 &dev,
+                arena_loc,
                 "terrain palettes",
                 u64::from(INITIAL_PALETTE_WORDS) * 4,
                 vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC,
-                MemoryLocation::GpuOnly,
             )?,
             pal_capacity: INITIAL_PALETTE_WORDS,
+            pal_copy_frame: 0,
+            arena_loc,
+            done_upto: 0,
             palette: false,
             cull_table: Buf::new(&dev, "terrain cull table", (INITIAL_TABLE_ENTRIES * CULL_ENTRY_BYTES) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu)?,
             gpu: None,
@@ -1914,6 +1942,7 @@ impl Inner {
         let threshold = release_threshold(submitted, self.frames_in_flight);
         self.release_upto(threshold);
         self.stats.uploaded_bytes = 0;
+        self.stats.direct_bytes = 0;
         self.gpu_record_us = 0;
         // (a frame that began but never ended, a minimised window: nothing of it was submitted)
         self.passes.clear();
@@ -1932,6 +1961,7 @@ impl Inner {
 
     /// Frees the book ranges, section buffers and retired buffers whose tag is `threshold` or older.
     fn release_upto(&mut self, threshold: u64) {
+        self.done_upto = self.done_upto.max(threshold);
         self.check_verify(Some(threshold));
         for region in self.book.release_upto(threshold) {
             for l in 0..LAYERS {
@@ -2046,7 +2076,7 @@ impl Inner {
         let fresh = if layer == SLAB_LAYER {
             let placed = self.slabs.alloc(stride, want);
             if let Some(cap) = placed.new_capacity {
-                match Buf::new(&self.dev, "terrain slab", u64::from(cap) * u64::from(stride), usage, MemoryLocation::GpuOnly) {
+                match Self::arena_buf(&self.dev, self.arena_loc, "terrain slab", u64::from(cap) * u64::from(stride), usage) {
                     Ok(b) => {
                         if self.slab_bufs.len() <= placed.slab {
                             self.slab_bufs.resize_with(placed.slab + 1, || None);
@@ -2060,11 +2090,12 @@ impl Inner {
                 }
             }
             let buffer = self.slab_bufs.get(placed.slab).and_then(Option::as_ref).map_or(vk::Buffer::null(), |b| b.buffer);
-            PhysArena { buffer, own: None, slab: Some(placed.slab), base: placed.base, capacity: want, stride }
+            PhysArena { buffer, own: None, slab: Some(placed.slab), base: placed.base, capacity: want, stride, copy_frame: 0 }
         } else {
-            let buf = Buf::new(&self.dev, "terrain arena", u64::from(want) * u64::from(stride), usage, MemoryLocation::GpuOnly)?;
-            PhysArena { buffer: buf.buffer, own: Some(buf), slab: None, base: 0, capacity: want, stride }
+            let buf = Self::arena_buf(&self.dev, self.arena_loc, "terrain arena", u64::from(want) * u64::from(stride), usage)?;
+            PhysArena { buffer: buf.buffer, own: Some(buf), slab: None, base: 0, capacity: want, stride, copy_frame: 0 }
         };
+        let copy_frame = self.tag();
         let (new, new_base) = (fresh.buffer, fresh.base);
         let old = self.phys.insert((region, layer), fresh);
         let mut copied = false;
@@ -2077,6 +2108,9 @@ impl Inner {
                 unsafe { self.dev.raw().cmd_copy_buffer(cmd, old.buffer, new, &[copy]) };
                 copied = true;
                 copy_bytes = copy.size;
+                if let Some(p) = self.phys.get_mut(&(region, layer)) {
+                    p.copy_frame = copy_frame;
+                }
             }
             match (old.own, old.slab) {
                 (Some(buf), _) => self.retire(Retired::Buf(buf)),
@@ -2108,19 +2142,55 @@ impl Inner {
         if want <= self.pal_capacity {
             return Ok(false);
         }
-        let buf = Buf::new(
+        let buf = Self::arena_buf(
             &self.dev,
+            self.arena_loc,
             "terrain palettes",
             u64::from(want) * 4,
             vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC,
-            MemoryLocation::GpuOnly,
         )?;
+        self.pal_copy_frame = self.tag();
         let old = std::mem::replace(&mut self.pal, buf);
         let copy = vk::BufferCopy::default().size(u64::from(self.pal_capacity) * 4);
         unsafe { self.dev.raw().cmd_copy_buffer(cmd, old.buffer, self.pal.buffer, &[copy]) };
         self.pal_capacity = want;
         self.retire(Retired::Buf(old));
         Ok(true)
+    }
+
+    /// GP-6: an arena buffer in `loc`; when device-local host-visible memory cannot be had (the heap is full) the staged kind (`GpuOnly`).
+    fn arena_buf(dev: &Device, loc: MemoryLocation, name: &str, size: u64, usage: vk::BufferUsageFlags) -> Result<Buf, VkError> {
+        if matches!(loc, MemoryLocation::GpuOnly) {
+            return Buf::new(dev, name, size, usage, loc);
+        }
+        Buf::new(dev, name, size, usage, loc).or_else(|_| Buf::new(dev, name, size, usage, MemoryLocation::GpuOnly))
+    }
+
+    /// GP-6: whether the buffer an arena is in (its own, or its slab's) is host-mapped.
+    fn arena_host_mapped(&self, a: &PhysArena) -> bool {
+        match a.slab {
+            Some(slab) => self.slab_bufs.get(slab).and_then(Option::as_ref).is_some_and(Buf::is_host_mapped),
+            None => a.own.as_ref().is_some_and(Buf::is_host_mapped),
+        }
+    }
+
+    /// GP-6: which parts of an upload are written straight into the arena (vertex bytes, palette words) instead of staged and copied by the GPU.
+    /// Only a buffer that is mapped, and not one that a growth copy of this frame or of a frame still in flight writes the old contents into (the copy would
+    /// land over bytes written now). A layer re-sorted in its place is staged too: its range is the one the frames in flight draw from, and the GPU copy
+    /// waits for their reads (see the barrier in `record_transfers_of`), a host write would not. Every other range is one the book handed out after the
+    /// frames that read it were done (`release_upto`), so no frame in flight reads it.
+    fn direct_flags(&self, p: &Pending) -> (bool, bool) {
+        // (the path is off: a `GpuOnly` buffer can be mapped too, on a device with one memory type, but the staged path is the one that is asked for)
+        if p.resort || !matches!(self.arena_loc, MemoryLocation::CpuToGpu) {
+            return (false, false);
+        }
+        let vertices = self
+            .book
+            .section(p.slot)
+            .and_then(|r| self.phys.get(&(r.region, p.layer)))
+            .is_some_and(|a| self.arena_host_mapped(a) && a.copy_frame <= self.done_upto);
+        let palette = p.form.is_some() && self.pal.is_host_mapped() && self.pal_copy_frame <= self.done_upto;
+        (vertices, palette)
     }
 
     fn ensure_slot_staging(&mut self, slot: usize, bytes: u64) -> Result<(), VkError> {
@@ -2349,9 +2419,6 @@ impl Inner {
 
         // sizes
         let mut need: u64 = 0;
-        for p in pending {
-            need += align16(p.vertex_bytes().len() as u64) + align16(p.palette_len() as u64);
-        }
         let atlas_full = self
             .atlas
             .as_ref()
@@ -2363,7 +2430,6 @@ impl Inner {
         let new_index_quads = if index_grow { self.max_quads.max(self.index_quads * 2).max(INITIAL_INDEX_QUADS) } else { self.index_quads };
         let index_bytes = if index_grow { u64::from(new_index_quads) * 24 } else { 0 };
         need += atlas_full + atlas_regions + if light_dirty { 1024 } else { 0 } + index_bytes;
-        self.ensure_slot_staging(slot, need)?;
 
         // arenas first: growth copies the old contents, so it comes before this frame's uploads
         let mut keys: Vec<(RegionKey, usize)> = pending.iter().filter_map(|p| self.book.section(p.slot).map(|r| (r.region, p.layer))).collect();
@@ -2400,6 +2466,20 @@ impl Inner {
             unsafe { d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::TRANSFER, vk::DependencyFlags::empty(), &[mem], &[], &[]) };
         }
 
+        // GP-6: the uploads written in place need no staging; the rest (and the atlas, the lightmap, the index buffer) are sized here, after the growth,
+        // because a buffer grown in this frame is staged
+        let direct: Vec<(bool, bool)> = pending.iter().map(|p| self.direct_flags(p)).collect();
+        for (p, &(dv, dp)) in pending.iter().zip(&direct) {
+            if !dv {
+                need += align16(p.vertex_bytes().len() as u64);
+            }
+            if !dp {
+                need += align16(p.palette_len() as u64);
+            }
+        }
+        self.ensure_slot_staging(slot, need)?;
+        let mut direct_bytes: u64 = 0;
+
         // fill the staging buffer and record the copies
         let staging_buffer = self.slots[slot].staging.as_ref().map_or(vk::Buffer::null(), |b| b.buffer);
         let pal_buffer = self.pal.buffer;
@@ -2411,29 +2491,46 @@ impl Inner {
             let mapped = stage.mapped().ok_or(VkError::Missing("a mapped staging buffer"))?;
             let stage_t0 = crate::emu::rt_stats::enabled().then(std::time::Instant::now);
             let stage_c0 = cursor;
-            for p in pending {
+            for (p, &(dv, dp)) in pending.iter().zip(&direct) {
                 let Some(rec) = self.book.section(p.slot) else { continue };
-                let Some(arena) = self.phys.get(&(rec.region, p.layer)) else { continue };
+                let Some(arena) = self.phys.get_mut(&(rec.region, p.layer)) else { continue };
                 let bytes = p.vertex_bytes();
                 let n = bytes.len() as u64;
-                mapped[cursor as usize..(cursor + n) as usize].copy_from_slice(bytes);
-                copies.entry(arena.buffer).or_default().push(vk::BufferCopy {
-                    src_offset: cursor,
-                    dst_offset: (u64::from(arena.base) + u64::from(p.first)) * u64::from(arena.stride),
-                    size: n,
-                });
-                cursor += align16(n);
+                let dst = (u64::from(arena.base) + u64::from(p.first)) * u64::from(arena.stride);
+                if dv {
+                    // GP-6: written in place (sequentially, never read back: the memory may be write-combined); a slab arena is a range of the slab's buffer
+                    let buf = match arena.slab {
+                        Some(slab) => self.slab_bufs.get_mut(slab).and_then(Option::as_mut),
+                        None => arena.own.as_mut(),
+                    };
+                    let m = buf.and_then(Buf::mapped).ok_or(VkError::Missing("a mapped terrain arena"))?;
+                    m[dst as usize..(dst + n) as usize].copy_from_slice(bytes);
+                    direct_bytes += n;
+                } else {
+                    mapped[cursor as usize..(cursor + n) as usize].copy_from_slice(bytes);
+                    copies.entry(arena.buffer).or_default().push(vk::BufferCopy { src_offset: cursor, dst_offset: dst, size: n });
+                    cursor += align16(n);
+                }
                 if let Some((form, first)) = &p.form {
                     let n = form.values.len() as u64 * 4;
-                    for (i, w) in form.values.iter().enumerate() {
-                        mapped[cursor as usize + i * 4..cursor as usize + i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+                    if dp {
+                        let m = self.pal.mapped().ok_or(VkError::Missing("a mapped palette buffer"))?;
+                        let at = *first as usize * 4;
+                        for (c, w) in m[at..at + n as usize].as_chunks_mut::<4>().0.iter_mut().zip(form.values.iter()) {
+                            c.copy_from_slice(&w.to_le_bytes());
+                        }
+                        direct_bytes += n;
+                    } else {
+                        for (i, w) in form.values.iter().enumerate() {
+                            mapped[cursor as usize + i * 4..cursor as usize + i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+                        }
+                        copies.entry(pal_buffer).or_default().push(vk::BufferCopy { src_offset: cursor, dst_offset: u64::from(*first) * 4, size: n });
+                        cursor += align16(n);
                     }
-                    copies.entry(pal_buffer).or_default().push(vk::BufferCopy { src_offset: cursor, dst_offset: u64::from(*first) * 4, size: n });
-                    cursor += align16(n);
                 }
             }
             if let Some(t0) = stage_t0 {
-                crate::emu::rt_stats::stage(t0.elapsed().as_nanos() as u64, cursor - stage_c0);
+                crate::emu::rt_stats::stage(t0.elapsed().as_nanos() as u64, cursor - stage_c0 + direct_bytes);
             }
             if let Some(a) = self.atlas.as_mut() {
                 stage_atlas(a, mapped, &mut cursor, &mut image_copies);
@@ -2517,8 +2614,10 @@ impl Inner {
             )
         };
         self.table.flush(&dev);
-        self.stats.uploaded_bytes += staged;
-        self.stats.total_uploaded_bytes += staged;
+        self.stats.uploaded_bytes += staged + direct_bytes;
+        self.stats.total_uploaded_bytes += staged + direct_bytes;
+        self.stats.direct_bytes += direct_bytes;
+        self.stats.total_direct_bytes += direct_bytes;
         self.write_descriptors(slot);
         Ok(())
     }
@@ -3158,6 +3257,10 @@ impl Inner {
                 }
                 pass::set_glow_lanes(&mut block, self.glow, emis_levels);
                 pass::set_seam_lane(&mut block, self.seam_rect);
+                pass::set_atmos_lane(&mut block);
+                if self.seam_rect.is_some() && variant(p.params.layer, p.params.depth_only, p.solid) == 1 {
+                    pass::set_water_seam(&mut block);
+                }
                 pass::set_fade_lanes(&mut block, self.fade_seconds, clock, variant(p.params.layer, p.params.depth_only, p.solid) == 1);
                 if target.a2c && variant(p.params.layer, p.params.depth_only, p.solid) == 0 {
                     pass::set_a2c(&mut block, target.samples.as_raw() as u8);

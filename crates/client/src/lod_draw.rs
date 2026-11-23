@@ -156,6 +156,15 @@ mod real {
         sent_mask: Option<([i32; 2], Vec<u32>)>,
         /// RD80-1: what the last `cover` (made without the ring) was made from: (`DrawArgs::meshed_gen`, the window, the player's column). The same again: the mask is the same.
         cover_key: Option<CoverKey>,
+        /// LOD-SEAM-HOLD: the plan cover last made without the ring, and what it was made from.
+        hold: Option<HoldCover>,
+        /// The tick the mask was last made.
+        cover_age: u32,
+        /// P19-2: the camera of the last tick (x, z) and the handover tolerance it gives (`lod_ring::move_tolerance`).
+        prev_xz: Option<(f64, f64)>,
+        tol: f64,
+        /// P19-9: whether the columns a lower render distance is about to drop are all drawn by the distant terrain (true when the window does not shrink).
+        drop_covered: bool,
         /// What the mask was last made from (see `mask_key`): a change makes it again at once.
         mask_key: Option<MaskKey>,
         /// LK-2: the animated tiles of the tables last sent (layer, sprite index), the layers' edge and the animation of the atlas' sprites as the LOD's own
@@ -179,7 +188,22 @@ mod real {
     }
 
     /// RD80-1: (the renderer's meshed generation, its window, the player's column) a cover mask was made from.
-    type CoverKey = (u64, Option<(i32, i32, i32, i32)>, (i32, i32));
+    type CoverKey = (u64, u64, Option<(i32, i32, i32, i32)>, (i32, i32));
+
+    /// (the mask window, the player's column, the served radius)
+    type HoldShape = (Option<(i32, i32, i32, i32)>, (i32, i32), i32, i32);
+
+    /// LOD-SEAM-HOLD: a plan cover made without the ring (`lod_ring::hold_cover`) and what it was made from.
+    struct HoldCover {
+        shape: HoldShape,
+        compile_gen: u64,
+        age: u32,
+        rect: Option<(i64, i64, i64, i64)>,
+    }
+
+    /// A window of more columns than this is scanned at most every [`BIG_WINDOW_EVERY`] ticks when only a compile moved (RD 80: 26 000 columns).
+    const BIG_WINDOW: i64 = 4500;
+    const BIG_WINDOW_EVERY: u32 = 4;
 
     /// What one tick gives the view.
     pub struct DrawArgs<'a> {
@@ -194,11 +218,21 @@ mod real {
         pub served_radius: i32,
         /// The columns the renderer's window holds, `(x0, x1, z0, z1)` inclusive.
         pub window: Option<(i32, i32, i32, i32)>,
+        /// P19-9: the columns of the window the renderer's next frame holds (`render_world::chunk_count` of the window key it is given): the frame reloads the window when this
+        /// is not the size of `window`, so the cover mask is made for the new size at once.
+        pub window_count: i32,
+        /// P19-9: the columns of the window the game is going to have (the render distance the player has set, once it has held for a moment): the plan's cover follows it, so the
+        /// distant terrain of the columns a lower render distance gives up is loading before the real window shrinks.
+        pub target_count: i32,
         /// GP-1 R1: N (chunks) of the full detail ring; None with the ring off (the exact path of before).
         pub ring_chunks: Option<i32>,
         pub meshed: &'a dyn Fn(i32, i32) -> bool,
         /// RD80-1: `WorldRenderer::meshed_generation`: `meshed` answers the same while it is the same number.
         pub meshed_gen: u64,
+        /// LOD-SEAM-HOLD: whether the real mesh of a column is complete (its chunk is there and every section up to the terrain's top is compiled).
+        pub complete: &'a dyn Fn(i32, i32) -> bool,
+        /// LOD-SEAM-HOLD: `MeshQueue::compile_generation`: `complete` answers the same while it is the same number.
+        pub compile_gen: u64,
         /// LOD seam: moves whenever the exact renderer's meshes change (`WorldRenderer::mesh_epoch`): the cover mask follows at once.
         pub mesh_epoch: u64,
         /// LK-4: the biomes (`z << 4 | x`, 255 = unknown) of a loaded real chunk.
@@ -213,8 +247,8 @@ mod real {
         pub plants: bool,
     }
 
-    pub fn mask_key(a: &DrawArgs<'_>, player: (i32, i32)) -> MaskKey {
-        (a.mesh_epoch, player, a.window, a.served_radius, a.ring_chunks)
+    pub fn mask_key(a: &DrawArgs<'_>, player: (i32, i32), tol: f64) -> MaskKey {
+        (a.mesh_epoch, compile_gen(a), player, mask_window(a, tol), a.served_radius, a.ring_chunks)
     }
 
 
@@ -227,6 +261,38 @@ mod real {
         let (x0, x1) = (x0.max(player.0 - served), x1.min(player.0 + served));
         let (z0, z1) = (z0.max(player.1 - served), z1.min(player.1 + served));
         (x0 <= x1 && z0 <= z1).then(|| (x0 as i64 * 16, z0 as i64 * 16, (x1 as i64 + 1) * 16, (z1 as i64 + 1) * 16))
+    }
+
+    /// LOD-SEAM-HOLD: on unless `MC_LOD_HOLD=0` (the A/B of the picture metrics: the cover of before, the mask made again only when a column flips).
+    fn hold_on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("MC_LOD_HOLD").ok().as_deref() != Some("0"))
+    }
+
+    /// What the cover mask and the plan cover follow of the mesh queue (0 with the hold rule off: the key of before).
+    fn compile_gen(a: &DrawArgs<'_>) -> u64 {
+        if hold_on() {
+            a.compile_gen
+        } else {
+            0
+        }
+    }
+
+    /// LOD-SEAM-HOLD: the columns the cover mask may hide the distant terrain over: those the renderer's window holds now AND will hold once the frame has placed it round the
+    /// camera (`lod_ring::shared_window`, `tol` blocks of camera move, and the size the frame is given: P19-9). The window of the last frame when the hold rule is off.
+    fn mask_window(a: &DrawArgs<'_>, tol: f64) -> Option<(i32, i32, i32, i32)> {
+        a.window.map(|w| if hold_on() { crate::lod_ring::shared_window(w, (a.pos.0, a.pos.2), tol, Some(a.window_count).filter(|&n| n > 0)) } else { w })
+    }
+
+    /// P19-9: the columns the plan's cover is made from: the mask's window cut to the window the player's render distance gives (a lower one: the columns it gives up are
+    /// not covered, so their distant terrain loads while the real meshes are still drawn).
+    fn plan_window(a: &DrawArgs<'_>, tol: f64) -> Option<(i32, i32, i32, i32)> {
+        let w = mask_window(a, tol)?;
+        Some(if hold_on() && a.target_count > 0 { crate::lod_ring::shared_window(w, (a.pos.0, a.pos.2), tol, Some(a.target_count)) } else { w })
+    }
+
+    fn window_columns(w: Option<(i32, i32, i32, i32)>) -> i64 {
+        w.map_or(0, |(x0, x1, z0, z1)| (x1 - x0 + 1).max(0) as i64 * (z1 - z0 + 1).max(0) as i64)
     }
 
     impl LodDraw {
@@ -250,6 +316,11 @@ mod real {
                 ring_key: None,
                 sent_mask: None,
                 cover_key: None,
+                hold: None,
+                cover_age: 0,
+                prev_xz: None,
+                tol: 1.0,
+                drop_covered: true,
                 mask_key: None,
                 animator: None,
                 ao_sent: None,
@@ -319,8 +390,11 @@ mod real {
                 in_stream(move || l.set_distant_plants(on));
             }
             let player = ((a.pos.0.floor() as i32) >> 4, (a.pos.2.floor() as i32) >> 4);
+            self.tol = crate::lod_ring::move_tolerance(self.prev_xz, (a.pos.0, a.pos.2));
+            self.prev_xz = Some((a.pos.0, a.pos.2));
             let cover = match a.ring_chunks {
                 Some(n) => crate::lod_ring::plan_cover(a.window, player, a.served_radius, n),
+                None if hold_on() => self.hold_cover(a, player),
                 None => cover_rect(a.window, player, a.served_radius),
             };
             let p = ViewParams { dim: a.dim, max_distance: a.distance_chunks as f64 * 16.0, quality_px: a.quality_px, cover };
@@ -331,8 +405,9 @@ mod real {
             self.tint_tick(a);
             let shown = self.view.resident_count() >= MIN_RESIDENT;
             let ring_changed = self.ring_tick(a, player, shown);
+            self.drop_covered = !shown || self.drop_is_covered(a, player);
             // (events first: a chunk meshed or dropped, the player in another chunk, the window or the served radius moved; the 5th tick stays as the fallback)
-            let key = mask_key(a, player);
+            let key = mask_key(a, player, self.tol);
             if mask_due(self.mask_key, key, self.age, ring_changed, a.ring_chunks.is_some() && self.ring.is_some()) {
                 self.mask_key = Some(key);
                 crate::frame_log::span("lod_cover", || self.cover(a, player));
@@ -472,23 +547,74 @@ mod real {
             true
         }
 
+        /// LOD-SEAM-HOLD: the plan cover without the ring: the part of the window whose real meshes are complete (see `lod_ring::hold_cover`). Made again when the window, the
+        /// player's column or the served radius moved, or a section was compiled or dropped (a window of more than [`BIG_WINDOW`] columns: at most every 4th tick for the latter;
+        /// a cover that grows late only keeps the distant terrain longer, one that shrinks always comes with a window move).
+        fn hold_cover(&mut self, a: &DrawArgs<'_>, player: (i32, i32)) -> Option<(i64, i64, i64, i64)> {
+            let window = plan_window(a, self.tol);
+            let count = if a.target_count > 0 { a.target_count } else { window.map_or(0, |w| w.1 - w.0 + 1) };
+            let shape = (window, player, a.served_radius, count);
+            if let Some(h) = &self.hold {
+                if h.shape == shape && (h.compile_gen == a.compile_gen || (window_columns(window) > BIG_WINDOW && self.age.wrapping_sub(h.age) < BIG_WINDOW_EVERY)) {
+                    return h.rect;
+                }
+            }
+            let rect = crate::lod_ring::plan_hold_cover(window, player, a.served_radius, count, a.complete);
+            if std::env::var_os("MC_LOD_LOG").is_some() && self.hold.as_ref().is_none_or(|h| h.rect != rect) {
+                eprintln!("[lod-hold] player {player:?} window {window:?} count {count} cover {rect:?}");
+            }
+            self.hold = Some(HoldCover { shape, compile_gen: a.compile_gen, age: self.age, rect });
+            rect
+        }
+
+        /// P19-9: whether the columns a lower render distance gives up are all drawn by the distant terrain (the game waits with making its window smaller until they are).
+        /// True when the window does not shrink.
+        fn drop_is_covered(&self, a: &DrawArgs<'_>, player: (i32, i32)) -> bool {
+            let Some(w) = a.window else { return true };
+            if a.target_count <= 0 || a.target_count > w.1 - w.0 {
+                return true;
+            }
+            let reach = (a.distance_chunks as i32).max(1);
+            crate::lod_ring::drop_is_covered(
+                w,
+                (a.pos.0, a.pos.2),
+                a.target_count,
+                // (a column with a real mesh, within the distance the distant terrain is drawn to, and (on a server) one the server sends)
+                &|cx, cz| {
+                    let d = (cx - player.0).abs().max((cz - player.1).abs());
+                    d < reach && (a.served_radius <= 0 || d <= a.served_radius) && (a.meshed)(cx, cz)
+                },
+                &|cx, cz| self.view.column_ready(cx, cz),
+            )
+        }
+
+        /// P19-9: the columns a lower render distance gives up are drawn by the distant terrain already (or there is nothing to wait for).
+        pub fn drop_covered(&self) -> bool {
+            self.drop_covered
+        }
+
         /// The chunk columns the exact renderer draws, as the mask the pass discards LOD fragments by (with the ring: the meshed columns it does not leave
         /// to the distant terrain).
         fn cover(&mut self, a: &DrawArgs<'_>, player: (i32, i32)) {
             // (RD80-1: without the ring the mask is a function of the meshed columns, the window and the player's column: not made again for the same ones; 26 000 columns every 5 ticks)
-            let key = (a.meshed_gen, a.window, player);
+            // (LOD-SEAM-HOLD: a section that compiles later does not flip `column_meshed` but does flip `meshed` (`column_compiled_to`): the compile generation is in the key)
+            let key = (a.meshed_gen, compile_gen(a), mask_window(a, self.tol), player);
             if self.ring.is_none() {
                 if self.cover_key == Some(key) {
                     return;
                 }
+                if window_columns(a.window) > BIG_WINDOW && self.cover_key.is_some_and(|k| k.2 == mask_window(a, self.tol) && k.3 == player) && self.age.wrapping_sub(self.cover_age) < BIG_WINDOW_EVERY {
+                    return;
+                }
                 self.cover_key = Some(key);
+                self.cover_age = self.age;
             } else {
                 self.cover_key = None;
             }
             let window = [player.0 - lod::MASK_EDGE as i32 / 2, player.1 - lod::MASK_EDGE as i32 / 2];
             self.mask.iter_mut().for_each(|w| *w = 0);
             let mut n = 0;
-            if let Some((x0, x1, z0, z1)) = a.window {
+            if let Some((x0, x1, z0, z1)) = mask_window(a, self.tol) {
                 let clipped = (x0.max(window[0]), x1.min(window[0] + lod::MASK_EDGE as i32 - 1), z0.max(window[1]), z1.min(window[1] + lod::MASK_EDGE as i32 - 1));
                 let mask = &mut self.mask;
                 crate::lod_ring::cover_columns(self.ring.as_deref(), clipped, a.meshed, |cx, cz| {
@@ -562,7 +688,7 @@ mod real {
 const MASK_EVERY: u32 = 5;
 
 /// What the cover mask is made from: the exact renderer's mesh epoch, the player's chunk, the window, the served radius and the ring.
-pub type MaskKey = (u64, (i32, i32), Option<(i32, i32, i32, i32)>, i32, Option<i32>);
+pub type MaskKey = (u64, u64, (i32, i32), Option<(i32, i32, i32, i32)>, i32, Option<i32>);
 
 /// Whether the cover mask is made again this tick: the ring moved or is on, what it is made from changed (an event), or it is the 5th tick (the fallback).
 #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
@@ -597,18 +723,19 @@ mod mask_tests {
 
     #[test]
     fn the_cover_mask_is_made_again_on_an_event_not_only_every_fifth_tick() {
-        let k: MaskKey = (7, (3, 4), Some((-10, 10, -10, 10)), 10, None);
+        let k: MaskKey = (7, 1, (3, 4), Some((-10, 10, -10, 10)), 10, None);
         assert!(mask_due(None, k, 2, false, false), "the first time");
         // a quiet tick that is not the 5th: nothing to do
         assert!(!mask_due(Some(k), k, 2, false, false));
         assert!(!mask_due(Some(k), k, 3, false, false));
         assert!(mask_due(Some(k), k, 6, false, false), "the fallback tick");
         // a chunk meshed (the epoch moved), the player in another chunk, a new window or served radius, another ring: at once
-        assert!(mask_due(Some(k), (8, k.1, k.2, k.3, k.4), 2, false, false));
-        assert!(mask_due(Some(k), (7, (4, 4), k.2, k.3, k.4), 2, false, false));
-        assert!(mask_due(Some(k), (7, k.1, Some((-9, 11, -10, 10)), k.3, k.4), 2, false, false));
-        assert!(mask_due(Some(k), (7, k.1, k.2, 11, k.4), 2, false, false));
-        assert!(mask_due(Some(k), (7, k.1, k.2, k.3, Some(4)), 2, false, false));
+        assert!(mask_due(Some(k), (8, k.1, k.2, k.3, k.4, k.5), 2, false, false));
+        assert!(mask_due(Some(k), (7, 2, k.2, k.3, k.4, k.5), 2, false, false), "a section compiled (LOD-SEAM-HOLD)");
+        assert!(mask_due(Some(k), (7, k.1, (4, 4), k.3, k.4, k.5), 2, false, false));
+        assert!(mask_due(Some(k), (7, k.1, k.2, Some((-9, 11, -10, 10)), k.4, k.5), 2, false, false));
+        assert!(mask_due(Some(k), (7, k.1, k.2, k.3, 11, k.5), 2, false, false));
+        assert!(mask_due(Some(k), (7, k.1, k.2, k.3, k.4, Some(4)), 2, false, false));
         // the ring: every tick as before
         assert!(mask_due(Some(k), k, 2, false, true));
         assert!(mask_due(Some(k), k, 2, true, false));

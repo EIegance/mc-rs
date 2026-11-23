@@ -179,6 +179,28 @@ mod tests {
     }
 
     #[test]
+    fn params_follow_the_store_through_the_cache_after_installs_and_removals() {
+        // the memo must give exactly what a fresh read gives, before and after an edit, a re-install and a file take-over
+        let same = || assert_eq!(params(), read_params());
+        same();
+        settings_store::with(|s| s.set("lod", Some("on")));
+        same();
+        assert!(params().enabled);
+        settings_store::with(|s| s.set("lod_distance", Some("96")));
+        same();
+        assert_eq!(params().distance_chunks, 96);
+        settings_store::with(|s| s.set("lod", None));
+        same();
+        assert!(!params().enabled);
+        settings_store::install(settings_store::Store::new(std::collections::HashMap::from([("lod".to_string(), "on".to_string())]), None));
+        same();
+        assert!(params().enabled);
+        settings_store::install(settings_store::Store::new(std::collections::HashMap::new(), None));
+        same();
+        assert!(!params().enabled);
+    }
+
+    #[test]
     fn defaults_are_the_users_answers() {
         // user 2026-11-04: LOD off by default (it overrides the 2026-11-03 answer); distance 80
         let p = Params::from_words(&|_| None);

@@ -1046,6 +1046,8 @@ struct App {
     /// grabs, warps or hides the mouse, so a background test client never steals the user's keyboard, cursor or focus.
     no_focus: bool,
     has_focus: bool,
+    /// An instant dimension trip left the player's open screens alone (DS3): the arrival does not close them either.
+    travel_kept: bool,
     /// The scaled size the current screen was initialised with.
     screen_size: (i32, i32),
     /// `TitleScreen.RANDOM` (a static `new Random()`): seeded from the clock.
@@ -1298,6 +1300,29 @@ impl App {
                 let _ = window.set_cursor_position(winit::dpi::PhysicalPosition::new(size.width / 2, size.height / 2));
             }
             window.set_cursor_visible(!grab);
+        }
+    }
+
+    /// Whether the window may take the mouse: vanilla's `Display.isActive()`. A test window and a screenshot run count as active (they never grab anyway).
+    fn active_window(&self) -> bool {
+        self.has_focus || self.no_focus || self.screenshot.is_some()
+    }
+
+    fn pause_on_lost_focus(&self) -> bool {
+        self.ctx.as_ref().is_some_and(|c| c.options.pause_on_lost_focus)
+    }
+
+    /// The screens and the mouse after a dimension arrival (`instant_travel::arrival`).
+    fn apply_arrival(&mut self, a: instant_travel::Arrival, event_loop: &ActiveEventLoop) {
+        if a.clear {
+            self.clear_stack();
+        }
+        if a.grab {
+            self.set_grab(true);
+        }
+        if a.pause {
+            self.set_grab(false);
+            self.handle(Action::Open(Box::new(game::GameMenuScreen::new())), event_loop);
         }
     }
 
@@ -2406,18 +2431,25 @@ impl App {
             return;
         }
         if again {
-            // `openScreen(new DownloadingTerrainScreen)` closes whatever screen is open; with instant travel (not vanilla) no screen follows
-            self.clear_stack();
             if instant_travel::shows_screen(instant_travel::enabled()) {
+                // `openScreen(new DownloadingTerrainScreen)` closes whatever screen is open
+                self.clear_stack();
                 self.stack.push(Box::new(connect::DownloadingTerrainScreen::new()));
                 self.init_top();
                 self.set_grab(false);
+                self.travel_kept = false;
             } else {
-                self.set_grab(true);
+                // instant travel (not vanilla): no screen follows, and what the player opened meanwhile (chat, inventory, the pause menu) stays;
+                // only the death screen closes
+                let top_is_death = self.stack.last().is_some_and(|s| s.is_death());
+                self.apply_arrival(instant_travel::arrival(top_is_death, self.stack.len(), self.active_window(), self.pause_on_lost_focus()), event_loop);
+                self.travel_kept = !top_is_death;
             }
         }
         if entered {
-            self.resume();
+            // (a trip that kept the player's screens does not close them now either)
+            let kept = std::mem::take(&mut self.travel_kept);
+            self.apply_arrival(instant_travel::arrival(!kept, self.stack.len(), self.active_window(), self.pause_on_lost_focus()), event_loop);
         }
         // handleGameEvent 4: `openScreen(new CreditsScreen())`
         if credits {
@@ -2607,6 +2639,12 @@ impl App {
             "use" => {
                 if let Some(g) = self.game.as_mut() {
                     g.use_item();
+                }
+            }
+            // ragdoll: the ragdoll key (RAGDOLL; unbound by default), for the screenshots of a collapse
+            "ragdoll" => {
+                if let (Some(g), Some(ctx)) = (self.game.as_mut(), self.ctx.as_ref()) {
+                    g.toggle_ragdoll(ctx);
                 }
             }
             // act:KEYS/YAW/PITCH/R (P8-6 harness; `|` separates the steps): for the next tick only these keys, this look, and the use button held (R = 1)
@@ -3157,9 +3195,8 @@ impl App {
             }
         }
         // (VOICE: the push-to-talk key and the settings reach the voice engine; nothing runs with voice_enabled off)
-        // (CLI-CPU-SMALL: the view of the game is built by a closure that `voice::frame` calls only when the sync is due)
-        let (game, own) = (self.game.as_ref(), &ctx.local.name);
-        voice::frame(ctx, || game.and_then(|g| g.voice_view(own)), self.stack.is_empty());
+        let game = self.game.as_ref();
+        voice::frame(ctx, || game.and_then(|g| g.voice_view(&ctx.local.name)), self.stack.is_empty());
         let (dw, dh) = (ctx.display_width, ctx.display_height);
         // (a high-res frame: the pointer is in the window's pixels)
         let (bw, bh) = hires_shot::gui_base(dw, dh);
@@ -3447,6 +3484,10 @@ impl App {
                 // (P-1: the terrain's transfer block, beside the passes)
                 frame_log::count(LOG[6], g[6]);
                 frame_log::count("#gp_stamps", render_vk::emu::gpass::take_written());
+                // (LOD-GPU-COST: the distant terrain's quads, resident / drawn / of the passed sections)
+                for (name, v) in ["#lod_res_quads", "#lod_drawn_quads", "#lod_all_quads"].into_iter().zip(&render_vk::lod::LOG_QUADS) {
+                    frame_log::count(name, v.load(std::sync::atomic::Ordering::Relaxed));
+                }
             }
         }
         let limiter_at = std::time::Instant::now();
@@ -5807,6 +5848,7 @@ fn main() {
         grabbed: false,
         no_focus: test_window,
         has_focus: !test_window,
+        travel_kept: false,
         screen_size: (0, 0),
         random: mc_jvm::JavaRandom::new(clock_seed()),
         screenshot: arg("--screenshot").map(|p| (p.into(), arg("--frames").and_then(|s| s.parse().ok()).unwrap_or(60))),

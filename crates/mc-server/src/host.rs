@@ -90,6 +90,10 @@ pub struct HostConfig {
     /// The extension `announce-sleep`: the `announceSleep` game rule exists (chat lines when a player gets into a bed). Default false (vanilla).
     pub announce_sleep: bool,
     pub spectator_mode: bool,
+    /// The extension `ragdoll-physics` (RAGDOLL V2; default on): the server simulates the ragdolls (`ragdoll_net.rs`) and streams them.
+    pub ragdoll_physics: bool,
+    /// The extension `ragdoll-mob-death-odds` (RAGDOLL V2): a mob a player kills dies as a ragdoll, 1 in this (0 = never, vanilla).
+    pub ragdoll_mob_death_odds: u32,
     /// The extension `modern-commands` (COMMANDS): the modern command set. Default false (vanilla).
     pub modern_commands: bool,
     /// The extension `enchanting-rework` (ENCH-1): the parameters of the enchanting / anvil / repair rework, or None (off, the default: vanilla).
@@ -685,6 +689,8 @@ impl Host {
         server.net().entity_net_smooth = cfg.entity_net_smooth;
         server.net().fix_traveller_position = cfg.fix_traveller_position;
         server.net().spectator_mode = cfg.spectator_mode;
+        server.net().ragdoll_physics = cfg.ragdoll_physics;
+        server.net().ragdoll_mob_odds = cfg.ragdoll_mob_death_odds;
         server.net().modern_commands = cfg.modern_commands;
         server.net().content_packs = cfg.content_packs;
         server.net().sort_assist = cfg.sort_assist;
@@ -766,7 +772,7 @@ impl Host {
         // MinecraftServer.tick: every 900 ticks the worlds are saved (save-off keeps the chunks; the players are saved)
         if self.server.net().ticks % 900 == 0 {
             if self.server.net().saving_disabled {
-                self.server.save_players();
+                crate::save_writer::asynchronous(|| self.server.save_players());
             } else {
                 self.autosave();
             }
@@ -784,6 +790,8 @@ impl Host {
             if save_on_stop {
                 self.shutdown();
             }
+            // (SRV-SAVE-THREAD: whatever the last autosave queued is on disk before the process goes on to exit)
+            crate::save_writer::drain();
         } else if save_asked {
             self.save(false);
             // (the Server Manager's backup waits for this line: the answer of `save-all` is printed before the save, which runs after the tick)
@@ -819,11 +827,13 @@ impl Host {
     /// The 900-tick `saveAllWorlds(true)`: as [`Host::save`], but the chunks are only handed to each world's File IO Thread, which
     /// writes them and the region files while the server goes on ticking (every NBT is built on the tick thread, now).
     pub fn autosave(&mut self) {
-        self.save_worlds(false, false);
+        // (SRV-SAVE-THREAD: the small files go to the save writer thread; the tick thread only builds their bytes)
+        crate::save_writer::asynchronous(|| self.save_worlds(false, false));
     }
 
     /// `ChunkIo.waitUntilFinished` for the three dimensions: everything queued is in the region files (before a world's folder is deleted).
     pub fn wait_chunk_io(&mut self) {
+        crate::save_writer::drain();
         self.server.world.wait_chunk_io();
         self.server.with_nether(|w| w.wait_chunk_io());
         self.server.with_end(|w| w.wait_chunk_io());
@@ -852,6 +862,10 @@ impl Host {
         self.write_backport_stamp();
         write_fallbacks_file(&self.dir);
         mc_core::worldgen_upgrade::touch_session_lock(&self.dir);
+        // (SRV-SAVE-THREAD: `save-all`, `stop` and the first save return with every file on disk; an autosave's files are still queued)
+        if wait {
+            crate::save_writer::drain();
+        }
     }
 
     /// The world stamp (`<world>/mcrs/backports.json`, `mc_backports::stamp`): the first save after a backport block was stored in the world names the ids it
@@ -876,6 +890,7 @@ impl Host {
     pub fn shutdown(&mut self) {
         // (`saveWorlds` -> `ServerWorld.save` does nothing while `save-off` is in force: only the players are written)
         self.save_worlds(true, false);
+        crate::save_writer::drain();
         // (WG-UPG: closed cleanly; the upgrade tools need not wait for the lock to age; a newer owner's lock is left as it is)
         if mc_core::session_lock::check_token(&self.dir, self.session_token).is_ok() {
             mc_core::worldgen_upgrade::release_session_lock(&self.dir);
@@ -989,12 +1004,8 @@ fn write_level_dat(dir: &std::path::Path, bytes: &[u8]) {
         crate::slog!("Saving level.dat failed: {e}");
         return;
     }
-    if let Ok(previous) = std::fs::read(&dat) {
-        let _ = mc_core::atomic_io::write_atomic(&old, &previous);
-    }
-    if let Err(e) = mc_core::atomic_io::write_atomic(&dat, bytes) {
-        crate::slog!("Saving level.dat failed: {e}");
-    }
+    // (SRV-SAVE-THREAD: the copy and the write are one job; a failure is logged as `Saving level.dat failed: <error>`)
+    crate::save_writer::write_with_backup(&dat, &old, bytes.to_vec(), "Saving level.dat failed");
 }
 
 /// `SavedDataStorage.saveAllData` for the villages: `data/villages.dat` (gzip, `{data: ...}`) when it changed.
@@ -1014,9 +1025,13 @@ fn save_villages(server: &mut Server, dir: &std::path::Path) {
     };
     let gz = mc_core::compression::gzip_compress(&raw);
     let data = dir.join("data");
-    let result = std::fs::create_dir_all(&data).and_then(|_| mc_core::atomic_io::write_atomic(&data.join("villages.dat"), &gz));
-    match result {
-        Ok(()) => server.world.villages.dirty = false,
+    // (queued by the autosave: the flag is cleared when the write is handed over, an error is logged by the writer)
+    match std::fs::create_dir_all(&data) {
+        Ok(()) => {
+            if crate::save_writer::write(&data.join("villages.dat"), gz, "Saving the villages failed") {
+                server.world.villages.dirty = false;
+            }
+        }
         Err(e) => crate::slog!("Saving the villages failed: {e}"),
     }
 }
@@ -1053,21 +1068,8 @@ fn write_vox_villages(world: &World, path: &std::path::Path, always: bool) {
     if VOX_LOAD_FAILED.lock().is_ok_and(|v| v.iter().any(|p| p == path)) {
         return;
     }
-    match std::fs::read(path) {
-        Ok(bytes) => match mc_core::nbt::read_compressed(&bytes) {
-            Ok(old) => {
-                if mc_core::world::vox::nbt::villages_from_nbt(&old.compound).is_none() {
-                    return;
-                }
-            }
-            Err(_) => keep_corrupt_vox_villages(path, &bytes),
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            crate::slog!("Saving mcrs_villages.dat skipped: the existing file cannot be read ({e})");
-            return;
-        }
-    }
+    // (SRV-SAVE-THREAD: the file is not read back before each write: the records in memory are the truth. What the old check found is decided
+    // once, at the load: an undecodable file is kept as `.corrupt` there, and one that cannot be read or is of a newer version is in `VOX_LOAD_FAILED`)
     let raw = match mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }) {
         Ok(b) => b,
         Err(e) => {
@@ -1077,12 +1079,11 @@ fn write_vox_villages(world: &World, path: &std::path::Path, always: bool) {
     };
     let gz = mc_core::compression::gzip_compress(&raw);
     let Some(data) = path.parent() else { return };
-    let result = std::fs::create_dir_all(data)
-        .and_then(|_| mc_core::session_lock::guard_file(path))
-        .and_then(|_| mc_core::atomic_io::write_atomic(path, &gz));
-    if let Err(e) = result {
+    if let Err(e) = std::fs::create_dir_all(data) {
         crate::slog!("Saving mcrs_villages.dat failed: {e}");
+        return;
     }
+    crate::save_writer::write_guarded(path, gz, "Saving mcrs_villages.dat failed");
 }
 
 /// The F3 day counter's file (versioned NBT `{version, PlayedTicks}`); level.dat stays the vanilla file.
@@ -1099,12 +1100,11 @@ fn save_played(world: &World, dir: &std::path::Path) {
     let Ok(raw) = mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }) else { return };
     let path = played_path(dir);
     let gz = mc_core::compression::gzip_compress(&raw);
-    let result = std::fs::create_dir_all(dir.join("data"))
-        .and_then(|_| mc_core::session_lock::guard_file(&path))
-        .and_then(|_| mc_core::atomic_io::write_atomic(&path, &gz));
-    if let Err(e) = result {
+    if let Err(e) = std::fs::create_dir_all(dir.join("data")) {
         crate::slog!("Saving mcrs_played.dat failed: {e}");
+        return;
     }
+    crate::save_writer::write_guarded(&path, gz, "Saving mcrs_played.dat failed");
 }
 
 /// Loads the played time: the file's, or the world's age for a world that has no file (an older world keeps its count; a new one starts at 0).
@@ -1133,6 +1133,10 @@ fn load_vox_villages_file(world: &mut World, path: &std::path::Path) {
             Ok(root) => {
                 if !world.vox_villages_load(&root.compound) {
                     crate::slog!("mcrs_villages.dat is of a newer version: the villager overhaul keeps no village records for this world");
+                    // (the file is left alone by every save: the empty set VOX started with must not replace it)
+                    if let Ok(mut failed) = VOX_LOAD_FAILED.lock() {
+                        failed.push(path.to_path_buf());
+                    }
                 }
             }
             Err(e) => {
@@ -1167,9 +1171,12 @@ fn save_scoreboard(server: &mut Server, dir: &std::path::Path) {
     };
     let gz = mc_core::compression::gzip_compress(&raw);
     let data = dir.join("data");
-    let result = std::fs::create_dir_all(&data).and_then(|_| mc_core::atomic_io::write_atomic(&data.join("scoreboard.dat"), &gz));
-    match result {
-        Ok(()) => server.world.scoreboard.dirty = false,
+    match std::fs::create_dir_all(&data) {
+        Ok(()) => {
+            if crate::save_writer::write(&data.join("scoreboard.dat"), gz, "Saving the scoreboard failed") {
+                server.world.scoreboard.dirty = false;
+            }
+        }
         Err(e) => crate::slog!("Saving the scoreboard failed: {e}"),
     }
 }
@@ -1192,9 +1199,12 @@ pub fn save_maps(server: &mut Server, dir: &std::path::Path) {
         };
         let gz = mc_core::compression::gzip_compress(&raw);
         // SAVE-AUDIT 5: temporary file, sync, rename (`mc_core::atomic_io`)
-        let result = std::fs::create_dir_all(&data).and_then(|_| mc_core::atomic_io::write_atomic(&data.join(format!("map_{id}.dat")), &gz));
-        match result {
-            Ok(()) => server.world.maps.get_mut(&id).expect("the map").dirty = false,
+        match std::fs::create_dir_all(&data) {
+            Ok(()) => {
+                if crate::save_writer::write(&data.join(format!("map_{id}.dat")), gz, &format!("Saving map_{id} failed")) {
+                    server.world.maps.get_mut(&id).expect("the map").dirty = false;
+                }
+            }
             Err(e) => crate::slog!("Saving map_{id} failed: {e}"),
         }
     }
@@ -1224,10 +1234,11 @@ pub fn save_structures(server: &mut Server, dir: &std::path::Path) {
         let gz = mc_core::compression::gzip_compress(&raw);
         let data = dir.join("data");
         // SAVE-AUDIT 5: temporary file, sync, rename (`mc_core::atomic_io`)
-        let result = std::fs::create_dir_all(&data).and_then(|_| mc_core::atomic_io::write_atomic(&data.join(format!("{name}.dat")), &gz));
-        if let Err(e) = result {
+        if let Err(e) = std::fs::create_dir_all(&data) {
             crate::slog!("Saving {name}.dat failed: {e}");
+            continue;
         }
+        crate::save_writer::write(&data.join(format!("{name}.dat")), gz, &format!("Saving {name}.dat failed"));
     }
 }
 
@@ -1384,6 +1395,8 @@ mod tests {
             dry_nether_end: false,
             announce_sleep: false,
             spectator_mode: false,
+            ragdoll_physics: false,
+            ragdoll_mob_death_odds: 0,
             modern_commands: false,
             enchanting_rework: None,
             mob_difficulty: None,
@@ -1407,6 +1420,8 @@ mod tests {
     }
 
     fn saved_time(dir: &Path) -> i64 {
+        // (SRV-SAVE-THREAD: an autosave's files are written by the writer thread; read them once they are on disk)
+        crate::save_writer::drain();
         let bytes = std::fs::read(dir.join("world").join("level.dat")).expect("level.dat");
         match mc_core::level::load_level(Some(&bytes), None) {
             LevelLoad::Loaded { data, .. } => data.time,

@@ -622,6 +622,11 @@ impl Device {
         }
     }
 
+    /// GP-6: the vertex arenas are written in place (unified memory, or the switch), see [`crate::uma`].
+    pub fn arena_in_place(&self) -> bool {
+        crate::uma::in_place(self.instance().caps())
+    }
+
     pub fn allocate(
         &self,
         name: &str,

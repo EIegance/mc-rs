@@ -38,7 +38,11 @@ struct Ub {
     tg_eye: array<vec4<f32>, 4>,
     // the custom fog curve's 16 points (x, y, x, y per vec4), used with FLAG_FOG_CURVE (VK-FOG)
     fog_curve: array<vec4<f32>, 8>,
+    // ATM-4 (the biome atmosphere's Full fog, `parts/atmos.wgsl`): the haze block, written only while GL_FOG is on; zeros (density 0) = the output is what it was without it
+    atm: Atmos,
 }
+
+//#include "parts/atmos.wgsl"
 
 struct Pc {
     color: vec4<f32>,
@@ -87,6 +91,8 @@ struct VsOut {
     @location(1) @interpolate(perspective, centroid) uv0: vec4<f32>,
     @location(2) @interpolate(perspective, centroid) uv1: vec4<f32>,
     @location(3) @interpolate(perspective, centroid) fog_dist: f32,
+    // ATM-4: the camera-relative position in world axes (the haze's ray); zero while the haze is off, where nothing reads it
+    @location(4) @interpolate(perspective) atm_rel: vec3<f32>,
 }
 
 // the unit vector from the vertex to a light (a direction when w = 0)
@@ -183,6 +189,9 @@ fn vs_main(
     }
     o.uv1 = ub.tex1 * vec4<f32>(lm, 0.0, 1.0);
     o.fog_dist = select(abs(eye.z), length(eye.xyz), (pc.flags & FLAG_RADIAL) != 0u);
+    if (ub.atm.haze.w > 0.0) {
+        o.atm_rel = atmos_rel(ub.atm, eye.xyz);
+    }
     return o;
 }
 
@@ -237,6 +246,9 @@ fn vs_cloud(
     o.uv0 = ub.tex0 * texgen(vec4<f32>(st, 0.0, 1.0), obj, eye);
     o.uv1 = ub.tex1 * vec4<f32>(pc.uv1, 0.0, 1.0);
     o.fog_dist = select(abs(eye.z), length(eye.xyz), (pc.flags & FLAG_RADIAL) != 0u);
+    if (ub.atm.haze.w > 0.0) {
+        o.atm_rel = atmos_rel(ub.atm, eye.xyz);
+    }
     return o;
 }
 
@@ -291,6 +303,9 @@ fn inst_vertex(ii: u32, pos: vec3<f32>, uv: vec2<f32>, normal: vec4<f32>) -> VsO
     o.uv0 = ub.tex0 * texgen(vec4<f32>(st, 0.0, 1.0), obj, eye);
     o.uv1 = ub.tex1 * vec4<f32>(inst.uv1.xy, 0.0, 1.0);
     o.fog_dist = select(abs(eye.z), length(eye.xyz), (pc.flags & FLAG_RADIAL) != 0u);
+    if (ub.atm.haze.w > 0.0) {
+        o.atm_rel = atmos_rel(ub.atm, eye.xyz);
+    }
     return o;
 }
 
@@ -350,7 +365,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     c = c * textureSampleLevel(t0, s0, project(in.uv0), 0.0);
     early_alpha(c.a);
     c = c * textureSampleLevel(t1, s1, project(in.uv1), 0.0);
-    return finish(c, in.fog_dist);
+    return finish(c, in.fog_dist, in.atm_rel, in.pos.xy);
 }
 
 // The alpha test GREATER / GEQUAL keeps the larger alphas, and the lightmap's alpha is in [0, 1] (an unorm texel, filtered), so the final alpha
@@ -363,7 +378,8 @@ fn early_alpha(a0: f32) {
 }
 
 // what follows the texture lookups: alpha test, then fog (shared by the bindless entry point of `emu_bindless.wgsl`)
-fn finish(c: vec4<f32>, fog_dist: f32) -> vec4<f32> {
+// (ATM-4: `atm_rel` and `px` are the haze's ray and the pixel: the biome atmosphere is applied first, then the game's fog)
+fn finish(c: vec4<f32>, fog_dist: f32, atm_rel: vec3<f32>, px: vec2<f32>) -> vec4<f32> {
     // alpha test (0: off or GL_ALWAYS)
     let af = (pc.flags >> 3u) & 7u;
     var keep = true;
@@ -385,8 +401,12 @@ fn finish(c: vec4<f32>, fog_dist: f32) -> vec4<f32> {
     if !keep {
         discard;
     }
+    var rgb = c.rgb;
+    if (ub.atm.haze.w > 0.0) {
+        rgb = atmos_apply(ub.atm, atm_rel, px, rgb);
+    }
     let f = fog_factor(pc.flags & 3u, fog_dist);
-    return vec4<f32>(mix(ub.fog_color.rgb, c.rgb, f), c.a);
+    return vec4<f32>(mix(ub.fog_color.rgb, rgb, f), c.a);
 }
 
 // ---- MSAA (F2b; not vanilla, only a pipeline drawn into a multisampled target uses these entry points) ----
@@ -473,5 +493,5 @@ fn fs_main_ms(in: VsOut) -> MsOut {
             discard;
         }
     }
-    return MsOut(finish(pick, in.fog_dist), mask);
+    return MsOut(finish(pick, in.fog_dist, in.atm_rel, in.pos.xy), mask);
 }

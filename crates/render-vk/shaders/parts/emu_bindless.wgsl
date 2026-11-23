@@ -17,6 +17,8 @@ struct VsOutB {
     @location(3) @interpolate(perspective, centroid) fog_dist: f32,
     // (image index, sampler index) of the instance
     @location(4) @interpolate(flat) tx: vec2<u32>,
+    // ATM-4: the haze's ray (see `emu.wgsl`)
+    @location(5) @interpolate(perspective) atm_rel: vec3<f32>,
 }
 
 @vertex
@@ -28,7 +30,7 @@ fn vs_inst_b(
 ) -> VsOutB {
     let o = inst_vertex(ii, pos, uv, normal);
     let t = insts[ii].uv1;
-    return VsOutB(o.pos, o.color, o.uv0, o.uv1, o.fog_dist, vec2<u32>(bitcast<u32>(t.z), bitcast<u32>(t.w)));
+    return VsOutB(o.pos, o.color, o.uv0, o.uv1, o.fog_dist, vec2<u32>(bitcast<u32>(t.z), bitcast<u32>(t.w)), o.atm_rel);
 }
 
 @fragment
@@ -40,7 +42,7 @@ fn fs_inst_b(in: VsOutB) -> @location(0) vec4<f32> {
     c = c * textureSampleLevel(bl_tex[in.tx.x], bl_smp[in.tx.y], project(in.uv0), 0.0);
     early_alpha(c.a);
     c = c * textureSampleLevel(t1, s1, project(in.uv1), 0.0);
-    return finish(c, in.fog_dist);
+    return finish(c, in.fog_dist, in.atm_rel, in.pos.xy);
 }
 
 // The same with the per-sample alpha test of `fs_main_ms` (a pipeline drawn into a multisampled target).
@@ -76,5 +78,5 @@ fn fs_inst_b_ms(in: VsOutB) -> MsOut {
             discard;
         }
     }
-    return MsOut(finish(pick, in.fog_dist), mask);
+    return MsOut(finish(pick, in.fog_dist, in.atm_rel, in.pos.xy), mask);
 }
