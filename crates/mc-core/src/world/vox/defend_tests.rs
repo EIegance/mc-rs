@@ -648,7 +648,7 @@ fn hurt(w: &mut World, id: u64, hp: f32) {
 
 fn duel() -> (World, u64, u64, u64) {
     // (the D1 special cases: the rules with the `Contact` rule off, VOX-FIGHT-RB23's A/B switch)
-    super::combat::ab::OFF.with(|o| o.set(super::combat::ab::CONTACT));
+    super::combat::ab::OFF.with(|o| o.set(super::combat::ab::CONTACT | super::combat::ab::BOARD | super::combat::ab::STRIKE));
     duel_at(3.5, -3.5)
 }
 

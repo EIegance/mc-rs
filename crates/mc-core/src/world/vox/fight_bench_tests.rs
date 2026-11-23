@@ -362,6 +362,7 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
     let mut flagged: HashSet<u64> = HashSet::new();
     let creepers: HashSet<u64> = mons.iter().copied().filter(|&i| raw(&w, i).is_some_and(|m| m.kind == MobKind::Creeper)).collect();
     let mut trace = vec![];
+    let mut sw_trace: Vec<String> = vec![];
     for &id in guards.iter().chain(folk.iter()).chain(mons.iter()) {
         if let Some(m) = live(&w, id) {
             hp.insert(id, m.living.health);
@@ -456,6 +457,10 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
                     if let Some(prev) = last_target.insert(g, tid) {
                         if prev != tid && live(&w, prev).is_some() {
                             out.switches += 1;
+                            if sw_trace.len() < 24 {
+                                let dp = live(&w, prev).map_or(-1.0, |p| flat_d(m, p));
+                                sw_trace.push(format!("sw t{t} g{g} {prev}({dp:.1})->{tid}({:.1}) hp{:.0}", flat_d(m, o), m.living.health));
+                            }
                         }
                     }
                     if o.kind == MobKind::Creeper && !archer {
@@ -517,6 +522,7 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
     out.folk_dead = folk.iter().filter(|&&f| live(&w, f).is_none()).count();
     out.guards_dead = guards.iter().filter(|&&g| live(&w, g).is_none()).count();
     out.archers_flagged = flagged.len();
+    trace.extend(sw_trace);
     out.trace = trace.join(" | ");
     out
 }
@@ -775,8 +781,11 @@ fn voxfight_bench_table() {
     // (a comma list: one more row per mask)
     let masks: Vec<u32> = std::env::var("FIGHT_AB").map(|v| v.split(',').filter_map(|m| m.trim().parse().ok()).collect()).unwrap_or_default();
     let rows: Vec<(Scene, Agg, Vec<(u32, Agg)>)> = std::thread::scope(|s| {
+        // (`FIGHT_SCENES=A2,A4`: only those)
+        let only: Option<Vec<String>> = std::env::var("FIGHT_SCENES").ok().map(|v| v.split(',').map(|x| x.trim().to_string()).collect());
         let hs: Vec<_> = Scene::ALL
             .iter()
+            .filter(|sc| only.as_ref().is_none_or(|o| o.contains(&sc.name())))
             .map(|&sc| {
                 let masks = masks.clone();
                 s.spawn(move || {
@@ -807,7 +816,7 @@ fn voxfight_bench_table() {
     if rep == "2" {
         for (sc, a) in &rows {
             let r = &a.runs[seed.saturating_sub(1).min(4)];
-            lines.push(format!("{sc:?} seed {seed}: {}", r.trace.chars().take(300).collect::<String>()));
+            lines.push(format!("{sc:?} seed {seed}: {}", r.trace.chars().take(2500).collect::<String>()));
         }
     }
     panic!("FIGHT BENCH\n{}", lines.join("\n"));

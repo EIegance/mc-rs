@@ -772,7 +772,7 @@ impl World {
     /// [`CONTACT_HOLD`], level) is fought on; else the guard turns on an attacker within [`CONTACT`] (level), and keeps its target against one further away.
     fn vox_contact_keeps(&self, e: &EntityBase, cur: (f64, f64, f64), attacker: Option<u64>) -> bool {
         let at_feet = |p: (f64, f64, f64), r: f64| (p.0 - e.x).hypot(p.2 - e.z) <= r && (p.1 - e.y).abs() < CONTACT_DY;
-        if at_feet(cur, CONTACT_HOLD) {
+        if at_feet(cur, if ab::on(8) { CONTACT_HOLD } else { 2.5 }) {
             return true;
         }
         let Some((ax_, ay, az, ..)) = attacker.and_then(|a| self.target_body(a)) else { return true };
