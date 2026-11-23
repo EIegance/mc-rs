@@ -101,6 +101,8 @@ pub struct TickOut {
     pub impact: f64,
     /// Every part sleeps.
     pub settled: bool,
+    /// The solver gave a value that is not finite: the body must end (its frames are not to be used).
+    pub broken: bool,
 }
 
 /// How the body begins: the rig, the feet, the yaw of the model, the speed (blocks per tick) and a seed for the slump.
@@ -126,6 +128,8 @@ pub struct Body {
     last_torso: [f64; 3],
     last_vel_h: f64,
     in_liquid: Vec<Liquid>,
+    /// The solver blew up once: nothing is stepped any more.
+    broken: bool,
 }
 
 fn v3(a: [f64; 3]) -> Vector {
@@ -216,7 +220,7 @@ impl Body {
             }
         }
         let n = parts.len();
-        let mut b = Body { world, origin: s.feet, parts, shapes, blocks: Vec::new(), block_key: Vec::new(), last_torso: [0.0; 3], last_vel_h: 0.0, in_liquid: vec![Liquid::None; n] };
+        let mut b = Body { world, origin: s.feet, parts, shapes, blocks: Vec::new(), block_key: Vec::new(), last_torso: [0.0; 3], last_vel_h: 0.0, in_liquid: vec![Liquid::None; n], broken: false };
         b.last_torso = b.torso();
         b.last_vel_h = (s.vel[0] * s.vel[0] + s.vel[2] * s.vel[2]).sqrt();
         b
@@ -297,7 +301,8 @@ impl Body {
 
     /// A part rests on a block: its bottom is within [`SUPPORT_GAP`] above a box's top that it overlaps sideways.
     pub fn supported(&self) -> bool {
-        (0..self.parts.len()).any(|i| {
+        let carriers: &[usize] = if self.parts.len() == PLAYER.len() { &[TORSO, 4, 5] } else { &[0] };
+        carriers.iter().any(|&i| {
             let p = self.part_box(i);
             self.block_key.iter().any(|bb| {
                 let b = &bb.b;
@@ -403,11 +408,12 @@ impl Body {
             rb.reset_forces(false);
             if lift > 0.0 {
                 let m = rb.mass();
-                rb.add_force(Vector::new(0.0, GRAVITY * m * lift, 0.0), true);
+                rb.add_force(Vector::new(0.0, GRAVITY * m * lift, 0.0), false);
             }
             if changed {
                 rb.set_linear_damping(lin);
                 rb.set_angular_damping(ang);
+                rb.wake_up(true);
             }
         }
         wet
@@ -415,6 +421,9 @@ impl Body {
 
     /// One server tick: blocks, liquids, [`SUBSTEPS`] steps, the clamps.
     pub fn tick(&mut self, env: &mut dyn Env) -> TickOut {
+        if self.broken {
+            return TickOut { broken: true, ..TickOut::default() };
+        }
         self.refresh_blocks(env);
         let in_water = self.liquids(env);
         for _ in 0..SUBSTEPS {
@@ -424,37 +433,33 @@ impl Body {
         for h in &self.parts {
             let rb = self.world.bodies.get_mut(*h).expect("a part");
             let v = rb.linvel();
-            if !v.is_finite() || !rb.translation().is_finite() {
+            if !v.is_finite() || !rb.translation().is_finite() || !rb.rotation().is_finite() || !rb.angvel().is_finite() {
                 bad = true;
             } else if v.length() > MAX_SPEED {
                 rb.set_linvel(v * (MAX_SPEED / v.length()), true);
             }
         }
         if bad {
-            // (never seen; a solver blow-up: everything stops where the torso was)
-            self.reset_after_blowup();
+            // (never seen; a solver blow-up: the caller ends the body where it was last good)
+            self.broken = true;
+            return TickOut { broken: true, ..TickOut::default() };
         }
         let t = self.torso();
         let rb = &self.world.bodies[self.parts[self.root()]];
         let vel_h = ((rb.linvel().x as f64).powi(2) + (rb.linvel().z as f64).powi(2)).sqrt() / 20.0;
         let lost = self.last_vel_h - vel_h;
         let impact = if lost > IMPACT_SPEED { lost } else { 0.0 };
-        let out = TickOut { dy: t[1] - self.last_torso[1], supported: self.supported(), in_water, impact, settled: self.settled() };
+        let out = TickOut { dy: t[1] - self.last_torso[1], supported: self.supported(), in_water, impact, settled: self.settled(), broken: false };
         self.last_torso = t;
         self.last_vel_h = vel_h;
         out
     }
 
-    fn reset_after_blowup(&mut self) {
-        for h in &self.parts {
-            let rb = self.world.bodies.get_mut(*h).expect("a part");
-            rb.set_linvel(Vector::ZERO, false);
-            rb.set_angvel(Vector::ZERO, false);
-            let p = rb.translation();
-            if !p.is_finite() {
-                rb.set_translation(Vector::new(0.0, 0.5, 0.0), false);
-            }
-        }
+    /// Tests: a part's rotation becomes NaN (what a solver blow-up gives).
+    #[cfg(test)]
+    pub fn poison(&mut self) {
+        let rb = self.world.bodies.get_mut(self.parts[0]).expect("a part");
+        rb.set_rotation(Rotation::from_xyzw(f32::NAN, 0.0, 0.0, 1.0), false);
     }
 
     /// Wake every part (something changed around a sleeping body).
@@ -463,6 +468,29 @@ impl Body {
             self.world.wake_up(*h, true);
         }
     }
+}
+
+
+/// Where a player stands up from a body whose lowest point is `feet`: the first spot from the feet up (quarter blocks, 2 blocks at most) where the
+/// player's box is free, climbing only while nothing starts above the feet in the column (a ceiling stops it: never onto a roof); else a
+/// half-block step aside; else the feet themselves (vanilla's push-out and suffocation do the rest).
+pub fn stand_spot(feet: [f64; 3], boxes: &mut dyn FnMut(&Aabb) -> Vec<Aabb>) -> [f64; 3] {
+    let col = |dx: f64, dz: f64, y0: f64, y1: f64| Aabb::new(feet[0] + dx - 0.3, y0, feet[2] + dz - 0.3, feet[0] + dx + 0.3, y1, feet[2] + dz + 0.3);
+    for k in 0..=8 {
+        let y = feet[1] + k as f64 * 0.25;
+        if boxes(&col(0.0, 0.0, feet[1] + 0.01, y + 1.8)).iter().any(|b| b.min_y > feet[1] + 0.05) {
+            break;
+        }
+        if boxes(&col(0.0, 0.0, y + 0.01, y + 1.8)).is_empty() {
+            return [feet[0], y, feet[2]];
+        }
+    }
+    for (dx, dz) in [(0.5, 0.0), (-0.5, 0.0), (0.0, 0.5), (0.0, -0.5)] {
+        if boxes(&col(dx, dz, feet[1] + 0.01, feet[1] + 1.8)).is_empty() {
+            return [feet[0] + dx, feet[1], feet[2] + dz];
+        }
+    }
+    feet
 }
 
 #[cfg(test)]

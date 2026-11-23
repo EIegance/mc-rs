@@ -1338,7 +1338,6 @@ pub static SETTINGS: &[Setting] = &[
     tog("ragdoll_physics", WorldRules, "Ragdoll Physics", "on", NextWorld)
         .ext()
         .integrated("ragdoll-physics")
-        .shown(Shown::FileOnly)
         .hint("The ragdoll key drops you into a physics ragdoll the server simulates, seen by every player; off keeps the simple collapse on your own screen.")
         .at(U::World, "Rules"),
     // RAGDOLL V2 easter egg (user 2026-11-23): a mob a player kills dies as a physics ragdoll, 1 in N (0 = never)

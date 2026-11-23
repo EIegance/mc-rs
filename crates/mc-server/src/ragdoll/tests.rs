@@ -278,3 +278,15 @@ fn a_teleport_ends_the_body() {
     s.tick();
     assert_eq!(ends(&got(&mut s, b)), 1, "the viewer is told");
 }
+
+#[test]
+fn a_held_corpse_is_saved_at_its_19th_death_tick() {
+    let (mut s, z, corpse) = kill_zombie(1);
+    assert!(corpse);
+    for _ in 0..40 {
+        s.tick();
+    }
+    let e = s.world.entity_map.get(&z).expect("held").clone();
+    let n = mc_core::entity_nbt::write_entity_riding(&s.world, &e).expect("saved");
+    assert!(matches!(n.get("DeathTime"), Some(mc_core::nbt::Nbt::Short(19))), "{:?}", n.get("DeathTime"));
+}

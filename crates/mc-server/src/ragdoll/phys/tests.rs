@@ -193,3 +193,43 @@ fn a_single_box_corpse_falls_and_rests() {
     assert!(ticks < 800);
     assert!((b.feet()[1] - 64.0).abs() < 0.1);
 }
+
+fn blocks_of(solid: impl Fn(i32, i32, i32) -> bool) -> impl FnMut(&Aabb) -> Vec<Aabb> {
+    move |a: &Aabb| {
+        let mut out = Vec::new();
+        for x in a.min_x.floor() as i32..a.max_x.ceil() as i32 {
+            for z in a.min_z.floor() as i32..a.max_z.ceil() as i32 {
+                for y in a.min_y.floor() as i32..a.max_y.ceil() as i32 {
+                    if solid(x, y, z) {
+                        out.push(Aabb::new(x as f64, y as f64, z as f64, x as f64 + 1.0, y as f64 + 1.0, z as f64 + 1.0));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+#[test]
+fn the_get_up_never_goes_through_a_ceiling() {
+    // a 1-high gap (y 64) under a 1-thick ceiling (y 65), open above it: the player is not put on the roof
+    let mut gap = blocks_of(|_, y, _| y < 64 || y == 65);
+    let s = stand_spot([0.5, 64.0, 0.5], &mut gap);
+    assert_eq!(s, [0.5, 64.0, 0.5], "stays at the feet (vanilla's push-out does the rest)");
+    // open floor: stands at the feet
+    let mut open = blocks_of(|_, y, _| y < 64);
+    assert_eq!(stand_spot([0.5, 64.0, 0.5], &mut open), [0.5, 64.0, 0.5]);
+    // the lowest point a little in the floor block: up onto it
+    let s = stand_spot([0.5, 63.9, 0.5], &mut open);
+    assert!((s[1] - 64.15).abs() < 1e-9, "{s:?}");
+}
+
+#[test]
+fn a_blown_up_solver_is_reported_and_stops() {
+    let mut env = floor_at(64);
+    let mut b = player([0.5, 70.0, 0.5], [0.0; 3]);
+    b.tick(&mut env);
+    b.poison();
+    assert!(b.tick(&mut env).broken);
+    assert!(b.tick(&mut env).broken, "and stays broken");
+}

@@ -34,6 +34,8 @@ pub const TELEPORT_LIMIT: f64 = 8.0;
 pub const CORPSE_REST: i32 = 60;
 /// ... or this many after the death at the latest.
 pub const CORPSE_MAX: i32 = 600;
+/// A body below this (blocks) fell out of the world: a dead one stops, a corpse goes.
+pub const VOID_FREEZE: f64 = -200.0;
 /// A pose is sent when a part moved more than this (blocks) or turned more than about half a degree.
 const SEND_MOVE: f64 = 1.0 / 256.0;
 const SEND_TURN: f32 = 0.004;
@@ -302,9 +304,27 @@ impl Net {
             world.ragdoll_hold.insert(eid);
         }
         let dead = *dead;
+        if dead && rd.body.torso()[1] < VOID_FREEZE {
+            // (a dead body that fell out of the world stops there: no steps, no poses, until the respawn)
+            return true;
+        }
         Self::ragdoll_pushes(world, rd);
         let out = rd.body.tick(&mut WorldEnv(world));
         let feet = rd.body.feet();
+        if out.broken || !feet.iter().all(|c| c.is_finite()) {
+            // (a solver blow-up: the player stands where the body was last good)
+            let to = rd.last_set;
+            if let Some(idx) = self.players.iter().position(|p| p.eid == eid) {
+                let (yaw, pitch) = match world.entity_map.get(&eid) {
+                    Some(Entity::Player(p)) => (p.base.yaw, p.living.pitch),
+                    _ => (0.0, 0.0),
+                };
+                self.handler_teleport(world, idx, to[0], to[1], to[2], yaw, pitch);
+            }
+            world.ragdoll_hold.remove(&eid);
+            self.ragdoll_end_message(eid, nid, to);
+            return false;
+        }
         rd.last_set = feet;
         let impact = out.impact;
         with_player(world, eid, |w, p| {
@@ -343,16 +363,17 @@ impl Net {
             return false;
         }
         Self::ragdoll_pushes(world, rd);
-        rd.body.tick(&mut WorldEnv(world));
-        let feet = rd.body.feet();
+        let out = rd.body.tick(&mut WorldEnv(world));
+        let broken = out.broken || !rd.body.feet().iter().all(|c| c.is_finite()) || rd.body.torso()[1] < VOID_FREEZE;
+        let feet = if broken { rd.last_set } else { rd.body.feet() };
         rd.last_set = feet;
-        let settled = rd.body.settled();
+        let settled = rd.body.settled() || broken;
         let Kind::Corpse { age, rested } = &mut rd.kind else { unreachable!() };
         *age += 1;
         if settled {
             *rested += 1;
         }
-        let done = *rested >= CORPSE_REST || *age >= CORPSE_MAX;
+        let done = *rested >= CORPSE_REST || *age >= CORPSE_MAX || broken;
         if let Some(Entity::PathMob(m)) = world.entity_map.get_mut(&eid) {
             m.base.set_position(feet[0], feet[1], feet[2]);
             if done {
@@ -400,15 +421,8 @@ impl Net {
     /// The player stands up where the body lies: the first spot from the body's feet up (quarter blocks, 2 blocks at most) where the player's
     /// box is free; the client is sent the position (as a teleport) and the end.
     fn ragdoll_stand(&mut self, world: &mut World, nid: i32, rd: &mut Ragdoll) {
-        let mut feet = rd.body.feet();
-        for k in 0..=8 {
-            let y = feet[1] + k as f64 * 0.25;
-            let b = Aabb::new(feet[0] - 0.3, y + 0.01, feet[2] - 0.3, feet[0] + 0.3, y + 1.8, feet[2] + 0.3);
-            if world.get_block_collisions(&b).is_empty() {
-                feet[1] = y;
-                break;
-            }
-        }
+        let feet = if rd.body.feet().iter().all(|c| c.is_finite()) { rd.body.feet() } else { rd.last_set };
+        let feet = phys::stand_spot(feet, &mut |b| world.get_block_collisions(b));
         let eid = rd.eid;
         if let Some(idx) = self.players.iter().position(|p| p.eid == eid) {
             let (yaw, pitch) = match world.entity_map.get(&eid) {
