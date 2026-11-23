@@ -235,7 +235,16 @@ fn kill_zombie(odds: u32) -> (Server, u64, bool) {
         w.add_entity_id(Entity::PathMob(Box::new(m))).expect("added")
     });
     s.tick();
-    s.with_net(|_n, w| with_player(w, pe, |w, p| w.player_attack(p, zid)));
+    // (the health right before the blow: a new mob's first tick sets its own)
+    s.with_net(|_n, w| {
+        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&zid) {
+            m.living.health = 0.5;
+            m.living.invulnerable_timer = 0;
+        }
+        with_player(w, pe, |w, p| w.player_attack(p, zid))
+    });
+    let dead = s.world.entity_map.get(&zid).is_some_and(|e| matches!(e, Entity::PathMob(m) if m.living.health <= 0.0));
+    assert!(dead, "the blow kills the cow");
     s.tick();
     let corpse = s.net().ragdolls.values().any(|r| r.eid == zid);
     (s, zid, corpse)
