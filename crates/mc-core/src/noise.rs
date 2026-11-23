@@ -559,6 +559,221 @@ impl ImprovedNoise {
             c0 += N;
         }
     }
+
+    /// `add` that only has to produce the points with `need[i]` set (`i` indexes `values`: `(ix * size_z + iz) * size_y + iy`).
+    /// The needed points get the bits `add` gives; the other points hold unspecified values (possibly partial sums), so the
+    /// caller must not read them. Rows nobody needs are skipped. Vanilla's y cache is kept: the corner gradients of a run of
+    /// rows in one y lattice cell are computed with the `dy` of the run's FIRST row (also when that row itself is not needed),
+    /// so a needed row that finds the cache of another run recomputes it with its run's first-row `dy`.
+    /// `size_y == 1` (no y loop, nothing to skip) runs the plain `add`.
+    #[doc(hidden)]
+    pub fn add_masked_with(&self, mode: NoiseSimd, values: &mut [f64], r: &Region, need: &[bool]) {
+        if r.sy <= 1 {
+            return self.add_with(mode, values, r);
+        }
+        match mode {
+            NoiseSimd::Scalar => self.add_scalar_masked(values, r, need),
+            #[cfg(target_arch = "x86_64")]
+            NoiseSimd::Sse2 => self.add_lanes_masked::<2>(values, r, need),
+            #[cfg(target_arch = "x86_64")]
+            NoiseSimd::Avx2 => {
+                assert!(std::arch::is_x86_feature_detected!("avx2"), "AVX2 not available");
+                // SAFETY: the feature was checked just above.
+                unsafe { self.add_avx2_masked(values, r, need) }
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            _ => self.add_scalar_masked(values, r, need),
+        }
+    }
+
+    /// [`Self::add_masked_with`] with the implementation [`simd_mode`] picks.
+    pub fn add_masked(&self, values: &mut [f64], r: &Region, need: &[bool]) {
+        self.add_masked_with(simd_mode(), values, r, need)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn add_avx2_masked(&self, values: &mut [f64], r: &Region, need: &[bool]) {
+        self.add_lanes_masked::<4>(values, r, need)
+    }
+
+    /// The scalar masked kernel (`size_y > 1`), the reference of the lane kernel.
+    fn add_scalar_masked(&self, values: &mut [f64], r: &Region, need: &[bool]) {
+        let Region { x, y, z, sx: size_x, sy: size_y, sz: size_z, scx: scale_x, scy: scale_y, scz: scale_z, noise_scale } = *r;
+        if size_x <= 0 || size_z <= 0 || size_y <= 0 {
+            return;
+        }
+        let amp = 1.0 / noise_scale;
+        let sy = size_y as usize;
+        let (mut l1, mut l2, mut l3, mut l4) = (0.0, 0.0, 0.0, 0.0);
+        for ix in 0..size_x {
+            let mut dx = x + ix as f64 * scale_x + self.offset_x;
+            let fx = Self::floor(dx);
+            let px = fx & 0xFF;
+            dx -= fx as f64;
+            let u = Self::fade(dx);
+            for iz in 0..size_z {
+                let base = (ix * size_z + iz) as usize * sy;
+                if !need[base..base + sy].iter().any(|&n| n) {
+                    continue; // no state crosses columns (iy == 0 always recomputes in the original)
+                }
+                let mut dz = z + iz as f64 * scale_z + self.offset_z;
+                let fz = Self::floor(dz);
+                let pz = fz & 0xFF;
+                dz -= fz as f64;
+                let w = Self::fade(dz);
+                // `last_py` follows every row (as the original's does); a run is the rows since the last change of `py`.
+                let mut last_py = -1;
+                let (mut run_start, mut run_dy, mut run_py) = (-1i32, 0.0f64, 0i32);
+                let mut cached_start = -1i32;
+                for iy in 0..size_y {
+                    let mut dy = y + iy as f64 * scale_y + self.offset_y;
+                    let fy = Self::floor(dy);
+                    let py = fy & 0xFF;
+                    dy -= fy as f64;
+                    if iy == 0 || py != last_py {
+                        last_py = py;
+                        run_start = iy;
+                        run_dy = dy;
+                        run_py = py;
+                    }
+                    if !need[base + iy as usize] {
+                        continue;
+                    }
+                    let v = Self::fade(dy);
+                    if cached_start != run_start {
+                        cached_start = run_start;
+                        let (dy0, py0) = (run_dy, run_py);
+                        let a = self.perm(px) + py0;
+                        let aa = self.perm(a) + pz;
+                        let ab = self.perm(a + 1) + pz;
+                        let b = self.perm(px + 1) + py0;
+                        let ba = self.perm(b) + pz;
+                        let bb = self.perm(b + 1) + pz;
+                        l1 = Self::lerp(u, Self::grad3(self.perm(aa), dx, dy0, dz), Self::grad3(self.perm(ba), dx - 1.0, dy0, dz));
+                        l2 = Self::lerp(
+                            u,
+                            Self::grad3(self.perm(ab), dx, dy0 - 1.0, dz),
+                            Self::grad3(self.perm(bb), dx - 1.0, dy0 - 1.0, dz),
+                        );
+                        l3 = Self::lerp(
+                            u,
+                            Self::grad3(self.perm(aa + 1), dx, dy0, dz - 1.0),
+                            Self::grad3(self.perm(ba + 1), dx - 1.0, dy0, dz - 1.0),
+                        );
+                        l4 = Self::lerp(
+                            u,
+                            Self::grad3(self.perm(ab + 1), dx, dy0 - 1.0, dz - 1.0),
+                            Self::grad3(self.perm(bb + 1), dx - 1.0, dy0 - 1.0, dz - 1.0),
+                        );
+                    }
+                    let m1 = Self::lerp(v, l1, l2);
+                    let m2 = Self::lerp(v, l3, l4);
+                    values[base + iy as usize] += Self::lerp(w, m1, m2) * amp;
+                }
+            }
+        }
+    }
+
+    /// The lane version of [`Self::add_scalar_masked`] (`size_y > 1`): a row is skipped when no live lane of the group needs it;
+    /// a row that runs computes all lanes and stores the live ones (stores of lanes that do not need the point are harmless).
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    #[allow(clippy::needless_range_loop)]
+    fn add_lanes_masked<const N: usize>(&self, values: &mut [f64], r: &Region, need: &[bool]) {
+        if r.sx <= 0 || r.sz <= 0 || r.sy <= 0 {
+            return;
+        }
+        let (sz, sy) = (r.sz as usize, r.sy as usize);
+        let ncols = r.sx as usize * sz;
+        let amp = 1.0 / r.noise_scale;
+        let mut c0 = 0usize;
+        while c0 < ncols {
+            let live = N.min(ncols - c0);
+            let mut col = [0usize; N];
+            for l in 0..N {
+                col[l] = (c0 + l).min(ncols - 1);
+            }
+            if !(0..live).any(|l| need[col[l] * sy..col[l] * sy + sy].iter().any(|&n| n)) {
+                c0 += N;
+                continue;
+            }
+            let (mut dx, mut dz) = ([0.0f64; N], [0.0f64; N]);
+            let (mut px, mut pz) = ([0i32; N], [0i32; N]);
+            for l in 0..N {
+                let c = col[l];
+                let (ix, iz) = ((c / sz) as i32, (c % sz) as i32);
+                let mut ddx = r.x + ix as f64 * r.scx + self.offset_x;
+                let fx = Self::floor(ddx);
+                px[l] = fx & 0xFF;
+                ddx -= fx as f64;
+                dx[l] = ddx;
+                let mut ddz = r.z + iz as f64 * r.scz + self.offset_z;
+                let fz = Self::floor(ddz);
+                pz[l] = fz & 0xFF;
+                ddz -= fz as f64;
+                dz[l] = ddz;
+            }
+            let u = fade_l(dx);
+            let w = fade_l(dz);
+            let dx1 = sub_l(dx, 1.0);
+            let dz1 = sub_l(dz, 1.0);
+            let mut last_py = -1;
+            let (mut run_start, mut run_dy, mut run_py) = (-1i32, 0.0f64, 0i32);
+            let mut cached_start = -1i32;
+            let (mut l1, mut l2, mut l3, mut l4) = ([0.0f64; N], [0.0f64; N], [0.0f64; N], [0.0f64; N]);
+            for iy in 0..r.sy {
+                let mut dy = r.y + iy as f64 * r.scy + self.offset_y;
+                let fy = Self::floor(dy);
+                let py = fy & 0xFF;
+                dy -= fy as f64;
+                if iy == 0 || py != last_py {
+                    last_py = py;
+                    run_start = iy;
+                    run_dy = dy;
+                    run_py = py;
+                }
+                if !(0..live).any(|l| need[col[l] * sy + iy as usize]) {
+                    continue;
+                }
+                let v = Self::fade(dy);
+                if cached_start != run_start {
+                    cached_start = run_start;
+                    let py0 = run_py;
+                    let mut h = [[0u64; N]; 8];
+                    for l in 0..N {
+                        let a = self.perm(px[l]) + py0;
+                        let aa = self.perm(a) + pz[l];
+                        let ab = self.perm(a + 1) + pz[l];
+                        let b = self.perm(px[l] + 1) + py0;
+                        let ba = self.perm(b) + pz[l];
+                        let bb = self.perm(b + 1) + pz[l];
+                        h[0][l] = self.perm(aa) as u64;
+                        h[1][l] = self.perm(ba) as u64;
+                        h[2][l] = self.perm(ab) as u64;
+                        h[3][l] = self.perm(bb) as u64;
+                        h[4][l] = self.perm(aa + 1) as u64;
+                        h[5][l] = self.perm(ba + 1) as u64;
+                        h[6][l] = self.perm(ab + 1) as u64;
+                        h[7][l] = self.perm(bb + 1) as u64;
+                    }
+                    let (vy, vy1) = ([run_dy; N], [run_dy - 1.0; N]);
+                    l1 = lerp_l(u, grad3_l(h[0], dx, vy, dz), grad3_l(h[1], dx1, vy, dz));
+                    l2 = lerp_l(u, grad3_l(h[2], dx, vy1, dz), grad3_l(h[3], dx1, vy1, dz));
+                    l3 = lerp_l(u, grad3_l(h[4], dx, vy, dz1), grad3_l(h[5], dx1, vy, dz1));
+                    l4 = lerp_l(u, grad3_l(h[6], dx, vy1, dz1), grad3_l(h[7], dx1, vy1, dz1));
+                }
+                let vv = [v; N];
+                let m1 = lerp_l(vv, l1, l2);
+                let m2 = lerp_l(vv, l3, l4);
+                let res = lerp_l(w, m1, m2);
+                for l in 0..live {
+                    values[col[l] * sy + iy as usize] += res[l] * amp;
+                }
+            }
+            c0 += N;
+        }
+    }
 }
 
 // Lane helpers: per lane exactly the scalar expression of `ImprovedNoise::{fade, lerp, grad2, grad3}`.
@@ -665,6 +880,43 @@ impl PerlinNoise {
         scale_y: f64,
         scale_z: f64,
     ) -> Vec<f64> {
+        self.region_impl(values, x, y, z, size_x, size_y, size_z, scale_x, scale_y, scale_z, None)
+    }
+
+    /// [`Self::get_region`] (`None` values) that only has to be right at the points with `need[i]` (same index layout as the
+    /// result); the other points are unspecified. The 3D terrain noise uses it to skip the limit noise a point does not read.
+    #[allow(clippy::too_many_arguments)]
+    pub fn get_region_masked(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        size_x: i32,
+        size_y: i32,
+        size_z: i32,
+        scale_x: f64,
+        scale_y: f64,
+        scale_z: f64,
+        need: &[bool],
+    ) -> Vec<f64> {
+        self.region_impl(None, x, y, z, size_x, size_y, size_z, scale_x, scale_y, scale_z, Some(need))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn region_impl(
+        &self,
+        values: Option<Vec<f64>>,
+        x: i32,
+        y: i32,
+        z: i32,
+        size_x: i32,
+        size_y: i32,
+        size_z: i32,
+        scale_x: f64,
+        scale_y: f64,
+        scale_z: f64,
+        need: Option<&[bool]>,
+    ) -> Vec<f64> {
         let mut values = match values {
             Some(mut v) => {
                 v.iter_mut().for_each(|e| *e = 0.0);
@@ -690,19 +942,36 @@ impl PerlinNoise {
             iz = iz.wrapping_rem(16_777_216);
             dx += ix as f64;
             dz += iz as f64;
-            level.add(
-                &mut values,
-                dx,
-                dy,
-                dz,
-                size_x,
-                size_y,
-                size_z,
-                scale_x * frequency,
-                scale_y * frequency,
-                scale_z * frequency,
-                frequency,
-            );
+            if let Some(need) = need {
+                assert_eq!(need.len(), values.len(), "mask length");
+                let r = Region {
+                    x: dx,
+                    y: dy,
+                    z: dz,
+                    sx: size_x,
+                    sy: size_y,
+                    sz: size_z,
+                    scx: scale_x * frequency,
+                    scy: scale_y * frequency,
+                    scz: scale_z * frequency,
+                    noise_scale: frequency,
+                };
+                level.add_masked(&mut values, &r, need);
+            } else {
+                level.add(
+                    &mut values,
+                    dx,
+                    dy,
+                    dz,
+                    size_x,
+                    size_y,
+                    size_z,
+                    scale_x * frequency,
+                    scale_y * frequency,
+                    scale_z * frequency,
+                    frequency,
+                );
+            }
             frequency /= 2.0;
         }
         values

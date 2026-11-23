@@ -74,6 +74,9 @@ pub struct BandLoad {
     /// Columns that may have a band in memory: the sweep looks at these.
     watch: HashSet<(i32, i32)>,
     counter: i64,
+    /// The performance layer's Deep workers (made on the first prefetch): the pristine sections of the columns a player is about to wake.
+    #[cfg(feature = "perf-layer")]
+    deep_pool: Option<crate::perf::deep::DeepPrefetch>,
     /// Totals, for the tests and the diagnostics.
     pub woken: u64,
     pub slept: u64,
@@ -295,10 +298,24 @@ impl World {
         if made {
             // (the pristine sections: a pure function of the world, so only the ones nobody stored are put in; a stored (dirty) section wins)
             if let Some(gen) = self.deep_generator_for(cx, cz) {
-                let t = std::time::Instant::now();
-                let sections = gen.sections(cx, cz, has_sky);
+                // (a worker may have made them already: the same sections, the same tiles, applied below in the same order)
+                #[cfg(feature = "perf-layer")]
+                let prefetched = self.deep_prefetched(&gen, cx, cz);
+                #[cfg(not(feature = "perf-layer"))]
+                let prefetched: Option<(Vec<(i32, Section)>, Vec<crate::structure::ruins::DeepTile>, u64)> = None;
+                let (sections, tiles) = match prefetched {
+                    Some((sections, tiles, nanos)) => {
+                        self.band_load.deep_made.1 += nanos;
+                        (sections, Some(tiles))
+                    }
+                    None => {
+                        let t = std::time::Instant::now();
+                        let sections = gen.sections(cx, cz, has_sky);
+                        self.band_load.deep_made.1 += t.elapsed().as_nanos() as u64;
+                        (sections, None)
+                    }
+                };
                 self.band_load.deep_made.0 += sections.len() as u64;
-                self.band_load.deep_made.1 += t.elapsed().as_nanos() as u64;
                 let mut inserted = Vec::new();
                 if let Some(e) = self.chunks.get_mut(&(cx, cz)).and_then(|c| c.ext.as_deref_mut()) {
                     for (sy, s) in sections {
@@ -310,7 +327,7 @@ impl World {
                 }
                 // STRUCTURES-1: the block entities of the deep ruins (a chest filled from its loot table, a spawner) in the sections just made;
                 // their section is stored from now on (a chest the player empties must not come back pristine)
-                for t in gen.ruin_tiles(cx, cz) {
+                for t in tiles.unwrap_or_else(|| gen.ruin_tiles(cx, cz)) {
                     let sy = t.y >> 4;
                     if !inserted.contains(&sy) {
                         continue;
@@ -341,6 +358,59 @@ impl World {
             }
         }
         true
+    }
+
+    /// The Deep of column (cx, cz) from the workers (sections, ruin tiles, worker ns), when one made it with exactly the generator the column
+    /// uses now; a job still queued is withdrawn (the caller makes the sections inline), a running one is waited for.
+    #[cfg(feature = "perf-layer")]
+    fn deep_prefetched(&mut self, gen: &crate::deep_gen::DeepGenerator, cx: i32, cz: i32) -> Option<(Vec<(i32, Section)>, Vec<crate::structure::ruins::DeepTile>, u64)> {
+        let made = self.band_load.deep_pool.as_mut()?.take(cx, cz)?;
+        // (a result of another config or seed than the column's now - a pin, a swap since the submit - is dropped)
+        made.is_from(gen).then_some((made.sections, made.tiles, made.nanos))
+    }
+
+    /// Queues the Deep of the columns round the players that are getting near it (a player below y `deep_sections * 16 + 32`, the columns within
+    /// `deep_distance`) on the Deep workers, nearest first, so that the wake finds the sections made: the 12-20 ms a sweep spent making them on
+    /// the tick thread go away. Only columns whose pristine Deep nobody made yet; nothing is observable (the sections are a pure function).
+    #[cfg(feature = "perf-layer")]
+    fn deep_prefetch_sweep(&mut self) {
+        if self.band_load.deep_fill != DeepFill::Generated || self.bounds.min_y >= 0 || !crate::perf::config().enabled {
+            return;
+        }
+        let cfg = self.band_load.cfg;
+        let mut cols: Vec<(i64, i32, i32)> = Vec::new();
+        for &(px, py, pz) in &self.players {
+            if py >= f64::from(cfg.deep_sections * 16 + 32) {
+                continue;
+            }
+            let (pcx, pcz) = (floor_d(px / 16.0), floor_d(pz / 16.0));
+            let dist = cfg.deep_distance;
+            for dx in -dist..=dist {
+                for dz in -dist..=dist {
+                    cols.push((i64::from(dx * dx + dz * dz), pcx + dx, pcz + dz));
+                }
+            }
+        }
+        if cols.is_empty() {
+            return;
+        }
+        cols.sort_unstable();
+        let has_sky = self.has_sky_light;
+        for (_, cx, cz) in cols {
+            let pending = self.chunks.get(&(cx, cz)).and_then(|c| c.ext.as_deref()).is_some_and(|e| !e.meta(Band::Deep).generated)
+                && self.band_has_potential(cx, cz, Band::Deep);
+            if !pending {
+                continue;
+            }
+            let Some(gen) = self.deep_generator_for(cx, cz) else { continue };
+            let pool = self.band_load.deep_pool.get_or_insert_with(|| crate::perf::deep::DeepPrefetch::new(crate::perf::config()));
+            if !pool.request(cx, cz, gen, has_sky) && pool.sizes().0 >= 192 {
+                break; // (full: the rest follows in a later sweep)
+            }
+        }
+        if let Some(pool) = self.band_load.deep_pool.as_mut() {
+            pool.evict_to(192);
+        }
     }
 
     /// Wakes the band: ready, then its dormant entities are made and added to the world, its dormant ticks scheduled and its block entities
@@ -548,6 +618,8 @@ impl World {
         }
         want.sort_by_key(|&(d, cx, cz, b)| (d, cx, cz, b.index()));
         want.dedup();
+        #[cfg(feature = "perf-layer")]
+        self.deep_prefetch_sweep();
         let mut wakes = 0;
         for (_, cx, cz, band) in want {
             let Some(e) = self.chunks.get_mut(&(cx, cz)).and_then(|c| c.ext.as_deref_mut()) else { continue };
