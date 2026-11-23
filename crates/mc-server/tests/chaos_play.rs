@@ -139,6 +139,8 @@ impl Run {
             dry_nether_end: false,
             announce_sleep: false,
             spectator_mode: false,
+            ragdoll_physics: false,
+            ragdoll_mob_death_odds: 0,
             modern_commands: false,
             enchanting_rework: None,
             mob_difficulty: None,

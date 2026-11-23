@@ -152,6 +152,8 @@ fn host_config(
         dry_nether_end: ext.dry_nether_end,
         announce_sleep: ext.announce_sleep,
         spectator_mode: ext.spectator_mode,
+        ragdoll_physics: ext.ragdoll_physics,
+        ragdoll_mob_death_odds: ext.ragdoll_mob_death_odds,
         modern_commands: ext.modern_commands,
         modern_trapdoors: ext.modern_trapdoors,
         // (Shift-Click to Grid is the player's own choice: the single-player server always serves the button, the client asks or not)

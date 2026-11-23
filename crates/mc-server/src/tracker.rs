@@ -1397,6 +1397,11 @@ impl Net {
         let Some(e) = world.removed_entities.get(&eid).or_else(|| world.entity_map.get(&eid)) else { return };
         let nid = e.base().network_id;
         let is_player = matches!(e, Entity::Player(_));
+        // (RAGDOLL V2: the viewers are told the entity is gone; the owner is told the body ended)
+        if !self.ragdolls.is_empty() {
+            self.ragdoll_forget(nid);
+            world.ragdoll_hold.remove(&eid);
+        }
         if is_player {
             for k in self.entity_map.entities.key_list() {
                 self.tracker_remove_player(k, nid);
@@ -1553,6 +1558,10 @@ impl Net {
                     if Self::bobber_biting(world, eid) {
                         self.send(pidx, tick, &bite_packet(nid, true));
                     }
+                }
+                // RAGDOLL V2: a viewer that starts tracking a ragdoll sees it (only a client that listed `MCRS|Ragdoll` is sent it)
+                if !self.ragdolls.is_empty() {
+                    self.ragdoll_state_to(pidx, nid);
                 }
                 if let Entity::Player(pl) = &world.entity_map[&eid] {
                     if pl.living.sleeping {

@@ -7,6 +7,7 @@
 pub mod math;
 pub mod pose;
 pub mod sim;
+pub mod stream;
 
 #[cfg(test)]
 mod tests;
@@ -176,7 +177,7 @@ impl Limp {
             Phase::Limp => (0.0, true),
             Phase::GettingUp(n) => (((n as f32 + partial) / GET_UP_TICKS as f32).min(1.0), false),
         };
-        Published { frames: self.body.frames_lerp(partial as f64), blend, limp, yaw0: self.yaw0 }
+        Published { frames: self.body.frames_lerp(partial as f64), blend, limp, yaw0: self.yaw0, whole: None }
     }
 }
 
@@ -188,12 +189,16 @@ pub struct Published {
     /// Limp: the model turns by `yaw0`; getting up: by the entity's body yaw.
     pub limp: bool,
     pub yaw0: f32,
+    /// RAGDOLL V2: a mob corpse of one box: its frame (the box centre and turn) and the model's half height: the whole model turns with it.
+    pub whole: Option<(Frame, f64)>,
 }
 
 /// The bodies by entity id (the own player's included).
 #[derive(Default)]
 pub struct Bodies {
     pub map: HashMap<u64, Limp>,
+    /// RAGDOLL V2: the bodies the server simulates, by entity id.
+    pub streamed: HashMap<u64, stream::Streamed>,
 }
 
 static ANY: AtomicBool = AtomicBool::new(false);
@@ -202,20 +207,22 @@ static PUBLISHED: RwLock<Option<Arc<HashMap<u64, Published>>>> = RwLock::new(Non
 impl Bodies {
     /// Publishes the frames of every body for this frame's draw (the entity threads read them).
     pub fn publish(&self, partial: f32) {
-        let m: HashMap<u64, Published> = self.map.iter().map(|(id, l)| (*id, l.published(partial))).collect();
+        let mut m: HashMap<u64, Published> = self.map.iter().map(|(id, l)| (*id, l.published(partial))).collect();
+        m.extend(self.streamed.iter().map(|(id, s)| (*id, s.published(partial))));
         set_published(m);
     }
 
     /// Ends every body (disconnect, leaving the world).
     pub fn clear(&mut self) {
         self.map.clear();
+        self.streamed.clear();
         set_published(HashMap::new());
     }
 }
 
 impl Drop for Bodies {
     fn drop(&mut self) {
-        if !self.map.is_empty() {
+        if !self.map.is_empty() || !self.streamed.is_empty() {
             set_published(HashMap::new());
         }
     }

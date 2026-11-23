@@ -117,6 +117,8 @@ pub enum PageId {
     MobRules,
     /// Mobs > Mob Caps: the natural spawner's caps (the sky / underground split and the Deep's own caps).
     MobCaps,
+    /// Mobs > Ragdolls (RAGDOLL V2): the server-simulated ragdoll of the key and the odds of a mob dying as one (World Rules and Mobs were full).
+    Ragdolls,
     /// The dedicated server's client update service (Server Manager only; the Server page holds twelve already).
     ClientUpdates,
     /// The dedicated server's proximity voice chat (Server Manager only): the switch, the port and the ranges.
