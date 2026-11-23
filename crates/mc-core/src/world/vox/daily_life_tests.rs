@@ -242,3 +242,24 @@ fn children_wave_the_dusk_patrol_off_at_the_bell() {
     let (beat, wave, d) = watch_run(false);
     assert!(!wave && d > 8.0, "off: in bed by now: {beat} {wave} {d}");
 }
+
+#[test]
+fn zz_debug_home() {
+    let (mut w, a, b) = friends_world(VoxConfig { life_friends_home: true, ..cfg0() });
+    run(&mut w, 8800, 2900);
+    let mut out = Vec::new();
+    for t in 11700..12150 {
+        run(&mut w, t, 1);
+        if t % 25 != 0 {
+            continue;
+        }
+        for id in [a, b] {
+            let g = match &w.entity_map[&id] {
+                Entity::PathMob(m) => m.goals.goals.iter().find_map(|(_, g)| if let crate::entity::Goal::VoxSchedule { phase, target, goto, .. } = g { Some((*phase, *target, *goto)) } else { None }),
+                _ => None,
+            };
+            out.push(format!("t{t} id{id} goal{:?} pos{:?} place{:?} cur{:?} flags{}", g, at(&w, id), w.place_of(id), w.vox.as_ref().unwrap().rt.beats.cur.get(&id).map(|c| (c.kind, c.pt)), vox_of(&w, id).flags));
+        }
+    }
+    panic!("DBG\n{}", out.join("\n"));
+}
