@@ -143,7 +143,7 @@ fn bellspread_the_crowd_walks_to_its_seats_and_stands_spread_out() {
             assert!(!((-7.0..=-4.0).contains(&a.0) && (3.0..=7.0).contains(&a.2)), "a villager stands in the house: {a:?}");
         }
     }
-    assert!(pos.len() >= 10, "{} of 20 stand on their seats: {:?}", pos.len(), ids.iter().map(|id| (at(&w, *id), super::big_tests::phase(&w, *id))).collect::<Vec<_>>());
+    assert!(pos.len() >= 10, "{} of 20 stand on their seats: {:?}", pos.len(), ids.iter().map(|id| { let a = at(&w, *id); (((a.0 * 10.0).round() / 10.0, (a.2 * 10.0).round() / 10.0), w.vox.as_ref().unwrap().rt.plazas.values().next().and_then(|p| p.slots.get(id)).map(|s| (s.cell, s.none, s.epoch))) }).collect::<Vec<_>>());
     for (i, a) in pos.iter().enumerate() {
         for b in &pos[..i] {
             assert!((a.0 - b.0).hypot(a.1 - b.1) >= 1.0, "{a:?} {b:?}");
