@@ -172,7 +172,7 @@ impl Gpu {
         self.set_layout = unsafe { d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None) }.ctx("vkCreateDescriptorSetLayout")?;
         let layouts = [self.set_layout];
         self.layout = unsafe { d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&layouts), None) }.ctx("vkCreatePipelineLayout")?;
-        for (i, name) in [c"cs_cull", c"cs_scan", c"cs_scatter"].into_iter().enumerate() {
+        for (i, name) in [c"cs_cull", cull::scan_entry().0, c"cs_scatter"].into_iter().enumerate() {
             let stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(self.shader).name(name);
             let info = [vk::ComputePipelineCreateInfo::default().stage(stage).layout(self.layout)];
             self.pipelines[i] = unsafe { d.create_compute_pipelines(self.device.pipeline_cache(), &info, None) }.map_err(|(_, e)| VkError::Vk("vkCreateComputePipelines", e))?[0];
@@ -398,7 +398,7 @@ impl Gpu {
             d.cmd_dispatch(cmd, groups, 1, 1);
             d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::COMPUTE_SHADER, vk::PipelineStageFlags::COMPUTE_SHADER, vk::DependencyFlags::empty(), &[between], &[], &[]);
             d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.pipelines[1]);
-            d.cmd_dispatch(cmd, 1, 1, 1);
+            d.cmd_dispatch(cmd, cull::scan_entry().1, 1, 1);
             d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::COMPUTE_SHADER, vk::PipelineStageFlags::COMPUTE_SHADER, vk::DependencyFlags::empty(), &[between], &[], &[]);
             d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.pipelines[2]);
             d.cmd_dispatch(cmd, groups, 1, 1);
@@ -472,7 +472,7 @@ impl Gpu {
             d.cmd_dispatch(cmd, p.groups, 1, 1);
             d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::COMPUTE_SHADER, vk::PipelineStageFlags::COMPUTE_SHADER, vk::DependencyFlags::empty(), &[between], &[], &[]);
             d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.pipelines[1]);
-            d.cmd_dispatch(cmd, 1, 1, 1);
+            d.cmd_dispatch(cmd, cull::scan_entry().1, 1, 1);
             d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::COMPUTE_SHADER, vk::PipelineStageFlags::COMPUTE_SHADER, vk::DependencyFlags::empty(), &[between], &[], &[]);
             d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.pipelines[2]);
             d.cmd_dispatch(cmd, p.groups, 1, 1);

@@ -54,8 +54,8 @@ pub struct WorldInfo {
     pub regions: Vec<(String, Vec<String>)>,
     /// The custom biomes' names (a profile that lists one may replace the Deep's void dust).
     pub band_names: Vec<String>,
-    /// (id, temperature) of the custom biomes.
-    pub band_temps: Vec<(u32, f32)>,
+    /// (id, temperature, fog colour `0xRRGGBB`, 0 = none) of the custom biomes.
+    pub band_temps: Vec<(u32, f32, u32)>,
     by_name: BTreeMap<String, u32>,
 }
 
@@ -69,7 +69,7 @@ impl WorldInfo {
             let shown = if b.title.is_empty() { b.name.clone() } else { b.title.clone() };
             info.band_names.push(shown.clone());
             info.biomes.push((b.id, shown));
-            info.band_temps.push((b.id as u32, b.temperature));
+            info.band_temps.push((b.id as u32, b.temperature, b.colors.fog_or_sky() & 0xFF_FFFF));
         }
         for (i, r) in cfg.gen.layers.regions.iter().enumerate() {
             let mut ids = r.interior.biomes();
@@ -87,9 +87,7 @@ impl WorldInfo {
         for (id, name) in &info.biomes {
             info.by_name.entry(normalize_biome_name(name)).or_insert(*id as u32);
         }
-        for b in &cfg.gen.band_biomes {
-            info.by_name.entry(normalize_biome_name(&b.name)).or_insert(b.id as u32);
-        }
+        // (a custom biome is known by its title, or its registry name when it has no title: the game knows no other, so neither does the page)
         info
     }
 
@@ -105,9 +103,10 @@ impl WorldInfo {
     fn fingerprint(&self) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.biomes.hash(&mut h);
-        for (id, t) in &self.band_temps {
+        for (id, t, fog) in &self.band_temps {
             id.hash(&mut h);
             t.to_bits().hash(&mut h);
+            fog.hash(&mut h);
         }
         h.finish()
     }
@@ -188,7 +187,26 @@ pub struct AtmosPage {
     cache: Option<Cache>,
     rev: u64,
     bed: Option<AtmosBed>,
+    /// Entries of the world's pack that could not be read (a bad strip, a newer format): kept as they are and written back on an export, so an
+    /// Apply or a Publish does not delete them.
+    kept: BTreeMap<String, Vec<u8>>,
+    /// The page's own undo (Ctrl+Z on this page leaves the world gen alone): the states before each change, newest last.
+    undo: Vec<Snap>,
+    redo: Vec<Snap>,
+    /// The state at the last settled frame.
+    last: Option<Snap>,
 }
+
+/// What the page's undo keeps: the three lists of the page.
+#[derive(Clone, PartialEq)]
+struct Snap {
+    profiles: Vec<ProfileItem>,
+    emitters: Vec<EmitterItem>,
+    textures: BTreeMap<String, Vec<u8>>,
+}
+
+/// How many steps the page's undo keeps.
+const UNDO_DEPTH: usize = 64;
 
 impl Default for AtmosPage {
     fn default() -> Self {
@@ -208,6 +226,10 @@ impl Default for AtmosPage {
             cache: None,
             rev: 0,
             bed: None,
+            kept: BTreeMap::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            last: None,
         }
     }
 }
@@ -305,7 +327,7 @@ impl AtmosPage {
 
     /// The entries the preview reads: as [`pack_entries`](Self::pack_entries), but a part that is wrong is left out and named instead of stopping all.
     fn entries(&self, strict: bool) -> (BTreeMap<String, Vec<u8>>, Vec<String>) {
-        let mut out = BTreeMap::new();
+        let mut out = self.kept.clone();
         let mut problems = Vec::new();
         let emitters: Vec<(&str, &EmitterDef)> = self.emitters.iter().map(|e| (e.name.as_str(), &e.def)).collect();
         let textures: Vec<(&str, &[u8])> = self.textures.iter().map(|(k, v)| (k.as_str(), v.as_slice())).collect();
@@ -343,7 +365,19 @@ impl AtmosPage {
 
     /// What the page would write into a pack, as one number (0: nothing).
     pub fn fingerprint(&self) -> u64 {
-        crate::content_ui::fingerprint(self.pack_entries())
+        let base = crate::content_ui::fingerprint(self.pack_entries());
+        // a profile without biomes is a draft that no export holds: it still counts as work that closing would lose
+        let drafts: Vec<&ProfileItem> = self.profiles.iter().filter(|p| p.def.biomes.is_empty()).collect();
+        if drafts.is_empty() {
+            return base;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        base.hash(&mut h);
+        for p in drafts {
+            p.name.hash(&mut h);
+            p.def.to_json().hash(&mut h);
+        }
+        h.finish().max(1)
     }
 
     /// Edits since the page was last saved or loaded from a pack.
@@ -364,14 +398,20 @@ impl AtmosPage {
     /// Takes in what a pack holds (the parts the page does not have yet): the world's pack, or an imported part.
     pub fn add_read(&mut self, read: atmos::PackAtmos) -> usize {
         let mut n = 0;
-        for (name, def, texture) in read.emitters {
+        for (name, mut def, texture) in read.emitters {
+            if self.emitters.iter().any(|e| e.name == name) {
+                continue;
+            }
             if let (SpriteRef::Pack(stem), Some(png)) = (def.sprite_ref().unwrap_or(SpriteRef::Vanilla(0)), texture) {
-                self.textures.entry(stem).or_insert(png);
+                // (a strip of the same name but another picture is already on the page: the incoming one gets a name of its own)
+                let own = unique(|n| self.textures.get(n).is_some_and(|old| *old != png), &stem);
+                if own != stem {
+                    def.sprite = own.clone();
+                }
+                self.textures.entry(own).or_insert(png);
             }
-            if !self.emitters.iter().any(|e| e.name == name) {
-                self.emitters.push(EmitterItem { name, def });
-                n += 1;
-            }
+            self.emitters.push(EmitterItem { name, def });
+            n += 1;
         }
         for (name, def) in read.profiles {
             if !self.profiles.iter().any(|p| p.name == name) {
@@ -396,6 +436,7 @@ impl AtmosPage {
             let mut read = atmos::read_pack(&lp.pack);
             problems.append(&mut read.problems);
             n += self.add_read(read);
+            self.keep_unread(&lp.pack.entries);
         }
         self.from_pack = true;
         if clean {
@@ -403,9 +444,27 @@ impl AtmosPage {
         }
         let mut text = format!("Loaded {n} part{} from the world's pack.", plural(n));
         if let Some(p) = problems.first() {
-            text.push_str(&format!(" {} part{} could not be read: {p}", problems.len(), plural(problems.len())));
+            text.push_str(&format!(" {} part{} could not be read and stay in the pack as they are: {p}", problems.len(), plural(problems.len())));
         }
         Ok(text)
+    }
+
+    /// Keeps the atmosphere entries of a loaded pack that the page holds no item for (they did not read): an export writes them back unchanged.
+    fn keep_unread(&mut self, entries: &BTreeMap<String, Vec<u8>>) {
+        for (path, data) in entries {
+            let owned = if let Some(n) = path.strip_prefix("particles/").and_then(|r| r.strip_suffix(".json")) {
+                self.emitters.iter().any(|e| e.name == n)
+            } else if let Some(n) = path.strip_prefix("atmosphere/").and_then(|r| r.strip_suffix(".json")) {
+                self.profiles.iter().any(|p| p.name == n)
+            } else if let Some(n) = path.strip_prefix("textures/particle/").and_then(|r| r.strip_suffix(".png")) {
+                self.textures.contains_key(n)
+            } else {
+                continue;
+            };
+            if !owned {
+                self.kept.insert(path.clone(), data.clone());
+            }
+        }
     }
 
     /// A new, empty profile named from `title`.
@@ -462,6 +521,15 @@ impl AtmosPage {
         n
     }
 
+    /// The bytes of a strip file, after a look at its size (a huge file is never read).
+    pub fn read_strip_file(path: &Path) -> Result<Vec<u8>, String> {
+        let len = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.len();
+        if len > atmos::MAX_STRIP_BYTES {
+            return Err(format!("the file is {len} bytes; a strip may be at most {}", atmos::MAX_STRIP_BYTES));
+        }
+        std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
     /// Imports `png` as the strip `stem`: checked, and the emitter's frames follow the strip.
     pub fn import_strip(&mut self, ei: usize, file_stem: &str, png: Vec<u8>) -> Result<String, String> {
         let Some((w, h)) = mc_content::entities::png_size(&png) else { return Err("not a PNG file".into()) };
@@ -476,6 +544,10 @@ impl AtmosPage {
         if png.len() as u64 > atmos::MAX_STRIP_BYTES {
             return Err(format!("the file is {} bytes; a strip may be at most {}", png.len(), atmos::MAX_STRIP_BYTES));
         }
+        // (the header was fine; a damaged body would draw nothing, in the preview and in the game)
+        if crate::atlas3d::decode(&png).is_none() {
+            return Err("the PNG does not decode (the picture is damaged or in a format the game cannot read)".into());
+        }
         let stem = unique(|n| self.textures.get(n).is_some_and(|old| *old != png), &stem_of(file_stem));
         self.textures.insert(stem.clone(), png);
         if let Some(e) = self.emitters.get_mut(ei) {
@@ -483,6 +555,56 @@ impl AtmosPage {
             e.def.frames = frames;
         }
         Ok(format!("Imported {stem}: {frames} frame{} of {h}x{h}.", plural(frames as usize)))
+    }
+
+    // -------------------------------------------------------------------------------------------------------------------------------- undo
+
+    fn snap(&self) -> Snap {
+        Snap { profiles: self.profiles.clone(), emitters: self.emitters.clone(), textures: self.textures.clone() }
+    }
+
+    fn restore(&mut self, s: Snap) {
+        self.profiles = s.profiles;
+        self.emitters = s.emitters;
+        self.textures = s.textures;
+        self.sel = Sel::None;
+        self.last = Some(self.snap());
+    }
+
+    /// Records the state before a change as an undo step. A drag (the pointer is down) is one step, taken when it ends.
+    fn track(&mut self, settled: bool) {
+        if !settled {
+            return;
+        }
+        let same = self.last.as_ref().is_some_and(|l| l.profiles == self.profiles && l.emitters == self.emitters && l.textures == self.textures);
+        if same {
+            return;
+        }
+        if let Some(prev) = self.last.replace(self.snap()) {
+            self.undo.push(prev);
+            if self.undo.len() > UNDO_DEPTH {
+                self.undo.remove(0);
+            }
+            self.redo.clear();
+        }
+    }
+
+    /// Ctrl+Z on this page: back to the state before the last change. False: nothing to undo.
+    pub fn undo(&mut self) -> bool {
+        self.track(true);
+        let Some(prev) = self.undo.pop() else { return false };
+        self.redo.push(self.snap());
+        self.restore(prev);
+        self.msg = Some((true, "Undid the last change.".into()));
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.redo.pop() else { return false };
+        self.undo.push(self.snap());
+        self.restore(next);
+        self.msg = Some((true, "Redid the change.".into()));
+        true
     }
 
     // --------------------------------------------------------------------------------------------------------------------------- the preview
@@ -599,6 +721,17 @@ impl AtmosPage {
                         e.def.size = [(e.def.size[0] * k).clamp(0.01, 1.0), (e.def.size[1] * k).clamp(0.01, 1.0)];
                     }
                 }
+                // screenshot helpers: every profile's fog "Most opaque" and "Density"
+                "fog_opacity" => {
+                    for f in self.profiles.iter_mut().filter_map(|p| p.def.fog.as_mut()) {
+                        f.max_opacity = v.parse().unwrap_or(f.max_opacity);
+                    }
+                }
+                "fog_density" => {
+                    for f in self.profiles.iter_mut().filter_map(|p| p.def.fog.as_mut()) {
+                        f.density = v.parse().unwrap_or(f.density);
+                    }
+                }
                 "radius" => self.controls.radius_chunks = v.parse().unwrap_or(3),
                 "select" => {
                     if let Some(i) = self.profiles.iter().position(|p| p.name == v) {
@@ -698,6 +831,8 @@ impl AtmosPage {
                 ui.weak("Select a profile or an emitter, or add one.");
             }
         }
+        let settled = !ui.ctx().input(|i| i.pointer.any_down());
+        self.track(settled);
         action
     }
 
@@ -872,6 +1007,7 @@ impl AtmosPage {
         if remove {
             self.profiles.remove(pi);
             self.sel = Sel::None;
+            self.msg = Some((true, "Removed the profile. Ctrl+Z brings it back.".into()));
         }
     }
 
@@ -1021,7 +1157,7 @@ impl AtmosPage {
             let pick = rfd::FileDialog::new().set_title("Pick a PNG strip").add_filter("PNG picture", &["png"]).pick_file();
             if let Some(path) = pick {
                 let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                self.msg = Some(match std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display())).and_then(|b| self.import_strip(ei, &stem, b)) {
+                self.msg = Some(match Self::read_strip_file(&path).and_then(|b| self.import_strip(ei, &stem, b)) {
                     Ok(t) => (true, t),
                     Err(e) => (false, e),
                 });
@@ -1033,6 +1169,7 @@ impl AtmosPage {
                 p.def.emitters.retain(|e| *e != gone.name);
             }
             self.sel = Sel::None;
+            self.msg = Some((true, "Removed the emitter. Ctrl+Z brings it back.".into()));
         }
     }
 }
@@ -1234,7 +1371,7 @@ fn fog_editor(ui: &mut Ui, pi: usize, f: &mut FogDef) {
         f32_row(ui, "Noise speed", "Blocks per second the noise moves", &mut f.noise.speed, 0.0, 16.0, 0.05, " b/s", d.noise.speed);
         f32_row(ui, "Noise wind", "The share of the world's wind that moves the noise", &mut f.noise.wind, 0.0, 2.0, 0.01, "", d.noise.wind);
         f32_row(ui, "Sky tint", "How far the sky's horizon takes the haze colour (0 to 1)", &mut f.sky_tint, 0.0, 1.0, 0.005, "", d.sky_tint);
-        f32_row(ui, "Most opaque", "The haze never gets more opaque than this (0.05 to 1)", &mut f.max_opacity, 0.05, 1.0, 0.005, "", d.max_opacity);
+        f32_row(ui, "Most opaque", "The thickest the haze gets: 0.2 stays see-through, 1 can hide distant land. The distance is set by the density (0.05 to 1)", &mut f.max_opacity, 0.05, 1.0, 0.005, "", d.max_opacity);
         f32_row(ui, "Fade", "Seconds the haze takes to fade in or out when its conditions change", &mut f.fade, 0.0, 30.0, 0.05, " s", d.fade);
         when_editor(ui, &format!("atmos-fog-when-{pi}"), &mut f.when);
     });
@@ -1591,6 +1728,162 @@ mod tests {
         assert_eq!(unique(|n| n == "a" || n == "a-2", "a"), "a-3");
         assert_eq!(widest_gap([0.5f32].into_iter()), 0.25);
         assert_eq!(widest_gap(std::iter::empty()), 0.5);
+    }
+
+    #[test]
+    fn a_draft_profile_without_biomes_counts_as_unsaved() {
+        let mut p = AtmosPage::default();
+        assert!(!p.dirty());
+        let i = p.add_profile("Draft");
+        assert!(p.dirty(), "a profile with no biomes is still work that closing would lose");
+        p.mark_saved();
+        assert!(!p.dirty());
+        p.profiles[i].def.fog = Some(FogDef::default());
+        assert!(p.dirty());
+        // a draft is still not written
+        assert!(p.pack_entries().unwrap().is_empty());
+    }
+
+    #[test]
+    fn parts_that_do_not_read_are_kept_and_written_back_unchanged() {
+        let mut entries = page().pack_entries().unwrap();
+        entries.insert("atmosphere/future.json".into(), br#"{"format": 99}"#.to_vec());
+        entries.insert("particles/odd.json".into(), br#"{"format": 99, "sprite": "gone"}"#.to_vec());
+        let strip_bytes = strip(2, 8);
+        entries.insert("textures/particle/lonely.png".into(), strip_bytes.clone());
+        let pack = build(entries);
+        let read = read_pack(&pack);
+        assert!(!read.problems.is_empty(), "the future profile does not read");
+        let mut p = AtmosPage::default();
+        p.add_read(read);
+        p.keep_unread(&pack.entries);
+        assert_eq!(p.profiles.len(), 1, "the readable profile is an item");
+        let out = p.pack_entries().unwrap();
+        assert_eq!(out.get("atmosphere/future.json").map(Vec::as_slice), Some(&br#"{"format": 99}"#[..]));
+        assert!(out.contains_key("particles/odd.json"));
+        assert_eq!(out.get("textures/particle/lonely.png"), Some(&strip_bytes));
+        // what the page reads is not duplicated by the kept copy, and an item of the same name wins
+        assert!(out.contains_key("atmosphere/swamp-haze.json") && p.kept.len() == 3, "{:?}", p.kept.keys().collect::<Vec<_>>());
+        let f = p.add_profile("Future");
+        p.profiles[f].def.fog = Some(FogDef::default());
+        p.add_biomes(f, &["Forest".to_string()], None);
+        assert_ne!(p.pack_entries().unwrap().get("atmosphere/future.json").map(Vec::as_slice), Some(&br#"{"format": 99}"#[..]));
+        // the kept parts count for the unsaved check too
+        let mut q = AtmosPage::default();
+        q.add_read(read_pack(&pack));
+        let before = q.fingerprint();
+        q.keep_unread(&pack.entries);
+        assert_ne!(q.fingerprint(), before);
+    }
+
+    #[test]
+    fn a_strip_that_does_not_decode_is_refused() {
+        let mut p = page();
+        let e = p.add_emitter("Broken");
+        // a good header (signature and IHDR of a 4 x 8 strip) with a body that is not a picture
+        let mut bad = strip(1, 8)[..33].to_vec();
+        bad.extend([7u8; 40]);
+        let before = p.textures.clone();
+        let err = p.import_strip(e, "broken", bad).unwrap_err();
+        assert!(!err.is_empty());
+        assert_eq!(p.textures, before, "nothing was imported");
+        assert_eq!(p.emitters[e].def.sprite, EmitterDef::default().sprite);
+    }
+
+    #[test]
+    fn a_huge_strip_file_is_refused_before_it_is_read() {
+        let dir = std::env::temp_dir().join(format!("studioatm_strip_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = dir.join("big.png");
+        let f = std::fs::File::create(&big).unwrap();
+        f.set_len(atmos::MAX_STRIP_BYTES + 1).unwrap();
+        let err = AtmosPage::read_strip_file(&big).unwrap_err();
+        assert!(err.contains("at most"), "{err}");
+        let small = dir.join("small.png");
+        std::fs::write(&small, strip(2, 8)).unwrap();
+        assert_eq!(AtmosPage::read_strip_file(&small).unwrap(), strip(2, 8));
+        assert!(AtmosPage::read_strip_file(&dir.join("missing.png")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_loaded_strip_that_clashes_with_another_picture_gets_its_own_name() {
+        let mut p = AtmosPage::default();
+        p.textures.insert("leaf".into(), strip(4, 8));
+        let incoming = strip(4, 16);
+        let def = EmitterDef { sprite: "leaf".into(), frames: 4, ..EmitterDef::default() };
+        let read = atmos::PackAtmos { emitters: vec![("other".into(), def, Some(incoming.clone()))], ..Default::default() };
+        assert_eq!(p.add_read(read), 1);
+        assert_eq!(p.textures.get("leaf"), Some(&strip(4, 8)), "the page's own strip stays");
+        assert_eq!(p.emitters[0].def.sprite, "leaf-2");
+        assert_eq!(p.textures.get("leaf-2"), Some(&incoming));
+        // the same picture under the same name is shared, not renamed
+        let same = atmos::PackAtmos { emitters: vec![("third".into(), EmitterDef { sprite: "leaf".into(), frames: 4, ..EmitterDef::default() }, Some(strip(4, 8)))], ..Default::default() };
+        p.add_read(same);
+        assert_eq!(p.emitters[1].def.sprite, "leaf");
+    }
+
+    #[test]
+    fn the_page_has_its_own_undo() {
+        let mut p = page();
+        p.track(true);
+        // a remove is one step, and it comes back
+        p.profiles.remove(0);
+        p.track(true);
+        assert_eq!(p.undo.len(), 1);
+        assert!(p.undo());
+        assert_eq!(p.profiles.len(), 1);
+        assert!(p.redo());
+        assert!(p.profiles.is_empty());
+        assert!(p.undo());
+        // a drag (the pointer is down) is one step taken when it ends
+        let n = p.undo.len();
+        p.emitters[0].def.rate = 3.0;
+        p.track(false);
+        p.emitters[0].def.rate = 4.0;
+        p.track(false);
+        assert_eq!(p.undo.len(), n);
+        p.track(true);
+        assert_eq!(p.undo.len(), n + 1);
+        assert!(p.undo());
+        assert_eq!(p.emitters[0].def.rate, 12.0);
+        // nothing to undo on a fresh page; an edit after an undo drops the redo steps
+        assert!(!AtmosPage::default().undo() && !AtmosPage::default().redo());
+        p.emitters[0].def.rate = 9.0;
+        p.track(true);
+        assert!(!p.redo());
+        // the depth is bounded
+        for i in 0..(UNDO_DEPTH + 10) {
+            p.emitters[0].def.rate = 20.0 + i as f32;
+            p.track(true);
+        }
+        assert_eq!(p.undo.len(), UNDO_DEPTH);
+    }
+
+    #[test]
+    fn the_sections_this_page_writes_are_the_ones_a_publish_names() {
+        // `merge.replace` carries the labels; the server reads them back with `Section::from_key`
+        for s in AtmosPage::sections() {
+            assert_eq!(mc_content::pack::Section::from_key(s.label()), Some(s), "{}", s.label());
+        }
+    }
+
+    #[test]
+    fn a_custom_biome_is_known_by_its_title_only_as_the_game_knows_it() {
+        let mut cfg = mc_worldgen_config::WorldgenConfig::vanilla();
+        let mut b = mc_worldgen_config::BandBiome::the_deep(201);
+        b.id = 201;
+        b.name = "crystal_caves".into();
+        b.title = "Glow Caves".into();
+        let mut untitled = b.clone();
+        untitled.id = 202;
+        untitled.name = "mossy_pit".into();
+        untitled.title = String::new();
+        cfg.gen.band_biomes = vec![b, untitled];
+        let info = WorldInfo::of(&cfg);
+        assert_eq!(info.lookup("Glow Caves"), Some(201));
+        assert_eq!(info.lookup("crystal_caves"), None, "the game never reads the registry name of a titled biome");
+        assert_eq!(info.lookup("mossy_pit"), Some(202), "without a title the name is what the game shows");
     }
 
     #[test]

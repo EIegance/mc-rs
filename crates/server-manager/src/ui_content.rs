@@ -92,7 +92,13 @@ fn say(state: &mut State, r: Result<String, String>) {
     state.stale = true;
 }
 
-pub fn content_tab(ui: &mut egui::Ui, view: &mut ProfileView, app_dir: &Path, running: bool) {
+pub fn content_tab(ui: &mut egui::Ui, view: &mut ProfileView, app_dir: &Path, running: bool, world_busy: bool) {
+    if world_busy {
+        // (a restore / copy / upgrade is writing the world folder: pack changes would land in the half-done world)
+        ui.add_space(6.0);
+        ui.colored_label(ui.visuals().warn_fg_color, "A world task (restore, upgrade, backup or copy) is running on this server's world: the packs can be changed when it is done.");
+        return;
+    }
     let world_dir = view.dir.join(view.level_name());
     if view.content.stale || view.content.loaded_for.as_deref() != Some(world_dir.as_path()) {
         view.content.reload(&world_dir, app_dir);

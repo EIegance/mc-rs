@@ -8,7 +8,8 @@ use std::path::PathBuf;
 
 const WARN: Color32 = Color32::from_rgb(230, 180, 60);
 
-/// Something to ask before it is done.
+/// Something to ask before it is done. The app pairs it with the profile it was asked for (the selection may change while the question is open).
+#[derive(Clone)]
 pub enum Confirm {
     DeleteProfile(String),
     DeleteWorld(String),
@@ -198,7 +199,11 @@ pub fn worlds_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool, busy
                         ui.label(RichText::new("(current)").color(Color32::from_rgb(110, 200, 110)));
                     }
                 });
-                ui.label(format!("{} in {} files", human(w.size), w.files));
+                if w.sized {
+                    ui.label(format!("{} in {} files", human(w.size), w.files));
+                } else {
+                    ui.weak("measuring ...");
+                }
                 ui.label(if w.dims.is_empty() { "overworld".to_string() } else { format!("overworld, {}", w.dims.join(", ")) });
                 if ui.add_enabled(!busy, egui::Button::new("Backup to zip")).clicked() {
                     actions.push(Action::BackupWorld(w.name.clone()));

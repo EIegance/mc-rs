@@ -425,7 +425,7 @@ fn fog_pack(biomes: &[&str], fog: atmos::def::FogDef) -> ContentPack {
 }
 
 fn haze() -> atmos::def::FogDef {
-    atmos::def::FogDef { color: atmos::def::FogColor::Rgb([0.2, 0.6, 0.3]), density: 0.04, start: 10.0, sky_tint: 0.5, fade: 0.0, ..atmos::def::FogDef::default() }
+    atmos::def::FogDef { color: atmos::def::FogColor::Rgb([0.2, 0.6, 0.3]), density: 0.04, start: 10.0, sky_tint: 0.5, fade: 0.0, max_opacity: 1.0, ..atmos::def::FogDef::default() }
 }
 
 #[test]
@@ -486,7 +486,7 @@ fn the_fog_eases_in_when_the_camera_enters_the_profiles_biome() {
     }
     // a second to cross (20 ticks), no jump: the first tick moves a twentieth
     assert!(ends[0] > 120.0, "{ends:?}");
-    assert!(*ends.last().unwrap() < 80.0, "{ends:?}");
+    assert!(*ends.last().unwrap() < 90.0, "{ends:?}");
     // between two ticks the value moves smoothly: the half step lies between the ends
     let mid = at.simple_fog(0.5, 70.0, 160.0).map_or(160.0, |s| s.far);
     assert!(mid >= *ends.last().unwrap() - 1e-3 && mid <= 160.0);
@@ -508,7 +508,7 @@ fn the_fog_end_stays_under_the_games_own_whatever_the_height() {
     for far in [5.0f32, 12.0, 48.0, 100.0, 512.0] {
         for y in [-60.0f64, -1.0, 0.0, 30.0, 70.0, 200.0] {
             let s = at.simple_fog(1.0, y, far).unwrap();
-            assert!(s.far <= far && s.mix >= 0.0 && s.mix <= 0.9 + 1e-6, "y {y} far {far}: {s:?}");
+            assert!(s.far <= far && s.mix >= 0.0 && s.mix <= 1.0 + 1e-6, "y {y} far {far}: {s:?}");
         }
     }
 }

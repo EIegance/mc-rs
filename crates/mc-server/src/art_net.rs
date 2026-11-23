@@ -143,6 +143,8 @@ struct Partial {
     begin: Begin,
     buf: Vec<u8>,
     last_tick: i32,
+    /// The address the upload began from (hardening only).
+    ip: Option<String>,
 }
 
 /// What the check thread found out about a finished upload.
@@ -206,6 +208,9 @@ pub struct ArtState {
     /// `server-hardening` (set by the server before each message): a file is co-owned only by a player who uploaded its bytes, and a file its owners trashed
     /// comes back only for an owner (audit 1115 #6).
     pub hardening: bool,
+    /// The address of the player whose message is handled (set with `hardening`; `None`: unknown, the integrated server's): with `hardening` a partial upload is held
+    /// for at most [`crate::hardening::ART_PARTIALS_PER_IP`] per address.
+    pub caller_ip: Option<String>,
 }
 
 impl Default for ArtState {
@@ -229,6 +234,7 @@ impl ArtState {
             hello_dirty: false,
             uses: None,
             hardening: false,
+            caller_ip: None,
         }
     }
 
@@ -686,10 +692,21 @@ impl ArtState {
             }
         } else if self.partial.len() >= MAX_PARTIALS {
             return reply(Code::Busy, 0);
+        } else if self.hardening {
+            // (audit 1122 #4: 32 offline names from one address held every slot: an operator keeps a few, one address holds a few)
+            if !who.op && self.partial.len() + crate::hardening::ART_PARTIALS_OP_RESERVE >= MAX_PARTIALS {
+                return reply(Code::Busy, 0);
+            }
+            if let Some(ip) = &self.caller_ip {
+                if self.partial.values().filter(|p| p.ip.as_ref() == Some(ip)).count() >= crate::hardening::ART_PARTIALS_PER_IP {
+                    return reply(Code::Busy, 0);
+                }
+            }
         }
         // (a new file replaces an older partial upload of the same player)
         let hash = b.hash;
-        self.partial.insert(name_key, Partial { begin: Begin { title: clean_text(&b.title), ..b }, buf: Vec::new(), last_tick: tick });
+        let ip = if self.hardening { self.caller_ip.clone() } else { None };
+        self.partial.insert(name_key, Partial { begin: Begin { title: clean_text(&b.title), ..b }, buf: Vec::new(), last_tick: tick, ip });
         vec![ToClient::Result { hash, code: Code::Continue, offset: 0 }]
     }
 
@@ -908,8 +925,22 @@ impl Net {
         let who = Who { conn, name: &name, op };
         let tick = self.ticks;
         self.art.hardening = self.hardening;
+        self.art.caller_ip = self.players[idx].ip.clone();
         let out = match msg {
-            ToServer::Begin(b) => self.art.begin(&who, b, tick),
+            ToServer::Begin(b) => {
+                // (audit 1122 #3: every start checks the quota (a pass over the index) and a new one takes a slot: one per player per `ART_START_GAP` ticks, the refused
+                // one is told the server is busy)
+                if self.hardening {
+                    if self.ticks.wrapping_sub(self.players[idx].art_begin_tick) < crate::hardening::ART_START_GAP {
+                        vec![ToClient::Result { hash: b.hash, code: Code::Busy, offset: 0 }]
+                    } else {
+                        self.players[idx].art_begin_tick = self.ticks;
+                        self.art.begin(&who, b, tick)
+                    }
+                } else {
+                    self.art.begin(&who, b, tick)
+                }
+            }
             ToServer::Chunk { hash, offset, data } => {
                 if !self.art.enabled() {
                     return;
@@ -922,7 +953,16 @@ impl Net {
             }
             // (the handler gives it to `disc_lathe_write`, which needs the world)
             ToServer::WriteDisc { .. } | ToServer::WritePainting { .. } => return,
-            ToServer::ListMine => self.art.my_list(&who),
+            ToServer::ListMine => {
+                // (audit 1122 #3: a scan, a sort and up to a thousand rows each; dropped like the other My Art actions)
+                if self.hardening {
+                    if self.ticks.wrapping_sub(self.players[idx].art_list_tick) < crate::hardening::ART_START_GAP {
+                        return;
+                    }
+                    self.players[idx].art_list_tick = self.ticks;
+                }
+                self.art.my_list(&who)
+            }
             ToServer::DeleteMine(hash) => {
                 self.art_mine_action(idx, &who, hash, false);
                 return;
