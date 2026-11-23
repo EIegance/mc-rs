@@ -227,7 +227,7 @@ class LandTests(Repo):
         c.run = lambda cmd, **k: (seen.append([str(x) for x in cmd]), (0, "x\nPRELAND OK 3 crates"))[1]
         land.step_check(c)
         self.assertEqual(c.verify_note, "check OK")
-        self.assertTrue(seen[-1][2].endswith("preland.py") and seen[-1][3:] == ["--quick", "--vm", "gcp", "--full-clippy", "--base", "origin/main", "--keep"], seen)
+        self.assertTrue(seen[-1][2].endswith("preland.py") and seen[-1][3:] == ["--quick", "--vm", "civo", "--full-clippy", "--base", "origin/main", "--keep"], seen)
         c = land.Ctx(land.parse_args([]), self.root, self.reports)  # no VM answers: the land fails, never the PC by itself
         self.addCleanup(c.close)
         with mock.patch.object(land, "vm_available", lambda vm: False):
@@ -247,7 +247,7 @@ class LandTests(Repo):
         self.addCleanup(c.close)
         c.run = lambda cmd, **k: (seen.append([str(x) for x in cmd]), (0, "PRELAND OK 3 crates"))[1]
         land.step_check(c)
-        self.assertEqual(seen[-1][3:], ["--quick", "--vm", "gcp", "--full-clippy", "--base", "origin/main", "--keep"])
+        self.assertEqual(seen[-1][3:], ["--quick", "--vm", "civo", "--full-clippy", "--base", "origin/main", "--keep"])
 
     def stamp(self, tree):
         f = self.reports / "preland-ok" / f"{tree}.txt"
@@ -933,7 +933,7 @@ class VmTargetTests(Repo):
         c = self.ctx()
         with mock.patch.object(remote, "ssh", fake):
             land.step_vm_target(c)
-        self.assertEqual([vm for vm, _ in fake.sent], ["gcp", "gcp"])
+        self.assertEqual([vm for vm, _ in fake.sent], ["civo", "civo"])
         self.assertIn("NAME=target-s-main", fake.sent[0][1])  # the main checkout's target (snapname_for: s-<dir name>)
         self.assertIn("NAMES=target-s-main", fake.sent[1][1])
         self.assertIn("in_use()", fake.sent[1][1])  # a running process's target is kept
