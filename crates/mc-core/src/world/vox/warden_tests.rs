@@ -6,7 +6,7 @@ use super::combat_tests::{guard_at, house, run, village_world, villager_at};
 use super::defend_tests::{armed_guard, hold, mob, monster};
 use super::menace_tests::NIGHT;
 use super::rally::{self, Join};
-use super::tactics::{Stance, Tactic};
+use super::tactics::{Fight, Stance};
 use super::walk_tests::{at, dist, vox_of};
 use super::warden::{self, Warden};
 use super::*;
@@ -178,7 +178,7 @@ fn a_guard_that_is_fighting_or_standing_is_not_taken_for_the_door() {
     assert_eq!(posts(&w).iter().map(|p| p.guard).collect::<Vec<_>>(), vec![gs[1]], "the nearest free one: not the fighting guard");
     // a guard in a stand
     let (mut w, gs, _kids) = setup(3, 1);
-    w.vox.as_mut().unwrap().rt.tactics.of.insert(gs[0], Tactic { stance: Stance::StandGround, target: 99, at: [12, 61, 0], since: NIGHT, until: NIGHT + 80, seen: NIGHT, ..Default::default() });
+    w.vox.as_mut().unwrap().rt.tactics.fights.insert(gs[0], Fight { stance: Stance::StandGround, target: 99, at: [12, 61, 0], since: NIGHT, until: NIGHT + 80, seen: NIGHT, ..Default::default() });
     ring(&mut w, NIGHT + 600);
     scan_at(&mut w, NIGHT);
     assert_eq!(posts(&w).iter().map(|p| p.guard).collect::<Vec<_>>(), vec![gs[1]]);
@@ -268,7 +268,7 @@ fn stand_scene(with_villager: bool) -> (World, u64, u64, Vec<u64>) {
 }
 
 fn set_stand(w: &mut World, leader: u64, z: u64, stance: Stance) {
-    w.vox.as_mut().unwrap().rt.tactics.of.insert(leader, Tactic { stance, target: z, at: [0, 61, 0], since: 1000, until: 1080, seen: 1000, ..Default::default() });
+    w.vox.as_mut().unwrap().rt.tactics.fights.insert(leader, Fight { stance, target: z, at: [0, 61, 0], since: 1000, until: 1080, seen: 1000, ..Default::default() });
 }
 
 fn joined(w: &World) -> Vec<u64> {
