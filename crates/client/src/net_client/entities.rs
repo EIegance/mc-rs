@@ -570,9 +570,7 @@ impl Entities {
     /// order matters, a renderer's GL state reaches the entities drawn after it: `LivingEntityRenderer.renderStuckArrows` sets the
     /// lights again in the player's model space, P7-12).
     pub fn draw_order(&self) -> Vec<&RemoteEntity> {
-        let mut v: Vec<&RemoteEntity> = self.map.values().filter(|r| !r.hidden).collect();
-        v.sort_unstable_by_key(|r| r.seq);
-        v
+        self.map.in_seq_order_where(|r| !r.hidden)
     }
 
     /// Builds the entity of a scene line: made at a spot of the scratch world (the constructors look at the ground), pinned at its place.
