@@ -95,6 +95,12 @@ impl RepairState {
         self.merge_count = self.merge_count.saturating_add(1);
     }
 
+    /// The component-wise maximum of two histories: an enchantment merge carries the donor's debt over, so putting a fresh tool
+    /// on the left never launders a worn donor's repair history (spec 5.5 / 8).
+    pub fn max_each(&self, other: &Self) -> Self {
+        Self { repair_debt: self.repair_debt.max(other.repair_debt), merge_debt: self.merge_debt.max(other.merge_debt), merge_count: self.merge_count.max(other.merge_count) }
+    }
+
     /// `Q` of the cost curve in micro-bars: `RepairDebt + MergeDebt` (an i64: two saturated i32 values fit).
     pub fn q_micro(&self) -> i64 {
         i64::from(self.repair_debt) + i64::from(self.merge_debt)

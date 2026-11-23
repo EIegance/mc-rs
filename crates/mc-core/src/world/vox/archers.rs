@@ -130,6 +130,10 @@ impl World {
         if matches!(self.entity_map.get(&t), Some(Entity::PathMob(o)) if o.kind == MobKind::Creeper) && self.vox_menace_on() {
             return sees && dist <= RANGE_MAX;
         }
+        // VOX-GUARD-TACTICS: a target only an archer can shoot (no path for a swordsman) is shot at any range of the bow, never fought with the sword
+        if self.vox_vantage_marked(e.id, t) {
+            return sees && dist <= RANGE_MAX && dist > MELEE_RANGE;
+        }
         use_bow(&BowSituation { dist, dy: e.y - min_y, unreachable, sees, using })
     }
 

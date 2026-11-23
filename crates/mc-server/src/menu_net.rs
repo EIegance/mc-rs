@@ -478,6 +478,17 @@ impl Net {
     /// as on a close (the cursor stays); the vanilla menus keep their vanilla loss.
     pub(crate) fn rescue_replaced_menu(&mut self, world: &mut World, idx: usize) {
         let eid = self.players[idx].eid;
+        // the rework's table: the lapis of its extra slot is ours (vanilla's loss of the item slot stays): back to the inventory,
+        // what does not fit is dropped
+        let leftover = with_player(world, eid, |_w, p| {
+            let mut lapis = p.open_menu.as_mut().filter(|m| matches!(m.kind, MenuKind::Enchant(..))).and_then(|m| m.lapis.take())?;
+            p.inventory.add_item(&mut lapis, false);
+            (lapis.size > 0).then_some(lapis)
+        });
+        if let Some(rest) = leftover {
+            with_player(world, eid, |w, p| w.player_drop_item(p, rest));
+            self.drain_entity_events(world);
+        }
         let owns_items = matches!(&world.entity_map[&eid], Entity::Player(p) if matches!(p.open_menu.as_ref().map(|m| &m.kind), Some(MenuKind::Stonecutter(..) | MenuKind::Easel(..) | MenuKind::DiscLathe(..))));
         if !owns_items {
             return;
@@ -1043,7 +1054,8 @@ impl Net {
                 mc_core::ench_ext::VanillaClients::InventoryLapis => {}
                 mc_core::ench_ext::VanillaClients::Vanilla => ext = None,
                 mc_core::ench_ext::VanillaClients::Refuse => {
-                    self.ench_chat(idx, "This server's enchanting table needs the Rust client.");
+                    // an error, not a hint: said whatever `messages.hints` is
+                    self.ench_chat_always(idx, "This server's enchanting table needs the Rust client.");
                     return;
                 }
             }
@@ -1337,48 +1349,48 @@ impl Net {
     }
 
     /// `InventoryMenu.isValid(player)` of the open menu, checked every player tick; an invalid menu is closed.
-    pub(crate) fn check_open_menu(&self, world: &mut World, p: &mc_core::entity::PlayerEntity) -> bool {
-        match p.open_menu.as_ref().map(|m| m.kind.clone()) {
+    pub(crate) fn check_open_menu(&self, world: &mut World, p: &MenuViewer) -> bool {
+        match p.kind.clone() {
             Some(MenuKind::CraftingTable(x, y, z)) => {
-                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                let (dx, dy, dz) = (p.x - (x as f64 + 0.5), p.y - (y as f64 + 0.5), p.z - (z as f64 + 0.5));
                 world.get_block(x, y, z) == 58 && dx * dx + dy * dy + dz * dz <= 64.0
             }
             // TraderMenu.isValid: the villager's customer is the player
-            Some(MenuKind::Trade(ctx)) => world.villager_customer(ctx.villager) == Some(p.base.id),
+            Some(MenuKind::Trade(ctx)) => world.villager_customer(ctx.villager) == Some(p.id),
             // FurnaceBlockEntity.isValid: its block entity is still there, within 8
             Some(MenuKind::Furnace(x, y, z)) => {
-                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                let (dx, dy, dz) = (p.x - (x as f64 + 0.5), p.y - (y as f64 + 0.5), p.z - (z as f64 + 0.5));
                 matches!(world.get_block(x, y, z), 61 | 62) && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
             }
             // DispenserBlockEntity / HopperBlockEntity.isValid: its block entity is still the one there, within 8
             // (an entity replaced by another of the same kind is not told apart: the block must stay)
             Some(MenuKind::Dispenser(x, y, z)) => {
-                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                let (dx, dy, dz) = (p.x - (x as f64 + 0.5), p.y - (y as f64 + 0.5), p.z - (z as f64 + 0.5));
                 matches!(world.get_block(x, y, z), 23 | 158) && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
             }
             // EnchantingTableMenu.isValid: the block is still an enchanting table, within 8
             Some(MenuKind::Enchant(x, y, z)) => {
-                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                let (dx, dy, dz) = (p.x - (x as f64 + 0.5), p.y - (y as f64 + 0.5), p.z - (z as f64 + 0.5));
                 world.get_block(x, y, z) == 116 && dx * dx + dy * dy + dz * dz <= 64.0
             }
             // BrewingStandBlockEntity.isValid: its block entity is still there, within 8
             Some(MenuKind::Brewing(x, y, z)) => {
-                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                let (dx, dy, dz) = (p.x - (x as f64 + 0.5), p.y - (y as f64 + 0.5), p.z - (z as f64 + 0.5));
                 world.get_block(x, y, z) == 117 && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
             }
             Some(MenuKind::Hopper(x, y, z)) => {
-                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                let (dx, dy, dz) = (p.x - (x as f64 + 0.5), p.y - (y as f64 + 0.5), p.z - (z as f64 + 0.5));
                 world.get_block(x, y, z) == 154 && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
             }
             // BeaconBlockEntity.isValid: its block entity is still there, within 8
             Some(MenuKind::Beacon(x, y, z)) => {
-                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                let (dx, dy, dz) = (p.x - (x as f64 + 0.5), p.y - (y as f64 + 0.5), p.z - (z as f64 + 0.5));
                 world.get_block(x, y, z) == 138 && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
             }
             // HorseMenu.isValid: the horse is alive and within 8 (a float distance)
             Some(MenuKind::Horse(c)) => match world.entity_map.get(&c.horse) {
                 Some(Entity::PathMob(m)) => {
-                    let (dx, dy, dz) = ((m.base.x - p.base.x) as f32, (m.base.y - p.base.y) as f32, (m.base.z - p.base.z) as f32);
+                    let (dx, dy, dz) = ((m.base.x - p.x) as f32, (m.base.y - p.y) as f32, (m.base.z - p.z) as f32);
                     !m.base.removed && m.living.health > 0.0 && mc_core::math_helper::sqrt_f(dx * dx + dy * dy + dz * dz) < 8.0f32
                 }
                 _ => false,
@@ -1386,43 +1398,60 @@ impl Net {
             // InventoryMinecartEntity.isValid: not removed, within 8 (`squaredDistanceTo(cart)`)
             Some(MenuKind::Cart(id, _)) => match world.entity_map.get(&id) {
                 Some(Entity::Minecart(m)) => {
-                    let (dx, dy, dz) = (p.base.x - m.base.x, p.base.y - m.base.y, p.base.z - m.base.z);
+                    let (dx, dy, dz) = (p.x - m.base.x, p.y - m.base.y, p.z - m.base.z);
                     !m.base.removed && dx * dx + dy * dy + dz * dz <= 64.0
                 }
                 _ => false,
             },
             // CUSTOM-ART: the Easel's menu, while the block is still an easel, within 8
             Some(MenuKind::Easel(x, y, z)) => {
-                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                let (dx, dy, dz) = (p.x - (x as f64 + 0.5), p.y - (y as f64 + 0.5), p.z - (z as f64 + 0.5));
                 world.get_block(x, y, z) == mc_core::custom_art::EASEL && dx * dx + dy * dy + dz * dz <= 64.0
             }
             // CUSTOM-ART: the Disc Lathe's menu, while the block is still a lathe, within 8
             Some(MenuKind::DiscLathe(x, y, z)) => {
-                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                let (dx, dy, dz) = (p.x - (x as f64 + 0.5), p.y - (y as f64 + 0.5), p.z - (z as f64 + 0.5));
                 world.get_block(x, y, z) == mc_core::custom_art::DISC_LATHE && dx * dx + dy * dy + dz * dz <= 64.0
             }
             // StonecutterMenu.stillValid: the block is still a stonecutter, within 8
             Some(MenuKind::Stonecutter(x, y, z)) => {
-                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                let (dx, dy, dz) = (p.x - (x as f64 + 0.5), p.y - (y as f64 + 0.5), p.z - (z as f64 + 0.5));
                 world.get_block(x, y, z) == mc_core::bp_ext::blocks::STONECUTTER && dx * dx + dy * dy + dz * dz <= 64.0
             }
             // AnvilMenu.isValid: the block is still an anvil, within 8
             Some(MenuKind::Anvil(x, y, z)) => {
-                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                let (dx, dy, dz) = (p.x - (x as f64 + 0.5), p.y - (y as f64 + 0.5), p.z - (z as f64 + 0.5));
                 world.get_block(x, y, z) == 145 && dx * dx + dy * dy + dz * dz <= 64.0
             }
             // EnderChestInventory.isValid: its block entity is still there, within 8
             Some(MenuKind::EnderChest(x, y, z)) => {
-                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                let (dx, dy, dz) = (p.x - (x as f64 + 0.5), p.y - (y as f64 + 0.5), p.z - (z as f64 + 0.5));
                 world.get_block(x, y, z) == 130 && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
             }
             // ChestBlockEntity.isValid for each chest: its block entity is still the one there, within 8
             Some(MenuKind::Chest(inv)) => inv.parts.iter().all(|&(x, y, z)| {
-                let (dx, dy, dz) = (p.base.x - (x as f64 + 0.5), p.base.y - (y as f64 + 0.5), p.base.z - (z as f64 + 0.5));
+                let (dx, dy, dz) = (p.x - (x as f64 + 0.5), p.y - (y as f64 + 0.5), p.z - (z as f64 + 0.5));
                 matches!(world.get_block(x, y, z), 54 | 146 | 207) && world.has_block_entity_at(x, y, z) && dx * dx + dy * dy + dz * dz <= 64.0
             }),
             _ => true,
         }
+    }
+}
+
+
+/// What `check_open_menu` reads of a player: its entity id, position and open menu kind (SRV-TICK-PKG3 finding 8: the tick no longer deep-clones the whole
+/// `PlayerEntity`, inventory and all, to ask it).
+pub(crate) struct MenuViewer {
+    pub id: u64,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub kind: Option<MenuKind>,
+}
+
+impl MenuViewer {
+    pub(crate) fn of(p: &mc_core::entity::PlayerEntity) -> MenuViewer {
+        MenuViewer { id: p.base.id, x: p.base.x, y: p.base.y, z: p.base.z, kind: p.open_menu.as_ref().map(|m| m.kind.clone()) }
     }
 }
 

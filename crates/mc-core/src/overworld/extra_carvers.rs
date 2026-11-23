@@ -197,6 +197,8 @@ struct Rule<'a> {
     clip: Option<(i32, i32)>,
     /// Blocks the carver cuts besides stone, dirt and grass (`ExtraCarver::carves`; empty = the three, as ever).
     also: &'a [i32],
+    /// `ExtraCarver::dry_sides`: a cell with water at one of its four sides (in the chunk) is left alone.
+    dry_sides: bool,
 }
 
 impl<'a> Rule<'a> {
@@ -219,6 +221,7 @@ impl<'a> Rule<'a> {
                 (a, b) => a.or(b),
             },
             also: &e.carves,
+            dry_sides: e.dry_sides,
         }
     }
 }
@@ -248,6 +251,9 @@ impl Sink<'_> {
         if (above == block::WATER || above == block::FLOWING_WATER) && new != block::WATER {
             return;
         }
+        if rule.dry_sides && new != block::WATER && self.water_beside(idx, x, z) {
+            return;
+        }
         self.blocks[idx] = new;
         self.note(rule, x, z, row, idx);
         if matches!(above, block::SAND | GRAVEL) {
@@ -266,6 +272,13 @@ impl Sink<'_> {
 }
 
 impl Sink<'_> {
+    /// Whether one of the four horizontal neighbours of the cell at `idx` (column x, z of the chunk) holds water.
+    fn water_beside(&self, idx: usize, x: i32, z: i32) -> bool {
+        let (sx, sz) = ((self.col_h * 16) as usize, self.col_h as usize);
+        let wet = |i: usize| matches!(self.blocks[i], block::WATER | block::FLOWING_WATER);
+        (x > 0 && wet(idx - sx)) || (x < 15 && wet(idx + sx)) || (z > 0 && wet(idx - sz)) || (z < 15 && wet(idx + sz))
+    }
+
     /// Whether the carver may work in the column (its biome list).
     #[inline]
     fn biome_ok(&self, rule: &Rule, x: i32, z: i32) -> bool {

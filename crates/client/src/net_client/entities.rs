@@ -522,6 +522,10 @@ pub struct Entities {
     pub local_ride_side: f32,
     /// `bp_boats`: the move of the boat the local player drives, for the server (`MCRS|Vehicle`), taken by the connection after the tick.
     pub vehicle_out: Option<mc_net::vehicle_channel::VehicleMove>,
+    /// `MCRS|Vehicle`: the counter of the moves sent, and the last counter a correction snapped the boat at (DS1: the corrections of moves sent
+    /// before that snap are stale and ignored).
+    pub vehicle_seq: u32,
+    pub vehicle_resync: u32,
     /// `bp_boats`: how far the driven boat turned this tick and its heading; the driver's view follows it.
     pub ride_turn: Option<(f32, f32)>,
     /// The local player's `(yaw, pitch)` as the horse it rides reads them (`HorseBaseEntity.moveRelative`: `rider.yaw`, `rider.pitch`),
@@ -560,7 +564,7 @@ impl Entities {
                 w.insert_chunk(mc_core::chunk::Chunk::empty(cx, cz));
             }
         }
-        Self { map: super::entity_table::EntityTable::new(), scratch: w, smooth: false, hover: mc_jvm::JavaRandom::new(crate::clock_seed()), own_id: None, local_ride: None, local_ride_side: 0.0, vehicle_out: None, ride_turn: None, own_look: None, own_pos: None, sounds: Vec::new(), own_hook: None, own_box: None, pending_particles: Vec::new(), tick_boxes: Vec::new(), tick_ids: Vec::new(), next_seq: 1, own_seq: 0 }
+        Self { map: super::entity_table::EntityTable::new(), scratch: w, smooth: false, hover: mc_jvm::JavaRandom::new(crate::clock_seed()), own_id: None, local_ride: None, local_ride_side: 0.0, vehicle_out: None, vehicle_seq: 0, vehicle_resync: 0, ride_turn: None, own_look: None, own_pos: None, sounds: Vec::new(), own_hook: None, own_box: None, pending_particles: Vec::new(), tick_boxes: Vec::new(), tick_ids: Vec::new(), next_seq: 1, own_seq: 0 }
     }
 
     /// `Minecraft.respawnPlayer` (a death, or another dimension: `setWorld` then gives the new world its player before its
@@ -1278,6 +1282,11 @@ impl Entities {
         if !(b.bp_local && b.bp_modern) || !(m.x.is_finite() && m.y.is_finite() && m.z.is_finite() && m.yaw.is_finite()) {
             return false;
         }
+        // an answer to a move sent before the last snap: the boat has been put right (and sailed on) since, this would snap it back again
+        if m.seq <= self.vehicle_resync {
+            return false;
+        }
+        self.vehicle_resync = self.vehicle_seq;
         b.base.set_position(m.x, m.y, m.z);
         b.last_x = m.x;
         b.last_y = m.y;
@@ -1593,7 +1602,9 @@ impl Entities {
             if let Entity::Boat(b) = &r.entity {
                 if b.bp_local && b.bp_modern && !b.empty {
                     let flags = if b.base.on_ground { mc_net::vehicle_channel::FLAG_ON_GROUND } else { 0 };
-                    self.vehicle_out = Some(mc_net::vehicle_channel::VehicleMove { id, x: b.base.x, y: b.base.y, z: b.base.z, yaw: b.base.yaw, velocity: (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z), flags });
+                    self.vehicle_seq = self.vehicle_seq.wrapping_add(1);
+                    let seq = self.vehicle_seq;
+                    self.vehicle_out = Some(mc_net::vehicle_channel::VehicleMove { id, x: b.base.x, y: b.base.y, z: b.base.z, yaw: b.base.yaw, velocity: (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z), flags, seq });
                     self.ride_turn = Some((b.bp_turned, b.base.yaw));
                 }
             }

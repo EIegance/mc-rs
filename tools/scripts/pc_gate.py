@@ -25,6 +25,16 @@ Every game process an agent script starts on the user's PC (client windows, loca
   4. Only the processes this module launched are ever touched (`apply` refuses any other pid): the launcher, the user's own game and
      their installed build's mc_serve are never affected.
 
+  5. LOW POWER (user 2026-11-23: LOD tests / screenshots are CPU heavy, especially overnight; slower is fine), ON by default for every gated
+     session. On top of items 2 and 3 it (a) marks the game process EcoQoS (SetProcessInformation ProcessPowerThrottling, EXECUTION_SPEED: the
+     scheduler runs it on efficient cores / low clocks; per process, no admin, never a system or power-plan setting; skipped where the call does
+     not exist), (b) pins it to MCR_PC_LOW_POWER_CORES (default 4) logical cores (the highest ones; the lower of that and the fraction of item 3),
+     (c) hands the child environment caps (setdefault, a caller's own value wins): MC_LOD_MESH_THREADS, MC_LOD_SEED_THREADS, MC_PERF_WORKERS =
+     MCR_PC_LOW_POWER_THREADS (default 2) and MC_BG_FPS = MCR_PC_LOW_POWER_FPS (default 30: the client's unfocused-window frame cap, which every
+     test window is), plus MCR_PC_POWER=low. `--full-power` (`pc_gate.py run --full-power`) or MCR_PC_FULL_POWER=1 (`bgproc.mark_bench(full_power=True)`)
+     restores items 1 to 4 exactly (MCR_PC_POWER=full): a bench that measures frame time must run it and say so (the launch line shows the mode).
+     Normal play (launcher, play.bat) never goes through this module.
+
 Off Windows the gate is off unless MCR_PC_GATE=1 (the VMs are not the user's PC); MCR_PC_GATE=0 turns it off everywhere. Logging goes to
 stderr, lines start with `[pc-gate]`. `python -I tools/scripts/pc_gate.py status` shows the holders and the queue.
 """
@@ -94,6 +104,40 @@ def full_cpu():
     return os.environ.get("MCR_PC_FULL_CPU", "0") not in ("", "0")
 
 
+def low_power():
+    """Low-power mode (item 5): on unless MCR_PC_FULL_POWER=1 (or MCR_PC_LOW_POWER=0)."""
+    if os.environ.get("MCR_PC_FULL_POWER", "0") not in ("", "0"):
+        return False
+    return os.environ.get("MCR_PC_LOW_POWER", "1") not in ("", "0")
+
+
+def _int_env(name, default, lo=1, hi=1024):
+    try:
+        return max(lo, min(hi, int(os.environ.get(name, str(default)))))
+    except ValueError:
+        return default
+
+
+def low_power_cores():
+    return _int_env("MCR_PC_LOW_POWER_CORES", 4)
+
+
+def low_power_env(env=None):
+    """`env` (default: this process's) plus the low-power caps the client reads (setdefault: a value the caller set wins) and the power-mode marker.
+    Unchanged (a copy) when the gate is off."""
+    out = dict(os.environ if env is None else env)
+    if not enabled():
+        return out
+    if not low_power():
+        out["MCR_PC_POWER"] = "full"
+        return out
+    t, fps = str(_int_env("MCR_PC_LOW_POWER_THREADS", 2)), str(_int_env("MCR_PC_LOW_POWER_FPS", 30, 1, 60))
+    for k, v in (("MC_LOD_MESH_THREADS", t), ("MC_LOD_SEED_THREADS", t), ("MC_PERF_WORKERS", t), ("MC_BG_FPS", fps)):
+        out.setdefault(k, v)
+    out["MCR_PC_POWER"] = "low"
+    return out
+
+
 # ------------------------------------------------------------------------------------------------------------ cpu / priority
 
 def cpu_mask(allowed, fraction):
@@ -111,16 +155,31 @@ def cpu_mask(allowed, fraction):
     return mask
 
 
+def cpu_mask_n(allowed, n):
+    """The affinity mask for the highest `n` cores of `allowed` (at least one); None when that is every allowed core."""
+    bits = [i for i in range(allowed.bit_length()) if allowed >> i & 1]
+    if not bits:
+        return None
+    k = max(1, min(len(bits), n))
+    if k >= len(bits):
+        return None
+    mask = 0
+    for i in bits[-k:]:
+        mask |= 1 << i
+    return mask
+
+
 class Policy:
-    def __init__(self, on, mask, ncpu, allowed):
-        self.on, self.mask, self.ncpu, self.allowed = on, mask, ncpu, allowed
+    def __init__(self, on, mask, ncpu, allowed, eco=False):
+        self.on, self.mask, self.ncpu, self.allowed, self.eco = on, mask, ncpu, allowed, eco
 
     def describe(self):
         if not self.on:
             return "gate off"
         cap = f"affinity 0x{self.mask:X} ({bin(self.mask).count('1')} of {self.ncpu} cpus, fraction {cpu_fraction():g})" if self.mask \
             else ("all cpus (MCR_PC_FULL_CPU=1)" if full_cpu() else f"all {self.ncpu} cpus")
-        return f"priority below-normal, {cap}"
+        mode = ", LOW POWER (EcoQoS, caps)" if self.eco else ", full power"
+        return f"priority below-normal, {cap}{mode}"
 
 
 def _allowed_mask():
@@ -144,11 +203,37 @@ def policy():
         return Policy(False, None, 0, 0)
     allowed = _allowed_mask()
     ncpu = bin(allowed).count("1")
-    mask = None if full_cpu() else cpu_mask(allowed, cpu_fraction())
-    return Policy(True, mask, ncpu, allowed)
+    eco = low_power()
+    if full_cpu():
+        mask = None
+    elif eco:
+        # the lower of the fraction's core count and the low-power count, taken from the highest cores
+        n = min(low_power_cores(), max(1, int(round(ncpu * cpu_fraction()))))
+        mask = cpu_mask_n(allowed, n)
+    else:
+        mask = cpu_mask(allowed, cpu_fraction())
+    return Policy(True, mask, ncpu, allowed, eco)
 
 
-def _win_apply(pid, priority, mask):
+def _win_eco(k, h):
+    """EcoQoS for the process behind `h`: SetProcessInformation(ProcessPowerThrottling, EXECUTION_SPEED on). Returns False when the API does not exist
+    (Windows older than 8 / 1709) or the call fails: the caller goes on without it."""
+    import ctypes
+    from ctypes import wintypes
+    fn = getattr(k, "SetProcessInformation", None)
+    if fn is None:
+        return False
+
+    class State(ctypes.Structure):
+        _fields_ = [("Version", wintypes.ULONG), ("ControlMask", wintypes.ULONG), ("StateMask", wintypes.ULONG)]
+
+    st = State(1, 1, 1)  # PROCESS_POWER_THROTTLING_CURRENT_VERSION, ..._EXECUTION_SPEED control + state
+    fn.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    fn.restype = wintypes.BOOL
+    return bool(fn(h, 4, ctypes.byref(st), ctypes.sizeof(st)))  # 4 = ProcessPowerThrottling
+
+
+def _win_apply(pid, priority, mask, eco=False):
     import ctypes
     from ctypes import wintypes
     k = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -165,14 +250,20 @@ def _win_apply(pid, priority, mask):
             raise OSError(f"SetPriorityClass({pid}) failed ({ctypes.get_last_error()})")
         if mask is not None and not k.SetProcessAffinityMask(h, mask):
             raise OSError(f"SetProcessAffinityMask({pid}) failed ({ctypes.get_last_error()})")
+        if eco:
+            try:
+                if not _win_eco(k, h):
+                    log(f"EcoQoS not applied to pid {pid} (API missing or refused); priority and affinity are")
+            except Exception as e:
+                log(f"EcoQoS not applied to pid {pid}: {e}")
     finally:
         k.CloseHandle(h)
 
 
-def _set_priority_and_affinity(pid, priority, mask):
-    """The one place that changes a process (patched by the tests). Off Windows: nice only."""
+def _set_priority_and_affinity(pid, priority, mask, eco=False):
+    """The one place that changes a process (patched by the tests). `eco`: EcoQoS too (Windows only; elsewhere skipped). Off Windows: nice only."""
     if os.name == "nt":
-        _win_apply(pid, priority, mask)
+        _win_apply(pid, priority, mask, eco)
     else:
         if priority is not None:
             os.setpriority(os.PRIO_PROCESS, pid, 10)
@@ -196,7 +287,10 @@ def apply(pid, pol=None, name=""):
         log(f"refused: pid {pid} was not started by the gate (never touching other processes)")
         return False
     try:
-        _set_priority_and_affinity(pid, BELOW_NORMAL, pol.mask)
+        if pol.eco:
+            _set_priority_and_affinity(pid, BELOW_NORMAL, pol.mask, eco=True)
+        else:
+            _set_priority_and_affinity(pid, BELOW_NORMAL, pol.mask)
     except Exception as e:  # a process that already ended, no rights: the run goes on, loudly
         log(f"could not apply the limits to pid {pid}: {e}")
         return False
@@ -560,8 +654,8 @@ def watch(proc, held):
 
 
 def with_holder(env):
-    """`env` (default: this process's) with the holder variable, so a child script inherits the session."""
-    out = dict(os.environ if env is None else env)
+    """`env` (default: this process's) with the holder variable, so a child script inherits the session, and the low-power caps (`low_power_env`)."""
+    out = low_power_env(env)
     if HOLDER_ENV in os.environ:
         out[HOLDER_ENV] = os.environ[HOLDER_ENV]
     return out
@@ -639,15 +733,19 @@ def main(argv):
         return 0
     if argv and argv[0] == "run":
         rest = argv[1:]
-        bench = bool(rest) and rest[0] == "--bench"
-        if bench:
+        bench = False
+        while rest and rest[0] in ("--bench", "--full-power"):
+            if rest[0] == "--bench":
+                bench = True
+            else:
+                os.environ["MCR_PC_FULL_POWER"] = "1"
             rest = rest[1:]
         cmd = rest[1:] if rest and rest[0] == "--" else rest
         if not cmd:
-            print("usage: pc_gate.py run [--bench] -- <command> | status", file=sys.stderr)
+            print("usage: pc_gate.py run [--bench] [--full-power] -- <command> | status", file=sys.stderr)
             return 2
         return run(cmd, bench=True if bench else None).returncode
-    print("usage: pc_gate.py status | run [--bench] -- <command>", file=sys.stderr)
+    print("usage: pc_gate.py status | run [--bench] [--full-power] -- <command>", file=sys.stderr)
     return 2
 
 

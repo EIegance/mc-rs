@@ -94,7 +94,7 @@ class Cpu(unittest.TestCase):
         self.assertEqual(bin(pc_gate.cpu_mask(0x1FF, 0.5)).count("1"), 4)  # round(4.5) = 4 (banker's); never zero, never all
 
     def test_policy_reads_the_environment(self):
-        with mock.patch.dict(os.environ, {"MCR_PC_GATE": "1"}), mock.patch.object(pc_gate, "_allowed_mask", return_value=0xFFFF):
+        with mock.patch.dict(os.environ, {"MCR_PC_GATE": "1", "MCR_PC_FULL_POWER": "1"}), mock.patch.object(pc_gate, "_allowed_mask", return_value=0xFFFF):
             os.environ.pop("MCR_PC_FULL_CPU", None)
             os.environ.pop("MCR_PC_CPU_FRACTION", None)
             self.assertEqual(pc_gate.policy().mask, 0xFF00)
@@ -115,9 +115,127 @@ class Cpu(unittest.TestCase):
             self.assertEqual(pc_gate.creation_flags(5), 5)
 
 
+class LowPower(unittest.TestCase):
+    """Item 5: EcoQoS, 4 cores, thread and frame caps; on by default, `--full-power` restores the plain behaviour."""
+
+    def setUp(self):
+        p = mock.patch.dict(os.environ, {"MCR_PC_GATE": "1"})
+        p.start()
+        self.addCleanup(p.stop)
+        for k in ("MCR_PC_FULL_POWER", "MCR_PC_LOW_POWER", "MCR_PC_FULL_CPU", "MCR_PC_CPU_FRACTION", "MCR_PC_LOW_POWER_CORES", "MCR_PC_LOW_POWER_THREADS",
+                  "MCR_PC_LOW_POWER_FPS", "MC_LOD_MESH_THREADS", "MC_LOD_SEED_THREADS", "MC_PERF_WORKERS", "MC_BG_FPS", "MCR_PC_POWER"):
+            os.environ.pop(k, None)
+        q = mock.patch.object(pc_gate, "_allowed_mask", return_value=0xFFFF)
+        q.start()
+        self.addCleanup(q.stop)
+
+    def test_on_by_default_four_highest_cores(self):
+        self.assertTrue(pc_gate.low_power())
+        pol = pc_gate.policy()
+        self.assertTrue(pol.eco)
+        self.assertEqual(pol.mask, 0xF000)
+        self.assertIn("LOW POWER", pol.describe())
+
+    def test_cores_are_configurable_and_never_above_the_fraction(self):
+        os.environ["MCR_PC_LOW_POWER_CORES"] = "6"
+        self.assertEqual(pc_gate.policy().mask, 0xFC00)
+        os.environ["MCR_PC_LOW_POWER_CORES"] = "12"  # the half-machine rule stays
+        self.assertEqual(pc_gate.policy().mask, 0xFF00)
+        os.environ["MCR_PC_LOW_POWER_CORES"] = "1"
+        self.assertEqual(pc_gate.policy().mask, 0x8000)
+        os.environ["MCR_PC_LOW_POWER_CORES"] = "x"
+        self.assertEqual(pc_gate.policy().mask, 0xF000)
+
+    def test_a_small_machine_keeps_at_least_one_core_and_a_sparse_mask_its_highest(self):
+        with mock.patch.object(pc_gate, "_allowed_mask", return_value=0b1010_1010):
+            self.assertEqual(pc_gate.policy().mask, 0b1010_0000)  # fraction 0.5 of 4 allowed = 2 cores
+        with mock.patch.object(pc_gate, "_allowed_mask", return_value=0b11):
+            self.assertEqual(pc_gate.policy().mask, 0b10)
+        with mock.patch.object(pc_gate, "_allowed_mask", return_value=0b1):
+            self.assertIsNone(pc_gate.policy().mask)
+        self.assertEqual(pc_gate.cpu_mask_n(0xFFFF, 4), 0xF000)
+        self.assertIsNone(pc_gate.cpu_mask_n(0xF, 8))
+        self.assertIsNone(pc_gate.cpu_mask_n(0, 4))
+
+    def test_full_cpu_still_opts_out_of_the_mask_but_keeps_eco(self):
+        os.environ["MCR_PC_FULL_CPU"] = "1"
+        pol = pc_gate.policy()
+        self.assertIsNone(pol.mask)
+        self.assertTrue(pol.eco)
+
+    def test_full_power_restores_todays_behaviour(self):
+        os.environ["MCR_PC_FULL_POWER"] = "1"
+        self.assertFalse(pc_gate.low_power())
+        pol = pc_gate.policy()
+        self.assertFalse(pol.eco)
+        self.assertEqual(pol.mask, 0xFF00)
+        env = pc_gate.low_power_env({"A": "1"})
+        self.assertEqual(env, {"A": "1", "MCR_PC_POWER": "full"})  # no caps
+        os.environ.pop("MCR_PC_FULL_POWER")
+        os.environ["MCR_PC_LOW_POWER"] = "0"
+        self.assertFalse(pc_gate.low_power())
+
+    def test_the_child_environment_gets_the_caps_and_keeps_explicit_values(self):
+        env = pc_gate.low_power_env({"PATH": "p", "MC_LOD_MESH_THREADS": "5"})
+        self.assertEqual(env["MC_LOD_MESH_THREADS"], "5")  # the caller's own value wins
+        self.assertEqual((env["MC_LOD_SEED_THREADS"], env["MC_PERF_WORKERS"], env["MC_BG_FPS"], env["MCR_PC_POWER"]), ("2", "2", "30", "low"))
+        self.assertEqual(env["PATH"], "p")
+        os.environ["MCR_PC_LOW_POWER_THREADS"] = "3"
+        os.environ["MCR_PC_LOW_POWER_FPS"] = "500"  # the client takes 1..60
+        env = pc_gate.low_power_env({})
+        self.assertEqual((env["MC_LOD_SEED_THREADS"], env["MC_BG_FPS"]), ("3", "60"))
+        os.environ["MCR_PC_GATE"] = "0"
+        self.assertNotIn("MC_BG_FPS", pc_gate.low_power_env({}))  # gate off: nothing added
+
+    def test_with_holder_carries_the_caps_and_the_holder(self):
+        with mock.patch.dict(os.environ, {pc_gate.HOLDER_ENV: "77"}):
+            env = pc_gate.with_holder(None)
+        self.assertEqual(env[pc_gate.HOLDER_ENV], "77")
+        self.assertEqual(env["MC_BG_FPS"], "30")
+
+    def test_apply_asks_for_eco_only_in_low_power(self):
+        pc_gate.register_own(424250)
+        with mock.patch.object(pc_gate, "_set_priority_and_affinity") as m:
+            self.assertTrue(pc_gate.apply(424250))
+        m.assert_called_once_with(424250, pc_gate.BELOW_NORMAL, 0xF000, eco=True)
+
+    def test_popen_child_gets_the_env_and_the_eco_call(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"MCR_PC_LOCK_DIR": d}), \
+                mock.patch.object(pc_gate, "_set_priority_and_affinity") as m:
+            os.environ.pop(pc_gate.HOLDER_ENV, None)
+            r = pc_gate.run([sys.executable, "-I", "-c", "import os; print(os.environ['MC_BG_FPS'], os.environ['MCR_PC_POWER'])"], stdout=subprocess.PIPE, text=True)
+        self.assertEqual(r.stdout.split(), ["30", "low"])
+        self.assertEqual(m.call_args.kwargs, {"eco": True})
+
+    def test_cli_full_power_flag(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"MCR_PC_LOCK_DIR": d}), mock.patch.object(pc_gate, "_set_priority_and_affinity"):
+            os.environ.pop(pc_gate.HOLDER_ENV, None)
+            code = "import os,sys; sys.exit(0 if os.environ['MCR_PC_POWER'] == 'full' and 'MC_BG_FPS' not in os.environ else 7)"
+            self.assertEqual(pc_gate.main(["run", "--full-power", "--", sys.executable, "-I", "-c", code]), 0)
+            os.environ.pop("MCR_PC_FULL_POWER", None)
+
+    def test_mark_bench_full_power(self):
+        with mock.patch.dict(os.environ, {}):
+            bgproc.mark_bench(full_power=True)
+            self.assertEqual(os.environ["MCR_PC_FULL_POWER"], "1")
+            self.assertFalse(pc_gate.low_power())
+
+    @unittest.skipUnless(os.name == "nt", "EcoQoS is a Windows call")
+    def test_eco_call_is_skipped_when_the_api_is_missing_or_fails(self):
+        class K:  # a kernel32 without SetProcessInformation (old Windows)
+            pass
+        self.assertFalse(pc_gate._win_eco(K(), 1))
+
+    def test_a_failing_eco_call_never_fails_the_launch(self):
+        # `_win_apply` logs and goes on when EcoQoS is unavailable; the process limits are applied regardless
+        pc_gate.register_own(424251)
+        with mock.patch.object(pc_gate, "_set_priority_and_affinity", side_effect=OSError("no rights")):
+            self.assertFalse(pc_gate.apply(424251))  # an OS failure is logged, the run goes on
+
+
 class Priority(unittest.TestCase):
     def setUp(self):
-        p = mock.patch.dict(os.environ, {"MCR_PC_GATE": "1", "MCR_PC_CPU_FRACTION": "0.5"})
+        p = mock.patch.dict(os.environ, {"MCR_PC_GATE": "1", "MCR_PC_CPU_FRACTION": "0.5", "MCR_PC_FULL_POWER": "1"})  # (full power: the plain item 2 and 3 behaviour)
         p.start()
         self.addCleanup(p.stop)
         os.environ.pop("MCR_PC_FULL_CPU", None)

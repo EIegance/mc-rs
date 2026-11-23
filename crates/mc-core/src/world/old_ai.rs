@@ -116,8 +116,16 @@ impl World {
             // (VOX-CLERIC-SUMMON: a spectral minion takes its target from its cleric's village, never a player of its own accord)
             MobKind::Spider | MobKind::CaveSpider if l.minion => None,
             MobKind::Spider | MobKind::CaveSpider => {
+                // VOX-GUARD-FIGHT-3 (P19-V4): a spider of a village siege goes for the villagers and guards as a zombie does (a raider: only them; a hunter: after the players)
+                let siege = if self.vox.is_some() { self.vox_siege_mob_focus(e.id) } else { None };
+                if siege == Some(crate::vox_ext::threat::siege::Focus::Raider) {
+                    return self.vox_siege_spider_villager(e, l);
+                }
                 let b = self.entity_brightness(e);
                 let found = if b < 0.5f32 { self.old_nearest_player(detect, e.x, e.y, e.z, 16.0) } else { None };
+                if found.is_none() && siege.is_some() {
+                    return self.vox_siege_spider_villager(e, l);
+                }
                 // DEEP-HUNT: a spider in the Deep goes for a player in the Deep within 32, lit or not, in view or not
                 if found.is_none() && self.hunting && (e.ticks.wrapping_add(e.id as i32) & 3) == 0 {
                     return self.deep_hunt_player(e.x, e.y, e.z, super::deep_hunt::HUNT_RANGE);

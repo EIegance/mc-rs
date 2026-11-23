@@ -3790,6 +3790,17 @@ impl World {
                         } else {
                             self.monster_try_damage(e, l, &mut super::reinforce::MonsterParts::goal(m), ax.kind, t);
                         }
+                    } else if *attack_cooldown <= 0 && ax.kind == MobKind::Villager && self.vox.is_some() {
+                        // VOX-GUARD-FIGHT-3 (P19-V1): a guard whose target is out of reach strikes a monster that is in reach on its way
+                        if let Some(o) = self.vox_guard_reach_strike(e, ax, t, (w * 2.0f32 * (w * 2.0f32)) as f64) {
+                            *attack_cooldown = 20;
+                            if !l.arm_swinging || l.arm_swinging_ticks >= l.arm_swing_duration() / 2 || l.arm_swinging_ticks < 0 {
+                                l.arm_swinging_ticks = -1;
+                                l.arm_swinging = true;
+                                self.entity_notify(EntityEvent::Animation { entity: e.network_id, action: 1 });
+                            }
+                            self.vox_villager_try_damage(e, l, o);
+                        }
                     }
                 }
                 Goal::FollowOwner { .. } | Goal::WolfBeg { .. } => {
@@ -4313,7 +4324,9 @@ impl World {
                     return true;
                 }
                 *path = self.nav_find_path_entity(e, l, nav, aim, ax.safe_fall);
-                path.is_some()
+                // VOX-GUARD-FIGHT-3 (P19-V1, review R1): a guard's attack goal starts on its target, path or not (the schedule goal no longer walks it away from the
+                // monster it fights; the target goal lets a target with no way to it go, `vox_guard_target_keep`)
+                path.is_some() || (ax.kind == MobKind::Villager && self.vox.is_some() && super::vox::combat::is_guard(ax))
             }
             // ProjectileAttackGoal.canStart: the attack target, kept as the goal's own
             Goal::ProjectileAttack { target, .. } => {

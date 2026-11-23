@@ -39,9 +39,43 @@ pub fn holds_body(instant: bool, travelling: bool, started: bool) -> bool {
     instant && travelling && !started
 }
 
+/// What an arrival does to the screens and the mouse (DS3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Arrival {
+    /// Close every open screen.
+    pub clear: bool,
+    /// Capture the mouse: nothing is open afterwards and the window is active (vanilla's `setIngameFocus` only grabs when `Display.isActive()`).
+    pub grab: bool,
+    /// Open the game menu instead: nothing is open, the window is not active and `pauseOnLostFocus` is on.
+    pub pause: bool,
+}
+
+/// The screens after an arrival. `clear_all` is what vanilla does (the downloading screen replaces, the first position packet closes, every screen);
+/// an instant trip passes false except for the death screen, so a chat or an inventory opened during the wait stays, typed text included.
+pub fn arrival(clear_all: bool, stack_len: usize, focused: bool, pause_on_lost_focus: bool) -> Arrival {
+    let left = if clear_all { 0 } else { stack_len };
+    Arrival { clear: clear_all, grab: left == 0 && focused, pause: left == 0 && !focused && pause_on_lost_focus }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// DS3: an unfocused window is not grabbed (the pause menu stays or opens), and a screen opened during an instant trip survives it.
+    #[test]
+    fn an_arrival_grabs_only_an_active_window_and_keeps_the_screens_of_an_instant_trip() {
+        // an instant trip in the open, focused: nothing to close, grab
+        assert_eq!(arrival(false, 0, true, true), Arrival { clear: false, grab: true, pause: false });
+        // unfocused with the pause option: no grab, the game menu opens
+        assert_eq!(arrival(false, 0, false, true), Arrival { clear: false, grab: false, pause: true });
+        assert_eq!(arrival(false, 0, false, false), Arrival { clear: false, grab: false, pause: false });
+        // the pause menu (or a chat, an inventory) that is open stays, and nothing grabs under it
+        assert_eq!(arrival(false, 1, false, true), Arrival { clear: false, grab: false, pause: false });
+        assert_eq!(arrival(false, 1, true, true), Arrival { clear: false, grab: false, pause: false });
+        // vanilla / the death screen: everything closes, then as in the open
+        assert_eq!(arrival(true, 2, true, true), Arrival { clear: true, grab: true, pause: false });
+        assert_eq!(arrival(true, 2, false, true), Arrival { clear: true, grab: false, pause: true });
+    }
 
     #[test]
     fn on_unless_vanilla_is_asked_for() {

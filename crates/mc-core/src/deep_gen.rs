@@ -113,19 +113,22 @@ enum Kept {
     Tags(Option<crate::overworld::CellTags>),
 }
 
-/// The newest carves, oldest first. Output never depends on it: an entry is exactly what the carve would make again.
-static MEMO: std::sync::Mutex<MemoList> = std::sync::Mutex::new(std::collections::VecDeque::new());
+/// The newest carves, oldest first, in [`SHARDS`] lists (by the chunk, so the gen threads working on different chunks rarely share a lock).
+/// Output never depends on it: an entry is exactly what the carve would make again.
+static MEMO: [std::sync::Mutex<MemoList>; SHARDS] = [const { std::sync::Mutex::new(std::collections::VecDeque::new()) }; SHARDS];
 /// The memo's entries, oldest first, by (config fingerprint, cx, cz).
 type MemoList = std::collections::VecDeque<((u64, i32, i32), Kept)>;
-/// The most chunks the carve memo holds (a `Carved` entry is 32 KiB).
-const MEMO_CAP: usize = 96;
+const SHARDS: usize = 16;
+/// The most chunks one shard holds (a `Carved` entry is 32 KiB): 96 in all.
+const MEMO_CAP: usize = 96 / SHARDS;
 
-fn memo_lock() -> std::sync::MutexGuard<'static, MemoList> {
-    MEMO.lock().unwrap_or_else(|e| e.into_inner())
+fn memo_lock(key: &(u64, i32, i32)) -> std::sync::MutexGuard<'static, MemoList> {
+    let h = (key.1 as u32).wrapping_mul(0x9E37_79B1) ^ (key.2 as u32).wrapping_mul(0x85EB_CA6B);
+    MEMO[(h >> 28) as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn memo_put(key: (u64, i32, i32), kept: Kept) {
-    let mut m = memo_lock();
+    let mut m = memo_lock(&key);
     m.retain(|(k, _)| *k != key);
     m.push_back((key, kept));
     while m.len() > MEMO_CAP {
@@ -136,7 +139,7 @@ fn memo_put(key: (u64, i32, i32), kept: Kept) {
 /// How many carves the memo holds now (tests).
 #[doc(hidden)]
 pub fn memo_entries() -> usize {
-    memo_lock().len()
+    MEMO.iter().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()).len()).sum()
 }
 
 impl DeepGenerator {
@@ -228,8 +231,8 @@ impl DeepGenerator {
         }
         // 1. to 4. (stone, floor, ceiling, then the overworld's carvers; stone only)
         let kept = if self.memo {
-            let mut m = memo_lock();
             let key = self.memo_key(cx, cz);
+            let mut m = memo_lock(&key);
             m.iter().position(|(k, v)| *k == key && matches!(v, Kept::Carved(..))).and_then(|i| m.remove(i)).map(|(_, v)| v)
         } else {
             None
@@ -265,7 +268,7 @@ impl DeepGenerator {
         }
         if self.memo {
             let key = self.memo_key(cx, cz);
-            let hit = memo_lock().iter().find(|(k, _)| *k == key).map(|(_, v)| match v {
+            let hit = memo_lock(&key).iter().find(|(k, _)| *k == key).map(|(_, v)| match v {
                 Kept::Carved(_, t) | Kept::Tags(t) => t.clone(),
             });
             if let Some(t) = hit {
