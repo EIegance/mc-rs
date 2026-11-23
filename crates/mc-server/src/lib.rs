@@ -525,6 +525,8 @@ pub struct Net {
     log_tick: Option<i32>,
     /// `AlphaWorldStorage.playerDataDir` (`players/`): player files are read on login and written on leaving / saving.
     pub player_dir: Option<std::path::PathBuf>,
+    /// The minute scan of the saved players' spawn points (VOX A4-6): only changed files are read again.
+    pub(crate) saved_spawns: vox_net::SavedSpawnCache,
     /// Console lines queued for the end of the tick's worlds (`DedicatedServer.queueCommand`; `console::run`).
     pub pending_console: Vec<String>,
     /// Test hook (crash safety): handling a packet with this id panics, with the player taken out of the world's entity map.
@@ -800,6 +802,7 @@ impl Net {
             former_eids: std::collections::HashMap::new(),
             log_tick: None,
             player_dir: None,
+            saved_spawns: Default::default(),
             pending_console: Vec::new(),
             test_panic_packet: None,
             test_panic_tick: None,
