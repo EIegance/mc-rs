@@ -61,7 +61,7 @@ pub struct Plaza {
     /// Members per group so far, and every villager's slot of today.
     pub members: Vec<u8>,
     pub slots: HashMap<u64, Slot>,
-    /// Every open walkable cell of the area, sorted by x, z, y (VOX-BELL-SPREAD: the seats are picked from it).
+    /// Every open walkable cell of the area in the flood's order, nearest to the bell by the walk first (VOX-BELL-SPREAD: the seats are picked from it).
     pub area: Vec<[i32; 3]>,
     /// The seats held today: the cell, and the villager that stands or walks to it (one villager a seat, seats at least 2 blocks apart).
     pub held: HashMap<[i32; 3], u64>,
@@ -146,15 +146,18 @@ fn seat_crowded(taken: &HashSet<(i32, i32)>, c: [i32; 3]) -> bool {
 
 /// How many seats (cells at least `keep` blocks from the heart block, 2 blocks apart) the area holds: counted greedily from the heart block outwards.
 fn seat_capacity(cells: &[[i32; 3]], heart: [i32; 3], keep: i32) -> usize {
-    let mut order: Vec<[i32; 3]> = cells.iter().copied().filter(|c| d2xz(*c, heart) >= i64::from(keep * keep)).collect();
-    order.sort_by_key(|c| (d2xz(*c, heart), c[0], c[2], c[1]));
     let mut taken: HashSet<(i32, i32)> = HashSet::new();
-    for c in order {
+    for c in cells.iter().copied().filter(|c| d2xz(*c, heart) >= i64::from(keep * keep)) {
         if !seat_crowded(&taken, c) {
             taken.insert((c[0], c[2]));
         }
     }
     taken.len()
+}
+
+/// The seats keep this many blocks from the heart block: 3 in a village of the settings' size, 4 for a crowd's wider area.
+fn seat_keep(keep: i32) -> i32 {
+    keep.clamp(3, 4)
 }
 
 impl World {
@@ -237,7 +240,7 @@ impl World {
         let mut cells = self.plaza_flood(cfg, heart, radius, max_cells);
         // VOX-BELL-SPREAD: a crowd needs a seat each (2 blocks apart); where the houses take the room the area grows (up to 32 blocks) along the paths and plazas until it has them
         let want = (gatherers + gatherers / 4) as usize;
-        while gatherers > 0 && radius < 32 && !cells.is_empty() && seat_capacity(&cells, heart, plaza_keep_out(cfg, radius)) < want {
+        while gatherers > 0 && radius < 32 && !cells.is_empty() && seat_capacity(&cells, heart, seat_keep(plaza_keep_out(cfg, radius))) < want {
             radius = (radius + 6).min(32);
             let disc = (f64::from(radius) * f64::from(radius) * std::f64::consts::PI) as i32;
             cells = self.plaza_flood(cfg, heart, radius, max_cells.max(disc).min(4096));
@@ -287,8 +290,8 @@ impl World {
             gatherers = 0;
         }
         let groups = (gatherers as usize / cfg.plaza_group_size.max(1) as usize).max(1);
-        let mut area = cells;
-        area.sort_by_key(|c| (c[0], c[2], c[1]));
+        // (the area stays in the flood's order: the nearest cell by the way a villager walks first)
+        let area = cells;
         let cells = area.len() as u32;
         let floor = self.vox_bell_floor(tup(heart));
         let floor_y = if floor == tup(heart) { heart[1] } else { floor.1 };
@@ -441,15 +444,20 @@ impl World {
             held.retain(|c, o| *o != id && self.entity_map.contains_key(o) && p.slots.get(o).is_some_and(|s| !s.none && s.cell == *c));
         }
         let p = self.vox.as_ref()?.rt.plazas.get(&key)?;
-        let keep = i64::from(p.keep.max(2));
+        let keep = i64::from(seat_keep(p.keep));
         let taken: HashSet<(i32, i32)> = held.keys().map(|c| (c[0], c[2])).collect();
+        // (the bell's own centre: the first free cell of the flood's order, the nearest by the walk; another centre: the nearest in a straight line)
+        let by_walk = (spot[0], spot[2]) == (bell[0], bell[2]);
         let mut best: Option<(i64, [i32; 3])> = None;
         for c in p.area.iter().copied() {
-            let d = d2xz(c, spot);
+            let d = if by_walk { 0 } else { d2xz(c, spot) };
             if best.is_some_and(|b| (d, c) >= b) || d2xz(c, bell) < keep * keep || seat_crowded(&taken, c) || !self.vox_stand_free(id, tup(c)) {
                 continue;
             }
             best = Some((d, c));
+            if by_walk {
+                break;
+            }
         }
         let seat = best.map(|b| b.1);
         if let Some(c) = seat {
@@ -787,11 +795,11 @@ mod tests {
         }
         assert_eq!(p.members.len(), 4, "12 gatherers, groups of about 3");
         assert!(sizes.iter().all(|n| *n <= 6) && sizes.iter().filter(|n| **n >= 2).count() >= 3, "{sizes:?}");
-        // the villagers stand on several different spots at once, inside the radius
-        let mut spots: Vec<[i32; 3]> = p.slots.values().map(|s| s.spot).collect();
-        spots.sort();
-        spots.dedup();
-        assert!(spots.len() >= 3, "{spots:?}");
+        // the villagers stand on seats of their own, round the bell (VOX-BELL-SPREAD), inside the radius
+        let mut seats: Vec<[i32; 3]> = p.slots.values().map(|s| s.cell).collect();
+        seats.sort();
+        seats.dedup();
+        assert_eq!(seats.len(), 12, "{seats:?}");
         for id in &ids {
             let a = super::super::walk_tests::at(&w, *id);
             assert!(a.0.abs() <= 12.0 && a.2.abs() <= 12.0);
@@ -969,7 +977,7 @@ mod tests {
                 let ds: Vec<f64> = ids.iter().map(|id| { let a = super::super::walk_tests::at(&w, *id); (a.0 - 0.5).hypot(a.2 - 0.5) }).collect();
                 let mean = ds.iter().sum::<f64>() / ds.len() as f64;
                 checked += 1;
-                spread_ok += (mean >= 4.0 && ds.iter().filter(|d| **d < 2.5).count() <= 1) as i32;
+                spread_ok += (mean >= 3.5 && ds.iter().filter(|d| **d < 2.5).count() <= 1) as i32;
                 assert!(ids.iter().all(|id| phase(&w, *id) == PHASE_PLAZA), "tick {t}: the gather and the meal run as the meeting area");
             }
         }

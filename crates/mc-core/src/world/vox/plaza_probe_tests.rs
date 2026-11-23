@@ -31,10 +31,14 @@ fn rows(hanging: bool) -> String {
     } else {
         bell(&mut w);
     }
-    house(&mut w, -8, -3, 2, 8, true, Some((-5, 2)));
-    house(&mut w, -2, 14, 2, 8, false, None);
-    house(&mut w, -14, -9, 2, 8, false, None);
-    house(&mut w, -14, 14, -8, -2, false, None);
+    house(&mut w, -15, -11, 2, 8, false, None);
+    house(&mut w, -8, -4, 2, 8, true, Some((-6, 2)));
+    house(&mut w, -1, 4, 2, 8, false, None);
+    house(&mut w, 7, 12, 2, 8, false, None);
+    house(&mut w, -14, -10, -8, -2, false, None);
+    house(&mut w, -7, -3, -8, -2, false, None);
+    house(&mut w, 0, 5, -8, -2, false, None);
+    house(&mut w, 8, 13, -8, -2, false, None);
     let ids: Vec<u64> = (0..20)
         .map(|i| {
             let id = villager(&mut w, -22.5 + (i % 30) as f64 * 1.5, 18.5, Prof::Unemployed);

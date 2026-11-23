@@ -30,10 +30,14 @@ fn house(w: &mut World, x0: i32, x1: i32, z0: i32, z1: i32, hollow: bool, doorwa
 fn lane_world(n: usize) -> (World, Vec<u64>) {
     let mut w = flat(cfg0());
     bell(&mut w);
-    house(&mut w, -8, -3, 2, 8, true, Some((-5, 2)));
-    house(&mut w, -2, 14, 2, 8, false, None);
-    house(&mut w, -14, -9, 2, 8, false, None);
-    house(&mut w, -14, 14, -8, -2, false, None);
+    house(&mut w, -15, -11, 2, 8, false, None);
+    house(&mut w, -8, -4, 2, 8, true, Some((-6, 2)));
+    house(&mut w, -1, 4, 2, 8, false, None);
+    house(&mut w, 7, 12, 2, 8, false, None);
+    house(&mut w, -14, -10, -8, -2, false, None);
+    house(&mut w, -7, -3, -8, -2, false, None);
+    house(&mut w, 0, 5, -8, -2, false, None);
+    house(&mut w, 8, 13, -8, -2, false, None);
     let ids = (0..n).map(|i| villager(&mut w, -22.5 + (i % 30) as f64 * 1.5, 18.5 + (i / 30) as f64 * 2.0, Prof::Unemployed)).collect();
     (w, ids)
 }
@@ -78,7 +82,7 @@ fn bellspread_a_crowd_in_a_lane_between_houses_stands_on_own_seats_in_the_open()
     spaced(&cells);
     for c in &cells {
         // none inside the hollow house (x -7..=-4, z 3..=7), none under any roof
-        assert!(!((-7..=-4).contains(&c.0) && (3..=7).contains(&c.2)), "{c:?} is inside a house");
+        assert!(!((-7..=-5).contains(&c.0) && (3..=7).contains(&c.2)), "{c:?} is inside a house");
         assert!((0..=9).all(|d| w.get_block(c.0, c.1 + 2 + d, c.2) != 4), "{c:?} is under a roof");
         assert!(c.0.pow(2) + c.2.pow(2) >= 4, "{c:?} beside the bell");
     }
@@ -132,15 +136,13 @@ fn bellspread_the_crowd_walks_to_its_seats_and_stands_spread_out() {
     let mut pos = Vec::new();
     for id in &ids {
         let a = at(&w, *id);
-        let goal = match &w.entity_map[id] {
-            Entity::PathMob(m) => m.goals.goals.iter().find_map(|(_, g)| if let Goal::VoxSchedule { phase, goto, .. } = g { (*phase == PHASE_PLAZA).then_some(*goto) } else { None }),
-            _ => None,
-        };
+        let plaza = w.vox.as_ref().unwrap().rt.plazas.values().next().unwrap();
+        let goal = plaza.slots.get(id).filter(|s| !s.none).map(|s| (s.cell[0], s.cell[1], s.cell[2]));
         if let Some(g) = goal {
             if (a.0 - f64::from(g.0) - 0.5).hypot(a.2 - f64::from(g.2) - 0.5) < 1.05 {
                 pos.push((a.0, a.2));
             }
-            assert!(!((-7.0..=-4.0).contains(&a.0) && (3.0..=7.0).contains(&a.2)), "a villager stands in the house: {a:?}");
+            assert!(!((-7.0..=-4.5).contains(&a.0) && (3.0..=7.0).contains(&a.2)), "a villager stands in the house: {a:?}");
         }
     }
     assert!(pos.len() >= 10, "{} of 20 stand on their seats: {:?}", pos.len(), ids.iter().map(|id| { let a = at(&w, *id); (((a.0 * 10.0).round() / 10.0, (a.2 * 10.0).round() / 10.0), w.vox.as_ref().unwrap().rt.plazas.values().next().and_then(|p| p.slots.get(id)).map(|s| (s.cell, s.none, s.epoch))) }).collect::<Vec<_>>());
@@ -232,10 +234,14 @@ fn placing_seats(p: Placing, lane: bool) {
     let mut w = flat(cfg0());
     if lane {
         // (the user's village: the bell on its post at the middle of a gravel lane between two rows of houses)
-        house(&mut w, -8, -3, 2, 8, true, Some((-5, 2)));
-        house(&mut w, -2, 14, 2, 8, false, None);
-        house(&mut w, -14, -9, 2, 8, false, None);
-        house(&mut w, -14, 14, -8, -2, false, None);
+        house(&mut w, -15, -11, 2, 8, false, None);
+        house(&mut w, -8, -4, 2, 8, true, Some((-6, 2)));
+        house(&mut w, -1, 4, 2, 8, false, None);
+        house(&mut w, 7, 12, 2, 8, false, None);
+        house(&mut w, -14, -10, -8, -2, false, None);
+        house(&mut w, -7, -3, -8, -2, false, None);
+        house(&mut w, 0, 5, -8, -2, false, None);
+        house(&mut w, 8, 13, -8, -2, false, None);
     } else {
         house(&mut w, 4, 10, -3, 3, false, None);
     }
@@ -248,7 +254,7 @@ fn placing_seats(p: Placing, lane: bool) {
     for c in &cells {
         assert_eq!(c.1, 61, "{p:?} lane {lane}: {c:?} is not on the ground");
         assert!(c.0.pow(2) + c.2.pow(2) >= 4, "{p:?} lane {lane}: {c:?} is under or beside the bell");
-        assert!(!((-7..=-4).contains(&c.0) && (3..=7).contains(&c.2)) || !lane, "{c:?} is inside a house");
+        assert!(!((-7..=-5).contains(&c.0) && (3..=7).contains(&c.2)) || !lane, "{c:?} is inside a house");
     }
     let floor = w.vox_bell_floor((0, by, 0));
     let mut seen = std::collections::HashSet::new();
