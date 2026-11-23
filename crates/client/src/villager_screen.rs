@@ -142,10 +142,12 @@ mod tests {
     const ENV: Env = Env { vulkan_built: true, vulkan_running: true, perf_layer_build: true };
 
     #[test]
-    fn the_window_lists_the_overhaul_then_its_nine_parts() {
+    fn the_window_lists_the_overhaul_then_its_ten_parts() {
         let rows = window_rows(ENV);
         assert_eq!(rows[0].key, MASTER);
-        assert_eq!(rows.len(), 10);
+        // (the nine server parts and Villager Looks, the client's part)
+        assert_eq!(rows.len(), 11);
+        assert!(rows.iter().any(|s| s.key == "vox_looks"));
         assert!(rows[1..].iter().all(|s| s.parent == Some(MASTER)));
     }
 
@@ -156,7 +158,8 @@ mod tests {
         assert!(rows.iter().all(|s| !model::greyed(s, ENV, &v)), "all on by default");
         v.apply(rows[0], &model::Edit::Set("off".into()), ENV);
         assert!(!model::greyed(rows[0], ENV, &v));
-        assert!(rows[1..].iter().all(|s| model::greyed(s, ENV, &v)));
+        // (Villager Looks is the client's, it works without the overhaul)
+        assert!(rows[1..].iter().all(|s| model::greyed(s, ENV, &v) == (s.key != "vox_looks")));
     }
 
     #[test]

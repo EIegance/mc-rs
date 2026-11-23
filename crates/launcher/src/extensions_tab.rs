@@ -241,15 +241,14 @@ impl ExtensionsTab {
                 ui.end_row();
             }
         });
-        // (VOX one switch: the sub-options of a switch fold out under it, greyed while it is off)
+        // (VOX one switch: the sub-options of a switch fold out under it, the ones that need it greyed while it is off)
         for parent in rows.iter().filter(|s| listed_on_page(s)) {
             let subs: Vec<&'static Setting> = rows.iter().copied().filter(|s| s.parent == Some(parent.key)).collect();
             if subs.is_empty() {
                 continue;
             }
-            let parent_on = store.is_on(parent.key);
             egui::CollapsingHeader::new("Customize").id_salt(("ext_sub", parent.key)).show(ui, |ui| {
-                ui.add_enabled_ui(parent_on, |ui| {
+                ui.scope(|ui| {
                     egui::Grid::new(("ext_sub_rows", parent.key)).num_columns(2).spacing([14.0, 7.0]).show(ui, |ui| {
                         for s in subs {
                             let enabled = s.needs.is_none_or(|k| store.is_on(k));

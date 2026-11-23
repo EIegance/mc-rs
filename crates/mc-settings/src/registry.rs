@@ -980,6 +980,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Interface, "Screens"),
     tog("vox_looks", Villagers, "Villager Looks", "on", Live)
         .ext()
+        .part_of("villager_overhaul")
         .hint("Villagers wear the hats, faces and level badges you draw as PNG files; without the files nothing changes.")
         .at(U::Gameplay, "Villagers"),
     tog("command_suggestions", Fixes, "Command Suggestions", "on", Live)
