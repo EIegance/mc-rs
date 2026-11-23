@@ -2,7 +2,8 @@
 //! villagers in one doorway, a walker and a villager standing in its way), with no to-and-fro.
 
 use super::schedule::{PHASE_GATHER, PHASE_WORK};
-use super::stand::{beside_order, ring_order, RING_MAX2, RING_MIN, STAND_TTL};
+use super::places::{AnchorKey, Ask, Claim, Kind, Prio, TTL};
+use super::stand::{beside_order, ring_order, RING_MAX2, RING_MIN};
 use super::walk_tests::{at, flat, put, run, spawn};
 use super::*;
 use crate::entity::Goal;
@@ -74,10 +75,29 @@ fn reversals(xs: &[f64]) -> usize {
     n
 }
 
-/// Takes a villager out of the map (its base for the claim calls); the claims need no ticking.
-fn base_of(w: &mut World, id: u64) -> crate::entity::PathMob {
-    let Some(Entity::PathMob(m)) = w.entity_map.remove(&id) else { panic!("a mob") };
-    *m
+/// A villager's base for the claim calls (its place in the world stays: a hold of a villager that is not in the world is free).
+fn base_of(w: &World, id: u64) -> EntityBase {
+    let b = w.entity_map[&id].base();
+    let mut e = EntityBase::new();
+    e.id = b.id;
+    e.uuid = b.uuid;
+    e.x = b.x;
+    e.y = b.y;
+    e.z = b.z;
+    e
+}
+
+/// The station claim of the schedule's goto: nearest cell beside the block first.
+fn station(w: &mut World, id: u64, p: [i32; 3]) -> Claim {
+    let e = base_of(w, id);
+    w.place_ask(i32::MIN, id, AnchorKey { kind: Kind::Station, at: p }, Prio::Social, 0, 0, Ask { near: Some((e.x, e.z)), ..Ask::default() })
+}
+
+fn cell_of(c: Claim) -> (i32, i32, i32) {
+    match c {
+        Claim::Seat { cell, .. } | Claim::Queue { cell, .. } => (cell[0], cell[1], cell[2]),
+        c => panic!("{c:?}"),
+    }
 }
 
 // ---- the claim rules -------------------------------------------------------------------------------------------------------------------------------------------
@@ -101,9 +121,9 @@ fn the_ring_has_room_for_twenty_even_cells_within_the_gathering_reach() {
 fn six_villagers_at_one_station_take_the_four_sides_then_the_diagonals() {
     let mut w = flat(cfg_plain());
     put(&mut w, 0, 61, 0, i32::from(Prof::Armorer.workstation().expect("a workstation")), 0);
-    let mobs: Vec<_> = (0..6).map(|i| spawn(&mut w, 10.5, 0.5 + f64::from(i) * 0.1, VoxVillager::fresh(0))).collect::<Vec<_>>().into_iter().map(|id| base_of(&mut w, id)).collect();
+    let ids: Vec<_> = (0..6).map(|i| spawn(&mut w, 10.5, 0.5 + f64::from(i) * 0.1, VoxVillager::fresh(0))).collect();
     w.time = 100;
-    let got: Vec<_> = mobs.iter().map(|m| w.vox_stand_beside(&m.base, (0, 61, 0))).collect();
+    let got: Vec<_> = ids.iter().map(|id| cell_of(station(&mut w, *id, [0, 61, 0]))).collect();
     let set: HashSet<_> = got.iter().copied().collect();
     assert_eq!(set.len(), 6, "distinct: {got:?}");
     assert_eq!(got[0], (1, 61, 0), "the side nearest the walker first");
@@ -111,8 +131,8 @@ fn six_villagers_at_one_station_take_the_four_sides_then_the_diagonals() {
     assert_eq!(sides, HashSet::from([(1, 61, 0), (-1, 61, 0), (0, 61, 1), (0, 61, -1)]), "{got:?}");
     assert!(got[4..].iter().all(|c| c.0.abs() == 1 && c.2.abs() == 1), "then the diagonals: {got:?}");
     // the same villager asking again keeps its own cell
-    assert_eq!(w.vox_stand_of(mobs[0].base.id), Some((1, 61, 0)));
-    assert_eq!(w.vox_stand_beside(&mobs[0].base, (0, 61, 0)), (1, 61, 0));
+    assert_eq!(w.place_of(ids[0]).map(|(_, c)| cell_of(c)), Some((1, 61, 0)));
+    assert_eq!(cell_of(station(&mut w, ids[0], [0, 61, 0])), (1, 61, 0));
 }
 
 #[test]
@@ -121,23 +141,22 @@ fn a_claim_not_refreshed_goes_stale_and_a_release_frees_it_at_once() {
     put(&mut w, 0, 61, 0, i32::from(Prof::Armorer.workstation().expect("a workstation")), 0);
     let a = spawn(&mut w, 10.5, 0.5, VoxVillager::fresh(0));
     let b = spawn(&mut w, 10.5, 0.5, VoxVillager::fresh(0));
-    let (ma, mb) = (base_of(&mut w, a), base_of(&mut w, b));
     w.time = 100;
-    assert_eq!(w.vox_stand_beside(&ma.base, (0, 61, 0)), (1, 61, 0));
-    assert_ne!(w.vox_stand_beside(&mb.base, (0, 61, 0)), (1, 61, 0), "taken");
-    w.vox_stand_release(b);
+    assert_eq!(cell_of(station(&mut w, a, [0, 61, 0])), (1, 61, 0));
+    assert_ne!(cell_of(station(&mut w, b, [0, 61, 0])), (1, 61, 0), "taken");
+    w.place_release(b);
     // a refresh keeps it past the time to live
-    w.time = 100 + STAND_TTL - 10;
-    w.vox_stand_refresh(a);
-    w.time = 100 + STAND_TTL + 20;
-    assert_ne!(w.vox_stand_beside(&mb.base, (0, 61, 0)), (1, 61, 0), "refreshed: still a's");
-    w.vox_stand_release(b);
+    w.time = 100 + TTL - 10;
+    assert!(w.place_refresh(a).is_some());
+    w.time = 100 + TTL + 20;
+    assert_ne!(cell_of(station(&mut w, b, [0, 61, 0])), (1, 61, 0), "refreshed: still a's");
+    w.place_release(b);
     // not refreshed: free for the next one
-    w.time = 100 + 2 * STAND_TTL + 30;
-    assert_eq!(w.vox_stand_beside(&mb.base, (0, 61, 0)), (1, 61, 0), "stale: b takes it");
-    assert_eq!(w.vox_stand_of(a), None);
-    w.vox_stand_release(b);
-    assert!(w.vox_stand_free(a, (1, 61, 0)), "released");
+    w.time = 100 + 2 * TTL + 30;
+    assert_eq!(cell_of(station(&mut w, b, [0, 61, 0])), (1, 61, 0), "stale: b takes it");
+    assert_eq!(w.place_of(a), None);
+    w.place_release(b);
+    assert!(w.place_cell_free(a, [1, 61, 0]), "released");
 }
 
 #[test]
@@ -172,7 +191,9 @@ fn twenty_villagers_gathering_at_the_bell_stand_on_distinct_cells() {
     let mut claims = HashSet::new();
     for &id in &vs {
         assert_eq!(phase(&w, id), PHASE_GATHER, "{id} gathers");
-        let c = w.vox_stand_of(id).expect("a stand cell");
+        let (k, c) = w.place_of(id).expect("a stand cell");
+        assert_eq!(k.kind, Kind::Ring);
+        let c = cell_of(c);
         assert!(c.0.abs().max(c.2.abs()) >= RING_MIN && c.0 * c.0 + c.2 * c.2 <= RING_MAX2, "{c:?} is on the ring");
         assert!(claims.insert(c), "two villagers hold {c:?}");
     }
@@ -186,7 +207,7 @@ fn twenty_villagers_gathering_at_the_bell_stand_on_distinct_cells() {
         let p = at(&w, id);
         let c = (floor_d(p.0), floor_d(p.2));
         assert!(cells.insert(c), "two villagers stand in {c:?}");
-        let own = w.vox_stand_of(id).expect("a cell");
+        let own = cell_of(w.place_of(id).expect("a cell").1);
         home += i32::from((own.0, own.2) == c);
     }
     assert!(standing >= 16, "{standing} of 20 standing");

@@ -137,6 +137,8 @@ pub struct VoxRuntime {
     pub covered_chunks: std::collections::HashSet<(i32, i32)>,
     /// E1: the chunks each village (record index) flagged tonight; `covered_chunks` is their union (a village removes exactly what it added).
     pub covered_by: std::collections::HashMap<usize, Vec<(i32, i32)>>,
+    /// VOX-CLERIC-SUMMON: the live minions and the clerics' casts and cooldowns (`world/vox/minions.rs`; never saved).
+    pub minions: crate::world::vox::minions::MinionRt,
     /// E2: the world time each cleric (entity id) may splash again.
     pub cleric_cd: std::collections::HashMap<u64, i64>,
     /// A5 audit: the world time before which a producer or porter (entity id) whose delivery pick found nothing to carry does not look again.
@@ -223,12 +225,18 @@ pub struct VoxRuntime {
     /// Playtest 0.7.16 item 6: the guards' alert of a village (village id -> (ends at, the cell of the attack)): an attack on a villager, a siege, a monster inside
     /// the village wake and arm the guards (`world/vox/guards.rs`); runtime, never saved.
     pub guard_alert: std::collections::HashMap<i32, (i64, (i32, i32, i32))>,
+    /// VOX places (`world/vox/places.rs`): the seats of the meeting areas, held by the villagers; runtime, never saved.
+    pub places: crate::world::vox::places::PlacesRt,
     /// AI-5 (M6): the stand cells the villagers claimed and the giving way (`world/vox/stand.rs`).
     pub stand: crate::world::vox::stand::StandRt,
     /// VOX-COMBAT (playtest 0.7.17): the gear commitment, the alert's sides, the door queue, the leash's shunned targets (`world/vox/combat.rs`; never saved).
     pub combat: crate::world::vox::combat::CombatRt,
     /// VOX-GUARD-DEFEND-2: the creepers and the infested houses of the villages, the retreats and the blast being recorded (`world/vox/menace.rs`; never saved).
     pub menace: crate::world::vox::menace::MenaceRt,
+    /// VOX-DOOR-WARDEN: the guards holding the doors of houses with children during an alarm (`world/vox/warden.rs`; never saved).
+    pub warden: crate::world::vox::warden::WardenRt,
+    /// VOX-RALLY: the guards that joined a standing guard, the victory poses and the kills waiting for one (`world/vox/rally.rs`; never saved).
+    pub rally: crate::world::vox::rally::RallyRt,
     /// VOX-GUARD-TACTICS: the archers' walks to a line of sight, the swordsmen's cover (`world/vox/vantage.rs`; never saved).
     pub vantage: crate::world::vox::vantage::VantageRt,
 }

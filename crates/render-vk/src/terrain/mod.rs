@@ -46,6 +46,7 @@ pub mod occlude;
 pub mod octree;
 pub mod pass;
 pub mod renderer;
+pub mod slab;
 pub mod solid;
 pub mod vertex;
 

@@ -24,7 +24,7 @@ fn a_config_without_sizes_hashes_as_before() {
 #[test]
 fn sizes_round_trip_validate_and_change_the_hash() {
     let mut c = WorldgenConfig::vanilla();
-    c.gen.layers.biome_sizes = vec![BiomeSize { biome: 2, size: 2.0 }, BiomeSize { biome: 4, size: 0.5 }];
+    c.gen.layers.biome_sizes = vec![BiomeSize { biome: 2, size: 2.0, share_draw: true }, BiomeSize { biome: 4, size: 0.5, share_draw: true }];
     assert!(c.validate().is_empty(), "{:?}", c.validate());
     assert_ne!(c.content_hash(), WorldgenConfig::vanilla().content_hash());
     let back = WorldgenConfig::from_json_str(&c.canonical_json()).unwrap();
@@ -42,9 +42,9 @@ fn bad_sizes_are_named() {
         c.gen.layers.biome_sizes = list;
         paths(&c)
     };
-    assert_eq!(bad(vec![BiomeSize { biome: 2, size: 9.0 }]), ["layers.biome_sizes[0].size"]);
-    assert_eq!(bad(vec![BiomeSize { biome: 2, size: 0.0 }]), ["layers.biome_sizes[0].size"]);
-    assert_eq!(bad(vec![BiomeSize { biome: 2, size: f64::NAN }]), ["layers.biome_sizes[0].size"]);
-    assert_eq!(bad(vec![BiomeSize { biome: 999, size: 2.0 }]), ["layers.biome_sizes[0].biome"]);
-    assert_eq!(bad(vec![BiomeSize { biome: 2, size: 2.0 }, BiomeSize { biome: 2, size: 3.0 }]), ["layers.biome_sizes[1].biome"]);
+    assert_eq!(bad(vec![BiomeSize { biome: 2, size: 9.0, share_draw: true }]), ["layers.biome_sizes[0].size"]);
+    assert_eq!(bad(vec![BiomeSize { biome: 2, size: 0.0, share_draw: true }]), ["layers.biome_sizes[0].size"]);
+    assert_eq!(bad(vec![BiomeSize { biome: 2, size: f64::NAN, share_draw: true }]), ["layers.biome_sizes[0].size"]);
+    assert_eq!(bad(vec![BiomeSize { biome: 999, size: 2.0, share_draw: true }]), ["layers.biome_sizes[0].biome"]);
+    assert_eq!(bad(vec![BiomeSize { biome: 2, size: 2.0, share_draw: true }, BiomeSize { biome: 2, size: 3.0, share_draw: true }]), ["layers.biome_sizes[1].biome"]);
 }

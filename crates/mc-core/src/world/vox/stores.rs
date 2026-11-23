@@ -215,11 +215,19 @@ impl World {
         if v.flags & crate::vox_ext::types::flag::WORKED == 0 {
             return;
         }
+        let before = v.work_day;
         match v.prof {
             Prof::Farmer | Prof::Fisherman | Prof::Butcher => self.vox_food_work(cfg, e, ax, job, day),
             Prof::Armorer | Prof::Weaponsmith => self.vox_smith_work(cfg, ax, job, day),
             Prof::Fletcher => self.vox_fletcher_work(cfg, ax, job, day),
             _ => {}
+        }
+        // (VOX places P2: a producer that has just made its goods looks for something to carry at once, not after the 600-tick wait of an empty look: the day's last walk
+        // of a high-level smith needs the end of its work window)
+        if ax.vil.vox.as_deref().is_some_and(|v| v.work_day != before) {
+            if let Some(w) = self.vox.as_mut() {
+                w.rt.deliver_cd.remove(&e.id);
+            }
         }
     }
 

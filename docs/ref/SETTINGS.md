@@ -46,7 +46,7 @@ Every key of the settings registry: 347 rows on 9 pages, in registry order, one 
 | **Atmosphere** | | | | | | | |
 | `biome_atmosphere` | Biome Atmosphere | `off` | on / off | `MC_GFX_BIOME_ATMOSPHERE` | Live | Low cost | A world's packs may bring drifting particles (Vulkan only) and haze for their biomes; off draws none. |
 | `atmos_particles` | Atmosphere Particles | `auto` | `auto` / `off` / `low` / `medium` / `high` | `MC_GFX_ATMOS_PARTICLES` | Live | Medium cost | The most atmosphere particles alive at once; Auto picks by your graphics card. |
-| `atmos_fog` | Atmosphere Fog | `auto` | `auto` / `off` / `simple` | `MC_GFX_ATMOS_FOG` | Live | No cost | The haze a biome's profile brings: a tint of the fog and sky and a nearer fog end; Off keeps the game's fog. |
+| `atmos_fog` | Atmosphere Fog | `auto` | `auto` / `off` / `simple` / `full` | `MC_GFX_ATMOS_FOG` | Live | No cost | A biome's haze: Simple tints the fog and brings it nearer; Full (Vulkan) is a drifting height fog. |
 | **Distant Terrain** | | | | | | | |
 | `lod` | Distant Terrain | `off` | on / off | - | Live | Medium cost | Draws simplified terrain past the render distance, up to Terrain Distance and the server's limit; off changes nothing. |
 | `lod_distance` | Terrain Distance | `80` | 16..256 step 8 | - | Live | Medium cost | How many chunks away the distant terrain reaches; a server may allow less. |
@@ -236,6 +236,7 @@ Every key of the settings registry: 347 rows on 9 pages, in registry order, one 
 | `vox_guards` | Guards | `on` | on / off | - | Next world | - | The guard profession and the guard post; the smiths of the village arm the guards. |
 | `vox_patrols` | Guard Patrols | `on` | on / off | - | Next world | - | Guards form ranked patrol groups that march out at dusk and keep monsters away from the walls. |
 | `vox_cleric_magic` | Cleric Magic | `on` | on / off | - | Next world | - | Clerics splash potions to defend the village by day; high-level clerics support a patrol at night. |
+| `vox_cleric_summon` | Cleric Summons | `on` | on / off | - | Next world | - | In a village fight, a master cleric conjures two or three spectral minions that fight the monsters for half a minute. |
 | `vox_village_life` | Village Life | `on` | on / off | - | Next world | - | Funerals, feasts, village tiers, a food chest at the bell, animal pens, moving house and clothing. |
 | `vox_hostile` | Hostile Villages | `on` | on / off | - | Next world | - | About one new village in twenty is held by bandits; kill their guards to conquer it and open its vault. |
 | `vox_village_work` | Village Work | `on` | on / off | - | Next world | - | Villagers meet on open ground, hand out food, keep workstation stores, deliver goods and farm like 1.14. |

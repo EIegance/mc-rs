@@ -21,7 +21,11 @@ struct Frame {
     lightmap: array<vec4<u32>, 64>,
     // the custom fog curve's 16 points (x, y, x, y per vec4), used with fog mode 4
     curve: array<vec4<f32>, 8>,
+    // ATM-4 (the biome atmosphere's Full fog, `parts/atmos.wgsl`): the haze block; zeros (density 0) = the shader's output is exactly what it was without it
+    atm: Atmos,
 }
+
+//#include "parts/atmos.wgsl"
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(0) var tex: texture_2d<f32>;
@@ -45,6 +49,8 @@ struct VsOut {
     @location(2) @interpolate(perspective, centroid) fog_coord: f32,
     // ATM-2: 1 for an additive instance (flags bit 3): its fog fades it out instead of mixing in the fog colour
     @location(3) @interpolate(flat) additive: u32,
+    // ATM-4: the camera-relative position in world axes (the haze's ray); zero while the haze is off, where nothing reads it
+    @location(4) atm_rel: vec3<f32>,
 }
 
 fn lm_texel(x: u32, y: u32) -> vec3<f32> {
@@ -128,6 +134,9 @@ fn vs_main(@builtin(vertex_index) vi: u32, inst: Inst) -> VsOut {
     out.uv = uv;
     out.color = vec4<f32>(inst.color.rgb * lightmap_color(light), inst.color.a);
     out.additive = (inst.flags >> 3u) & 1u;
+    if (frame.atm.haze.w > 0.0) {
+        out.atm_rel = atmos_rel(frame.atm, eye.xyz);
+    }
     if (frame.misc.x != 0u) {
         out.fog_coord = length(eye.xyz);
     } else {
@@ -171,6 +180,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // glAlphaFunc(GL_GREATER, 0.003921569)
     if (col.a <= 0.003921569) {
         discard;
+    }
+    // ATM-4: the haze before the game's own fog. An additive sprite adds light, so the haze only dims it (it must not add the haze colour); every other
+    // particle blends toward the haze colour like terrain does. The Deep's dust is fogged like any particle.
+    if (frame.atm.haze.w > 0.0) {
+        if (in.additive != 0u) {
+            col = vec4<f32>(col.rgb * atmos_t(frame.atm, in.atm_rel), col.a);
+        } else {
+            col = vec4<f32>(atmos_apply(frame.atm, in.atm_rel, in.clip.xy, col.rgb), col.a);
+        }
     }
     let mode = u32(frame.fog.x + 0.5);
     var f = 1.0;

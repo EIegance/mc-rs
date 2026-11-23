@@ -476,6 +476,10 @@ impl World {
         if self.vox_menace_backoff(e, l, nav, ax, true).is_some() {
             return Intent::Evade;
         }
+        // 1b. VOX-DOOR-WARDEN hook: a guard holding a door does not chase a monster far from it, and no stance moves it off its door (a lit fuse still comes first)
+        if self.vox_is_warden(e.id) {
+            return if self.vox_warden_leash(e, l, nav, ax) { Intent::Stance } else { Intent::Chase };
+        }
         // 2. Vantage (VOX-GUARD-TACTICS): an archer on a creeper (or a target only it can shoot) walks to a line of sight, or stands and shoots (`vantage.rs`)
         if self.vox_vantage_move(e, l, nav, ax) {
             return Intent::Vantage;

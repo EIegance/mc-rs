@@ -115,7 +115,10 @@ impl World {
                         let hit = Self::living_take_damage_from(self, &mut m.base, &mut m.living, total, false, false, None, Some(attacker));
                         if hit {
                             // MonsterEntity: no rider or vehicle, not itself: the walk target is the attacker
-                            m.mob.walk_target = Some(attacker.id);
+                            // (VOX-CLERIC-SUMMON: a spectral minion never turns on whoever hits it: `vox_minions_tick` picks its targets)
+                            if !m.living.minion {
+                                m.mob.walk_target = Some(attacker.id);
+                            }
                             // ZombieEntity: the attack target, else the walk target (just set, alive), else the attacker:
                             // always a target here. Reinforcements: hard difficulty only (no draw before)
                             if matches!(m.kind, MobKind::Zombie | MobKind::ZombiePigman) {

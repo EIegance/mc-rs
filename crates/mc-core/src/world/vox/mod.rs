@@ -37,12 +37,14 @@ pub mod kids;
 pub mod kids_play;
 pub mod larder;
 pub mod menace; // VOX-GUARD-DEFEND-2
+pub mod minions; // VOX-CLERIC-SUMMON
 pub mod vantage; // VOX-GUARD-TACTICS
 pub mod moments;
 pub mod moving;
 pub mod nbt;
 pub mod patrols;
 pub mod pens;
+pub mod places;
 pub mod plaza;
 pub mod poi;
 pub mod rules;
@@ -59,6 +61,8 @@ pub mod threat;
 pub mod tiers;
 pub mod village_data;
 pub mod walk;
+pub mod warden; // VOX-DOOR-WARDEN
+pub mod rally; // VOX-RALLY
 #[cfg(test)]
 mod a5_audit_tests;
 #[cfg(test)]
@@ -102,6 +106,8 @@ mod fight_bench_tests;
 #[cfg(test)]
 mod menace_tests;
 #[cfg(test)]
+mod warden_tests; // VOX-DOOR-WARDEN, VOX-RALLY
+#[cfg(test)]
 mod vantage_tests;
 #[cfg(test)]
 mod fight3_tests;
@@ -125,6 +131,8 @@ mod h2_tests;
 mod kids_tests;
 #[cfg(test)]
 mod stand_tests;
+#[cfg(test)]
+mod minions_tests;
 
 /// What the per-villager dawn slots (moving, pens, clothing, the guard's morale and gear) read: filled by `vox_dawn_eval` (alpha 2 contract).
 pub(in crate::world) struct DawnV<'a> {

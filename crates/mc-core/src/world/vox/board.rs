@@ -255,7 +255,9 @@ impl World {
             });
             let vox = self.vox.as_ref().expect("vox");
             for (id, p, kit, bow, target, range, patrol) in cands {
-                if patrol || vox.rt.assign.contains_key(&id) {
+                // (a door warden holds its door: it fights what comes to it through its own pick, never a board slot; cleric minions are no villagers and
+                // no MONSTER-class entities, so they are neither guards nor threats here)
+                if patrol || vox.rt.assign.contains_key(&id) || self.vox_is_warden(id) {
                     continue;
                 }
                 let mine = match self.entity_map.get(&id) {

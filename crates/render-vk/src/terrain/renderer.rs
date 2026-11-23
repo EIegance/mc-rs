@@ -41,7 +41,8 @@ use super::draw::{self, DrawCmd, Ring};
 use super::gpu::{self, align16, Buf};
 use super::gpucull::{self, CullPass, GpuCull, LayerEntry, ListSrc, PassPlan, RegionDraw};
 use super::occlude::{self, OccStats, Occlusion, OcclusionMode};
-use super::gpuorder::{GpuOrder, OrderedList, Segment};
+use super::gpuorder::{GpuOrder, OrderedList, Segment, LIST_WORDS};
+use super::slab::SlabPlan;
 use super::octree::{Class, Frustum, PassCull};
 use super::dynlight::DynLights;
 use super::pass::{self, PassParams};
@@ -54,7 +55,7 @@ use crate::frame::{PassTarget, WorldPass};
 /// Passes a frame can record (more are dropped with one warning).
 const MAX_PASSES: usize = 32;
 /// Bytes between the pass uniform blocks of a slot's buffer (the largest `minUniformBufferOffsetAlignment` Vulkan allows).
-const UNIFORM_STRIDE: u64 = 2048;
+const UNIFORM_STRIDE: u64 = 2304;
 const _: () = assert!(UNIFORM_STRIDE as usize >= pass::UNIFORM_SIZE && UNIFORM_STRIDE.is_multiple_of(256));
 /// Bytes of a section table entry (`SectionEntry` of `terrain.wgsl`).
 pub const TABLE_ENTRY_SIZE: usize = 32;
@@ -135,7 +136,16 @@ impl TerrainStats {
             } else {
                 format!("VK terrain: {}/{} sections, {} culled, {}/{} regions out", f.drawn, f.listed, f.culled, f.regions_culled, f.regions)
             },
-            format!("VK draws: {} calls, {} commands, {} passes, {:.2} ms", f.calls, f.commands, self.passes, f64::from(f.record_us) / 1000.0),
+            format!(
+                "VK draws: {} calls ({} opaque, {} water, {} water depth), {} commands, {} passes, {:.2} ms",
+                f.calls,
+                f.opaque_calls,
+                f.translucent_calls,
+                f.translucent_depth_calls,
+                f.commands,
+                self.passes,
+                f64::from(f.record_us) / 1000.0
+            ),
             format!("VK quads: {} drawn, {} back-facing skipped", f.quads_drawn, f.quads_skipped),
             format!(
                 "VK vertices: {} B each, {:.0} B a section ({} sections, {:.1} MB, palettes {:.1} MB)",
@@ -171,6 +181,11 @@ pub struct DrawStats {
     /// Indirect commands (or plain draws) and draw calls (`vkCmdDrawIndexed*`).
     pub commands: u32,
     pub calls: u32,
+    /// CLI-CPU-SMALL (measure only): the draw calls of `calls` by pass kind: the opaque layer, the blended translucent (water) layer, and its depth-only twin.
+    /// The ordered translucent passes break into one call per run of one region's arena, so this is the count a shared arena would cut.
+    pub opaque_calls: u32,
+    pub translucent_calls: u32,
+    pub translucent_depth_calls: u32,
     /// Microseconds the CPU spent recording the frame's terrain passes (uniforms, binds, the draw lists, the draw commands, the culling dispatches).
     pub record_us: u32,
     /// Passes whose commands the GPU made (VK11), the sections it was given, and the region draws (`vkCmdDrawIndexedIndirectCount`) recorded for them.
@@ -194,6 +209,9 @@ impl DrawStats {
         self.quads_drawn += o.quads_drawn;
         self.commands += o.commands;
         self.calls += o.calls;
+        self.opaque_calls += o.opaque_calls;
+        self.translucent_calls += o.translucent_calls;
+        self.translucent_depth_calls += o.translucent_depth_calls;
         self.record_us += o.record_us;
         self.gpu_passes += o.gpu_passes;
         self.gpu_listed += o.gpu_listed;
@@ -280,6 +298,8 @@ struct Scratch {
     ordered: OrderedList,
     region_state: Vec<u8>,
     region_arena: Vec<vk::Buffer>,
+    /// (CLI-WATER-DRAWS) the first vertex of the region's arena in `region_arena`'s buffer, per region slot.
+    region_base: Vec<u32>,
 }
 
 /// A section layer's uploaded mesh and the palette form that went to the GPU for it (SOD-5), as the self-check keeps them.
@@ -368,8 +388,16 @@ struct AtlasRegion {
     rgba: Vec<u8>,
 }
 
+/// The layer whose region arenas are ranges of shared slabs (CLI-WATER-DRAWS: the translucent layer, drawn in the game's order across regions).
+const SLAB_LAYER: usize = 1;
+
 struct PhysArena {
-    buf: Buf,
+    /// The vertex buffer the arena is in: its own (`own`), or the slab `slab` it is a range of.
+    buffer: vk::Buffer,
+    own: Option<Buf>,
+    slab: Option<usize>,
+    /// The first vertex of the arena in `buffer` (0 for an arena of its own).
+    base: u32,
     /// The buffer's size in vertices.
     capacity: u32,
     /// Bytes a vertex of the buffer takes: [`VERTEX_SIZE`] or [`PALETTE_VERTEX_SIZE`] (the mode the buffer was made in).
@@ -400,6 +428,9 @@ struct Inner {
     dev: Arc<Device>,
     book: Book,
     phys: HashMap<(RegionKey, usize), PhysArena>,
+    /// The shared buffers of the [`SLAB_LAYER`]'s arenas (`slab_bufs[n]` is the buffer of slab `n` of `slabs`).
+    slabs: SlabPlan,
+    slab_bufs: Vec<Option<Buf>>,
     pending: Vec<Pending>,
     atlas: Option<AtlasState>,
     atlas_generation: u64,
@@ -1130,7 +1161,7 @@ impl Terrain {
     /// The commands the ordered translucent pass made for pass `pass` of the last frame (needs [`Terrain::set_gpu_readback`] set before the frame,
     /// and the frame done): one entry per segment (a run of the list in one region), in the order the segments are drawn, each with its commands in
     /// the order they are drawn.
-    pub fn gpu_commands_ordered(&self, pass: usize) -> Vec<(RegionKey, Vec<DrawCmd>)> {
+    pub fn gpu_commands_ordered(&self, pass: usize) -> Vec<Vec<(RegionKey, DrawCmd)>> {
         let mut g = self.lock();
         let g = &mut *g;
         let slot = g.last_slot;
@@ -1141,7 +1172,8 @@ impl Terrain {
             .map(|r| Segment { first: (r.cmd_offset / draw::CMD_SIZE as u64) as u32, len: r.cap, region_slot: r.region_slot, arena: r.arena })
             .collect();
         let per_segment = order.read_back(slot, plan.made_by, &segments);
-        per_segment.into_iter().zip(&segments).filter_map(|(cmds, s)| plan.keys.get(s.region_slot as usize).copied().flatten().map(|k| (k, cmds))).collect()
+        // (a segment can hold the sections of many regions: each command's region is its section's, by the table slot in its first instance)
+        per_segment.into_iter().map(|cmds| cmds.into_iter().filter_map(|c| g.book.section(c.first_instance).map(|r| (r.region, c))).collect()).collect()
     }
 
     /// What the ordered translucent pass should make for a pass over `handles`, by the Rust twin of the shader: the commands in the list's order,
@@ -1295,6 +1327,8 @@ impl Inner {
         let mut me = Inner {
             book: Book::new(),
             phys: HashMap::new(),
+            slabs: SlabPlan::default(),
+            slab_bufs: Vec::new(),
             pending: Vec::new(),
             atlas: None,
             atlas_generation: 0,
@@ -1932,10 +1966,18 @@ impl Inner {
         for region in self.book.release_upto(threshold) {
             for l in 0..LAYERS {
                 if let Some(p) = self.phys.remove(&(region, l)) {
-                    let mut buf = p.buf;
                     // (nothing read it any more: every earlier user is done, or it would still hold a section)
-                    buf.destroy(&self.dev);
+                    match (p.own, p.slab) {
+                        (Some(mut buf), _) => buf.destroy(&self.dev),
+                        (None, Some(slab)) => self.slabs.free_now(slab, p.base, p.capacity),
+                        (None, None) => {}
+                    }
                 }
+            }
+        }
+        for slab in self.slabs.release_upto(threshold) {
+            if let Some(mut b) = self.slab_bufs.get_mut(slab).and_then(Option::take) {
+                b.destroy(&self.dev);
             }
         }
         while let Some((tag, _)) = self.retired.front() {
@@ -2030,30 +2072,54 @@ impl Inner {
         if have >= want {
             return Ok(false);
         }
-        let buf = Self::arena_buf(
-            &self.dev,
-            self.arena_loc,
-            "terrain arena",
-            u64::from(want) * u64::from(stride),
-            vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC,
-        )?;
+        let usage = vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC;
+        let fresh = if layer == SLAB_LAYER {
+            let placed = self.slabs.alloc(stride, want);
+            if let Some(cap) = placed.new_capacity {
+                match Self::arena_buf(&self.dev, self.arena_loc, "terrain slab", u64::from(cap) * u64::from(stride), usage) {
+                    Ok(b) => {
+                        if self.slab_bufs.len() <= placed.slab {
+                            self.slab_bufs.resize_with(placed.slab + 1, || None);
+                        }
+                        self.slab_bufs[placed.slab] = Some(b);
+                    }
+                    Err(e) => {
+                        self.slabs.forget(placed.slab);
+                        return Err(e);
+                    }
+                }
+            }
+            let buffer = self.slab_bufs.get(placed.slab).and_then(Option::as_ref).map_or(vk::Buffer::null(), |b| b.buffer);
+            PhysArena { buffer, own: None, slab: Some(placed.slab), base: placed.base, capacity: want, stride, copy_frame: 0 }
+        } else {
+            let buf = Self::arena_buf(&self.dev, self.arena_loc, "terrain arena", u64::from(want) * u64::from(stride), usage)?;
+            PhysArena { buffer: buf.buffer, own: Some(buf), slab: None, base: 0, capacity: want, stride, copy_frame: 0 }
+        };
         let copy_frame = self.tag();
-        let old = self.phys.insert((region, layer), PhysArena { buf, capacity: want, stride, copy_frame: 0 });
+        let (new, new_base) = (fresh.buffer, fresh.base);
+        let old = self.phys.insert((region, layer), fresh);
         let mut copied = false;
         let mut copy_bytes = 0u64;
         if let Some(old) = old {
             // (an arena of the other vertex form holds nothing that is alive: the sections were dropped when the form changed; frames in flight keep reading it)
             if old.stride == stride {
-                let copy = vk::BufferCopy::default().size(u64::from(old.capacity) * u64::from(stride));
-                let new = self.phys.get(&(region, layer)).map_or(vk::Buffer::null(), |p| p.buf.buffer);
-                unsafe { self.dev.raw().cmd_copy_buffer(cmd, old.buf.buffer, new, &[copy]) };
+                // (in one slab the two ranges do not overlap: the old one is still allocated)
+                let copy = vk::BufferCopy::default().src_offset(u64::from(old.base) * u64::from(stride)).dst_offset(u64::from(new_base) * u64::from(stride)).size(u64::from(old.capacity) * u64::from(stride));
+                unsafe { self.dev.raw().cmd_copy_buffer(cmd, old.buffer, new, &[copy]) };
                 copied = true;
                 copy_bytes = copy.size;
                 if let Some(p) = self.phys.get_mut(&(region, layer)) {
                     p.copy_frame = copy_frame;
                 }
             }
-            self.retire(Retired::Buf(old.buf));
+            match (old.own, old.slab) {
+                (Some(buf), _) => self.retire(Retired::Buf(buf)),
+                (None, Some(slab)) => {
+                    let tag = self.tag();
+                    self.slabs.free_after(slab, old.base, old.capacity, tag);
+                }
+                (None, None) => {}
+            }
         }
         // (P-1: a buffer made: the first of a region's layer or a growth with its copy)
         crate::emu::rt_stats::arena_grow(copy_bytes);
@@ -2100,6 +2166,14 @@ impl Inner {
         Buf::new(dev, name, size, usage, loc).or_else(|_| Buf::new(dev, name, size, usage, MemoryLocation::GpuOnly))
     }
 
+    /// GP-6: whether the buffer an arena is in (its own, or its slab's) is host-mapped.
+    fn arena_host_mapped(&self, a: &PhysArena) -> bool {
+        match a.slab {
+            Some(slab) => self.slab_bufs.get(slab).and_then(Option::as_ref).is_some_and(Buf::is_host_mapped),
+            None => a.own.as_ref().is_some_and(Buf::is_host_mapped),
+        }
+    }
+
     /// GP-6: which parts of an upload are written straight into the arena (vertex bytes, palette words) instead of staged and copied by the GPU.
     /// Only a buffer that is mapped, and not one that a growth copy of this frame or of a frame still in flight writes the old contents into (the copy would
     /// land over bytes written now). A layer re-sorted in its place is staged too: its range is the one the frames in flight draw from, and the GPU copy
@@ -2114,7 +2188,7 @@ impl Inner {
             .book
             .section(p.slot)
             .and_then(|r| self.phys.get(&(r.region, p.layer)))
-            .is_some_and(|a| a.buf.is_host_mapped() && a.copy_frame <= self.done_upto);
+            .is_some_and(|a| self.arena_host_mapped(a) && a.copy_frame <= self.done_upto);
         let palette = p.form.is_some() && self.pal.is_host_mapped() && self.pal_copy_frame <= self.done_upto;
         (vertices, palette)
     }
@@ -2422,15 +2496,19 @@ impl Inner {
                 let Some(arena) = self.phys.get_mut(&(rec.region, p.layer)) else { continue };
                 let bytes = p.vertex_bytes();
                 let n = bytes.len() as u64;
-                let dst = u64::from(p.first) * u64::from(arena.stride);
+                let dst = (u64::from(arena.base) + u64::from(p.first)) * u64::from(arena.stride);
                 if dv {
-                    // GP-6: written in place (sequentially, never read back: the memory may be write-combined)
-                    let m = arena.buf.mapped().ok_or(VkError::Missing("a mapped terrain arena"))?;
+                    // GP-6: written in place (sequentially, never read back: the memory may be write-combined); a slab arena is a range of the slab's buffer
+                    let buf = match arena.slab {
+                        Some(slab) => self.slab_bufs.get_mut(slab).and_then(Option::as_mut),
+                        None => arena.own.as_mut(),
+                    };
+                    let m = buf.and_then(Buf::mapped).ok_or(VkError::Missing("a mapped terrain arena"))?;
                     m[dst as usize..(dst + n) as usize].copy_from_slice(bytes);
                     direct_bytes += n;
                 } else {
                     mapped[cursor as usize..(cursor + n) as usize].copy_from_slice(bytes);
-                    copies.entry(arena.buf.buffer).or_default().push(vk::BufferCopy { src_offset: cursor, dst_offset: dst, size: n });
+                    copies.entry(arena.buffer).or_default().push(vk::BufferCopy { src_offset: cursor, dst_offset: dst, size: n });
                     cursor += align16(n);
                 }
                 if let Some((form, first)) = &p.form {
@@ -2627,8 +2705,8 @@ impl Inner {
         unsafe { d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::TRANSFER, vk::DependencyFlags::empty(), &[mem], &[], &[]) };
         for (k, off) in &at {
             if let Some(a) = self.phys.get(k) {
-                let copy = vk::BufferCopy::default().dst_offset(*off).size(u64::from(a.capacity) * u64::from(a.stride));
-                unsafe { d.cmd_copy_buffer(cmd, a.buf.buffer, buf.buffer, &[copy]) };
+                let copy = vk::BufferCopy::default().src_offset(u64::from(a.base) * u64::from(a.stride)).dst_offset(*off).size(u64::from(a.capacity) * u64::from(a.stride));
+                unsafe { d.cmd_copy_buffer(cmd, a.buffer, buf.buffer, &[copy]) };
             }
         }
         // the host reads it after the frame's fence
@@ -2820,7 +2898,9 @@ impl Inner {
             let Some(region) = self.book.region(rec.region) else { continue };
             let Some(entry) = self.cull_entry_of(slot, region.slot) else { continue };
             if let Some((_, cmds)) = gpucull::reference_section(&cull, slot, &entry) {
-                out.extend(cmds.into_iter().map(|c| (rec.region, c)));
+                // (the commands of the pass hold the vertex in the slab, not in the region's arena)
+                let base = self.phys.get(&(rec.region, layer)).map_or(0, |a| a.base);
+                out.extend(cmds.into_iter().map(|c| (rec.region, DrawCmd { vertex_offset: c.vertex_offset.wrapping_add(base as i32), ..c })));
             }
         }
         out
@@ -2999,7 +3079,7 @@ impl Inner {
                     continue;
                 }
             }
-            plan.regions.push(RegionDraw { arena: arena.buf.buffer, cmd_offset: u64::from(info.base) * draw::CMD_SIZE as u64, count_offset: rs as u64 * 4, cap: info.cap, region_slot: rs as u32 });
+            plan.regions.push(RegionDraw { arena: arena.buffer, arena_offset: u64::from(arena.base) * u64::from(arena.stride), cmd_offset: u64::from(info.base) * draw::CMD_SIZE as u64, count_offset: rs as u64 * 4, cap: info.cap, region_slot: rs as u32 });
             near.push(region_distance_sq(key, cam));
         }
         // SOD-15: the opaque layer nearest region first (the depth test then rejects the hidden fragments early); the slot breaks ties
@@ -3032,11 +3112,13 @@ impl Inner {
         let cam = params.cam;
         let waiting: std::collections::HashSet<(u32, usize)> = self.pending.iter().filter(|p| !p.resort).map(|p| (p.slot, p.layer)).collect();
         let regions = self.book.region_slot_count();
-        let (state, arenas) = (&mut self.scratch.region_state, &mut self.scratch.region_arena);
+        let (state, arenas, bases) = (&mut self.scratch.region_state, &mut self.scratch.region_arena, &mut self.scratch.region_base);
         state.clear();
         state.resize(regions, 0);
         arenas.clear();
         arenas.resize(regions, vk::Buffer::null());
+        bases.clear();
+        bases.resize(regions, 0);
         let list = &mut self.scratch.ordered;
         list.clear();
         let bit = 1u8 << layer;
@@ -3055,6 +3137,7 @@ impl Inner {
                 continue;
             }
             let rs = self.book.region_slot_of(s);
+            let at = rs as usize;
             match open {
                 Some((r, listed)) if r == rs => {
                     if !listed {
@@ -3062,7 +3145,6 @@ impl Inner {
                     }
                 }
                 _ => {
-                    let at = rs as usize;
                     if at >= regions {
                         continue;
                     }
@@ -3078,7 +3160,8 @@ impl Inner {
                                     regions_out += 1;
                                 } else {
                                     state[at] = 1;
-                                    arenas[at] = arena.buf.buffer;
+                                    arenas[at] = arena.buffer;
+                                    bases[at] = arena.base;
                                 }
                             }
                         }
@@ -3092,9 +3175,10 @@ impl Inner {
                     if !listed {
                         continue;
                     }
-                    // (a run goes on in the segment before it when that is of this region: what lay between and was left out changes no order, and the
-                    // CPU path joins such runs too)
-                    if list.segments.last().is_none_or(|g| g.region_slot != rs) {
+                    // (a run goes on in the segment before it when that is in the same vertex buffer: the arenas of the translucent layer are ranges of
+                    // a few slabs, so a segment takes the sections of many regions. What lay between and was left out changes no order, and the CPU
+                    // path joins such runs too)
+                    if !list.open_takes(arenas[at]) {
                         list.open(rs, arenas[at]);
                     }
                 }
@@ -3106,7 +3190,7 @@ impl Inner {
                 run_box.0[a] = run_box.0[a].min(o + f64::from(bounds[a]) / 1024.0 - super::octree::SECTION_SLACK);
                 run_box.1[a] = run_box.1[a].max(o + f64::from(bounds[3 + a]) / 1024.0 + super::octree::SECTION_SLACK);
             }
-            list.push(s);
+            list.push(s, bases[at]);
         }
         regions_out += u32::from(close_run(list, run_start, &run_box, &frustum, self.opts.cull));
         if list.is_empty() {
@@ -3122,7 +3206,7 @@ impl Inner {
         let draws = list
             .segments
             .iter()
-            .map(|g| RegionDraw { arena: g.arena, cmd_offset: u64::from(g.first) * draw::CMD_SIZE as u64, count_offset: u64::from(g.first) * 4, cap: g.len, region_slot: g.region_slot })
+            .map(|g| RegionDraw { arena: g.arena, arena_offset: 0, cmd_offset: u64::from(g.first) * draw::CMD_SIZE as u64, count_offset: u64::from(g.first) * 4, cap: g.len, region_slot: g.region_slot })
             .collect();
         Ok(Some(PassPlan { cmds: bufs.cmds, counts: bufs.counts, regions: draws, listed: list.len() as u32, regions_out, infos: Vec::new(), keys, ordered: true, made_by: i, occ: None }))
     }
@@ -3173,6 +3257,7 @@ impl Inner {
                 }
                 pass::set_glow_lanes(&mut block, self.glow, emis_levels);
                 pass::set_seam_lane(&mut block, self.seam_rect);
+                pass::set_atmos_lane(&mut block);
                 if self.seam_rect.is_some() && variant(p.params.layer, p.params.depth_only, p.solid) == 1 {
                     pass::set_water_seam(&mut block);
                 }
@@ -3245,6 +3330,7 @@ impl Inner {
                     }
                 }
                 self.passes[i].plan = Some(plan);
+                tag_calls(&mut r, layer, depth_only);
                 if layer == 1 && !depth_only {
                     self.stats.total_translucent_sections += u64::from(r.listed);
                     self.stats.total_ordered_sections += u64::from(r.listed);
@@ -3269,7 +3355,8 @@ impl Inner {
             }
             let r = draw_pass(&env, &self.passes[i].params, self.passes[i].buckets.clone(), &draws, &mut self.slots[slot].ring, &mut self.scratch);
             self.passes[i].draws = draws;
-            let r = r?;
+            let mut r = r?;
+            tag_calls(&mut r, layer, depth_only);
             if layer == 1 && !depth_only {
                 self.stats.total_translucent_sections += u64::from(r.listed);
             }
@@ -3293,6 +3380,15 @@ impl Inner {
         self.stats.passes = self.passes.len() as u32;
         self.stats.draws = self.stats.frame.calls;
         Ok(())
+    }
+}
+
+/// CLI-CPU-SMALL: files the draw calls of one pass under its kind (`DrawStats::opaque_calls`, `translucent_calls`, `translucent_depth_calls`).
+fn tag_calls(r: &mut DrawStats, layer: usize, depth_only: bool) {
+    match (layer, depth_only) {
+        (0, _) => r.opaque_calls = r.calls,
+        (_, false) => r.translucent_calls = r.calls,
+        (_, true) => r.translucent_depth_calls = r.calls,
     }
 }
 
@@ -3354,11 +3450,11 @@ fn emit(env: &PassEnv<'_>, ring: &mut Ring, buffer: vk::Buffer, cmds: &[DrawCmd]
 fn draw_pass_gpu(dev: &Device, cmd: vk::CommandBuffer, plan: &PassPlan) -> DrawStats {
     let d = dev.raw();
     let mut st = DrawStats { gpu_passes: 1, gpu_listed: plan.listed, listed: plan.listed, regions_culled: plan.regions_out, ..DrawStats::default() };
-    let mut bound = vk::Buffer::null();
+    let mut bound = (vk::Buffer::null(), 0u64);
     for r in &plan.regions {
-        if bound != r.arena {
-            bound = r.arena;
-            unsafe { d.cmd_bind_vertex_buffers(cmd, 0, &[r.arena], &[0]) };
+        if bound != (r.arena, r.arena_offset) {
+            bound = (r.arena, r.arena_offset);
+            unsafe { d.cmd_bind_vertex_buffers(cmd, 0, &[r.arena], &[r.arena_offset]) };
         }
         unsafe { d.cmd_draw_indexed_indirect_count(cmd, plan.cmds, r.cmd_offset, plan.counts, r.count_offset, r.cap, draw::CMD_SIZE as u32) };
         st.calls += 1;
@@ -3397,15 +3493,24 @@ fn close_run(list: &mut OrderedList, run_start: usize, run_box: &([f64; 3], [f64
     if !cull || list.len() <= run_start || run_box.0[0] > run_box.1[0] || frustum.classify(run_box.0, run_box.1) != Class::Out {
         return false;
     }
-    let n = (list.len() - run_start) as u32;
-    list.words.truncate(run_start * 2);
-    if let Some(seg) = list.segments.last_mut() {
-        seg.len -= n;
+    drop_entries(list, run_start);
+    true
+}
+
+/// Takes the entries from number `run_start` on out of the list (a segment left with none goes too). A run can lie in more than one segment when one
+/// filled up.
+fn drop_entries(list: &mut OrderedList, run_start: usize) {
+    let mut n = (list.len() - run_start) as u32;
+    list.words.truncate(run_start * LIST_WORDS);
+    while n > 0 {
+        let Some(seg) = list.segments.last_mut() else { break };
+        let take = n.min(seg.len);
+        seg.len -= take;
+        n -= take;
         if seg.len == 0 {
             list.segments.pop();
         }
     }
-    true
 }
 
 /// A section handle (or a client id, `Terrain::draw_pass_ids_in_frame`) with this bit is a *ghost* (SOD-6, the game's section graph left the
@@ -3430,7 +3535,7 @@ fn draw_pass(env: &PassEnv<'_>, params: &PassParams, buckets: std::ops::Range<us
     let mut run_region: Option<(RegionKey, vk::Buffer)> = None;
     let mut bound = vk::Buffer::null();
     let mut hint = 0usize;
-    let mut arena_of: Option<(RegionKey, vk::Buffer)> = None;
+    let mut arena_of: Option<(RegionKey, vk::Buffer, u32)> = None;
     for &handle in handles {
         let ghost = handle & GHOST != 0;
         let Some(slot) = (handle & !GHOST).checked_sub(1) else { continue };
@@ -3444,14 +3549,16 @@ fn draw_pass(env: &PassEnv<'_>, params: &PassParams, buckets: std::ops::Range<us
             continue;
         }
         // (the list runs through a region's sections mostly one after another: its arena is looked up once for them)
-        let buffer = match arena_of {
-            Some((region, buffer)) if region == rec.region => buffer,
+        let (buffer, arena_base) = match arena_of {
+            Some((region, buffer, base)) if region == rec.region => (buffer, base),
             _ => {
                 let Some(arena) = env.phys.get(&(rec.region, layer)) else { continue };
-                arena_of = Some((rec.region, arena.buf.buffer));
-                arena.buf.buffer
+                arena_of = Some((rec.region, arena.buffer, arena.base));
+                (arena.buffer, arena.base)
             }
         };
+        // (the translucent layer's arenas are ranges of slabs: the commands' first vertex is the slab's)
+        let first = first.wrapping_add(arena_base);
         if count / 4 > env.index_quads {
             continue;
         }
@@ -3510,7 +3617,8 @@ fn draw_pass(env: &PassEnv<'_>, params: &PassParams, buckets: std::ops::Range<us
             st.quads_skipped += sk.quads;
             st.drawn += u32::from(cmds.len() > before);
         } else {
-            if run_region.is_some_and(|(r, _)| r != rec.region) {
+            // (a run goes on across regions whose arenas share a buffer)
+            if run_region.is_some_and(|(_, b)| b != buffer) {
                 if let Some((_, b)) = run_region.take() {
                     emit(env, ring, b, &scratch.run, &mut bound, &mut st)?;
                     scratch.run.clear();
@@ -3559,8 +3667,13 @@ impl Drop for Inner {
                 j.buf.destroy(&dev);
             }
         }
-        for (_, mut p) in self.phys.drain() {
-            p.buf.destroy(&dev);
+        for (_, p) in self.phys.drain() {
+            if let Some(mut b) = p.own {
+                b.destroy(&dev);
+            }
+        }
+        for mut b in self.slab_bufs.drain(..).flatten() {
+            b.destroy(&dev);
         }
         for (_, r) in self.retired.drain(..) {
             match r {
@@ -3706,13 +3819,39 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn dropping_a_run_takes_its_entries_out_of_every_segment_it_lies_in() {
+        let (a, b) = (vk::Buffer::null(), vk::Buffer::null());
+        let mut l = OrderedList::default();
+        l.open(1, a);
+        l.push(1, 0);
+        l.push(2, 0);
+        // the run of entries 2.. fills two segments
+        l.open(2, b);
+        l.push(3, 5);
+        l.open(2, b);
+        l.push(4, 5);
+        l.push(5, 9);
+        drop_entries(&mut l, 2);
+        assert_eq!(l.len(), 2);
+        assert_eq!(l.segments.iter().map(|s| (s.first, s.len)).collect::<Vec<_>>(), vec![(0, 2)]);
+        // a run inside the last segment leaves the entries before it
+        l.push(6, 0);
+        drop_entries(&mut l, 2);
+        assert_eq!(l.segments.iter().map(|s| (s.first, s.len)).collect::<Vec<_>>(), vec![(0, 2)]);
+        drop_entries(&mut l, 1);
+        assert_eq!((l.len(), l.segments[0].len), (1, 1));
+        drop_entries(&mut l, 0);
+        assert!(l.is_empty() && l.segments.is_empty());
+    }
+
     /// The first frame number (counting submitted frames) at whose begin `tag` is released.
     fn released_at(tag: u64, f: usize) -> u64 {
         (0..).find(|&s| tag <= release_threshold(s, f)).unwrap()
     }
 
     fn region(slot: u32) -> RegionDraw {
-        RegionDraw { arena: vk::Buffer::null(), cmd_offset: u64::from(slot) * 100, count_offset: u64::from(slot) * 4, cap: 1, region_slot: slot }
+        RegionDraw { arena: vk::Buffer::null(), arena_offset: 0, cmd_offset: u64::from(slot) * 100, count_offset: u64::from(slot) * 4, cap: 1, region_slot: slot }
     }
 
     #[test]

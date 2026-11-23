@@ -10,7 +10,7 @@ fn area(cfg: &LayerConfig, seed: i64, x: i32, z: i32, w: i32, h: i32) -> Vec<i32
 
 fn with_size(biome: i32, size: f64) -> LayerConfig {
     let mut c = LayerConfig::vanilla(WorldGeneratorType::Default);
-    c.biome_sizes.push(BiomeSize { biome, size });
+    c.biome_sizes.push(BiomeSize { biome, size, share_draw: true });
     c
 }
 
@@ -133,7 +133,7 @@ fn a_custom_biome_can_be_sized_too() {
 fn sized_stacks_answer_the_same_in_any_window() {
     for size in [3.0, 1.5, 0.5, 0.25] {
         let mut cfg = with_size(DESERT, size);
-        cfg.biome_sizes.push(BiomeSize { biome: PLAINS, size: if size > 1.0 { 0.5 } else { 2.0 } });
+        cfg.biome_sizes.push(BiomeSize { biome: PLAINS, size: if size > 1.0 { 0.5 } else { 2.0 }, share_draw: true });
         let whole = area(&cfg, 31337, -70, -50, 140, 100);
         for (wx, wz, w, h) in [(-33, -7, 21, 40), (0, 0, 1, 1), (50, 20, 19, 29), (-70, 30, 140, 3), (-70, -50, 3, 3)] {
             let part = area(&cfg, 31337, wx, wz, w, h);
@@ -149,9 +149,9 @@ fn sized_stacks_answer_the_same_in_any_window() {
 #[test]
 fn the_order_of_the_size_entries_does_not_matter() {
     let mut a = with_size(DESERT, 2.0);
-    a.biome_sizes.push(BiomeSize { biome: TAIGA, size: 0.5 });
+    a.biome_sizes.push(BiomeSize { biome: TAIGA, size: 0.5, share_draw: true });
     let mut b = with_size(TAIGA, 0.5);
-    b.biome_sizes.push(BiomeSize { biome: DESERT, size: 2.0 });
+    b.biome_sizes.push(BiomeSize { biome: DESERT, size: 2.0, share_draw: true });
     assert_eq!(area(&a, 5, 0, 0, 120, 120), area(&b, 5, 0, 0, 120, 120));
 }
 
@@ -384,3 +384,30 @@ fn wgfixb_size_maps() {
     }
     report(&lines);
 }
+
+/// FNV-1a over a grid, to pin a layer output.
+fn fnv(grid: &[i32]) -> u64 {
+    grid.iter().fold(0xcbf29ce484222325u64, |h, &v| (h ^ v as u32 as u64).wrapping_mul(0x100000001b3))
+}
+
+/// A document from before the share draw (no `share_draw` key) keeps the older representative rule bit for bit (the grow rule has share 0 and
+/// asks the parent through the coarse cell's representative); the same size written by the Studio now (`share_draw` true) uses the share draw.
+#[test]
+fn an_old_size_document_keeps_the_old_grow_rule_and_a_new_one_gets_the_share_draw() {
+    let old: BiomeSize = serde_json::from_str(r#"{"biome":2,"size":2}"#).unwrap();
+    let new: BiomeSize = serde_json::from_str(r#"{"biome":2,"size":2,"share_draw":true}"#).unwrap();
+    assert!(!old.share_draw && new.share_draw);
+    // a document without the flag is not written with it (its hash stays)
+    assert!(!serde_json::to_string(&old).unwrap().contains("share_draw"));
+    let (mut c_old, mut c_new) = (LayerConfig::vanilla(WorldGeneratorType::Default), LayerConfig::vanilla(WorldGeneratorType::Default));
+    c_old.biome_sizes.push(old);
+    c_new.biome_sizes.push(new);
+    assert!(Layer::size_rules(&c_old).0.iter().all(|r| r.grow && r.share == 0));
+    assert!(Layer::size_rules(&c_new).0.iter().all(|r| r.grow && r.share > 0));
+    let (g_old, g_new) = (area(&c_old, 4242, -200, -200, 400, 400), area(&c_new, 4242, -200, -200, 400, 400));
+    assert_ne!(g_old, g_new, "the old rule and the share draw make different biomes");
+    // the old output, pinned (taken with the grow rule as it was in 0.7.19)
+    assert_eq!(fnv(&g_old), OLD_GROW_FNV, "{:#x}", fnv(&g_old));
+}
+
+const OLD_GROW_FNV: u64 = 0x81548e895b4ae111;

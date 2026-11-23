@@ -769,6 +769,13 @@ impl World {
     /// monster: the killEnemy achievement - not ported), the drops (the player attacker's Looting level) and, when a player hit it, the rare drop's
     /// roll; entity event 3.
     fn living_die(&mut self, e: &mut EntityBase, l: &mut LivingBase, attacker: Option<Attacker>, by_arrow: bool) {
+        if l.minion {
+            // VOX-CLERIC-SUMMON: a spectral minion falls without drops, experience, statistics or kill credit
+            l.dead = true;
+            l.player_hit_timer = 0;
+            self.entity_notify(EntityEvent::Status { entity: e.network_id, status: 3 });
+            return;
+        }
         if l.is_villager {
             self.villager_die_hook(e, l, attacker);
         }
@@ -1075,7 +1082,7 @@ impl World {
         l.death_ticks += 1;
         if l.death_ticks == 20 {
             // (`bp_baby_zombies`: a zombie-type baby gives experience as an adult; the child's factor is on the base, before the equipment bonus)
-            if mob_xp && l.player_hit_timer > 0 && (!l.baby || crate::bp_ext::baby::drops_as_adult(self.backports, l)) && self.game_rules.get_bool("doMobLoot") {
+            if mob_xp && !l.minion && l.player_hit_timer > 0 && (!l.baby || crate::bp_ext::baby::drops_as_adult(self.backports, l)) && self.game_rules.get_bool("doMobLoot") {
                 // (ST-6) the table's experience, else the mob's own
                 let table_xp = self.mob_table_xp(e, l);
                 let base = table_xp.unwrap_or(l.xp_drop);
@@ -1312,7 +1319,7 @@ impl World {
                 continue;
             }
             // IronGolemEntity.pushAway(entity): a monster in the way is attacked now and then
-            if l.is_iron_golem && matches!(other, Entity::PathMob(o) if super::targets::is_monster_kind(o.kind)) && l.random.next_int_bounded(20) == 0 {
+            if l.is_iron_golem && matches!(other, Entity::PathMob(o) if super::targets::is_monster_kind(o.kind) && !o.living.minion) && l.random.next_int_bounded(20) == 0 {
                 l.push_attack_target = Some(id);
             }
             let o = other.base_mut();
@@ -1425,7 +1432,7 @@ impl World {
                             if !o.base.shape.intersects(&b) || o.base.removed || (o.living.horse.is_some() && o.base.rider.is_some()) || o.vox_asleep() {
                                 continue;
                             }
-                            if l.is_iron_golem && super::targets::is_monster_kind(o.kind) && l.random.next_int_bounded(20) == 0 {
+                            if l.is_iron_golem && super::targets::is_monster_kind(o.kind) && !o.living.minion && l.random.next_int_bounded(20) == 0 {
                                 l.push_attack_target = Some(id);
                             }
                             if e.rider == Some(id) || e.vehicle == Some(id) {
@@ -1441,7 +1448,7 @@ impl World {
                         // (no minecart exists here: `has_vehicles`)
                         debug_assert!(!matches!(other, Entity::Minecart(_)), "a minecart with has_vehicles false");
                         // IronGolemEntity.pushAway(entity): a monster in the way is attacked now and then
-                        if l.is_iron_golem && matches!(other, Entity::PathMob(o) if super::targets::is_monster_kind(o.kind)) && l.random.next_int_bounded(20) == 0 {
+                        if l.is_iron_golem && matches!(other, Entity::PathMob(o) if super::targets::is_monster_kind(o.kind) && !o.living.minion) && l.random.next_int_bounded(20) == 0 {
                             l.push_attack_target = Some(id);
                         }
                         let o = other.base_mut();
@@ -3616,7 +3623,7 @@ impl World {
                 self.vox_ensure_bandit(g, ts, ax);
             }
             self.vox_ensure_damage(l, ax);
-            self.vox_guard_range(l, ax);
+            self.vox_guard_range(e, l, ax);
             // VOX AI-7: a villager inside a fence keeps the gates (also in vanilla wander)
             let errand = ax.vil.vox_errand;
             self.vox_gate_pass_tick(e, nav, errand);
@@ -4670,6 +4677,8 @@ impl World {
             Some(mc_content::entities::Daylight::Safe) => false,
             _ => burns,
         };
+        // (VOX-CLERIC-SUMMON: a spectral minion never burns in daylight)
+        let burns = burns && !l.minion;
         if burns && !l.baby && self.ambient_darkness < 4 {
             let b = self.entity_brightness(e);
             if b > 0.5f32

@@ -323,7 +323,7 @@ fn an_edit_of_every_stored_row_reads_back_and_the_waiting_ones_are_pending() {
     }
 }
 
-/// VOX one switch (user 2026-11-18): the Gameplay list has the Villager Overhaul switch and the row that opens the Customize window, not the nine parts;
+/// VOX one switch (user 2026-11-18): the Gameplay list has the Villager Overhaul switch and the row that opens the Customize window, not the ten parts;
 /// a search still finds a part, and Defaults reaches the parts through their parent.
 #[test]
 fn the_gameplay_list_has_one_villager_switch_and_the_parts_are_in_their_own_window() {
@@ -334,11 +334,11 @@ fn the_gameplay_list_has_one_villager_switch_and_the_parts_are_in_their_own_wind
         assert!(keys.contains(&"villager_overhaul") && keys.contains(&"villager_editor"), "{env:?}");
         assert!(!keys.iter().any(|k| mc_settings::setting(k).is_some_and(|s| s.is_sub_option())), "{env:?}: {keys:?}");
         // the old villager rows are still rows of the page for the model (search, Defaults)
-        assert!(model::ui_rows(UiPage::Gameplay, env).iter().filter(|r| r.is_sub_option()).count() == 9);
+        assert!(model::ui_rows(UiPage::Gameplay, env).iter().filter(|r| r.is_sub_option()).count() == 11);
         // a search names a part
         assert!(model::search("patrol", env).iter().any(|r| r.key == "vox_patrols"));
     }
-    // the editor row opens the window, which lists the switch and its nine parts
+    // the editor row opens the window, which lists the switch and its ten parts
     assert!(matches!(mc_settings::setting("villager_editor").unwrap().control, Control::Editor("villagers")));
     let _ = editor("villagers");
 }

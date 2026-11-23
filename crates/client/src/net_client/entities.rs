@@ -222,6 +222,10 @@ fn kv_of(kind: &str, d: &BTreeMap<i32, SyncedValue>) -> BTreeMap<String, String>
     if let Some(SyncedValue::Str(k)) = d.get(&crate::content_entities::VARIANT_DATA) {
         put("variant", k.to_string());
     }
+    // VOX-CLERIC-SUMMON: a spectral minion (byte 29, only from a server with the overhaul on)
+    if byte(d, 29) == Some(1) {
+        put("minion", "1".into());
+    }
     let age = int(d, 12).unwrap_or(0);
     match kind {
         "pig" => {
@@ -574,9 +578,7 @@ impl Entities {
     /// order matters, a renderer's GL state reaches the entities drawn after it: `LivingEntityRenderer.renderStuckArrows` sets the
     /// lights again in the player's model space, P7-12).
     pub fn draw_order(&self) -> Vec<&RemoteEntity> {
-        let mut v: Vec<&RemoteEntity> = self.map.values().filter(|r| !r.hidden).collect();
-        v.sort_unstable_by_key(|r| r.seq);
-        v
+        self.map.in_seq_order_where(|r| !r.hidden)
     }
 
     /// Builds the entity of a scene line: made at a spot of the scratch world (the constructors look at the ground), pinned at its place.

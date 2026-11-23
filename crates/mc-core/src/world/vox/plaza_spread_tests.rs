@@ -7,7 +7,7 @@ use super::big_tests::{bell, cfg0, villager};
 use super::*;
 
 /// Solid blocks of one house box (x0..=x1, z0..=z1, y 61..=65), hollow inside when `hollow` (roof at y 65), with an open doorway (no door) when given.
-fn house(w: &mut World, x0: i32, x1: i32, z0: i32, z1: i32, hollow: bool, doorway: Option<(i32, i32)>) {
+pub(super) fn house(w: &mut World, x0: i32, x1: i32, z0: i32, z1: i32, hollow: bool, doorway: Option<(i32, i32)>) {
     for x in x0..=x1 {
         for z in z0..=z1 {
             for y in 61..=65 {
@@ -26,7 +26,7 @@ fn house(w: &mut World, x0: i32, x1: i32, z0: i32, z1: i32, hollow: bool, doorwa
 }
 
 /// The bell on a 3-wide lane (z -1..=1) between two rows of houses along x (-14..=14); the house at x -8..=-3 south of the lane is hollow with an open doorway.
-fn lane_world(n: usize) -> (World, Vec<u64>) {
+pub(super) fn lane_world(n: usize) -> (World, Vec<u64>) {
     let mut w = flat(cfg0());
     bell(&mut w);
     house(&mut w, -15, -11, 2, 8, false, None);
@@ -41,7 +41,7 @@ fn lane_world(n: usize) -> (World, Vec<u64>) {
     (w, ids)
 }
 
-fn vox_and_base(w: &World, id: u64) -> (EntityBase, VoxVillager) {
+pub(super) fn vox_and_base(w: &World, id: u64) -> (EntityBase, VoxVillager) {
     let b = w.entity_map[&id].base();
     let mut e = EntityBase::new();
     e.id = b.id;
@@ -51,7 +51,7 @@ fn vox_and_base(w: &World, id: u64) -> (EntityBase, VoxVillager) {
 }
 
 /// The gather pick of every villager at the gather hour.
-fn picks(w: &mut World, ids: &[u64]) -> Vec<(u8, (i32, i32, i32))> {
+pub(super) fn picks(w: &mut World, ids: &[u64]) -> Vec<(u8, (i32, i32, i32))> {
     w.time = 9300;
     w.day_time = 9300;
     let cfg = w.vox.as_ref().unwrap().cfg.clone();
@@ -63,7 +63,7 @@ fn picks(w: &mut World, ids: &[u64]) -> Vec<(u8, (i32, i32, i32))> {
         .collect()
 }
 
-fn spaced(cells: &[(i32, i32, i32)]) {
+pub(super) fn spaced(cells: &[(i32, i32, i32)]) {
     for (i, a) in cells.iter().enumerate() {
         for b in &cells[..i] {
             let d = (f64::from(a.0 - b.0).powi(2) + f64::from(a.2 - b.2).powi(2)).sqrt();
@@ -135,8 +135,7 @@ fn bellspread_the_crowd_walks_to_its_seats_and_stands_spread_out() {
     let mut pos = Vec::new();
     for id in &ids {
         let a = at(&w, *id);
-        let plaza = w.vox.as_ref().unwrap().rt.plazas.values().next().unwrap();
-        let goal = plaza.slots.get(id).filter(|s| !s.none).map(|s| (s.cell[0], s.cell[1], s.cell[2]));
+        let goal = if let Some((_, Claim::Seat { cell, .. })) = w.place_of(*id) { Some((cell[0], cell[1], cell[2])) } else { None };
         if let Some(g) = goal {
             if (a.0 - f64::from(g.0) - 0.5).hypot(a.2 - f64::from(g.2) - 0.5) < 1.05 {
                 pos.push((a.0, a.2));
@@ -146,15 +145,14 @@ fn bellspread_the_crowd_walks_to_its_seats_and_stands_spread_out() {
     }
     assert!(pos.len() >= 10, "{} of 20 stand on their seats", pos.len());
     // the seats themselves are 2 blocks apart (a walker stops within a block of its seat's middle)
-    let plaza = w.vox.as_ref().unwrap().rt.plazas.values().next().unwrap();
-    let seats: Vec<_> = plaza.slots.values().filter(|s| !s.none).map(|s| (s.cell[0], s.cell[1], s.cell[2])).collect();
+    let seats: Vec<_> = ids.iter().filter_map(|id| if let Some((_, Claim::Seat { cell, .. })) = w.place_of(*id) { Some((cell[0], cell[1], cell[2])) } else { None }).collect();
     assert_eq!(seats.len(), 20);
     spaced(&seats);
 }
 
 /// How the bell is placed: the bell block's y, and the blocks round it. The ground is y 60, standing is y 61.
 #[derive(Clone, Copy, Debug)]
-enum Placing {
+pub(super) enum Placing {
     /// Hung from a beam one block above it, on a post beside it (the user's village: villagers walk under it), the bell 2, 3 or 4 blocks above the standing cells.
     Hung(i32),
     /// On top of a block or a post (the bell at head height or above its standing cells).
@@ -165,7 +163,7 @@ enum Placing {
     Feet,
 }
 
-const PLACINGS: [Placing; 9] = [
+pub(super) const PLACINGS: [Placing; 9] = [
     Placing::Hung(63),
     Placing::Hung(64),
     Placing::Hung(65),
@@ -178,7 +176,7 @@ const PLACINGS: [Placing; 9] = [
 ];
 
 /// Puts the bell of `p` at x 0, z 0 and returns its y.
-fn place_bell(w: &mut World, p: Placing) -> i32 {
+pub(super) fn place_bell(w: &mut World, p: Placing) -> i32 {
     let bell_id = mc_backports::ids::BELL as i32;
     match p {
         Placing::Hung(y) => {
@@ -213,7 +211,7 @@ fn place_bell(w: &mut World, p: Placing) -> i32 {
 }
 
 /// `n` villagers of the bell at `(0, by, 0)`.
-fn crowd(w: &mut World, by: i32, n: usize) -> Vec<u64> {
+pub(super) fn crowd(w: &mut World, by: i32, n: usize) -> Vec<u64> {
     (0..n)
         .map(|i| {
             let id = villager(w, -22.5 + (i % 30) as f64 * 1.5, 18.5, Prof::Unemployed);
@@ -228,7 +226,7 @@ fn crowd(w: &mut World, by: i32, n: usize) -> Vec<u64> {
 }
 
 /// The seats of a crowd at a bell placed `p`, in the open ground and in the lane between houses: 20 seats, 2 blocks apart, all on the ground, none under or beside
-/// the bell block, none in a house, and the villagers' own ring (`vox_stand_ring` round the floor) never the bell block.
+/// the bell block, none in a house, and the villagers' own ring (`vox_ring_claim` round the floor) never the bell block.
 fn placing_seats(p: Placing, lane: bool) {
     let mut w = flat(cfg0());
     if lane {
@@ -255,14 +253,16 @@ fn placing_seats(p: Placing, lane: bool) {
         assert!(c.0.pow(2) + c.2.pow(2) >= 4, "{p:?} lane {lane}: {c:?} is under or beside the bell");
         assert!(!((-7..=-5).contains(&c.0) && (3..=7).contains(&c.2)) || !lane, "{c:?} is inside a house");
     }
-    let floor = w.vox_bell_floor((0, by, 0));
     let mut seen = std::collections::HashSet::new();
-    for i in 0..8 {
-        let mut e = EntityBase::new();
-        e.id = 2000 + i;
+    for id in ids.iter().take(8) {
+        let (mut e, _) = vox_and_base(&w, *id);
         e.x = 5.5;
         e.z = 0.5;
-        let c = w.vox_stand_ring(&e, floor);
+        // (the ring round the bell for a village with no area: a seat each, never the bell block)
+        let c = match w.vox_ring_claim(&e, (0, by, 0)) {
+            super::super::places::Claim::Seat { cell, .. } => (cell[0], cell[1], cell[2]),
+            c => panic!("{p:?} lane {lane}: {c:?}"),
+        };
         assert!(c != (0, by, 0) && c.1 <= 62 && seen.insert(c), "{p:?} lane {lane}: ring cell {c:?}");
     }
 }

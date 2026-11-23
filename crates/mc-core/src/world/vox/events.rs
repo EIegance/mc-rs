@@ -364,7 +364,7 @@ impl World {
                 .entity_map
                 .values()
                 .filter_map(|e| match e {
-                    Entity::PathMob(m) if crate::world::targets::is_monster_kind(m.kind) && !m.base.removed && m.living.health > 0.0 => Some((m.base.x, m.base.y, m.base.z)),
+                    Entity::PathMob(m) if crate::world::targets::is_monster_kind(m.kind) && !m.living.minion && !m.base.removed && m.living.health > 0.0 => Some((m.base.x, m.base.y, m.base.z)),
                     _ => None,
                 })
                 .collect();
