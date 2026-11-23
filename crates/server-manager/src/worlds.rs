@@ -8,23 +8,37 @@ pub struct WorldInfo {
     pub name: String,
     pub size: u64,
     pub files: u64,
+    /// `size` and `files` are measured (the quick list leaves them at 0 until [`measure`] has run, off the UI thread).
+    pub sized: bool,
     pub dims: Vec<&'static str>,
 }
 
-/// The folders of the profile with a `level.dat`.
+/// The folder name prefix of a half-done import or restore (`<prefix><name>`): never listed as a server or a world, and swept at the start.
+pub const TMP_PREFIX: &str = ".mgr-tmp-";
+
+/// The folders of the profile with a `level.dat`, with their sizes (walks every file: not for the UI thread of a big world, see [`list_quick`]).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn list(profile_dir: &Path) -> Vec<WorldInfo> {
+    let mut v = list_quick(profile_dir);
+    for w in &mut v {
+        let (files, size) = tree_size(&profile_dir.join(&w.name));
+        (w.files, w.size, w.sized) = (files, size, true);
+    }
+    v
+}
+
+/// [`list`] without the sizes (a directory listing only).
+pub fn list_quick(profile_dir: &Path) -> Vec<WorldInfo> {
     let mut v: Vec<WorldInfo> = std::fs::read_dir(profile_dir)
         .map(|d| {
             d.flatten()
-                .filter(|e| e.path().is_dir() && has_level(&e.path()))
-                .map(|e| {
-                    let (files, size) = tree_size(&e.path());
-                    WorldInfo {
-                        name: e.file_name().to_string_lossy().to_string(),
-                        size,
-                        files,
-                        dims: ["DIM-1", "DIM1"].into_iter().filter(|n| e.path().join(n).is_dir()).collect(),
-                    }
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && !e.file_name().to_string_lossy().starts_with(TMP_PREFIX) && has_level(&e.path()))
+                .map(|e| WorldInfo {
+                    name: e.file_name().to_string_lossy().to_string(),
+                    size: 0,
+                    files: 0,
+                    sized: false,
+                    dims: ["DIM-1", "DIM1"].into_iter().filter(|n| e.path().join(n).is_dir()).collect(),
                 })
                 .collect()
         })
@@ -33,14 +47,28 @@ pub fn list(profile_dir: &Path) -> Vec<WorldInfo> {
     v
 }
 
-/// `(files, bytes)` of a tree.
+/// `(name, files, bytes)` of each named world folder (the background size scan of the Worlds tab).
+pub fn measure(profile_dir: &Path, names: &[String]) -> Vec<(String, u64, u64)> {
+    names
+        .iter()
+        .map(|n| {
+            let (f, b) = tree_size(&profile_dir.join(n));
+            (n.clone(), f, b)
+        })
+        .collect()
+}
+
+/// `(files, bytes)` of a tree. Links and junctions are not followed (a looped junction must not recurse for ever).
 pub fn tree_size(dir: &Path) -> (u64, u64) {
     let (mut files, mut bytes) = (0, 0);
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                let (f, b) = tree_size(&p);
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_symlink() {
+                continue;
+            }
+            if t.is_dir() {
+                let (f, b) = tree_size(&e.path());
                 files += f;
                 bytes += b;
             } else if let Ok(m) = e.metadata() {
@@ -133,17 +161,23 @@ pub fn list_backups(backups_dir: &Path) -> Vec<(PathBuf, u64)> {
     v
 }
 
-/// Restores a backup zip into the profile. A world folder of the same name is not overwritten: it is renamed
-/// `<world>.before-restore-<stamp>` first (delete it on the Worlds tab when it is not needed). Returns the world's name.
+/// Restores a backup zip into the profile. The zip is extracted next to the world under a temporary name and only renamed to the world's
+/// name at the very end, so a failure (or a closed program) never leaves a half world under the real name. A world folder of the same name
+/// is not overwritten: it is renamed `<world>.before-restore-<stamp>` just before (delete it on the Worlds tab when it is not needed).
+/// The zip must hold a world (`<world>/level.dat`). Returns the world's name.
 pub fn restore(profile_dir: &Path, zip_path: &Path, stamp: &str) -> Result<String, String> {
     let file = std::fs::File::open(zip_path).map_err(|e| format!("{}: {e}", zip_path.display()))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("{}: not a readable zip ({e})", zip_path.display()))?;
     // the single top-level folder
     let mut top: Option<String> = None;
+    let mut has_level_file = false;
     for i in 0..archive.len() {
         let entry = archive.by_index(i).map_err(|e| e.to_string())?;
         let Some(path) = entry.enclosed_name() else { return Err(format!("unsafe path in the zip: {}", entry.name().map(|n| n.to_string()).unwrap_or_default())) };
         let first = path.components().next().map(|c| c.as_os_str().to_string_lossy().to_string()).unwrap_or_default();
+        if path.components().count() == 2 && !entry.is_dir() && path.file_name().is_some_and(|n| n == "level.dat" || n == "level.dat_old") {
+            has_level_file = true;
+        }
         match &top {
             None => top = Some(first),
             Some(t) if *t != first => return Err("the zip holds more than one top-level folder: it is not a world backup".to_string()),
@@ -152,18 +186,18 @@ pub fn restore(profile_dir: &Path, zip_path: &Path, stamp: &str) -> Result<Strin
     }
     let world = top.ok_or("the zip is empty")?;
     crate::profiles::valid_name(&world).map_err(|e| format!("the world folder in the zip: {e}"))?;
-    let dest = profile_dir.join(&world);
-    let mut moved_away: Option<PathBuf> = None;
-    if dest.exists() {
-        let moved = profile_dir.join(format!("{world}.before-restore-{stamp}"));
-        std::fs::rename(&dest, &moved).map_err(|e| format!("could not move the existing world away: {e}"))?;
-        moved_away = Some(moved);
+    if !has_level_file {
+        return Err(format!("the zip has no {world}/level.dat: it is not a world backup (nothing was changed)."));
     }
-    let result = (|| -> Result<(), String> {
+    let dest = profile_dir.join(&world);
+    // extract under a temporary folder name: <profile>/.mgr-tmp-<world>-<stamp>/<world>/...
+    let tmp = profile_dir.join(format!("{TMP_PREFIX}{world}-{stamp}"));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let extracted = (|| -> Result<(), String> {
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
             let Some(rel) = entry.enclosed_name() else { continue };
-            let out = profile_dir.join(rel);
+            let out = tmp.join(rel);
             if entry.is_dir() {
                 std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             } else {
@@ -174,19 +208,32 @@ pub fn restore(profile_dir: &Path, zip_path: &Path, stamp: &str) -> Result<Strin
                 std::io::copy(&mut entry, &mut f).map_err(|e| format!("{}: {e}", out.display()))?;
             }
         }
-        Ok(())
+        // (M2: the restored world is another world to the clients' caches: a new identity at its next start)
+        drop_identity(&tmp.join(&world))
     })();
-    // (M2: the restored world is another world to the clients' caches: a new identity at its next start)
-    let result = result.and_then(|()| drop_identity(&dest));
-    if let Err(e) = result {
-        let _ = std::fs::remove_dir_all(&dest);
-        // the world that was moved away comes back: `level-name` must not point at nothing (the next start would generate a new world there)
+    if let Err(e) = extracted {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(e);
+    }
+    // the swap: the old world aside, the new one in; a failed second rename puts the old one back (`level-name` must not point at nothing)
+    let mut moved_away: Option<PathBuf> = None;
+    if dest.exists() {
+        let moved = profile_dir.join(format!("{world}.before-restore-{stamp}"));
+        if let Err(e) = std::fs::rename(&dest, &moved) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(format!("could not move the existing world away: {e}"));
+        }
+        moved_away = Some(moved);
+    }
+    if let Err(e) = std::fs::rename(tmp.join(&world), &dest) {
         let back = match &moved_away {
             Some(moved) => std::fs::rename(moved, &dest).map_err(|e2| format!(" (the old world stays as {}: {e2})", moved.display())).err().unwrap_or_default(),
             None => String::new(),
         };
-        return Err(format!("{e}{back}"));
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(format!("could not put the restored world in place: {e}{back}"));
     }
+    let _ = std::fs::remove_dir_all(&tmp);
     Ok(world)
 }
 
@@ -264,6 +311,57 @@ mod tests {
         assert_eq!(std::fs::read_to_string(profile.join("world/level.dat")).unwrap(), "OLD", "the original world is back under its name");
         assert!(!profile.join("world.before-restore-20261020-130000").exists());
         assert!(!profile.join("world/a").exists(), "nothing of the partial restore is left");
+    }
+
+    #[test]
+    fn a_zip_without_level_dat_is_refused_and_nothing_moves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("p");
+        write(&profile.join("world/level.dat"), "OLD");
+        let zip_path = tmp.path().join("notaworld.zip");
+        {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+            z.start_file("world/readme.txt", zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(b"x").unwrap();
+            z.finish().unwrap();
+        }
+        let e = restore(&profile, &zip_path, "20261122-100000").unwrap_err();
+        assert!(e.contains("level.dat"), "{e}");
+        assert_eq!(std::fs::read_to_string(profile.join("world/level.dat")).unwrap(), "OLD");
+        assert_eq!(std::fs::read_dir(&profile).unwrap().count(), 1, "no moved-aside folder, no temporary folder");
+    }
+
+    #[test]
+    fn a_restore_builds_the_world_under_a_temporary_name_and_leaves_none_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("p");
+        write(&profile.join("world/level.dat"), "L1");
+        write(&profile.join("world/region/r.mca"), "R");
+        let zip = backup(&profile, "world", &tmp.path().join("b"), "20261122-100000").unwrap();
+        // a leftover of a closed program (same temporary name) is swept; temporary folders are not worlds
+        write(&profile.join(format!("{TMP_PREFIX}world-20261122-110000/world/level.dat")), "HALF");
+        assert_eq!(list(&profile).len(), 1, "a half-done folder is not listed as a world");
+        restore(&profile, &zip, "20261122-110000").unwrap();
+        let names: Vec<String> = std::fs::read_dir(&profile).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        assert!(!names.iter().any(|n| n.starts_with(TMP_PREFIX)), "{names:?}");
+        assert_eq!(std::fs::read_to_string(profile.join("world/region/r.mca")).unwrap(), "R");
+    }
+
+    #[test]
+    fn the_quick_list_has_no_sizes_and_the_scan_fills_them_without_following_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("p");
+        write(&profile.join("world/level.dat"), "12345");
+        write(&profile.join("world/region/r.mca"), "123");
+        let q = list_quick(&profile);
+        assert_eq!((q.len(), q[0].sized, q[0].files), (1, false, 0));
+        assert_eq!(measure(&profile, &["world".to_string()]), [("world".to_string(), 2, 8)]);
+        #[cfg(unix)]
+        {
+            // a link back to the profile folder: the walk must end and not count it
+            std::os::unix::fs::symlink(&profile, profile.join("world/loop")).unwrap();
+            assert_eq!(tree_size(&profile.join("world")), (2, 8));
+        }
     }
 
     #[test]

@@ -212,6 +212,10 @@ impl World {
             self.entity_notify(EntityEvent::MiningProgress { id: e.network_id, x, y, z, progress: stage });
             *previous_break_progress = stage;
         }
+        // VOX-HOUSE-SAFETY: a monster hammering a village door alerts the guards (every 20th tick; the alert itself is rate-limited per door)
+        if self.vox.is_some() && *break_progress % 20 == 1 {
+            self.vox_menace_door_break([e.x, e.y, e.z], (x, y, z));
+        }
         // VOX-THREATS hook 5: a siege zombie breaks a door on every difficulty, through the damage ledger (rebuilt by the masons)
         let siege = self.vox.is_some() && self.vox_threat_breaker(e.id);
         if *break_progress == 240 && siege {

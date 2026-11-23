@@ -1247,10 +1247,20 @@ impl App {
         } else if save {
             self.save();
         }
+        // (the Atmosphere page has its own undo: Ctrl+Z there must not undo a world gen edit and regenerate the test bed)
+        let on_atmos = self.shell.query.trim().is_empty() && self.shell.coming == Some(shell::ATMOSPHERE_ENTRY);
         if (redo || redo_y) && !self.read_only() {
-            self.editor.redo();
+            if on_atmos {
+                self.atmos.redo();
+            } else {
+                self.editor.redo();
+            }
         } else if undo && !self.read_only() {
-            self.editor.undo();
+            if on_atmos {
+                self.atmos.undo();
+            } else {
+                self.editor.undo();
+            }
         }
         // ST-1: search, filter, windows, groups, dock
         // (the Ctrl+Alt+digit workspaces come before Ctrl+digit: a shortcut also matches when more modifiers are down)

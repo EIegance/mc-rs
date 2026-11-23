@@ -309,6 +309,10 @@ fn an_edit_of_every_stored_row_reads_back_and_the_waiting_ones_are_pending() {
         if s.apply != Apply::Live {
             waiting.push(s.key);
         }
+        // a world that opened after the edit applied it: the next-world line no longer lists it (a restart row still waits for the restart)
+        let (restart, world) = super::pending_since(Some(super::world_base_now()));
+        assert!(!world.contains(&s.key), "{}: still on the next-world line after a world opened", s.key);
+        assert_eq!(restart.contains(&s.key), s.apply == Apply::Restart, "{}: restart line after a world opened", s.key);
         // (back to the start: the next row sees only its own edit)
         apply_edits(&mut |_| {}, &[(s, Edit::Set(current.clone()))], env);
         let (restart, world) = pending();

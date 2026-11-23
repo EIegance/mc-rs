@@ -45,13 +45,21 @@ impl Net {
     /// is a fresh Guards message.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn vox_patrol_edit(&mut self, world: &mut World, idx: usize, village: i32, op: u8, entity: i32, patrol: u8, sector: i8, name: &str) {
+        // `server-hardening` (audit 1122 #1): one edit per sender per `VOX_EDIT_GAP` ticks (every edit, refused ones too, scans the entities and answers the
+        // village's whole guard list)
+        if self.hardening {
+            if self.ticks.wrapping_sub(self.players[idx].vox_patrol_tick) < crate::hardening::VOX_EDIT_GAP {
+                return;
+            }
+            self.players[idx].vox_patrol_tick = self.ticks;
+        }
         let Some(vox) = world.vox.as_ref() else { return };
         let Some(vi) = vox.villages.iter().position(|v| v.id == village) else { return };
         let player = self.players[idx].name.clone();
         let rec = &vox.villages[vi];
         if ledger::role_of(rec, &player) != Role::King {
             self.vox_chat(idx, "Only a King of this village may command its guards.");
-            self.vox_refresh_guards(world, vi, idx);
+            self.vox_answer_guards(world, vi, idx);
             return;
         }
         // the King is at the Ledger (as for the village edits)
@@ -63,13 +71,22 @@ impl Net {
         });
         if !near {
             self.vox_chat(idx, "You are too far from the Ledger.");
-            self.vox_refresh_guards(world, vi, idx);
+            self.vox_answer_guards(world, vi, idx);
             return;
         }
         if let Err(e) = world.vox_patrol_edit_apply(vi, op, entity, patrol, sector, name) {
             self.vox_chat(idx, e);
         }
         self.vox_refresh_guards(world, vi, idx);
+    }
+
+    /// The Guards message of village `vi` to the sender alone (a refused edit changed nothing: nobody else needs it, audit 1122 #1).
+    fn vox_answer_guards(&mut self, world: &World, vi: usize, sender: usize) {
+        if let Some(m) = guards_message(world, vi) {
+            if self.players[sender].vox_registered {
+                self.vox_send(sender, &m);
+            }
+        }
     }
 
     /// The Guards message of village `vi` to its viewers (sync audit 1116 #2: the sender and every other player who has its Ledger open).

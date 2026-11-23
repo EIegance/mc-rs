@@ -57,7 +57,7 @@ first. A capture's disk estimate adds the overlay copy of each suite's shared go
 `--vm auto` (test and clippy; their default, and the only form agents use: never name a VM): the least loaded VM (choose_vm).
 The probe reads the VM's testpar jobs (running + waiting for a slot), cores and load; the rank is jobs per slot (plus the jobs
 this PC booked since the probe), then load per core, then free space; disk only gates. A checkout keeps the VM that already
-holds its target dir unless that VM's queue is more than QUEUE_SLACK jobs per slot longer; a job that reads no golden file goes
+holds its target dir unless that VM's heavy slot is busy and another VM has a free one (2026-11-23; job size classes LIGHT / HEAVY: allowed_vms); a job that reads no golden file goes
 to a VM without the goldens first (none today). The VMs must hold the goldens (GOLDENS_VMS) and pass the guard. A NEW agent
 target dir needs its booking (new_target_gb: 1.3 x the biggest live agent target dir on that VM, NEW_TARGET_GB when none) plus
 NEW_TARGET_HEADROOM_GB free after the other bookings; the booking shrinks as the dir fills (du in the probe) and a
@@ -88,11 +88,15 @@ import perfbench  # noqa: E402  (SCENES / resolve_phases: the perf phase lists)
 import rust_pin  # noqa: E402  (the one Rust version: rust-toolchain.toml; status checks each VM against it)
 
 ROOT = worktree.ROOT
+# heavy slots of the OVH VM: 2 at 32 vCPU (1 if it is ever cut back to 16). The one number to change.
+OVH_SLOTS = 2
 VMS = {
     "gcp": {"user": "mc-rs-gcp", "host": "136.87.183.194", "key": "~/.ssh/gcp_build", "slots": 2, "jobs": 8, "floor_gb": 40},  # mcrs-build, us-west1-b, 16 vCPU / 47 GB / 377 GB, Ubuntu 24.04 (2026-11-06). RETIRING 2026-11-22 (credit limit): draining jobs only, no new work
-    "oracle": {"user": "ubuntu", "host": "147.224.55.70", "key": "~/.ssh/oracle_build.key", "slots": 2, "jobs": 10, "floor_gb": 25},  # 193 GB and cannot grow: a smaller floor, and out of AUTO_VMS
-    "civo": {"user": "ubuntu", "host": "212.2.243.132", "key": "~/.ssh/civo_build", "slots": 1, "jobs": 14, "floor_gb": 40},  # Civo, 16 vCPU / 29 GB, Ubuntu 24.04, 73 GB root + 296 GB /data (/home and /tmp are bind mounts of it) (2026-11-19)
+    "oracle": {"user": "ubuntu", "host": "147.224.55.70", "key": "~/.ssh/oracle_build.key", "slots": 1, "jobs": 10, "floor_gb": 25},  # 20 vCPU / 47 GB, 193 GB and cannot grow: a smaller floor. Auto overflow after civo since 2026-11-23 (1 slot x 10; it was 2 x 10 and out of AUTO_VMS from 2026-11-12 to 11-22); the perf PMU stays here
+    "civo": {"user": "ubuntu", "host": "212.2.243.132", "key": "~/.ssh/civo_build", "slots": 1, "jobs": 8, "floor_gb": 40},  # Civo, 16 vCPU / 29 GB, Ubuntu 24.04 (jobs 14 -> 8 on 2026-11-23: load ~107 on 16 vCPU, server timing tests hit the 600 s limit), 73 GB root + 296 GB /data (/home and /tmp are bind mounts of it) (2026-11-19)
     "aws": {"user": "ubuntu", "host": "3.144.251.75", "key": "~/.ssh/aws_build", "slots": 1, "jobs": 6, "floor_gb": 40},  # EC2 c7i.2xlarge-class 8 vCPU / 15 GB, us-east-2, 968 GB root, Ubuntu 24.04, temporary (credit): 2026-11-22..11-27
+    "akamai": {"user": "mcrs", "host": "172.232.171.164", "key": "~/.ssh/akamai_build", "slots": 1, "jobs": 3, "floor_gb": 10, "weight": 4, "small": True},  # Akamai/Linode, 4 vCPU / 15 GB + 8 GB swap, 161 GB root, Ubuntu 24.04 (2026-11-23). About 4x slower than civo ("weight": its queue counts 4x); auto overflow, last
+    "ovh": {"user": "ubuntu", "host": "40.160.15.198", "key": "~/.ssh/ovh_build", "slots": OVH_SLOTS, "jobs": 8, "floor_gb": 40},  # OVH, 32 vCPU / 61 GB, 400 GB root + 500 GB /data (/home and /tmp bind mounts, like civo), 8 GB swap, new instance 2026-11-23 (the first one, 16 vCPU at 135.148.170.55, was replaced), Ubuntu 24.04, 400 GB root + 500 GB /data (/home and /tmp are bind mounts of it, like civo) (2026-11-23). May grow to 32 vCPU: change OVH_SLOTS (jobs 12 -> 8 on 2026-11-23: two land checks at once ran every cargo and testpar at the whole machine's size, server timing tests timed out; see slot_cores)
     "azure": {"user": "azureuser", "host": "20.3.145.205", "key": "~/.ssh/mcrs-build_key.pem"},  # D16as_v6, x86_64, 16 vCPU / 62 GB (2026-10-28)
     "ibm": {"user": "ubuntu", "host": "174.37.175.82", "key": "~/.ssh/ibm_build", "slots": 2, "jobs": 8, "floor_gb": 40},  # IBM VPC bx2d-16x64, Dallas 1, 16 vCPU / 62 GB, 559 GB local NVMe (/home, /tmp; wiped on a STOP), Ubuntu 24.04 (2026-11-12, $200 credit). RETIRED 2026-11-19: see RETIRED_VMS
 }
@@ -116,17 +120,15 @@ GZ_RATIO = 8  # a shared golden kept as <name>.golden.gz is recaptured plain (ab
 GB = 1 << 30
 LOW_FREE_GB = 50  # `status` / `clean` flag a VM below this
 AUTO = "auto"
-AUTO_VMS = ("civo",)  # the candidates of `--vm auto`. aws out 2026-11-23 (account suspended by AWS; its VMS row stays). aws in 2026-11-22 (8 vCPU / 15 GB, 1 slot x 6). gcp left 2026-11-22 (retiring, credit limit: no new work). civo in 2026-11-19 (16 vCPU / 29 GB, 1 slot x 14, the full golden set; docs/CLOUD.md "Civo build VM"). oracle out since 2026-11-12 (193 GB: goldens 68 GB + one agent target fill it; jobs died ENOSPC; still a --vm name, perf PMU); ibm out 2026-11-19 (retired, RETIRED_VMS); GCP mcrs-build since 2026-11-06; Azure gone 2026-11-05
+AUTO_VMS = ("civo", "ovh", "oracle", "akamai")  # the candidates of `--vm auto`, in overflow order (AUTO_TIER). ovh in 2026-11-23 (new instance 40.160.15.198, 32 vCPU, 2 slots x 12, goldens from oracle). oracle + akamai in 2026-11-23 (civo's heavy slot is the only one most of the time). aws out 2026-11-23 (account suspended by AWS; its VMS row stays). aws in 2026-11-22. gcp left 2026-11-22 (retiring, credit limit: no new work). civo in 2026-11-19 (16 vCPU / 29 GB, the full golden set; docs/CLOUD.md "Civo build VM"). oracle out 2026-11-12..22 (193 GB: goldens 68 GB + one agent target fill it); ibm out 2026-11-19 (retired, RETIRED_VMS)
 # the VMs whose golden dir is complete (the oracle_* tests need every suite). Measured 2026-10-25: aws 666 entries (all
 # suites); oracle 544 entries, 542 of the suites (124 world suites missing, e.g. worldbonus*, worldcov3*). Set this when
 # oracle is filled; `remote.py status` shows the counts.
-GOLDENS_VMS = ("oracle", "civo")  # aws out 2026-11-23 (suspended). aws: goldens streamed civo -> PC -> aws 2026-11-22. gcp left 2026-11-22 (retiring; its goldens stay on the disk until it is deleted). civo: goldens streamed GCP -> PC -> civo 2026-11-19 (docs/CLOUD.md); goldens copied Oracle -> GCP (+ the PC-only ones) on 2026-11-06 (docs/CLOUD.md); ibm (1120 entries, 2026-11-12) left the list on 2026-11-19 with its retirement
+GOLDENS_VMS = ("oracle", "civo", "ovh", "akamai")  # ovh + akamai in 2026-11-23: goldens rsynced oracle -> VM (1165 entries, same names as civo; oracle has 1166). civo: goldens streamed GCP -> PC -> civo 2026-11-19 (docs/CLOUD.md); aws and gcp out; ibm left 2026-11-19 with its retirement
 NEW_TARGET_GB = {"test": 70, "clippy": 7}  # room a NEW agent target dir books, GB (2^30). Measured 2026-11-10: the three dirs of one
 # agent (test + clippy + clippy-perf) reach ~70 GB (the 2026-10-26 figure, 31.2 GiB, predates the perf layer)
 TARGET_MEASURE_FACTOR = 1.3  # a new test target dir books this times the biggest live agent target dir on its VM (new_target_gb)
 MIN_TEST_TARGET_GB = 15  # ... but never less
-QUEUE_SLACK = 2  # jobs per slot: the VM holding this checkout's target dir wins while its queue is at most this much longer than the best
-# VM's (moving costs one cold build, 8-18 min; a queued job costs about 60 min at 15 builders)
 BOOKING_SEEN_S = 45  # a job booked up to this long before the probe may not show in its testpar count yet (sync, snapshot)
 JOB_BOOKING_TTL_S = 180  # a job booking counts for the queue this long
 NEW_TARGET_HEADROOM_GB = 5  # a new target dir starts when its booking and this much more are free after the other bookings
@@ -201,6 +203,8 @@ def _ssh_base(vm):
     if msg:
         raise SystemExit(msg)
     c = VMS[vm]
+    if not c["host"]:
+        raise SystemExit(f"remote.py: VM '{vm}' has no host yet (placeholder row in VMS)")
     key = str(Path(c["key"]).expanduser())
     return key, f"{c['user']}@{c['host']}"
 
@@ -967,14 +971,73 @@ def parse_dirs(text):
 
 def vm_slots(vm):
     """Heavy slots of a VM (its VMS row; MCR_HEAVY_SLOTS of its test jobs). >>> [vm_slots("gcp"), vm_slots("oracle"), vm_slots("nope")]
-    [2, 2, 2]"""
+    [2, 1, 2]"""
     return int(VMS.get(vm, {}).get("slots", DEFAULT_SLOTS))
 
 
 def vm_jobs(vm):
     """CARGO_BUILD_JOBS of a job on a VM (its VMS row). >>> [vm_jobs("gcp"), vm_jobs("oracle"), vm_jobs("nope")]
-    [8, 10, 8]"""
+    [8, 16, 8]"""
     return int(VMS.get(vm, {}).get("jobs", DEFAULT_JOBS))
+
+
+AUTO_TIER = {"civo": 0, "ovh": 1, "oracle": 2, "akamai": 3}  # overflow order of `--vm auto` (2026-11-23): a VM of a higher tier is only picked when
+# every qualifying VM of the lower tiers has its heavy slot taken (queue_pressure >= 1). A VM not named here is tier 0.
+
+
+def vm_tier(vm):
+    """Overflow tier of a VM for `--vm auto` (0 = preferred). >>> [vm_tier("civo"), vm_tier("ovh"), vm_tier("oracle"), vm_tier("akamai"), vm_tier("gcp")]
+    [0, 1, 2, 3, 0]"""
+    return AUTO_TIER.get(vm, 0)
+
+
+def vm_small(vm):
+    """A small VM (4 vCPU class; its VMS row "small"): light jobs prefer it, heavy jobs go there only as a last resort.
+    >>> [vm_small("akamai"), vm_small("ovh"), vm_small("civo"), vm_small("nope")]
+    [True, False, False, False]"""
+    return bool(VMS.get(vm, {}).get("small", False))
+
+
+# Job size classes of `--vm auto` (2026-11-23). LIGHT: a test / clippy of 1-2 crates none of which is a big one (BIG_CRATES), or a
+# `-k`-filtered test (only light on a VM whose target for this agent is warm: "light_warm"). HEAVY: everything else (workspace
+# test / clippy, the client, cross builds, captures, gates). Python-only / docs-only parts of a preland never reach this code.
+BIG_CRATES = frozenset({"client", "mc-client", "render-vk", "render-gl"})
+HEAVY, LIGHT, LIGHT_WARM = "heavy", "light", "light_warm"
+
+
+def job_size(packages, k_filters=()):
+    """HEAVY / LIGHT / LIGHT_WARM of a test or clippy job from its `-p` crates and its `-k` filters.
+    >>> [job_size([]), job_size(["mc-settings"]), job_size(["mc-core", "mc-server"]), job_size(["mc-core", "mc-server", "mc-net"])]
+    ['heavy', 'light', 'light', 'heavy']
+    >>> [job_size(["client"]), job_size(["mc-core", "render-vk"]), job_size([], ["oracle_x"]), job_size(["client"], ["x"])]
+    ['heavy', 'heavy', 'light_warm', 'heavy']
+    """
+    pk = [x for x in packages if x]
+    if pk:
+        return LIGHT if len(pk) <= 2 and not BIG_CRATES.intersection(pk) else HEAVY
+    return LIGHT_WARM if k_filters else HEAVY
+
+
+def test_size(args):
+    """job_size of a `remote.py test` job from its testpar args (`-p X`, `-k Y`).
+    >>> [test_size(["--profile", "release", "-p", "mc-settings"]), test_size(["-k", "a", "-k", "b"]), test_size(["--profile", "release"])]
+    ['light', 'light_warm', 'heavy']
+    """
+    pk, kf = [], []
+    for i, x in enumerate(args):
+        nxt = args[i + 1] if i + 1 < len(args) else None
+        if x == "-p" and nxt:
+            pk.append(nxt)
+        elif x == "-k" and nxt:
+            kf.append(nxt)
+    return job_size(pk, kf)
+
+
+def vm_weight(vm):
+    """How many times slower than civo a VM is (its VMS row "weight", default 1): its queue counts that many times in the ranking
+    when every VM is busy. >>> [vm_weight("civo"), vm_weight("akamai"), vm_weight("nope")]
+    [1, 4, 1]"""
+    return int(VMS.get(vm, {}).get("weight", 1))
 
 
 def vm_floor_gb(vm):
@@ -1236,7 +1299,7 @@ def queue_pressure(vm, p):
     """Jobs per heavy slot on a VM: the testpar jobs the probe saw (running + waiting: `jobs`) plus the jobs this PC booked since
     (`pending`), over its slots. 0 for a probe that carries neither (old cache, tests).
     >>> [queue_pressure("gcp", {"jobs": 24, "pending": 2}), queue_pressure("oracle", {"jobs": 1}), queue_pressure("gcp", {})]
-    [13.0, 0.5, 0.0]
+    [13.0, 1.0, 0.0]
     """
     return (p.get("jobs", 0) + p.get("pending", 0)) / vm_slots(vm)
 
@@ -1244,10 +1307,70 @@ def queue_pressure(vm, p):
 def vm_rank(vm, p):
     """Sort key of a VM for `--vm auto`, smallest first: jobs per slot, then the 1-minute load per core, then (last, a
     tie-break only: disk is a gate) the most free space."""
-    return (queue_pressure(vm, p), p.get("load", 0.0) / max(1, p.get("cores", 1)), -p["free"])
+    return (queue_pressure(vm, p) * vm_weight(vm), p.get("load", 0.0) / max(1, p.get("cores", 1)), -p["free"])
 
 
-def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=None, kind="test", goldens_vms=None):
+def allowed_vms(ok, probes, size=HEAVY):
+    """The VMs of `ok` a job of `size` may use: every big VM; a small VM when the job is light there (LIGHT, or LIGHT_WARM with this
+    agent's target dir warm on it), or, for a heavy job, only when no big VM of `ok` has a free heavy slot and the small VM's target
+    dir is warm (a cold 4-vCPU build is the slowest place to wait).
+    >>> f = lambda jobs, target=False: {"free": 100 * GB, "goldens": 1, "target": target, "jobs": jobs}
+    >>> ok = ["civo", "oracle", "akamai"]
+    >>> allowed_vms(ok, {"civo": f(0), "oracle": f(0), "akamai": f(0, True)})
+    ['civo', 'oracle']
+    >>> allowed_vms(ok, {"civo": f(1), "oracle": f(1), "akamai": f(0, True)})
+    ['civo', 'oracle', 'akamai']
+    >>> allowed_vms(ok, {"civo": f(1), "oracle": f(1), "akamai": f(0)})
+    ['civo', 'oracle']
+    >>> allowed_vms(ok, {"civo": f(0), "oracle": f(0), "akamai": f(0)}, LIGHT)
+    ['civo', 'oracle', 'akamai']
+    >>> allowed_vms(ok, {"civo": f(0), "oracle": f(0), "akamai": f(0)}, LIGHT_WARM)
+    ['civo', 'oracle']
+    """
+    big_free = any(queue_pressure(v, probes[v]) < 1 for v in ok if not vm_small(v))
+    out = []
+    for v in ok:
+        if not vm_small(v):
+            out.append(v)
+        elif size == LIGHT or (size == LIGHT_WARM and probes[v]["target"]):
+            out.append(v)
+        elif probes[v]["target"] and not big_free:
+            out.append(v)
+    return out
+
+
+def light_here(vm, probes, size):
+    """True when a job of `size` counts as light on `vm` (a small VM is preferred then)."""
+    return vm_small(vm) and (size == LIGHT or (size == LIGHT_WARM and probes[vm]["target"]))
+
+
+def overflow_pool(ok, probes, size=HEAVY):
+    """The VMs `--vm auto` ranks among `ok` (allowed_vms of the job's size): those of the best (group, AUTO_TIER) that has a VM with a
+    free heavy slot (queue_pressure < 1), where group 0 = a small VM the job is light on (a free small VM first), group 1 = the rest:
+    civo, then oracle, then a small VM a heavy job may use. When no VM has a free slot, all of them (the ranking then counts each
+    queue by the VM's weight).
+    >>> f = lambda jobs: {"free": 100 * GB, "goldens": 1, "target": False, "jobs": jobs}
+    >>> overflow_pool(["civo", "oracle", "akamai"], {"civo": f(1), "oracle": f(0), "akamai": f(0)})
+    ['oracle']
+    >>> overflow_pool(["civo", "oracle", "akamai"], {"civo": f(0), "oracle": f(0), "akamai": f(0)})
+    ['civo']
+    >>> overflow_pool(["civo", "oracle", "akamai"], {"civo": f(0), "oracle": f(0), "akamai": f(0)}, LIGHT)
+    ['akamai']
+    >>> overflow_pool(["civo", "oracle", "akamai"], {"civo": f(0), "oracle": f(0), "akamai": f(1)}, LIGHT)
+    ['civo']
+    >>> overflow_pool(["civo", "oracle"], {"civo": f(2), "oracle": f(2)})
+    ['civo', 'oracle']
+    """
+    ok = allowed_vms(ok, probes, size)
+    free = [v for v in ok if queue_pressure(v, probes[v]) < 1]
+    if not free:
+        return list(ok)
+    key = lambda v: (0 if light_here(v, probes, size) else 1, vm_tier(v))
+    t = min(key(v) for v in free)
+    return [v for v in free if key(v) == t]
+
+
+def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=None, kind="test", goldens_vms=None, size=HEAVY, last_vm=None):
     """(vm or None, reason, notes) for `--vm auto`. `probes` maps a VM to {"free" (bytes, bookings already taken off), "raw"
     (optional: free without the bookings; a job reusing its existing target dir is checked against this, since the bookings
     are for new target dirs), "goldens" (entries in its golden dir, for the notes), "target" (this checkout's target dir is
@@ -1256,8 +1379,8 @@ def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=None, kind
     fit (new_target_need; "new_gb" = its measured booking there). Among the rest: for a job that reads no golden file, a VM that
     lacks the goldens (the golden VMs keep the room for the golden jobs); else the least loaded (vm_rank: queued jobs per slot,
     then load per core; "jobs" / "pending" / "load" / "cores" of the probe, none = idle), where the VM holding this checkout's
-    target dir wins while its queue is at most QUEUE_SLACK jobs per slot longer than the best's (one cold build costs less
-    than a long queue, not than a short one). `force` (--force-disk) skips the free-space floors, not the goldens.
+    target dir wins unless its heavy slot is busy while the best VM's is free (a warm dir is worth waiting for only while the
+    slot is free; `size` and `last_vm`: allowed_vms, overflow_pool). `force` (--force-disk) skips the free-space floors, not the goldens.
     >>> both = {"candidates": ("aws", "oracle"), "goldens_vms": ("aws",)}  # two VMs named here (the production lists hold azure and oracle, both with the goldens)
     >>> pr = {"aws": {"free": 100 * GB, "goldens": 544, "target": False}, "oracle": {"free": 150 * GB, "goldens": 20, "target": False}}
     >>> [choose_vm(pr, 10, False, **both)[0], choose_vm(pr, 10, True, **both)[0]]
@@ -1276,12 +1399,12 @@ def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=None, kind
     >>> choose_vm({"gcp": None, "oracle": {"free": 100 * GB, "goldens": 544, "target": False}}, 10, True, **go)[0]  # GCP down: Oracle
     'oracle'
     >>> busy = {"gcp": {"free": 400 * GB, "goldens": 640, "target": False, "jobs": 24, "load": 66.0},
-    ...         "oracle": {"free": 100 * GB, "goldens": 544, "target": False, "jobs": 1, "load": 0.3}}
+    ...         "oracle": {"free": 100 * GB, "goldens": 544, "target": False, "jobs": 0, "load": 0.3}}
     >>> choose_vm(busy, 10, True, **go)[0]  # the loaded gcp has the room, the idle oracle gets the job
     'oracle'
-    >>> choose_vm(dict(busy, gcp=dict(busy["gcp"], target=True)), 10, True, **go)[0]  # its dir is on gcp, but 12 jobs/slot vs 0.5: move
+    >>> choose_vm(dict(busy, gcp=dict(busy["gcp"], target=True)), 10, True, **go)[0]  # its dir is on gcp, whose slot is busy while oracle's is free: move
     'oracle'
-    >>> choose_vm(dict(busy, gcp=dict(busy["gcp"], target=True, jobs=3)), 10, True, **go)[0]  # 1.5 vs 0.5 jobs/slot: stay
+    >>> choose_vm(dict(busy, gcp=dict(busy["gcp"], target=True, jobs=3), oracle=dict(busy["oracle"], jobs=1)), 10, True, **go)[0]  # both slots busy: stay
     'gcp'
     >>> choose_vm(dict(busy, gcp=dict(busy["gcp"], jobs=0, load=0.1), oracle=dict(busy["oracle"], new_gb=200)), 10, True, **go)[0]  # the disk gate
     'gcp'
@@ -1307,15 +1430,20 @@ def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=None, kind
             notes.append(f"{desc}, {queue_pressure(vm, p):.1f} jobs/slot, load {p.get('load', 0.0):.1f}/{p.get('cores', '?')} (ok)")
     if not ok:
         return None, "no VM qualifies", notes
-    best = min(ok, key=lambda v: vm_rank(v, probes[v]))
-    held = [v for v in ok if probes[v]["target"]]
-    if held:
+    allowed = allowed_vms(ok, probes, size)
+    if not allowed:
+        notes.append("only a small VM qualifies, and a heavy job goes there only with a warm target dir while the big VMs are full")
+        return None, "no VM qualifies", notes
+    pool = overflow_pool(ok, probes, size)
+    best = min(pool, key=lambda v: (vm_rank(v, probes[v]), v != last_vm))  # a tie goes to the VM this agent used last
+    held = [v for v in allowed if probes[v]["target"]]
+    if held:  # affinity: the jobs of an agent stay where its target dir is warm, unless that VM's slot is busy and another has a free one
         h = min(held, key=lambda v: vm_rank(v, probes[v]))
-        if queue_pressure(h, probes[h]) <= queue_pressure(best, probes[best]) + QUEUE_SLACK:
+        if queue_pressure(h, probes[h]) < 1 or queue_pressure(best, probes[best]) >= 1:
             return h, "holds this checkout's target dir", notes
-        notes.append(f"{h} holds this checkout's target dir, but its queue is more than {QUEUE_SLACK} jobs/slot longer than {best}'s: moving")
+        notes.append(f"{h} holds this checkout's target dir, but its heavy slot is busy and {best} has a free one: moving")
     if not needs_goldens:
-        plain = [v for v in ok if v not in goldens_vms]
+        plain = [v for v in allowed if v not in goldens_vms]
         if plain:
             return plain[0], "a job that reads no golden file goes to a VM without the goldens first", notes
     ranks = {vm_rank(v, probes[v])[:2] for v in ok}
@@ -1431,14 +1559,14 @@ class NoRoom(SystemExit):
 DISK_WAIT_POLL_S = 150  # a job that does not fit asks again this often (over PROBE_TTL_S: each try probes anew, and runs the GC)
 
 
-def resolve_vm(vm, name, what, need_gb, needs_goldens, force=False, dry=False, wait_s=0):
+def resolve_vm(vm, name, what, need_gb, needs_goldens, force=False, dry=False, wait_s=0, size=HEAVY):
     """resolve_once, and when the job does not fit (NoRoom) and `wait_s` > 0: the job WAITS, asking again every
     DISK_WAIT_POLL_S until a VM has the room or `wait_s` passed (then the refusal). A waiting job holds no lease and no
     booking, so it keeps nothing back from the jobs that are let in. A dry run never waits."""
     t0, said = time.time(), False
     while True:
         try:
-            return resolve_once(vm, name, what, need_gb, needs_goldens, force, dry)
+            return resolve_once(vm, name, what, need_gb, needs_goldens, force, dry, size)
         except NoRoom as e:
             left = wait_s - (time.time() - t0)
             if dry or left <= 0:
@@ -1450,7 +1578,7 @@ def resolve_vm(vm, name, what, need_gb, needs_goldens, force=False, dry=False, w
             time.sleep(min(DISK_WAIT_POLL_S, max(1, left)))
 
 
-def resolve_once(vm, name, what, need_gb, needs_goldens, force=False, dry=False):
+def resolve_once(vm, name, what, need_gb, needs_goldens, force=False, dry=False, size=HEAVY):
     """The VM a test / clippy job runs on: `vm` as named (after the disk guard and the new-target check), or under `auto` the
     choose_vm pick. Prints the choice; SystemExit when refused. A job that starts new target dirs books them (not in a dry run).
     The VM probes, the GC and the disk guard run first, without the lock; the decision and the booking run under a short cache_lock
@@ -1494,7 +1622,7 @@ def resolve_once(vm, name, what, need_gb, needs_goldens, force=False, dry=False)
                                               "pending": pending_jobs(booked, v, p.get("probe_t", now), now),
                                               "load": p.get("load", 0.0), "cores": p.get("cores", 1)}
         if vm == AUTO:
-            chosen, reason, notes = choose_vm(info, need_gb, needs_goldens, force, kind=what)
+            chosen, reason, notes = choose_vm(info, need_gb, needs_goldens, force, kind=what, size=size, last_vm=(load_cache().get("last_vm") or {}).get(name))
             for n in notes:
                 print(f"[remote]   {n}", flush=True)
             if chosen is None:
@@ -1518,6 +1646,7 @@ def resolve_once(vm, name, what, need_gb, needs_goldens, force=False, dry=False)
             cache["reserve"] = live if present else live + [new_booking(chosen, name, what, now, probes[chosen]["dirs"])]
             if what == "test":  # a slot job: the next decision counts it until the probe sees its testpar process
                 cache["jobs"] = [j for j in booked if now - j.get("t", 0) < JOB_BOOKING_TTL_S] + [{"vm": chosen, "t": now}]
+            cache["last_vm"] = dict(cache.get("last_vm") or {}, **{name: chosen})  # the affinity hint: where this agent's last job went
             save_cache(cache)
     return chosen
 
@@ -1969,29 +2098,48 @@ def target_prep(dirs, kind, env=None, cap_gb=None):
     return vm_disk.target_prep_sh(dirs, sig, vm_disk.recycle_gb() if cap_gb is None else cap_gb, IN_USE_SH)
 
 
+MIN_SHARE = 4  # fewest cores (cargo -j / test workers) a heavy job gets, however many slots share a small VM
+
+
+def slot_cores(nproc, slots):
+    """Cores one heavy job sizes its cargo -j and testpar workers to: the VM's cores split over its heavy slots, at least
+    MIN_SHARE (two land checks on the 32 vCPU ovh each took the whole box: load 100+, timing tests timed out).
+    >>> [slot_cores(16, 1), slot_cores(32, 2), slot_cores(16, 2), slot_cores(4, 1), slot_cores(4, 2), slot_cores(8, 0)]
+    [16, 16, 8, 4, 4, 8]
+    """
+    return max(MIN_SHARE, nproc // max(1, slots))
+
+
+def share_sh(slots):
+    """Shell for `J=slot_cores(nproc, slots)`, computed on the VM.
+    >>> share_sh(2)
+    'J=$(( $(nproc) / 2 )); [ "$J" -ge 4 ] || J=4; '
+    """
+    return f'J=$(( $(nproc) / {max(1, slots)} )); [ "$J" -ge {MIN_SHARE} ] || J={MIN_SHARE}; '
+
+
 def test_workers_sh(slots, args, env=None):
-    """The shell prefix of a `remote.py test` job that sets J = the VM's nproc / its heavy slots (2 x 8 workers on 16 vCPU instead
-    of 2 x 14: load 50-66 bought no throughput). Empty for a job that names its own -j, for a `-k` job (testpar caps it at
-    K_LANE_J: it runs in the short lane) and for the land's class 0 (MCR_HEAVY_CLASS=0); the caller adds `-j "$J"` only then.
+    """The shell prefix of a `remote.py test` job that sets J = slot_cores (the VM's nproc / its heavy slots, at least 4): 2 x 16
+    workers on 32 vCPU instead of 2 x 30. The land's class 0 (MCR_HEAVY_CLASS=0, its own lock beside the slots) gets the same
+    share. Empty for a job that names its own -j and for a `-k` job (testpar caps it at K_LANE_J: it runs in the short lane);
+    the caller adds `-j "$J"` only then.
     >>> test_workers_sh(2, ["--profile", "release"], {})
-    'J=$(( $(nproc) / 2 )); [ "$J" -ge 1 ] || J=1; '
+    'J=$(( $(nproc) / 2 )); [ "$J" -ge 4 ] || J=4; '
     >>> [test_workers_sh(2, x, {}) for x in (["-k", "a"], ["-j", "3"], ["-j4"])]
     ['', '', '']
-    >>> test_workers_sh(2, [], {"MCR_HEAVY_CLASS": "0"})
-    ''
+    >>> test_workers_sh(2, [], {"MCR_HEAVY_CLASS": "0"}) == share_sh(2)
+    True
     """
-    e = os.environ if env is None else env
-    if e.get("MCR_HEAVY_CLASS", "").strip() == "0" or "-k" in args \
-            or any(x == "-j" or (x.startswith("-j") and x[2:].isdigit()) for x in args):
+    if "-k" in args or any(x == "-j" or (x.startswith("-j") and x[2:].isdigit()) for x in args):
         return ""
-    return f'J=$(( $(nproc) / {max(1, slots)} )); [ "$J" -ge 1 ] || J=1; '
+    return share_sh(slots)
 
 
 def cmd_test(a):
     if not a.args:
         raise SystemExit("usage: remote.py test [--vm auto|azure|oracle|aws] [--no-goldens] [--dry-run] -- <testpar args>")
     name = snapname_for_cwd()
-    vm = resolve_vm(a.vm, name, "test", disk_estimate_gb("test"), not a.no_goldens, a.force_disk, a.dry_run, vm_disk.wait_s())
+    vm = resolve_vm(a.vm, name, "test", disk_estimate_gb("test"), not a.no_goldens, a.force_disk, a.dry_run, vm_disk.wait_s(), test_size(a.args))
     if a.dry_run:
         print(f"[remote] test would run on {vm} (dry run: nothing started)")
         return 0
@@ -2001,9 +2149,10 @@ def cmd_test(a):
     args = " ".join(shlex.quote(x) for x in a.args)
     wsh = test_workers_sh(vm_slots(vm), a.args)
     jflag = '-j "$J" ' if wsh else ""
+    cj = vm_jobs(vm)  # cargo -j: the VMS row's jobs, never above the slot's share of the cores
     job, rc = run(vm, "test", name, sha,
                   target_prep(target_dirs(name, "test"), "test", job_env(a)) +
-                  f"{REPORTS_DIR_SH}export CARGO_BUILD_JOBS={vm_jobs(vm)} MCR_HEAVY_SLOTS={vm_slots(vm)}; {wsh}python3 -I tools/scripts/testpar.py --root \"$PWD\" --target-dir \"$HOME/mcwt/target-{name}\" "
+                  f"{REPORTS_DIR_SH}{share_sh(vm_slots(vm))}export CARGO_BUILD_JOBS=$(( J < {cj} ? J : {cj} )) MCR_HEAVY_SLOTS={vm_slots(vm)}; python3 -I tools/scripts/testpar.py --root \"$PWD\" --target-dir \"$HOME/mcwt/target-{name}\" "
                   f"{jflag}--report \"$HOME/mcwt/reports/test-{name}.json\" {args}", job_env(a))
     REPORTS.mkdir(parents=True, exist_ok=True)
     scp_from(vm, f"mcwt/reports/test-{name}.json", REPORTS / f"test-{name}-{vm}.json")
@@ -2017,7 +2166,7 @@ def cmd_clippy(a):
     if a.package and not a.one_pass:
         raise SystemExit("remote.py clippy: -p CRATE needs --one-pass (the two-pass form lints the whole workspace)")
     name = snapname_for_cwd()
-    vm = resolve_vm(a.vm, name, "clippy", disk_estimate_gb("test"), False, a.force_disk, a.dry_run, vm_disk.wait_s())
+    vm = resolve_vm(a.vm, name, "clippy", disk_estimate_gb("test"), False, a.force_disk, a.dry_run, vm_disk.wait_s(), job_size(a.package) if a.one_pass else HEAVY)
     if a.dry_run:
         print(f"[remote] clippy would run on {vm} (dry run: nothing started)")
         return 0

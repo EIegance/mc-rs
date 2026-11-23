@@ -277,6 +277,27 @@ pub fn set_seam_lane(block: &mut [u8], rect: Option<[f32; 4]>) {
     }
 }
 
+/// The weight of the distant water under the real water, `d` blocks inside the real terrain's edge (`seam_water_weight` of `parts/seam.wgsl`): 1 at the edge, 0 from
+/// [`SEAM_WATER_BAND`] in.
+pub fn seam_water_weight(d: f32) -> f32 {
+    let t = (d / SEAM_WATER_BAND).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+/// The real water's alpha that leaves one layer of water over the distant water's `a * w` (`seam_real_alpha` of `parts/seam.wgsl`): `(1 - a w) (1 - result) = 1 - a`.
+pub fn seam_real_alpha(a: f32, w: f32) -> f32 {
+    a * (1.0 - w) / (1.0 - a * w).max(1.0e-4)
+}
+
+/// The width in blocks of the water's complementary alpha ramp (`SEAM_WATER_BAND` of `parts/seam.wgsl`, LOD-SEAM-WATER).
+pub const SEAM_WATER_BAND: f32 = 8.0;
+
+/// Marks the translucent colour pass of a block made by [`uniform_bytes`] as the one that lets its water's alpha ramp out over the last [`SEAM_WATER_BAND`] blocks beside
+/// distant terrain (`aa.x` = -1; the opaque / cut-out layer keeps its multisample count there, the depth-only pass its 0).
+pub fn set_water_seam(block: &mut [u8]) {
+    block[UNIFORM_OFF_AA..UNIFORM_OFF_AA + 4].copy_from_slice(&(-1.0f32).to_le_bytes());
+}
+
 /// The clock lane that holds every section at a fixed progress (`Terrain::set_fade_hold`, a hook for screenshots): `-1 - progress`, which no real clock is.
 pub fn hold_clock(progress: f32) -> f32 {
     -1.0 - progress.clamp(0.0, 1.0)
@@ -872,5 +893,47 @@ mod tests {
             assert!(shader.contains("water_rgba("));
         }
         assert!(include_str!("../../shaders/terrain.wgsl").contains("mix(f.light, f.light_flat, f.ramp)"));
+    }
+
+    #[test]
+    fn the_water_ramp_leaves_one_layer_of_water_over_the_seam_and_the_wgsl_twins_agree() {
+        // the weight: all distant water at the edge (and outside), none a band in, in between smooth and falling
+        assert_eq!(seam_water_weight(-3.0), 1.0);
+        assert_eq!(seam_water_weight(0.0), 1.0);
+        assert_eq!(seam_water_weight(SEAM_WATER_BAND), 0.0);
+        assert_eq!(seam_water_weight(300.0), 0.0, "the rest of the real water is untouched");
+        assert!((seam_water_weight(SEAM_WATER_BAND / 2.0) - 0.5).abs() < 1e-6);
+        let mut last = 1.0;
+        for i in 0..=80 {
+            let w = seam_water_weight(i as f32 * 0.1);
+            assert!(w <= last + 1e-6, "monotone");
+            last = w;
+        }
+        // the two layers together (the distant one first, `a w`, then the real one over it) are the one layer of alpha `a`, for any weight (the transmittance is exact)
+        for a in [0.2f32, 0.5, 0.7, 0.9] {
+            assert_eq!(seam_real_alpha(a, 0.0), a, "no distant water: the real alpha is untouched");
+            assert_eq!(seam_real_alpha(a, 1.0), 0.0, "all distant water: the real water is gone");
+            for i in 0..=10 {
+                let w = i as f32 / 10.0;
+                let through = (1.0 - a * w) * (1.0 - seam_real_alpha(a, w));
+                assert!((through - (1.0 - a)).abs() < 1e-5, "a {a} w {w}: {through}");
+            }
+        }
+        let part = include_str!("../../shaders/parts/seam.wgsl");
+        assert!(part.contains(&format!("const SEAM_WATER_BAND: f32 = {SEAM_WATER_BAND:.1};")));
+        assert!(part.contains("1.0 - smoothstep(0.0, SEAM_WATER_BAND, d)"));
+        assert!(part.contains("a * (1.0 - w) / max(1.0 - a * w, 1.0e-4)"));
+        let terrain = include_str!("../../shaders/terrain.wgsl");
+        assert!(terrain.contains("seam_real_alpha(c.a, seam_water_weight(SEAM_RAMP_BLOCKS * (1.0 - f.ramp)))"));
+        let lod = include_str!("../../shaders/lod.wgsl");
+        assert!(lod.contains("water_k = seam_water_weight(d)") && lod.contains("a = water.a * water_k;"));
+    }
+
+    #[test]
+    fn only_the_translucent_colour_pass_with_a_seam_marks_the_water_ramp() {
+        let mut b = [0u8; UNIFORM_SIZE];
+        set_water_seam(&mut b);
+        assert_eq!(f32::from_le_bytes(b[UNIFORM_OFF_AA..UNIFORM_OFF_AA + 4].try_into().unwrap()), -1.0);
+        assert!(b[UNIFORM_OFF_AA + 4..UNIFORM_OFF_GRP].iter().all(|v| *v == 0), "the fade lanes are not touched");
     }
 }

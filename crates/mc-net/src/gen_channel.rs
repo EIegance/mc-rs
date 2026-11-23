@@ -14,6 +14,11 @@
 //!   client keys its client-built LOD cache by it, so a world reset with the same seed and config is a fresh cache; an older client ignores the bytes after the
 //!   deflated config, and a server that sends none (an older one) leaves the key as it was.
 //!
+//!   The stamps the config refers to (sculpted peaks, stamp carvers; WORLDGEN-FIX-A, COMPAT 48) ride between the deflated config and the world id: `[u32 len][stamp
+//!   bytes]` for each, then the section's length and `STP1`. A client puts them in its stamp library (checked by their sha) and makes terrain from the seed only
+//!   when every stamp the config names is there (`SeedInfo::missing_stamps`); an older client ignores the bytes, an older server sends none and the client then
+//!   needs the pack's copies (`MCRS|Content`) before it builds anything from the seed.
+//!
 //! A payload of an unknown VERSION or kind, a truncated one, a fragment out of order, or one with a value out of range is ignored by the client.
 
 /// The channel's name (at most 20 characters, the limit of packet 250's channel string).

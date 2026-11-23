@@ -186,7 +186,7 @@ pub struct View3d {
     /// ATM-5: the biome atmosphere previewed over this view (the Atmosphere page's bed sets it; inactive everywhere else).
     pub atmos: crate::atmos_preview::Run,
     /// (id, temperature) of the config's custom biomes, for the preview's snow / rain test.
-    pub atmos_bands: Vec<(u32, f32)>,
+    pub atmos_bands: Vec<(u32, f32, u32)>,
     /// ATM-5: the view options start folded (the Atmosphere tab has its own toolbar and wants the room).
     compact_options: bool,
 }

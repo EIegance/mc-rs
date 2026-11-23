@@ -118,11 +118,17 @@ fn node_has(level: u32, x: i32, z: i32) -> bool {
     return found;
 }
 
+// level hysteresis (cull.rs `CullPass::walk_off`, LOD-FIX-C): the walk measures distances from the camera plus this x / z offset (the camera trailing by up to
+// 3 blocks), carried in the padding words of cam_floor (bits of an f32) and cam_frac. The frustum, the range and the boxes keep the real camera.
+fn walk_off() -> vec2<f32> {
+    return vec2<f32>(bitcast<f32>(u.cam_floor.w), u.cam_frac.w);
+}
+
 // the horizontal distance from the camera to the column node's square
 fn node_dist(level: u32, nx: i32, nz: i32) -> f32 {
     let size = f32(32u << level);
-    let lx = f32((nx << (5u + level)) - u.cam_floor.x) - u.cam_frac.x;
-    let lz = f32((nz << (5u + level)) - u.cam_floor.z) - u.cam_frac.z;
+    let lx = f32((nx << (5u + level)) - u.cam_floor.x) - u.cam_frac.x - walk_off().x;
+    let lz = f32((nz << (5u + level)) - u.cam_floor.z) - u.cam_frac.z - walk_off().y;
     let dx = max(max(lx, -(lx + size)), 0.0);
     let dz = max(max(lz, -(lz + size)), 0.0);
     return sqrt(dx * dx + dz * dz);
@@ -152,8 +158,8 @@ fn accepted(level: u32, nx: i32, nz: i32) -> bool {
 // V2 thin dither: the horizontal distance from the camera to the column node's farthest corner (cull.rs `node_far`)
 fn node_far(level: u32, nx: i32, nz: i32) -> f32 {
     let size = f32(32u << level);
-    let lx = f32((nx << (5u + level)) - u.cam_floor.x) - u.cam_frac.x;
-    let lz = f32((nz << (5u + level)) - u.cam_floor.z) - u.cam_frac.z;
+    let lx = f32((nx << (5u + level)) - u.cam_floor.x) - u.cam_frac.x - walk_off().x;
+    let lz = f32((nz << (5u + level)) - u.cam_floor.z) - u.cam_frac.z - walk_off().y;
     let dx = max(abs(lx), abs(lx + size));
     let dz = max(abs(lz), abs(lz + size));
     return sqrt(dx * dx + dz * dz);
@@ -524,6 +530,39 @@ fn cs_scan() {
             run += atomicLoad(&ctl[k]);
         }
         atomicStore(&ctl[TOTALS + a], run);
+    }
+}
+
+// LOD-GPU-COST: the same scan with a workgroup of 64 threads for each arena (one thread per bin, a Hillis-Steele scan in workgroup memory), dispatched once with one group per arena
+// slot (`gpu.rs`; the groups beyond `u.misc.w` do nothing): `cs_scan`'s single thread walked 64 bins x the arenas one atomic load after the other, twice a frame (the second time
+// between the halves of the opaque pass, where the GPU waits for it). The offsets and totals are the same numbers.
+var<workgroup> scan_tmp: array<u32, 64>;
+
+@compute @workgroup_size(64)
+fn cs_scan_par(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let a = wg.x;
+    let live = a < u.misc.w;
+    var v = 0u;
+    if (live) {
+        v = atomicLoad(&ctl[a * BINS + li]);
+    }
+    scan_tmp[li] = v;
+    workgroupBarrier();
+    for (var off = 1u; off < BINS; off = off << 1u) {
+        var add = 0u;
+        if (li >= off) {
+            add = scan_tmp[li - off];
+        }
+        workgroupBarrier();
+        scan_tmp[li] = scan_tmp[li] + add;
+        workgroupBarrier();
+    }
+    if (live) {
+        let incl = scan_tmp[li];
+        atomicStore(&ctl[OFFSETS + a * BINS + li], u.segs[a].x + incl - v);
+        if (li == BINS - 1u) {
+            atomicStore(&ctl[TOTALS + a], incl);
+        }
     }
 }
 
