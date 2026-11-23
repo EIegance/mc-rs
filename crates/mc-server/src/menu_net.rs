@@ -478,6 +478,17 @@ impl Net {
     /// as on a close (the cursor stays); the vanilla menus keep their vanilla loss.
     pub(crate) fn rescue_replaced_menu(&mut self, world: &mut World, idx: usize) {
         let eid = self.players[idx].eid;
+        // the rework's table: the lapis of its extra slot is ours (vanilla's loss of the item slot stays): back to the inventory,
+        // what does not fit is dropped
+        let leftover = with_player(world, eid, |_w, p| {
+            let mut lapis = p.open_menu.as_mut().filter(|m| matches!(m.kind, MenuKind::Enchant(..))).and_then(|m| m.lapis.take())?;
+            p.inventory.add_item(&mut lapis, false);
+            (lapis.size > 0).then_some(lapis)
+        });
+        if let Some(rest) = leftover {
+            with_player(world, eid, |w, p| w.player_drop_item(p, rest));
+            self.drain_entity_events(world);
+        }
         let owns_items = matches!(&world.entity_map[&eid], Entity::Player(p) if matches!(p.open_menu.as_ref().map(|m| &m.kind), Some(MenuKind::Stonecutter(..) | MenuKind::Easel(..) | MenuKind::DiscLathe(..))));
         if !owns_items {
             return;
@@ -1043,7 +1054,8 @@ impl Net {
                 mc_core::ench_ext::VanillaClients::InventoryLapis => {}
                 mc_core::ench_ext::VanillaClients::Vanilla => ext = None,
                 mc_core::ench_ext::VanillaClients::Refuse => {
-                    self.ench_chat(idx, "This server's enchanting table needs the Rust client.");
+                    // an error, not a hint: said whatever `messages.hints` is
+                    self.ench_chat_always(idx, "This server's enchanting table needs the Rust client.");
                     return;
                 }
             }
