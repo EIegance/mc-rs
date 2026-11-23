@@ -524,7 +524,9 @@ impl World {
         let ringer = vox.rt.show_step.get(&key(vid, K_RINGER)).copied();
         let ringing = ringer.is_some() && ev::alarm_active(vox.rt.alarm.get(&vid).copied(), now) && ax.vil.vox.as_deref().and_then(|v| v.bed).map(bed_key) == ringer;
         // (VOX-BELL-SPREAD: a show gathers on the floor under a hanging bell, not at the bell block up in the air)
-        let (bx, by, bz) = self.vox_bell_floor(target);
+        // (only for the village's own bell: `PHASE_EVENT` is also the walk to a refuge house, a child's far cell, a garrison post)
+        let at_bell = ax.vil.vox.as_deref().and_then(|v| v.bell).is_some_and(|b| (b[0], b[1], b[2]) == target);
+        let (bx, by, bz) = if at_bell { self.vox_bell_floor(target) } else { target };
         if super::schedule::dist2(e, bx as f64 + 0.5, by as f64, bz as f64 + 0.5) > 25.0 {
             *timer -= 1;
             if *timer <= 0 || nav.is_done() {
@@ -543,7 +545,7 @@ impl World {
         }
         // (VOX-BELL-SPREAD, audit F5: a villager that is at the show stands where it is: its walk is over, it does not keep going into the bell; the alarm's
         // garrison and the ringer walk on)
-        if !ringing && !ev::alarm_active(self.vox.as_ref().and_then(|w| w.rt.alarm.get(&vid).copied()), now) {
+        if at_bell && !ringing && !ev::alarm_active(self.vox.as_ref().and_then(|w| w.rt.alarm.get(&vid).copied()), now) {
             nav.path = None;
         }
         if ringing {
