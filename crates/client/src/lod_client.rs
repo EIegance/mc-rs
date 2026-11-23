@@ -921,6 +921,12 @@ impl LodClient {
         }
     }
 
+    /// P19-9: the columns a lower render distance gives up are drawn by the distant terrain already (true when nothing is drawn: nothing to wait for).
+    #[cfg(feature = "vulkan")]
+    pub fn drop_covered(&self) -> bool {
+        self.draw.as_ref().is_none_or(|d| d.drop_covered())
+    }
+
     /// The debug line of the drawing side.
     #[cfg(feature = "vulkan")]
     pub fn draw_line(&self) -> Option<String> {
