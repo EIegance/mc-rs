@@ -753,8 +753,7 @@ impl World {
             return false;
         }
         if ab::on(ab::CONTACT) {
-            let hp = o.living.health;
-            return self.vox_contact_keeps(e, (o.base.x, o.base.y, o.base.z), hp, attacker);
+            return self.vox_contact_keeps(e, (o.base.x, o.base.y, o.base.z), attacker);
         }
         let now = self.time;
         if self.vox.as_ref().is_some_and(|v| v.rt.combat.switched.get(&e.id).is_some_and(|t| now - *t < SWITCH_COMMIT)) {
@@ -785,11 +784,10 @@ impl World {
 
     /// VOX-FIGHT-RB23 (the `Contact` rule): whether a guard whose target stands at `cur` keeps it against a blow from `attacker`: the target at its feet (within
     /// [`CONTACT_HOLD`], level) is fought on; else the guard turns on an attacker within [`CONTACT`] (level), and keeps its target against one further away.
-    fn vox_contact_keeps(&self, e: &EntityBase, cur: (f64, f64, f64), cur_hp: f32, attacker: Option<u64>) -> bool {
+    fn vox_contact_keeps(&self, e: &EntityBase, cur: (f64, f64, f64), attacker: Option<u64>) -> bool {
         let at_feet = |p: (f64, f64, f64), r: f64| (p.0 - e.x).hypot(p.2 - e.z) <= r && (p.1 - e.y).abs() < CONTACT_DY;
         let Some((ax_, ay, az, ..)) = attacker.and_then(|a| self.target_body(a)) else { return true };
         let hit_at_feet = at_feet((ax_, ay, az), CONTACT);
-        let _ = cur_hp;
         if at_feet(cur, CONTACT_HOLD) {
             return true;
         }
@@ -859,14 +857,6 @@ impl World {
         if !is_guard(ax) || !self.vox_menace_on() || (!every && (self.time + e.id as i64) % 4 != 0) {
             return None;
         }
-        // (test variant 16: only on the way to a target that is not at the guard's feet)
-        if every && !ab::on(16) {
-            if let Some((tx, ty, tz, ..)) = self.target_body(target) {
-                if (tx - e.x).hypot(tz - e.z) <= CONTACT_HOLD && (ty - e.y).abs() < CONTACT_DY {
-                    return None;
-                }
-            }
-        }
         let yaw = f64::from(l.head_yaw).to_radians();
         let (fx, fz) = (-yaw.sin(), yaw.cos());
         let b = e.shape.grown(2.5, 1.5, 2.5);
@@ -881,8 +871,7 @@ impl World {
                 return;
             }
             // (in front: within 90 degrees of the look; `d` points from the monster to the guard)
-            // (test variant 8: all round)
-            if every && ab::on(8) && -dx * fx - dz * fz < 0.0 {
+            if every && -dx * fx - dz * fz < 0.0 {
                 return;
             }
             if best.is_none_or(|(h, i)| o.living.health < h || (o.living.health == h && id < i)) {
