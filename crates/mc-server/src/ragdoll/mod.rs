@@ -17,7 +17,7 @@ mod tests;
 
 use crate::handler::with_player;
 use crate::Net;
-use mc_core::block_table::Material;
+use mc_core::block::Material;
 use mc_core::entity::{Aabb, Entity, Loot};
 use mc_core::world::World;
 use mc_net::packets::CustomPayload;
