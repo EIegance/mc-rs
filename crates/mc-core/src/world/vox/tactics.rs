@@ -127,6 +127,8 @@ pub struct Fight {
     pub back: Option<([i32; 3], i64)>,
     /// `Vantage`: an archer's walk to a line of sight, `(target, cell, until)`; `cell == None`: no cell found, no new search before `until` (was `vantage.go`).
     pub go: Option<super::vantage::Go>,
+    /// `Vantage`: the searches made from a cell without a line this fight (`vantage::RESEARCH`).
+    pub vantage_tries: u8,
     /// The enemy (entity id) the stance was chosen for.
     pub target: u64,
     /// The cell the stance holds or runs to.

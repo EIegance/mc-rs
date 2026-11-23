@@ -25,6 +25,8 @@ pub const MAX_TRACES: u32 = 400;
 /// A vantage cell is kept this many ticks; a search that found none is not repeated for `RETRY` ticks.
 pub const GO_KEEP: i64 = 80;
 pub const RETRY: i64 = 40;
+/// VOX-FIGHT-RB1: searches from a vantage cell without a line, a fight (a new target starts the count again).
+pub const RESEARCH: u8 = 2;
 /// A guard this close (horizontal) to its cell is there.
 pub const ARRIVE: f64 = 1.2;
 /// A guard farther than this from a target it cannot see walks towards it first (the centre of the search moves to a point this far from the target).
@@ -212,7 +214,8 @@ impl World {
 
     /// The search for archer `e`: a standable cell near it (or near the point of the approach) with a line to the target and the bow's range, out of every creeper's blast range.
     /// `None`: no such cell within the bounds.
-    fn vox_vantage_search(&mut self, e: &EntityBase, t: u64, from_creeper: bool) -> Option<[i32; 3]> {
+    /// `skip`: a cell the archer stands on and found no line from (VOX-FIGHT-RB1: the search from there looks past it).
+    fn vox_vantage_search(&mut self, e: &EntityBase, t: u64, from_creeper: bool, skip: Option<[i32; 3]>) -> Option<[i32; 3]> {
         let (tx, ty, tz, eye, min_y, _) = self.target_body(t)?;
         let target_eye = (tx, ty + f64::from(eye), tz);
         let d = horiz((e.x, e.z), (tx, tz));
@@ -231,6 +234,9 @@ impl World {
                 continue;
             }
             if creepers.iter().any(|c| horiz((px, pz), (c[0], c[2])) < super::menace::KEEP + 1.0) {
+                continue;
+            }
+            if skip.is_some_and(|s| (s[0] - x).abs() <= 1 && (s[2] - z).abs() <= 1) {
                 continue;
             }
             for dy in [0, -1, 1, -2, 2] {
@@ -258,7 +264,7 @@ impl World {
                 return cell;
             }
         }
-        let cell = self.vox_vantage_search(e, t, from_creeper);
+        let cell = self.vox_vantage_search(e, t, from_creeper, None);
         let Some(vox) = self.vox.as_mut() else { return cell };
         // (VOX-FIGHT-RB1: the walk is part of the guard's fight record)
         let f = vox.rt.tactics.fights.entry(e.id).or_default();
@@ -306,12 +312,20 @@ impl World {
         let Some(cell) = self.vox_vantage_cell(e, t, creeper) else { return false };
         let to = (f64::from(cell[0]) + 0.5, f64::from(cell[1]), f64::from(cell[2]) + 0.5);
         if horiz((e.x, e.z), (to.0, to.2)) <= ARRIVE && (e.y - to.1).abs() < 1.5 {
-            // (there and still no line: it looks again after the retry pause)
+            // (there and still no line. VOX-FIGHT-RB1: the Vantage intent holds: the archer looks for another cell from here at once, up to `RESEARCH` times
+            // a fight, rather than leaving the walk to the chase, which took it under the ledge to shoot steeply; then it looks again after the retry pause)
             nav.path = None;
             let now = self.time;
-            if let Some(g) = self.vox.as_mut().and_then(|v| v.rt.tactics.fights.get_mut(&e.id)).and_then(|f| f.go.as_mut()) {
-                g.1 = None;
-                g.2 = now + RETRY;
+            let tries = self.vox.as_ref().and_then(|v| v.rt.tactics.fights.get(&e.id)).map_or(RESEARCH, |f| f.vantage_tries);
+            let next = if tries < RESEARCH { self.vox_vantage_search(e, t, creeper, Some(cell)) } else { None };
+            if let Some(f) = self.vox.as_mut().and_then(|v| v.rt.tactics.fights.get_mut(&e.id)) {
+                f.vantage_tries = f.vantage_tries.saturating_add(1);
+                if let Some(g) = f.go.as_mut() {
+                    (g.1, g.2) = match next {
+                        Some(c) => (Some(c), now + GO_KEEP),
+                        None => (None, now + RETRY),
+                    };
+                }
             }
             return true;
         }
