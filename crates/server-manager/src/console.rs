@@ -201,6 +201,31 @@ pub fn wait_saved(console: &Mutex<Console>, before: u64, timeout: Duration) -> b
     }
 }
 
+/// How the save before a backup ended.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum SaveState {
+    /// The server printed that the world is written: the files are consistent.
+    Confirmed,
+    /// No such line within the time (a huge world, a slow disk, a stuck tick): the copy may be inconsistent.
+    Unconfirmed,
+    /// The server is gone (it writes nothing): the files are as it left them.
+    ServerGone,
+}
+
+/// A running server writes its world: `save-off`, `save-all` and wait for the line that says it is written (a big world takes longer than any
+/// fixed pause). The caller copies, then sends `save-on`.
+pub fn save_for_backup(sender: &CommandSender, timeout: Duration) -> SaveState {
+    let before = sender.console.lock().unwrap().saves_done;
+    if !sender.send("save-off") || !sender.send("save-all") {
+        return SaveState::ServerGone;
+    }
+    if wait_saved(&sender.console, before, timeout) {
+        SaveState::Confirmed
+    } else {
+        SaveState::Unconfirmed
+    }
+}
+
 /// Writes commands to a server's stdin; cloned out to worker threads (a backup that saves first).
 #[derive(Clone)]
 pub struct CommandSender {
@@ -235,11 +260,14 @@ pub struct ServerProcess {
     child: Child,
     sender: CommandSender,
     pub console: Arc<Mutex<Console>>,
-    /// When a stop was asked for (the UI kills the process if it takes too long).
+    /// When a stop was asked for (the UI asks whether to kill the process if it goes silent for too long).
     pub stopping_since: Option<Instant>,
+    /// Last sign of life during a stop: the console line count seen and when it changed (a slow save keeps printing).
+    stop_activity: (u64, Instant),
 }
 
-/// How long a stop may take (saving a big world) before the process is killed.
+/// How long a requested stop may stay silent (no new console line: saving a big world on a slow disk) before the manager asks whether to kill
+/// the process (it never kills by itself: a kill during the save tears region files).
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(90);
 
 impl ServerProcess {
@@ -279,7 +307,7 @@ impl ServerProcess {
             });
         }
         let stdin = Arc::new(Mutex::new(child.stdin.take()));
-        Ok(Self { child, sender: CommandSender { stdin, console: Arc::clone(&console) }, console, stopping_since: None })
+        Ok(Self { child, sender: CommandSender { stdin, console: Arc::clone(&console) }, console, stopping_since: None, stop_activity: (0, Instant::now()) })
     }
 
     pub fn sender(&self) -> CommandSender {
@@ -302,6 +330,7 @@ impl ServerProcess {
     pub fn request_stop(&mut self) {
         if self.stopping_since.is_none() {
             self.stopping_since = Some(Instant::now());
+            self.stop_activity = (self.console.lock().unwrap().total, Instant::now());
             // a backup that is running has `save-off` on the world: a server that stops under it writes nothing (vanilla's rule), so saving is
             // switched on first (harmless when it is on already)
             self.sender.send("save-on");
@@ -311,14 +340,26 @@ impl ServerProcess {
         }
     }
 
-    /// Kills the process when a requested stop took longer than [`STOP_TIMEOUT`]; true when it did.
-    pub fn check_stop_timeout(&mut self) -> bool {
-        if self.stopping_since.is_some_and(|t| t.elapsed() > STOP_TIMEOUT) && self.is_running() {
-            self.console.lock().unwrap().push("The server did not stop in time: killed.", Some(Level::System));
-            self.kill();
-            return true;
+    /// True when a requested stop has been silent for [`STOP_TIMEOUT`] and the process still runs: the UI asks the user whether to kill it
+    /// ([`Self::kill`]) or keep waiting ([`Self::keep_waiting`]). A new console line (the save goes on) restarts the silence.
+    pub fn stop_overdue(&mut self) -> bool {
+        self.stop_overdue_after(STOP_TIMEOUT)
+    }
+
+    pub fn stop_overdue_after(&mut self, limit: Duration) -> bool {
+        if self.stopping_since.is_none() {
+            return false;
         }
-        false
+        let total = self.console.lock().unwrap().total;
+        if total != self.stop_activity.0 {
+            self.stop_activity = (total, Instant::now());
+        }
+        self.stop_activity.1.elapsed() > limit && self.is_running()
+    }
+
+    /// "Keep waiting": the silence timer starts again.
+    pub fn keep_waiting(&mut self) {
+        self.stop_activity = (self.console.lock().unwrap().total, Instant::now());
     }
 
     pub fn kill(&mut self) {
@@ -449,6 +490,46 @@ mod tests {
         wait_for(&p, |c| has(c, "sleeping"));
         assert!(!p.stop_blocking(Duration::from_millis(300)), "it never stops by itself");
         assert!(!p.is_running());
+    }
+
+    #[test]
+    fn the_save_before_a_backup_says_whether_the_server_confirmed_it() {
+        let mut p = ServerProcess::spawn(stub_command(), || {}).unwrap();
+        wait_for(&p, |c| c.ready);
+        // the stub never prints the save line: unconfirmed
+        assert_eq!(save_for_backup(&p.sender(), Duration::from_millis(300)), SaveState::Unconfirmed);
+        // a server that prints it (here: another thread plays it) is confirmed
+        let console = Arc::clone(&p.console);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            console.lock().unwrap().push(&format!("2026-11-22 10:00:00 [INFO] {SAVE_DONE}"), None);
+        });
+        assert_eq!(save_for_backup(&p.sender(), Duration::from_secs(10)), SaveState::Confirmed);
+        // a stopped server: nothing to wait for
+        assert!(p.stop_blocking(Duration::from_secs(20)));
+        assert_eq!(save_for_backup(&p.sender(), Duration::from_secs(10)), SaveState::ServerGone);
+    }
+
+    #[test]
+    fn a_slow_stop_is_reported_after_silence_and_never_killed_by_itself() {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["console::tests::sleeper", "--exact", "--nocapture"]).env("STUB_SLEEPER", "1");
+        let mut p = ServerProcess::spawn(cmd, || {}).unwrap();
+        wait_for(&p, |c| has(c, "sleeping"));
+        assert!(!p.stop_overdue_after(Duration::from_millis(100)), "no stop asked yet");
+        p.request_stop();
+        assert!(!p.stop_overdue_after(Duration::from_millis(250)), "just asked");
+        std::thread::sleep(Duration::from_millis(350));
+        assert!(p.stop_overdue_after(Duration::from_millis(250)), "silent for longer than the limit");
+        assert!(p.is_running(), "asking does not kill");
+        p.keep_waiting();
+        assert!(!p.stop_overdue_after(Duration::from_millis(250)), "keep waiting starts the silence again");
+        // a new line (the save goes on) is a sign of life
+        std::thread::sleep(Duration::from_millis(350));
+        p.console.lock().unwrap().push("saving chunks", None);
+        assert!(!p.stop_overdue_after(Duration::from_millis(250)));
+        p.kill();
+        let _ = p.child.wait();
     }
 
     #[test]

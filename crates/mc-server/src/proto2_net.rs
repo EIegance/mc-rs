@@ -197,8 +197,18 @@ impl Net {
     /// `REGISTER` from player `idx`: it listed `MCRS|Proto2`. Nothing is sent yet: the first player tick of a world with bands announces.
     pub(crate) fn proto2_register(&mut self, idx: usize, data: Option<&[u8]>) {
         if data.is_some_and(p2::registers) {
-            self.players[idx].v2.registered = true;
-            self.players[idx].v2.poke();
+            let (ticks, hardening) = (self.ticks, self.hardening);
+            let player = &mut self.players[idx];
+            // (`server-hardening`, audit 1122 #5: a REGISTER listing the channel pokes the pass throttle like a toggle; the first one at join is free, a repeat is taken
+            // once per `DEEP_TOGGLE_GAP` ticks)
+            if hardening && player.v2.registered {
+                if ticks.wrapping_sub(player.deep_toggle_tick) < crate::hardening::DEEP_TOGGLE_GAP {
+                    return;
+                }
+                player.deep_toggle_tick = ticks;
+            }
+            player.v2.registered = true;
+            player.v2.poke();
         }
     }
 
@@ -217,7 +227,8 @@ impl Net {
             }
             return;
         }
-        if v2.registered && data.and_then(p2::decode_bounds) == Some(v2.told) && !v2.told.is_vanilla() {
+        // (`server-hardening`, audit 1122 #5: the echo of bounds that are active already clears `sent` and so resends every band section: once is enough)
+        if v2.registered && data.and_then(p2::decode_bounds) == Some(v2.told) && !v2.told.is_vanilla() && !(hardening && v2.active == Some(v2.told)) {
             v2.active = Some(v2.told);
             v2.sent.clear();
             v2.poke();

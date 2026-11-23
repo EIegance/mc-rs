@@ -123,7 +123,7 @@ lava-tubes -9223372036854775808 border 40f627d08193b3bb
 echoing-chasms 12345 origin aa318126b631fcfe
 echoing-chasms 12345 far 4782ab5977618144
 echoing-chasms 12345 border a3905843a87f42b2
-echoing-chasms -9223372036854775808 origin 7a0f5b14114677b5
+echoing-chasms -9223372036854775808 origin 621cf21d917622cf
 echoing-chasms -9223372036854775808 far ba74f2cecaf3ecc8
 echoing-chasms -9223372036854775808 border 3a382aa59ed67a6c
 wonders-plus 12345 origin 520015146b7b8471
@@ -181,14 +181,14 @@ new-lands -9223372036854775808 origin 770df153dd6c6da9
 new-lands -9223372036854775808 far ba74f2cecaf3ecc8
 new-lands -9223372036854775808 border d661e7659943fcfe
 winding-caverns 12345 origin 974a9988c278281f
-winding-caverns 12345 far 0ff96c24bfd58f92
-winding-caverns 12345 border f60d53401048ec2f
-winding-caverns -9223372036854775808 origin a920ca7233f0457c
+winding-caverns 12345 far 94dcec65924083fb
+winding-caverns 12345 border f1508045d1734db9
+winding-caverns -9223372036854775808 origin 0782e74a09ed0b11
 winding-caverns -9223372036854775808 far 6c589e5d1e5895d0
 winding-caverns -9223372036854775808 border 1ed69c92f2ade653
 cheese-hollows 12345 origin e31e6cfc9b47d6ee
-cheese-hollows 12345 far aba1e29fbedfd928
-cheese-hollows 12345 border 2e4d3fd33bc789d6
+cheese-hollows 12345 far cea7068a70e3bac8
+cheese-hollows 12345 border eddfac7d2910f303
 cheese-hollows -9223372036854775808 origin ca0dfff395c21d7d
 cheese-hollows -9223372036854775808 far c0dfa3a7a46e28f8
 cheese-hollows -9223372036854775808 border 6403765b07419d44
@@ -200,7 +200,7 @@ underground-rivers -9223372036854775808 far 96dfcdea9fc548bc
 underground-rivers -9223372036854775808 border 916ab101b8a1fb85
 cathedral-halls 12345 origin 6645eb8a183fec4d
 cathedral-halls 12345 far 28cfd281e055d64f
-cathedral-halls 12345 border 1fab3d2d3bd29d85
+cathedral-halls 12345 border 0484c8c8aee5e7d3
 cathedral-halls -9223372036854775808 origin 770df153dd6c6da9
 cathedral-halls -9223372036854775808 far ba74f2cecaf3ecc8
 cathedral-halls -9223372036854775808 border d661e7659943fcfe

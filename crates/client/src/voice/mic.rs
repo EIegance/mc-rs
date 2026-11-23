@@ -23,6 +23,15 @@ pub fn input_device_names() -> Vec<String> {
     names
 }
 
+/// The name of the system's default input device now (`None`: there is none, or the name cannot be read, or a null microphone is in use). Not cached:
+/// the engine asks from a helper thread every few seconds.
+pub fn default_input_name() -> Option<String> {
+    if null_mic().is_some() {
+        return None;
+    }
+    cpal::default_host().default_input_device().and_then(|d| d.name().ok())
+}
+
 /// Which microphone the player chose: the system default, a position in [`input_device_names`] (a saved word with no name beside it), or a device
 /// by its name (the stable choice: a webcam or a driver update reorders the positions, not the names).
 #[derive(Clone, Debug, PartialEq, Eq, Default)]

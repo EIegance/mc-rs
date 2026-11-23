@@ -138,6 +138,11 @@ impl World {
         self.relight_ext.marks.get(&(cx, cz)).map_or(0, |m| (0..16).filter(|&s| mask & 1 << s != 0 && m.cells[s] < min).fold(0, |a, s| a | 1 << s))
     }
 
+    /// SRL-3: the chunks with a mark, in no particular order.
+    pub fn light_mark_keys(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.relight_ext.marks.keys().copied()
+    }
+
     /// SRL-3: whether any chunk has changed light waiting to be sent.
     pub fn light_marks_any(&self) -> bool {
         !self.relight_ext.marks.is_empty()

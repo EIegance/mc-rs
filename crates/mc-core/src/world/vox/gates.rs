@@ -238,15 +238,44 @@ impl World {
     /// A cell a villager passes through (air, a door, an open gate, plants...); a fence, a wall, a closed gate and anything solid does not let it.
     pub(super) fn vox_cell_pass(&mut self, x: i32, y: i32, z: i32) -> bool {
         let id = self.get_block(x, y, z);
-        if id <= 0 || id == 64 {
-            return true;
+        // (the answer of every id but the fence gate is a function of the id: a table of the first 256)
+        match pass_class(id) {
+            PASS_YES => true,
+            PASS_NO => false,
+            _ => id == 107 && self.get_block_metadata(x, y, z) & 4 != 0,
         }
-        if id == 107 {
-            return self.get_block_metadata(x, y, z) & 4 != 0;
+    }
+}
+
+const PASS_YES: u8 = 0;
+const PASS_NO: u8 = 1;
+/// A fence gate (107): open when its metadata says so.
+const PASS_GATE: u8 = 2;
+
+/// The rule of `vox_cell_pass` for a block id (the gate's metadata aside): air, a door and what does not block movement pass; a fence, a wall, a closed
+/// gate and anything solid do not; an id this build does not know passes.
+fn pass_class(id: i32) -> u8 {
+    static TABLE: std::sync::OnceLock<[u8; 256]> = std::sync::OnceLock::new();
+    let t = TABLE.get_or_init(|| {
+        let mut t = [PASS_YES; 256];
+        for id in 1..256i32 {
+            t[id as usize] = if id == 64 {
+                PASS_YES
+            } else if id == 107 {
+                PASS_GATE
+            } else if matches!(id, 85 | 113 | 139) {
+                PASS_NO
+            } else {
+                crate::block::by_id(id).map_or(PASS_YES, |b| if b.material.props().blocks_movement { PASS_NO } else { PASS_YES })
+            };
         }
-        if matches!(id, 85 | 113 | 139) {
-            return false;
-        }
-        crate::block::by_id(id).is_none_or(|b| !b.material.props().blocks_movement)
+        t
+    });
+    if id <= 0 {
+        return PASS_YES;
+    }
+    match t.get(id as usize) {
+        Some(&c) => c,
+        None => crate::block::by_id(id).map_or(PASS_YES, |b| if b.material.props().blocks_movement { PASS_NO } else { PASS_YES }),
     }
 }

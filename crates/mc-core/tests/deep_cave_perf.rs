@@ -197,6 +197,34 @@ fn the_carve_memo_changes_nothing() {
     assert!(plain.cell_tags(0, 0).is_none());
 }
 
+/// Gen threads share the sharded memo: every thread gets exactly what the memo-free generator makes.
+#[test]
+fn the_sharded_carve_memo_is_the_same_under_threads() {
+    let all = configs();
+    let d = all.iter().find(|(n, _)| n == "Cheese+rules+tag").unwrap().1.clone();
+    let pure = DeepGenerator::new(9, &d, -128).with_memo(false);
+    let want: Vec<_> = (0..12).map(|i| (pure.column(i % 4, i / 4), pure.cell_tags(i % 4, i / 4))).collect();
+    std::thread::scope(|s| {
+        for t in 0..4 {
+            let (d, want) = (&d, &want);
+            s.spawn(move || {
+                let g = DeepGenerator::new(9, d, -128);
+                for k in 0..12 {
+                    let i = (k + t * 3) % 12;
+                    let (cx, cz) = ((i % 4) as i32, (i / 4) as i32);
+                    if (k + t) % 2 == 0 {
+                        assert_eq!(g.cell_tags(cx, cz), want[i].1);
+                        assert_eq!(g.column(cx, cz), want[i].0);
+                    } else {
+                        assert_eq!(g.column(cx, cz), want[i].0);
+                        assert_eq!(g.cell_tags(cx, cz), want[i].1);
+                    }
+                }
+            });
+        }
+    });
+}
+
 /// Ms per chunk (column, then the tags' second carve) of each config: the best of a few sweeps over 64 chunks.
 #[test]
 fn deep_cave_cost() {

@@ -75,7 +75,8 @@ pub(in crate::world) fn vox_mut(ax: &mut AnimalCtx) -> &mut VoxVillager {
 impl World {
     /// Gives a villager the VOX goal when it lacks it (a villager made before the switch, or loaded from a save).
     pub(in crate::world) fn vox_ensure_goal(&self, g: &mut crate::entity::GoalSelector) {
-        if g.goals.iter().any(|(_, goal)| matches!(goal, Goal::VoxSchedule { .. })) {
+        // (the goal is appended, so from the back it is found at once; `any` does not care for the order)
+        if g.goals.iter().rev().any(|(_, goal)| matches!(goal, Goal::VoxSchedule { .. })) {
             return;
         }
         // appended: the indices of the goals that run stay valid; the priority puts it above the vanilla stay-indoors (2 is shared: the earlier

@@ -170,9 +170,21 @@ fn swap_in(install: &Path, rel: &str, sha256: &str, env: &mut Env) -> Result<(),
         }
         std::thread::sleep(env.poll);
     }
-    if (env.in_use)(&target) {
-        // (running, only slow: it deletes the old file itself when its window shows)
-        return Ok(());
+    // No "I am up" file yet: slow, or (a Program Files install, where the de-elevated new launcher cannot write into the admin-only `.staging`) never
+    // coming. The helper keeps watching for four times as long: a launcher that exits early crashed (rolled back below); one that still runs when the
+    // time is up is kept, and the helper, which can write there, deletes the rollback copy itself (installer audit 2026-11-22, finding 6).
+    let grace = env.started_wait * 4;
+    while (env.in_use)(&target) {
+        if marker.is_file() {
+            let _ = std::fs::remove_file(&marker);
+            let _ = std::fs::remove_file(&old);
+            return Ok(());
+        }
+        if start.elapsed() >= grace {
+            let _ = std::fs::remove_file(&old);
+            return Ok(());
+        }
+        std::thread::sleep(env.poll);
     }
     rollback(&target, &old);
     Err("the new launcher crashed at start, the old one is back".into())

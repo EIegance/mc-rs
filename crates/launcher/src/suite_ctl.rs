@@ -17,7 +17,7 @@ use std::time::Duration;
 /// Where updates come from unless the user changes it (the user's host; `localhost:25580` on the main PC).
 pub const DEFAULT_SOURCE: &str = "minecraft.boak.website:25580";
 /// The host's default port (an address typed without one gets it).
-pub const DEFAULT_PORT: u16 = 25580;
+pub const DEFAULT_PORT: u16 = mc_update::suite_update::DEFAULT_PORT;
 /// The automatic check while the launcher is open.
 pub const CHECK_EVERY: Duration = Duration::from_secs(30 * 60);
 
@@ -213,10 +213,13 @@ pub fn run_update(
     }
     let defer: Vec<String> = own.map(|o| vec![o.to_string()]).unwrap_or_default();
     // (the engine takes `.staging/update.lock` and checks `in_use` again right before the swap: the download can take minutes)
-    let report = suite_update::update_guarded(install, base, &a.verified, key, &defer, cancel, progress, in_use).map_err(|e| e.to_string())?;
-    // (the record is of the suite as installed; a launcher still staged is replaced by the helper next, and a failed replacement shows as a
-    // difference in the next check)
-    suite::write_installed(install, &a.verified).map_err(|e| format!("installed, but the install record could not be written: {e}"))?;
+    let mut report = suite_update::update_guarded(install, base, &a.verified, key, &defer, cancel, progress, in_use).map_err(|e| e.to_string())?;
+    // (the engine writes the record of the suite as installed; a launcher still staged is replaced by the helper next, and a failed replacement shows as
+    // a difference in the next check. When the write failed (a full disk right after the swap) the files are installed all the same: it is tried once
+    // more and otherwise reported as a warning, not as a failed update; the next "Check now" writes it. Installer audit 2026-11-22, finding 7)
+    if report.record_error.is_some() && suite::write_installed(install, &a.verified).is_ok() {
+        report.record_error = None;
+    }
     // (a server update staged before this suite update would put older binaries over the new ones at the next launcher start)
     mc_update::swap::discard_pending(install);
     let launcher_staged = own.is_some_and(|o| report.deferred.iter().any(|d| d.eq_ignore_ascii_case(o)));
