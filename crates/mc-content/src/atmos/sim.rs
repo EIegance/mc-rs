@@ -40,6 +40,10 @@ pub trait AtmosWorld {
     fn height(&self, x: i32, z: i32) -> Option<i32>;
     /// Whether it snows (rather than rains) at the cell.
     fn cold(&self, x: i32, y: i32, z: i32) -> bool;
+    /// The fog colour of the custom (band) biome the cell is in, when it has one: what `"biome_fog"` stands for there (the default elsewhere).
+    fn biome_fog(&self, _x: i32, _y: i32, _z: i32) -> Option<[f32; 3]> {
+        None
+    }
 }
 
 /// The shared wind in blocks per tick (x, z): a slow drift that is a pure function of the clock (no random), stronger in rain and a storm. The game

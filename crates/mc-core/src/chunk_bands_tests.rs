@@ -341,4 +341,58 @@ fn heights_and_bounds_survive_a_world_that_widens_later() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// WORLDGEN-FIX-A #2: `get_surface_height` scans from the top of the high band too, so a peak above 256 answers its own top (the
+/// core-band-only scan answered 256, inside the rock). A vanilla-bounds world keeps the vanilla scan.
+#[test]
+fn surface_height_sees_peaks_above_the_core_band() {
+    let mut w = World::new(true);
+    w.set_bounds(TALL);
+    w.insert_chunk(Chunk::empty(0, 0));
+    for y in 1..=300 {
+        assert!(w.set_block_with_metadata(5, y, 5, 1, 0, 2));
+    }
+    assert_eq!(w.get_surface_height(5, 5), 301, "the 300-high peak's top");
+    // leaves do not count, a movement-blocking block above them does
+    assert!(w.set_block_with_metadata(5, 301, 5, 18, 0, 2));
+    assert_eq!(w.get_surface_height(5, 5), 301);
+    assert!(w.set_block_with_metadata(6, 270, 6, 1, 0, 2));
+    assert_eq!(w.get_surface_height(6, 6), 271, "a lone block in the high band");
+    assert_eq!(w.get_surface_height(9, 9), -1, "an empty column");
+    // a column that stays inside the core band is as before
+    for y in 1..=80 {
+        assert!(w.set_block_with_metadata(7, y, 7, 1, 0, 2));
+    }
+    assert_eq!(w.get_surface_height(7, 7), 81);
+
+    let mut v = World::new(true);
+    v.insert_chunk(Chunk::empty(0, 0));
+    for y in 1..=255 {
+        assert!(v.set_block_with_metadata(5, y, 5, 1, 0, 2));
+    }
+    assert_eq!(v.get_surface_height(5, 5), 256);
+    assert_eq!(v.get_surface_height(6, 6), -1);
+}
+
+/// WORLDGEN-FIX-A #2: a new player in a tall world with a 300-high peak under the spawn is put on top of it, not into the cave
+/// at y 260 that the 256-capped surface height lifted him into.
+#[test]
+fn a_new_player_lands_on_top_of_a_peak_above_256() {
+    let mut w = World::new(true);
+    w.set_bounds(TALL);
+    w.insert_chunk(Chunk::empty(0, 0));
+    for x in 0..16 {
+        for z in 0..16 {
+            for y in 1..=300 {
+                // a one-block-high cave over the whole chunk at y 260..=262
+                if !(260..=262).contains(&y) {
+                    assert!(w.set_block_with_metadata(x, y, z, 1, 0, 2));
+                }
+            }
+        }
+    }
+    let p = w.new_server_player("peak", (8, 64, 8), 0, 0);
+    assert!(p.base.y >= 301.0, "the player stands on the summit, got y {}", p.base.y);
+    assert!(p.base.y < 303.0, "and not high above it, got y {}", p.base.y);
+}
+
 mod wg_d5;

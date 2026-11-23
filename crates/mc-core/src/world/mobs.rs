@@ -4173,6 +4173,10 @@ impl World {
     fn goal_can_use(g: &GoalSelector, i: usize) -> bool {
         let (p, ref goal) = g.goals[i];
         let c = goal.controls();
+        if c == 0 {
+            // (no control bit: nothing can share one)
+            return true;
+        }
         // (only the active goals can block: the same test as over all goals with `active.contains`, in the few active ones' order)
         for &j in &g.active {
             if j != i {

@@ -310,7 +310,8 @@ def suite_valid_path(p):
     for c in comps:
         if c in ("", ".", "..") or c.endswith(".") or c.endswith(" ") or len(c) > 120:
             return False
-    return comps[0].lower() not in ("data", ".staging") + SUITE_RESERVED
+    # (the same names as the Rust list: the install record, its signature, the setup's install-info.json and its uninstall.exe; installer audit 2026-11-22, finding 10)
+    return comps[0].lower() not in ("data", ".staging", "install-info.json", "uninstall.exe") + SUITE_RESERVED
 
 
 def suite_members(zip_path, top="MC-RS/"):

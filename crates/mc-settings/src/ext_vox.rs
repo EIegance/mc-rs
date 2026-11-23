@@ -6,6 +6,22 @@ use crate::ext::{ExtKey, ExtKind};
 
 pub const FILE_NAME: &str = "villagers.properties";
 
+/// The defaults version a new file is written with (`# defaults-version=N`); raise it with each entry added to [`OLD_DEFAULTS`].
+pub const DEFAULTS_VERSION: u32 = 2;
+
+/// Keys whose default changed: `(key, old default, defaults version that introduced the new one)`. A file whose recorded version is lower
+/// and whose value still equals the old default gets the new default on load (a value the user changed stays).
+pub const OLD_DEFAULTS: &[(&str, &str, u32)] = &[
+    ("guard.go-home-health", "0.4", 2), // 533542ddf: the user's retreat thresholds
+    ("rank.aura-retreat", "0.25", 2),   // 533542ddf
+    ("growth.baby-ticks", "48000", 2),  // 6336d8b01
+];
+
+/// The default of `key` in the current schema.
+pub fn default_of(key: &str) -> Option<String> {
+    keys().into_iter().find(|k| k.key == key).map(|k| k.default)
+}
+
 /// The comment block at the top of the file.
 pub const HEADER: &str = "# Villager overhaul parameters (an extension; read when villager-overhaul is on in server.properties). Flat key=value, one per line.\n\
 # Every key is listed with its default and a comment; a missing key is added with its default on start.\n";

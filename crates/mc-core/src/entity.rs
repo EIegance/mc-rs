@@ -3409,6 +3409,24 @@ impl Clone for LivingBase {
     }
 }
 
+/// `dst.clone_from(src)` for the five equipment slots: the same values, but an empty slot against an empty slot (the commonest pair by far, once per slot of
+/// every mob every tick) is not touched, and a stack that is still a stack is overwritten field by field (its tag cloned in place) instead of cloned whole.
+#[inline]
+fn clone_stack_slots(dst: &mut [Option<crate::item::ItemStack>; 5], src: &[Option<crate::item::ItemStack>; 5]) {
+    for (d, s) in dst.iter_mut().zip(src.iter()) {
+        match (d, s) {
+            (None, None) => {}
+            (Some(a), Some(b)) => {
+                a.id = b.id;
+                a.size = b.size;
+                a.metadata = b.metadata;
+                a.nbt.clone_from(&b.nbt);
+            }
+            (d, s) => *d = s.clone(),
+        }
+    }
+}
+
 impl LivingBase {
     /// Every field but the attribute modifier lists (`Held`), field by field so the buffers `self` holds are reused.
     pub fn clone_light(&mut self, source: &Self) {
@@ -3694,8 +3712,8 @@ impl LivingBase {
         self.leash_tag.clone_from(&source.leash_tag);
         self.leash_nbt.clone_from(&source.leash_nbt);
         self.leeched_navigation.clone_from(&source.leeched_navigation);
-        self.equipment.clone_from(&source.equipment);
-        self.last_equipment.clone_from(&source.last_equipment);
+        clone_stack_slots(&mut self.equipment, &source.equipment);
+        clone_stack_slots(&mut self.last_equipment, &source.last_equipment);
         self.drop_chances.clone_from(&source.drop_chances);
         self.can_despawn.clone_from(&source.can_despawn);
         self.persistent.clone_from(&source.persistent);
