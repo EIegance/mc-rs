@@ -2467,6 +2467,11 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
         a.item_right = i32::from(vox.gear.arms == crate::vox_show::ArmsMode::Weapon);
         // H3: a guard with the bow in hand aims (the skeleton's pose, `entity_model::aimed_bow_arms`)
         a.aiming_bow = vox.guard && vox.gear.aim;
+        // P19-V6: the armour layers follow the guard's legs and pose (the villager's half leg swing, the sitting / hopping drop)
+        if vox.guard {
+            let p = crate::vox_show::pose_of(vox);
+            a.guard = Some(crate::entity_model::GuardPose { drop: p.drop, head_x: p.head_x, legs_x: p.legs_x });
+        }
     }
     if k.is_zombie() || matches!(k, Kind::Skeleton { .. } | Kind::Player) {
         // UndeadMobRenderer.setupAnimation / PlayerRenderer.render: itemInRightHand is 1 with an item in hand, 3

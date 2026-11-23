@@ -130,8 +130,7 @@ impl Villager {
         self.arms.y = 3.0;
         self.arms.z = -1.0;
         self.arms.rotation_x = -0.75;
-        self.right_leg.rotation_x = cos(a.walk * 0.6662) * 1.4 * a.speed * 0.5;
-        self.left_leg.rotation_x = cos(a.walk * 0.6662 + PI) * 1.4 * a.speed * 0.5;
+        (self.right_leg.rotation_x, self.left_leg.rotation_x) = crate::entity_model::guard_leg_swing(a.walk, a.speed);
         self.right_leg.rotation_y = 0.0;
         self.left_leg.rotation_y = 0.0;
         // (A5-2: a guard's swing turns the body; every other pose starts from a straight one)
@@ -143,9 +142,32 @@ impl Villager {
     /// the swing packet, the idle sway), so the armour layers (biped models of the same animation) follow them exactly. The activity pose `p` moves the body
     /// (sitting, mourning) but not the arms. No allocation: parts are posed in place and restored.
     pub fn render_guard(&mut self, a: &Anim, scale: f32, p: &crate::vox_show::VoxPose, mode: crate::vox_show::ArmsMode, tunic: bool) {
+        let _region = mx::region();
+        let ys = self.pose_guard(a, p, mode);
+        let (hy, by, ay, ly) = ys;
+        self.head.render(scale);
+        if tunic {
+            self.tunic.render(scale);
+        } else {
+            self.body.render(scale);
+        }
+        self.right_leg.render(scale);
+        self.left_leg.render(scale);
+        self.guard_right.render(scale);
+        self.guard_left.render(scale);
+        self.head.y = hy;
+        self.body.y = by;
+        self.tunic.y = by;
+        self.guard_right.y = ay;
+        self.guard_left.y = ay;
+        self.right_leg.y = ly;
+        self.left_leg.y = ly;
+    }
+
+    /// The posing half of [`Self::render_guard`] (no drawing, so the armour test can compare the parts): returns the heights to put back `(head, body, arm, leg)`.
+    pub(crate) fn pose_guard(&mut self, a: &Anim, p: &crate::vox_show::VoxPose, mode: crate::vox_show::ArmsMode) -> (f32, f32, f32, f32) {
         use crate::vox_show::ArmsMode;
 
-        let _region = mx::region();
         self.setup(a);
         let (walk, speed, bob) = (a.walk, a.speed, a.bob);
         let mut right_x = cos(walk * 0.6662 + PI) * 2.0 * speed * 0.5;
@@ -201,23 +223,7 @@ impl Villager {
             self.right_leg.rotation_y = 0.2;
             self.left_leg.rotation_y = -0.2;
         }
-        self.head.render(scale);
-        if tunic {
-            self.tunic.render(scale);
-        } else {
-            self.body.render(scale);
-        }
-        self.right_leg.render(scale);
-        self.left_leg.render(scale);
-        self.guard_right.render(scale);
-        self.guard_left.render(scale);
-        self.head.y = hy;
-        self.body.y = by;
-        self.tunic.y = by;
-        self.guard_right.y = ay;
-        self.guard_left.y = ay;
-        self.right_leg.y = ly;
-        self.left_leg.y = ly;
+        (hy, by, ay, ly)
     }
 
     /// `VillagerModel.render` with an alpha 2 activity pose (`vox_show::pose`) on top of the walking pose: the whole body sits lower, the head hangs,
@@ -1099,6 +1105,60 @@ mod tests {
         assert!(near(armor.left_arm.boxes[0].max[1] - armor.left_arm.boxes[0].min[1], 12.0));
         // the helmet is the zombie villager's 6-tall one over the 10-tall head
         assert!(near(armor.head.boxes[0].max[1] - armor.head.boxes[0].min[1], 6.0));
+    }
+
+    /// P19-V6 (playtest 0.7.19): the guard's armour layers carry exactly the guard's limbs: for a set of walk / run swings, poses and arm modes, every
+    /// armour part (head, legs, arms, body angle) has the pivot height, angles and (legs, arms) pivots of the guard's own part. Before, the armour legs used the
+    /// biped's full swing (1.4 instead of 0.7) and pivots, so they ran out of step with the guard's legs.
+    #[test]
+    fn guard_armour_follows_the_guard_limbs() {
+        use crate::vox_show::{ArmsMode, VoxPose};
+        let poses = [
+            VoxPose::default(),
+            VoxPose { drop: 6.0, head_x: 0.4, arms_x: None, legs_x: Some(-1.4) },
+            VoxPose { drop: -2.0, head_x: 0.0, arms_x: Some(-1.0), legs_x: None },
+        ];
+        let mut guard = Villager::new(0.0);
+        let mut armour = [guard_armor(1.2), guard_armor(0.5)];
+        for (walk, speed) in [(0.0, 0.0), (1.3, 0.4), (7.7, 1.0), (-3.1, 0.9), (25.0, 1.0)] {
+            for pose in &poses {
+                for mode in [ArmsMode::Hang, ArmsMode::Weapon] {
+                    for (attack, bob, yaw, pitch) in [(0.0, 3.0, 0.0, 0.0), (0.4, 11.0, 20.0, -15.0)] {
+                        let a = Anim {
+                            walk,
+                            speed,
+                            bob,
+                            yaw,
+                            pitch,
+                            attack,
+                            item_right: i32::from(mode == ArmsMode::Weapon),
+                            guard: Some(crate::entity_model::GuardPose { drop: pose.drop, head_x: pose.head_x, legs_x: pose.legs_x }),
+                            ..Default::default()
+                        };
+                        guard.pose_guard(&a, pose, mode);
+                        for m in &mut armour {
+                            m.setup(&a);
+                            let g = &guard;
+                            for (arm, leg, gl, gr) in [(&m.right_leg, &m.left_leg, &g.right_leg, &g.left_leg)] {
+                                for (am, gm) in [(arm, gl), (leg, gr)] {
+                                    let ctx = format!("leg walk {walk} speed {speed} pose {pose:?} mode {mode:?}");
+                                    assert_eq!((am.x, am.y, am.z), (gm.x, gm.y, gm.z), "{ctx}");
+                                    assert_eq!((am.rotation_x, am.rotation_y), (gm.rotation_x, gm.rotation_y), "{ctx}");
+                                }
+                            }
+                            for (am, gm, what) in [(&m.right_arm, &g.guard_right, "right arm"), (&m.left_arm, &g.guard_left, "left arm")] {
+                                let ctx = format!("{what} walk {walk} speed {speed} pose {pose:?} mode {mode:?} attack {attack}");
+                                assert_eq!((am.x, am.y, am.z), (gm.x, gm.y, gm.z), "{ctx}");
+                                assert!(near(am.rotation_x, gm.rotation_x) && near(am.rotation_y, gm.rotation_y) && near(am.rotation_z, gm.rotation_z), "{ctx}");
+                            }
+                            let ctx = format!("head/body walk {walk} pose {pose:?} attack {attack}");
+                            assert_eq!((m.head.y, m.head.rotation_x, m.head.rotation_y), (g.head.y, g.head.rotation_x, g.head.rotation_y), "{ctx}");
+                            assert_eq!((m.body.y, m.body.rotation_y), (g.body.y, g.body.rotation_y), "{ctx}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// The witch: the villager's parts on a 64 x 128 sheet, the mole under the nose and the hat (brim, then three cones)
