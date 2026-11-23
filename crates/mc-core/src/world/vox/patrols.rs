@@ -1691,6 +1691,12 @@ mod tests {
         let new_hit = measure(&|w| w.vox_patrol_has_optio(0, 1));
         let old_miss = measure(&|w| optio_by_list(w, 0, 5));
         let new_miss = measure(&|w| w.vox_patrol_has_optio(0, 5));
-        panic!("PKG3 finding 10 (instructions per question, 4040 entities, 40 guards): optio found {old_hit} -> {new_hit}, none {old_miss} -> {new_miss} ({sink})");
+        // finding 9, the floor: one block-write hook with VOX on and nothing listed (no ledger, works, scaffold, store, POI list): what a tighter early-out could save at most
+        let a = hw::instructions().unwrap_or(0);
+        for i in 0..20_000 {
+            w.observers_saw(i % 60 - 30, 64, i / 60 % 60 - 30);
+        }
+        let hook = (hw::instructions().unwrap_or(0) - a) / 20_000;
+        panic!("PKG3 finding 10 (instructions per question, 4040 entities, 40 guards): optio found {old_hit} -> {new_hit}, none {old_miss} -> {new_miss} ({sink}); finding 9 floor: {hook} instr per block-write hook");
     }
 }

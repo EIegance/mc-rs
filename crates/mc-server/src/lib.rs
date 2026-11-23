@@ -89,6 +89,8 @@ mod shared_chunks_tests;
 #[cfg(test)]
 mod far_ring_bench;
 #[cfg(test)]
+mod pkg3_bench;
+#[cfg(test)]
 mod menu_viewer_tests;
 #[cfg(test)]
 mod far_ring_tests;
