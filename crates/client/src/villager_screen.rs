@@ -159,7 +159,8 @@ mod tests {
         v.apply(rows[0], &model::Edit::Set("off".into()), ENV);
         assert!(!model::greyed(rows[0], ENV, &v));
         // (Villager Looks is the client's, it works without the overhaul)
-        assert!(rows[1..].iter().all(|s| model::greyed(s, ENV, &v) == (s.key != "vox_looks")));
+        let wrong: Vec<_> = rows[1..].iter().filter(|s| model::greyed(s, ENV, &v) != (s.key != "vox_looks")).map(|s| s.key).collect();
+        assert!(wrong.is_empty(), "not greyed as expected: {wrong:?}");
     }
 
     #[test]
