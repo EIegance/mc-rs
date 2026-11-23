@@ -507,6 +507,10 @@ pub struct BiomeSize {
     pub biome: i32,
     #[serde(with = "crate::decimal::num")]
     pub size: f64,
+    /// Growing sizes decide a coarse cell by the biome's share of the pick table (WORLDGEN-FIX-B). Documents from before that fix have no
+    /// flag (false) and keep the older representative rule, so their worlds do not get seams; the Studio writes true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub share_draw: bool,
 }
 
 impl LayerConfig {

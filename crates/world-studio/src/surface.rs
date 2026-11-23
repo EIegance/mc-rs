@@ -170,7 +170,7 @@ pub fn set_size(cur: &Value, id: i64, size: f64) -> Op {
     let size = (size * 10_000.0).round() / 10_000.0;
     let mut list: Vec<Value> = arr(cur, "layers.biome_sizes").iter().filter(|e| e.get("biome").and_then(Value::as_i64) != Some(id)).cloned().collect();
     if (size - 1.0).abs() > 1e-9 {
-        list.push(json!({"biome": id, "size": size}));
+        list.push(json!({"biome": id, "size": size, "share_draw": true}));
         list.sort_by_key(|e| e.get("biome").and_then(Value::as_i64).unwrap_or(0));
     }
     Op::Set("layers.biome_sizes".into(), Value::Array(list))

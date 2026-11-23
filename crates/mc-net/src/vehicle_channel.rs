@@ -6,6 +6,8 @@
 //! of the refused move; the client sets its boat to it at any distance unless it already resynced after a later move of that stretch (DS1: a stall
 //! refuses a run of moves, each answered, and the answers that arrive after the first snap are stale).
 //! `seq` counts the client's moves (the client's own counter, the server only echoes it).
+//! Version 1 (0.7.19) has no `seq` (58 bytes): a server reads it as `seq` 0 and answers a v1 client in v1 (`decode_any` / `encode_as`), so an
+//! older client keeps driving its boat; it never kicks.
 //! `flags` bit 0 is "on the ground". A server with the switch off, a player who does not ride that boat or a move that is too far is ignored.
 
 /// The channel's name.
@@ -16,6 +18,10 @@ pub const VERSION: u8 = 2;
 pub const FLAG_ON_GROUND: u8 = 1;
 /// The payload's length.
 pub const LEN: usize = 1 + 4 + 3 * 8 + 4 + 3 * 8 + 1 + 4;
+/// The 0.7.19 payload format (no `seq`).
+pub const VERSION_1: u8 = 1;
+/// The 0.7.19 payload's length.
+pub const LEN_V1: usize = LEN - 4;
 
 /// One move of a driven boat.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -32,8 +38,13 @@ pub struct VehicleMove {
 }
 
 pub fn encode(m: &VehicleMove) -> Vec<u8> {
+    encode_as(m, VERSION)
+}
+
+/// The payload in `version` (1 drops the `seq`; any other version is written as the current one).
+pub fn encode_as(m: &VehicleMove, version: u8) -> Vec<u8> {
     let mut v = Vec::with_capacity(LEN);
-    v.push(VERSION);
+    v.push(if version == VERSION_1 { VERSION_1 } else { VERSION });
     v.extend_from_slice(&m.id.to_be_bytes());
     for f in [m.x, m.y, m.z] {
         v.extend_from_slice(&f.to_be_bytes());
@@ -43,17 +54,26 @@ pub fn encode(m: &VehicleMove) -> Vec<u8> {
         v.extend_from_slice(&f.to_be_bytes());
     }
     v.push(m.flags);
-    v.extend_from_slice(&m.seq.to_be_bytes());
+    if version != VERSION_1 {
+        v.extend_from_slice(&m.seq.to_be_bytes());
+    }
     v
 }
 
 /// The move of a payload; `None` for another length or VERSION.
 pub fn decode(d: &[u8]) -> Option<VehicleMove> {
-    if d.len() != LEN || d[0] != VERSION {
-        return None;
-    }
+    decode_any(d).filter(|&(_, v)| v == VERSION).map(|(m, _)| m)
+}
+
+/// The move of a payload of either version, with the version it came in (a version 1 move has `seq` 0); `None` for another length or version.
+pub fn decode_any(d: &[u8]) -> Option<(VehicleMove, u8)> {
+    let version = match (d.first(), d.len()) {
+        (Some(&VERSION), LEN) => VERSION,
+        (Some(&VERSION_1), LEN_V1) => VERSION_1,
+        _ => return None,
+    };
     let f64_at = |o: usize| f64::from_be_bytes(d[o..o + 8].try_into().expect("8 bytes"));
-    Some(VehicleMove {
+    let m = VehicleMove {
         id: i32::from_be_bytes(d[1..5].try_into().expect("4 bytes")),
         x: f64_at(5),
         y: f64_at(13),
@@ -61,8 +81,9 @@ pub fn decode(d: &[u8]) -> Option<VehicleMove> {
         yaw: f32::from_be_bytes(d[29..33].try_into().expect("4 bytes")),
         velocity: (f64_at(33), f64_at(41), f64_at(49)),
         flags: d[57],
-        seq: u32::from_be_bytes(d[58..62].try_into().expect("4 bytes")),
-    })
+        seq: if version == VERSION_1 { 0 } else { u32::from_be_bytes(d[58..62].try_into().expect("4 bytes")) },
+    };
+    Some((m, version))
 }
 
 #[cfg(test)]
@@ -79,5 +100,23 @@ mod tests {
         let mut bad = d.clone();
         bad[0] = 9;
         assert_eq!(decode(&bad), None);
+    }
+
+    #[test]
+    fn a_version_1_move_reads_with_seq_zero_and_is_answered_in_version_1() {
+        let m = VehicleMove { id: 77, x: -12.5, y: 63.25, z: 1e6, yaw: 123.5, velocity: (0.4, -0.01, 0.0), flags: FLAG_ON_GROUND, seq: 9 };
+        let v1 = encode_as(&m, VERSION_1);
+        assert_eq!((v1.len(), v1[0]), (LEN_V1, 1));
+        assert_eq!(v1.len(), 58);
+        assert_eq!(decode_any(&v1), Some((VehicleMove { seq: 0, ..m }, VERSION_1)));
+        // the current-version reader (the client's) takes no v1
+        assert_eq!(decode(&v1), None);
+        assert_eq!(decode_any(&encode(&m)), Some((m, VERSION)));
+        // a wrong length for its version, or an unknown version, is refused
+        assert_eq!(decode_any(&v1[..LEN_V1 - 1]), None);
+        let mut long = v1.clone();
+        long.extend([0; 4]);
+        assert_eq!(decode_any(&long), None);
+        assert_eq!(decode_any(&[]), None);
     }
 }
