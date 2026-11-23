@@ -147,4 +147,21 @@ mod tests {
         c.end([0.0; 3]);
         assert!(c.tick());
     }
+
+    #[test]
+    fn the_server_rig_and_rest_frames_are_the_client_models() {
+        let rig = crate::ragdoll::pose::player_rig();
+        let root = crate::ragdoll::pose::Root { origin: [0.0; 3], yaw_deg: 37.0 };
+        for (i, p) in mc_server::ragdoll::phys::PLAYER.iter().enumerate() {
+            assert_eq!((rig.parts[i].min, rig.parts[i].max, rig.parts[i].pivot), (p.min, p.max, p.pivot), "part {i}");
+            let (pos, rot) = mc_server::ragdoll::phys::rest_frame(p, 37.0);
+            let f = root.world_frame([p.pivot[0] as f32, p.pivot[1] as f32, p.pivot[2] as f32], [0.0; 3]);
+            assert!((f.pos[0] - pos.x as f64).abs() < 1e-5 && (f.pos[1] - pos.y as f64).abs() < 1e-5 && (f.pos[2] - pos.z as f64).abs() < 1e-5, "part {i}");
+            let q = Q { x: rot.x as f64, y: rot.y as f64, z: rot.z as f64, w: rot.w as f64 };
+            for axis in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+                let (a, b) = (f.rot.rotate(axis), q.rotate(axis));
+                assert!(len(sub(a, b)) < 1e-5, "part {i}: {a:?} {b:?}");
+            }
+        }
+    }
 }
