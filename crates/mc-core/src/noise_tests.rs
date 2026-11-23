@@ -381,3 +381,49 @@ fn noise_modes_bench() {
         }
     }
 }
+
+/// A list of single columns (`add_cols`) gives the bits of one one-column `add` per column, in every implementation, for column counts that do and do not
+/// fill the lanes and the 2D (one row) and 3D shapes.
+#[test]
+fn column_lists_match_one_column_regions_bits() {
+    let r = JavaRandom::new(0xC0DE);
+    for case in 0..600u32 {
+        let n = ImprovedNoise::new(&JavaRandom::new(case as i64 * 7919 + 5));
+        let ncols = [0usize, 1, 2, 3, 4, 5, 7, 8, 9, 33][case as usize % 10];
+        let size_y = [1i32, 2, 17, 33, 65][(case / 10) as usize % 5];
+        let sy = size_y as usize;
+        let xs: Vec<f64> = (0..ncols).map(|_| rnd(&r, -3e6, 3e6)).collect();
+        let zs: Vec<f64> = (0..ncols).map(|_| rnd(&r, -3e6, 3e6)).collect();
+        let (y, scy, noise_scale) = (rnd(&r, -300.0, 300.0), rnd(&r, 0.0001, 3.0), 2f64.powi(r.next_int_bounded(16) - 15));
+        let init: Vec<f64> = (0..ncols * sy).map(|_| rnd(&r, -2.0, 2.0)).collect();
+        let mut want = init.clone();
+        for c in 0..ncols {
+            let region = Region { x: xs[c], y, z: zs[c], sx: 1, sy: size_y, sz: 1, scx: 1.0, scy, scz: 1.0, noise_scale };
+            n.add_with(NoiseSimd::Scalar, &mut want[c * sy..(c + 1) * sy], &region);
+        }
+        for mode in simd_modes() {
+            let mut got = init.clone();
+            n.add_cols_with(mode, &mut got, &xs, &zs, y, size_y, scy, noise_scale);
+            for (i, (a, b)) in got.iter().zip(&want).enumerate() {
+                assert_eq!(a.to_bits(), b.to_bits(), "case {case} {mode:?} value {i}");
+            }
+        }
+    }
+}
+
+/// `PerlinNoise::get_columns` is `get_region` of 1 x rows x 1 per column (the shapes the terrain reads: the 3D limit and main noises, the 2D depth).
+#[test]
+fn perlin_columns_match_get_region() {
+    let p = PerlinNoise::new(&JavaRandom::new(4242), 16);
+    let cells: Vec<(i32, i32)> = (0..37).map(|k| (k * 13 - 200 + (k % 3) * 100_000, k * 7 - 90 - (k % 5) * 60_000)).collect();
+    for (y, sy, sc) in [(0, 33, (8.55, 4.275, 8.55)), (0, 17, (684.412, 684.412, 684.412)), (10, 1, (0.0125, 1.0, 0.0125))] {
+        let got = p.get_columns(&cells, y, sy, sc.0, sc.1, sc.2);
+        assert_eq!(got.len(), cells.len() * sy as usize);
+        for (c, &(x, z)) in cells.iter().enumerate() {
+            let want = p.get_region(None, x, y, z, 1, sy, 1, sc.0, sc.1, sc.2);
+            for (k, w) in want.iter().enumerate() {
+                assert_eq!(got[c * sy as usize + k].to_bits(), w.to_bits(), "column {c} row {k} (y {y}, {sy} rows)");
+            }
+        }
+    }
+}

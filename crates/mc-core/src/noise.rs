@@ -409,6 +409,156 @@ impl ImprovedNoise {
             c0 += N;
         }
     }
+
+    /// `add` over single columns: column `c` is the `1 x size_y x 1` region at `(xs[c], y, zs[c])` (the octave's own coordinates, as
+    /// [`PerlinNoise::get_region`] hands them to `add`; rows `scale_y` apart), its rows at `values[c * size_y ..]`. The bits are those of one `add` call per
+    /// column; the SIMD kernels fill every lane with a different column (a one-column `add` leaves all but one lane idle).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_cols(&self, values: &mut [f64], xs: &[f64], zs: &[f64], y: f64, size_y: i32, scale_y: f64, noise_scale: f64) {
+        self.add_cols_with(simd_mode(), values, xs, zs, y, size_y, scale_y, noise_scale);
+    }
+
+    /// [`add_cols`](Self::add_cols) with an explicit implementation (tests, benches). `Avx2` needs the CPU feature.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_cols_with(&self, mode: NoiseSimd, values: &mut [f64], xs: &[f64], zs: &[f64], y: f64, size_y: i32, scale_y: f64, noise_scale: f64) {
+        match mode {
+            NoiseSimd::Scalar => self.add_cols_scalar(values, xs, zs, y, size_y, scale_y, noise_scale),
+            #[cfg(target_arch = "x86_64")]
+            NoiseSimd::Sse2 => self.add_cols_lanes::<2>(values, xs, zs, y, size_y, scale_y, noise_scale),
+            #[cfg(target_arch = "x86_64")]
+            NoiseSimd::Avx2 => {
+                assert!(std::arch::is_x86_feature_detected!("avx2"), "AVX2 not available");
+                // SAFETY: the feature was checked just above.
+                unsafe { self.add_cols_avx2(values, xs, zs, y, size_y, scale_y, noise_scale) }
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            _ => self.add_cols_scalar(values, xs, zs, y, size_y, scale_y, noise_scale),
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn add_cols_avx2(&self, values: &mut [f64], xs: &[f64], zs: &[f64], y: f64, size_y: i32, scale_y: f64, noise_scale: f64) {
+        self.add_cols_lanes::<4>(values, xs, zs, y, size_y, scale_y, noise_scale)
+    }
+
+    /// One `add` per column (the reference of the column kernels).
+    #[allow(clippy::too_many_arguments)]
+    fn add_cols_scalar(&self, values: &mut [f64], xs: &[f64], zs: &[f64], y: f64, size_y: i32, scale_y: f64, noise_scale: f64) {
+        if size_y <= 0 {
+            return;
+        }
+        let sy = size_y as usize;
+        for (c, (&x, &z)) in xs.iter().zip(zs.iter()).enumerate() {
+            let r = Region { x, y, z, sx: 1, sy: size_y, sz: 1, scx: 1.0, scy: scale_y, scz: 1.0, noise_scale };
+            self.add_scalar(&mut values[c * sy..(c + 1) * sy], &r);
+        }
+    }
+
+    /// [`add_lanes`](Self::add_lanes) for a list of 1 x 1 columns: lane `l` of a step is column `c0 + l`, so the lanes stay busy. Per lane every float
+    /// operation is the scalar one in the scalar order; lanes past the last column recompute the last one and are not stored.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    #[allow(clippy::needless_range_loop, clippy::too_many_arguments)]
+    fn add_cols_lanes<const N: usize>(&self, values: &mut [f64], xs: &[f64], zs: &[f64], y: f64, size_y: i32, scale_y: f64, noise_scale: f64) {
+        if size_y <= 0 {
+            return;
+        }
+        let sy = size_y as usize;
+        let ncols = xs.len().min(zs.len());
+        let amp = 1.0 / noise_scale;
+        let mut c0 = 0usize;
+        while c0 < ncols {
+            let mut col = [0usize; N];
+            let (mut dx, mut dz) = ([0.0f64; N], [0.0f64; N]);
+            let (mut px, mut pz) = ([0i32; N], [0i32; N]);
+            for l in 0..N {
+                let c = (c0 + l).min(ncols - 1);
+                col[l] = c;
+                let mut ddx = xs[c] + self.offset_x;
+                let fx = Self::floor(ddx);
+                px[l] = fx & 0xFF;
+                ddx -= fx as f64;
+                dx[l] = ddx;
+                let mut ddz = zs[c] + self.offset_z;
+                let fz = Self::floor(ddz);
+                pz[l] = fz & 0xFF;
+                ddz -= fz as f64;
+                dz[l] = ddz;
+            }
+            let u = fade_l(dx);
+            let w = fade_l(dz);
+            let dx1 = sub_l(dx, 1.0);
+            let dz1 = sub_l(dz, 1.0);
+            let live = N.min(ncols - c0);
+            if sy == 1 {
+                let zero = [0.0f64; N];
+                let mut h = [[0u64; N]; 4];
+                for l in 0..N {
+                    let a = self.perm(px[l]);
+                    let aa = self.perm(a) + pz[l];
+                    let b = self.perm(px[l] + 1);
+                    let ba = self.perm(b) + pz[l];
+                    h[0][l] = self.perm(aa) as u64;
+                    h[1][l] = self.perm(ba) as u64;
+                    h[2][l] = self.perm(aa + 1) as u64;
+                    h[3][l] = self.perm(ba + 1) as u64;
+                }
+                let l1 = lerp_l(u, grad2_l(h[0], dx, dz), grad3_l(h[1], dx1, zero, dz));
+                let l2 = lerp_l(u, grad3_l(h[2], dx, zero, dz1), grad3_l(h[3], dx1, zero, dz1));
+                let res = lerp_l(w, l1, l2);
+                for l in 0..live {
+                    values[col[l]] += res[l] * amp;
+                }
+            } else {
+                let mut last_py = -1;
+                let (mut l1, mut l2, mut l3, mut l4) = ([0.0f64; N], [0.0f64; N], [0.0f64; N], [0.0f64; N]);
+                for iy in 0..size_y {
+                    let mut dy = y + iy as f64 * scale_y + self.offset_y;
+                    let fy = Self::floor(dy);
+                    let py = fy & 0xFF;
+                    dy -= fy as f64;
+                    let v = Self::fade(dy);
+                    // Vanilla only recomputes the corner gradients when the y lattice cell changes.
+                    if iy == 0 || py != last_py {
+                        last_py = py;
+                        let mut h = [[0u64; N]; 8];
+                        for l in 0..N {
+                            let a = self.perm(px[l]) + py;
+                            let aa = self.perm(a) + pz[l];
+                            let ab = self.perm(a + 1) + pz[l];
+                            let b = self.perm(px[l] + 1) + py;
+                            let ba = self.perm(b) + pz[l];
+                            let bb = self.perm(b + 1) + pz[l];
+                            h[0][l] = self.perm(aa) as u64;
+                            h[1][l] = self.perm(ba) as u64;
+                            h[2][l] = self.perm(ab) as u64;
+                            h[3][l] = self.perm(bb) as u64;
+                            h[4][l] = self.perm(aa + 1) as u64;
+                            h[5][l] = self.perm(ba + 1) as u64;
+                            h[6][l] = self.perm(ab + 1) as u64;
+                            h[7][l] = self.perm(bb + 1) as u64;
+                        }
+                        let (vy, vy1) = ([dy; N], [dy - 1.0; N]);
+                        l1 = lerp_l(u, grad3_l(h[0], dx, vy, dz), grad3_l(h[1], dx1, vy, dz));
+                        l2 = lerp_l(u, grad3_l(h[2], dx, vy1, dz), grad3_l(h[3], dx1, vy1, dz));
+                        l3 = lerp_l(u, grad3_l(h[4], dx, vy, dz1), grad3_l(h[5], dx1, vy, dz1));
+                        l4 = lerp_l(u, grad3_l(h[6], dx, vy1, dz1), grad3_l(h[7], dx1, vy1, dz1));
+                    }
+                    let vv = [v; N];
+                    let m1 = lerp_l(vv, l1, l2);
+                    let m2 = lerp_l(vv, l3, l4);
+                    let res = lerp_l(w, m1, m2);
+                    for l in 0..live {
+                        values[col[l] * sy + iy as usize] += res[l] * amp;
+                    }
+                }
+            }
+            c0 += N;
+        }
+    }
 }
 
 // Lane helpers: per lane exactly the scalar expression of `ImprovedNoise::{fade, lerp, grad2, grad3}`.
@@ -572,6 +722,36 @@ impl PerlinNoise {
         _scale_exponent: f64,
     ) -> Vec<f64> {
         self.get_region(values, x, 10, z, size_x, 1, size_z, scale_x, 1.0, scale_z)
+    }
+
+    /// [`get_region`](Self::get_region) for a list of single columns: `cells[c] = (x, z)` is the region `(x, y, z)` of size `1 x size_y x 1`; column `c`'s rows are
+    /// at `c * size_y ..` of the result. Every value has the bits of `get_region(None, x, y, z, 1, size_y, 1, ..)`, but the SIMD lanes hold different columns (the
+    /// far-terrain sampler reads thousands of lone columns). `size_y == 1` with `y = 10` is [`get_region_2d`](Self::get_region_2d).
+    #[allow(clippy::too_many_arguments)]
+    pub fn get_columns(&self, cells: &[(i32, i32)], y: i32, size_y: i32, scale_x: f64, scale_y: f64, scale_z: f64) -> Vec<f64> {
+        let mut values = vec![0.0; cells.len() * size_y.max(0) as usize];
+        let (mut xs, mut zs) = (vec![0.0f64; cells.len()], vec![0.0f64; cells.len()]);
+        let mut frequency = 1.0f64;
+        for level in &self.levels {
+            let dy = y as f64 * frequency * scale_y;
+            for (c, &(x, z)) in cells.iter().enumerate() {
+                let mut dx = x as f64 * frequency * scale_x;
+                let mut dz = z as f64 * frequency * scale_z;
+                let mut ix = math_helper::lfloor(dx);
+                let mut iz = math_helper::lfloor(dz);
+                dx -= ix as f64;
+                dz -= iz as f64;
+                ix = ix.wrapping_rem(16_777_216);
+                iz = iz.wrapping_rem(16_777_216);
+                dx += ix as f64;
+                dz += iz as f64;
+                xs[c] = dx;
+                zs[c] = dz;
+            }
+            level.add_cols(&mut values, &xs, &zs, dy, size_y, scale_y * frequency, frequency);
+            frequency /= 2.0;
+        }
+        values
     }
 
     /// One sample of the 2D noise at a fractional lattice position: what `get_region_2d(None, x, z, 1, 1, scale, scale, _)` would give at the

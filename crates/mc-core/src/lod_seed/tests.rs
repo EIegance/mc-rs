@@ -926,3 +926,98 @@ fn a_cold_band_freezes_at_its_height_and_a_warm_column_stays_bare_below_it() {
     assert!(banded > 0, "the cold band snows: {banded} (chunks with band cells: {with_cells} of 8, band from y {above})");
     assert_eq!(low, 0, "nothing snows below the band (y < {above})");
 }
+
+/// WG-PERF-A: every preset the game ships (the blend / river / coast / region ones too, which used to take the whole density grid per sampled chunk): the
+/// far heights a node gets (one density column per sampled voxel, the chunks visited in sorted order) are the numbers `corner_tops` gives, for several seeds
+/// and levels. The Beta regions' chunks are made whole and are not compared here.
+#[test]
+fn far_heights_equal_the_grid_on_every_preset() {
+    big(|| {
+        let ids: Vec<&str> = mc_worldgen_config::preset_ids().chain(mc_worldgen_config::LEGACY_PRESET_IDS).collect();
+        for id in ids {
+            let cfg = mc_worldgen_config::preset(id).unwrap_or_else(|| panic!("preset {id}"));
+            if cfg.gen.beta.is_some() {
+                continue;
+            }
+            let bounds = if id.contains("tall") || cfg.gen.terrain.max_height > 256 { WorldBounds::TALL } else { WorldBounds::VANILLA };
+            for (seed, level, x, z) in [(7i64, 3u8, 0, 0), (7, 5, -1, 2), (31337, 4, 1, -1)] {
+                let i = info(seed, cfg.gen.clone(), bounds);
+                let mut s = Sampler::new(&i).unwrap_or_else(|| panic!("{id}: the sampler rejects it"));
+                let got = s.sample_cols(level, x, z);
+                let mut g = OverworldGenerator::with_config(seed, i.config.clone());
+                g.set_top(bounds.max_y);
+                for n in (0..1024usize).step_by(25) {
+                    let (wx, wz) = sample_block(level, x, (n % 32) as i32, z, (n / 32) as i32);
+                    if g.beta_touches(wx >> 4, wz >> 4) {
+                        continue;
+                    }
+                    let (ground, surface) = g.corner_tops(wx >> 4, wz >> 4);
+                    let at = (((wx & 15) / 4) | ((wz & 15) / 4) << 2) as usize;
+                    assert_eq!((got[n].0, got[n].1), (ground[at], surface[at]), "{id} seed {seed} L{level} ({x},{z}) voxel {n}");
+                    // (the block biome read from the density column's window is the layers' own)
+                    let want = g.biome_source.get_biomes(wx, wz, 1, 1)[0];
+                    assert_eq!(got[n].2.unwrap_or(want), want, "{id} seed {seed} L{level} ({x},{z}) voxel {n}: biome");
+                }
+            }
+        }
+    });
+}
+
+fn same_sections(a: &BTreeMap<i32, Section>, b: &BTreeMap<i32, Section>) -> bool {
+    a.keys().eq(b.keys()) && a.values().zip(b.values()).all(|(x, y)| x.key == y.key && x.to_dense() == y.to_dense())
+}
+
+/// WG-PERF-A: a level-1 node is made from its four level-0 children; `node_with_children` hands them over exactly as `node(0, ..)` makes them, and the 16 chunks
+/// are generated once (the children used to be generated again when the view asked for them).
+#[test]
+fn a_level_one_node_hands_over_its_children_and_makes_each_chunk_once() {
+    big(|| {
+        let i = vanilla(61);
+        let mut s = Sampler::new(&i).unwrap();
+        let (l1, kids) = s.node_with_children(1, -1, 2);
+        assert_eq!(s.stats.chunks, 16, "4 children x 4 chunks, nothing twice");
+        assert_eq!(kids.len(), 4);
+        let mut fresh = Sampler::new(&i).unwrap();
+        assert!(same_sections(&l1, &fresh.node(1, -1, 2)), "the level-1 node is the one node() makes");
+        for (kx, kz, k) in &kids {
+            assert!(same_sections(k, &fresh.node(0, *kx, *kz)), "child ({kx},{kz}) is node(0, ..)");
+        }
+        let mut cs: Vec<(i32, i32)> = kids.iter().map(|k| (k.0, k.1)).collect();
+        cs.sort_unstable();
+        assert_eq!(cs, vec![(-2, 4), (-2, 5), (-1, 4), (-1, 5)]);
+        // (the other levels have no children)
+        assert!(s.node_with_children(2, 0, 0).1.is_empty());
+        assert!(s.node_with_children(0, 0, 0).1.is_empty());
+    });
+}
+
+/// WG-PERF-A: the block biome read from a noise-biome window (the Voronoi step over its four cells) is what the layer stack gives for the block, negative
+/// coordinates included; a window without the cells gives nothing.
+#[test]
+fn the_block_biome_read_from_a_noise_window_is_the_layers() {
+    let mut src = crate::biome_source::BiomeSource::new(77, WorldGeneratorType::Default);
+    for k in 0..600i32 {
+        let (x, z) = (k * 37 - 11000 + (k % 7) * 3, (k * 53) % 9000 - 4500 + (k % 5));
+        let (ox, oz) = (x >> 2, z >> 2);
+        let win = src.get_noise_biomes(ox - 2, oz - 2, 6, 6);
+        let got = src.block_biome_in(&win, ox - 2, oz - 2, 6, x, z).expect("the vanilla layers end in the Voronoi step");
+        assert_eq!(got, src.get_biomes(x, z, 1, 1)[0], "block ({x}, {z})");
+    }
+    assert!(src.block_biome_in(&[1, 2, 3], 0, 0, 3, 0, 0).is_none());
+}
+
+/// WG-PERF-A: a vanilla world reads every far column's biome from the density column's window (none is left for the layers), and a node's biomes are the layers'.
+#[test]
+fn far_nodes_take_their_biomes_from_the_density_windows() {
+    big(|| {
+        let i = vanilla(63);
+        let mut s = Sampler::new(&i).unwrap();
+        let cols = s.sample_cols(4, 2, -3);
+        assert!(cols.iter().all(|c| c.2.is_some()));
+        let mut g = OverworldGenerator::with_config(63, i.config.clone());
+        for n in (0..1024usize).step_by(7) {
+            let (wx, wz) = sample_block(4, 2, (n % 32) as i32, -3, (n / 32) as i32);
+            assert_eq!(cols[n].2, Some(g.biome_source.get_biomes(wx, wz, 1, 1)[0]), "voxel {n}");
+        }
+    });
+}
