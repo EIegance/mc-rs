@@ -15,7 +15,7 @@
 //! The guards read it in their choice (`combat.rs`): the assigned threat is [`ASSIGNED_BONUS`] blocks cheaper, the shares are counted from the board (only guards
 //! within [`ARRIVE_COUNT`] of a threat fill it), and the spread check hands a target over when the board assigns another one. No Random draw.
 
-use super::combat::{caps, CONTACT_DY, CONTACT_HOLD, GUARD_RADIUS, UNREACH_MON_MOVE};
+use super::combat::{caps, CONTACT_DY, CONTACT_HOLD, GUARD_RADIUS, HOME_MARGIN, LEASH_SLACK, UNREACH_MON_MOVE};
 use super::*;
 use crate::vox_ext::types::{duty, flag};
 
@@ -27,6 +27,9 @@ pub const DONOR_GAIN: f64 = 8.0;
 pub const ASSIGNED_BONUS: f64 = 40.0;
 /// A guard fills a threat's share only within this many blocks of it (a far guard is no help yet: review R3).
 pub const ARRIVE_COUNT: f64 = 20.0;
+/// VOX-FIGHT-RB23B: a failed path search makes a monster `bow_only` only when the guard searched from within this many blocks (flat) of it: a far search fails
+/// on its node budget, not on the ground (A4: zombies 28 blocks off on flat ground counted as out of a sword's reach, and the board moved guards off them).
+pub const BOW_ONLY_NEAR: f64 = 16.0;
 
 /// One monster of the scan: (id, feet, kind, its own target).
 pub type Mon = (u64, [f64; 3], MobKind, Option<u64>);
@@ -49,6 +52,9 @@ pub struct Threat {
     pub vill_d: f64,
     /// A swordsman's path search found no way to it (`combat.unreach`, valid while it stays put): only a bow reaches it.
     pub bow_only: bool,
+    /// VOX-FIGHT-RB23B: blocks (flat) it stands beyond the guards' leash of a new target (`combat::HOME_MARGIN` past the village record's radius; 0 or less: within).
+    /// The board gives no guard a threat its pick may not take (a siege wave still outside drew guards to it and off again); a kept one has `LEASH_SLACK` more.
+    pub leash_out: f64,
 }
 
 /// One guard of the village.
@@ -105,10 +111,14 @@ fn flat(a: [f64; 3], b: [f64; 3]) -> f64 {
     (a[0] - b[0]).hypot(a[2] - b[2])
 }
 
-/// The assignment of a board (its threats and guards filled): see the file's head. `unreach(g, t)`: guard `g` found no path to `t`.
-pub fn assign(threats: &[Threat], guards: &[BGuard], unreach: impl Fn(u64, u64) -> bool) -> Vec<(u64, u64)> {
+/// The assignment of a board (its threats and guards filled): see the file's head. `unreach(g, t)`: guard `g` found no path to `t`. `prev`: the assignment of the
+/// board before (VOX-FIGHT-RB23B, the commitment: a guard keeps the threat the board gave it while it still may take it, though its target is still the old one).
+pub fn assign(threats: &[Threat], guards: &[BGuard], prev: &[(u64, u64)], unreach: impl Fn(u64, u64) -> bool) -> Vec<(u64, u64)> {
     let bow_need = |t: &Threat| t.kind == MobKind::Creeper || t.bow_only;
     let able = |g: &BGuard, t: &Threat| {
+        if t.leash_out > 0.0 {
+            return false;
+        }
         if bow_need(t) {
             // (a creeper or a monster only a bow reaches: a guard with a kit, at any distance in the board, no path needed: the nearest is pulled)
             return g.kit;
@@ -117,7 +127,21 @@ pub fn assign(threats: &[Threat], guards: &[BGuard], unreach: impl Fn(u64, u64) 
     };
     let at_feet = |g: &BGuard, t: &Threat| flat(g.pos, t.pos) <= CONTACT_HOLD && (g.pos[1] - t.pos[1]).abs() < CONTACT_DY;
     // 1. a guard keeps the threat it fights (the assignment changes only where a threat has nobody; its own pick found the way, whatever another search said)
-    let mut on: Vec<Option<usize>> = guards.iter().map(|g| g.target.and_then(|t| threats.iter().position(|x| x.id == t)).filter(|&ti| g.kit || !bow_need(&threats[ti]))).collect();
+    // (VOX-FIGHT-RB23B: the board's own assignment before holds - the guard hands its old target over at its next spread check - unless the target is at its feet)
+    let mut on: Vec<Option<usize>> = guards
+        .iter()
+        .map(|g| {
+            let tgt = g.target.and_then(|t| threats.iter().position(|x| x.id == t)).filter(|&ti| g.kit || !bow_need(&threats[ti]));
+            if tgt.is_some_and(|ti| at_feet(g, &threats[ti])) {
+                return tgt;
+            }
+            let kept = prev.iter().find(|a| a.0 == g.id).and_then(|a| threats.iter().position(|x| x.id == a.1)).filter(|&ti| {
+                let t = &threats[ti];
+                t.leash_out <= f64::from(LEASH_SLACK) && able(g, &Threat { leash_out: 0.0, ..t.clone() })
+            });
+            kept.or(tgt)
+        })
+        .collect();
     // 2. the order: what only a bow reaches first, then the nearest to a villager, then (no villager in the box) the nearest to a guard
     let near_guard = |t: &Threat| guards.iter().map(|g| flat(g.pos, t.pos)).fold(f64::MAX, f64::min);
     let mut order: Vec<(u8, f64, u64, usize)> = threats
@@ -148,9 +172,12 @@ pub fn assign(threats: &[Threat], guards: &[BGuard], unreach: impl Fn(u64, u64) 
                     None => Some((cost, g.id, gi)),
                     Some(cur) => {
                         let c = &threats[cur];
-                        // (one of two on a threat moves only while it is still on its way: not engaged yet)
-                        let pair = count(&on, cur) >= 2 && flat(g.pos, c.pos) > 2.0 * CONTACT_HOLD;
-                        let donor = !at_feet(g, c) && (pair || (t.vill_d + DONOR_GAIN < c.vill_d && !bow_need(c)) || (bow_need(t) && !bow_need(c)));
+                        // (one of two on a threat moves only while it is still on its way: not engaged yet. VOX-FIGHT-RB23B: so does one alone on its threat: an
+                        // engaged guard pulled off left its threat with nobody, which took the next guard at the next board: a chain of switches)
+                        let engaged = flat(g.pos, c.pos) <= 2.0 * CONTACT_HOLD;
+                        let pair = count(&on, cur) >= 2;
+                        // (a bow guard is pulled to what only a bow reaches whatever it fights but the monster at its feet: user 2026-11-23)
+                        let donor = (!engaged && (pair || (t.vill_d + DONOR_GAIN < c.vill_d && !bow_need(c)))) || (bow_need(t) && !bow_need(c) && !at_feet(g, c));
                         donor.then_some((cost + DONOR_COST, g.id, gi))
                     }
                 }
@@ -189,8 +216,9 @@ impl World {
         })
     }
 
-    /// The boards (the menace scan, every `SCAN_EVERY` ticks): `mons` holds each village's monsters from the scan's query (arena index, box, monsters).
-    pub(in crate::world) fn vox_board_build(&mut self, mons: Vec<VillageMons>) {
+    /// The boards (the menace scan, every `SCAN_EVERY` ticks): `mons` holds each village's monsters from the scan's query (arena index, box, monsters). `me`: the
+    /// guard being ticked and its detection range, when its pick builds the boards (its attribute modifiers are out of the entity map during its tick: SP15).
+    pub(in crate::world) fn vox_board_build(&mut self, mons: Vec<VillageMons>, me: Option<(u64, f64)>) {
         let now = self.time;
         let mut boards: Vec<Board> = Vec::new();
         for (a, b, ms) in mons {
@@ -214,7 +242,11 @@ impl World {
                         // (a guard on duty or fighting; one out on its patrol is its leader's)
                         if v.duty == duty::ON || o.mob.attack_target.is_some() {
                             let bow = o.living.equipment[0].as_ref().is_some_and(|s| s.id == super::fletcher::BOW);
-                            cands.push((id, p, v.flags & flag::ARCHER != 0, bow, o.mob.attack_target, o.living.follow_range(), self.vox_out_on_patrol(&cfg, v)));
+                            let range = match me {
+                                Some((m, r)) if m == id => r,
+                                _ => o.living.follow_range(),
+                            };
+                            cands.push((id, p, v.flags & flag::ARCHER != 0, bow, o.mob.attack_target, range, self.vox_out_on_patrol(&cfg, v)));
                         }
                     }
                     Some(v) if v.bandit => {}
@@ -238,13 +270,17 @@ impl World {
                 continue;
             }
             let combat = &vox.rt.combat;
+            let prev: Vec<(u64, u64)> = combat.boards.iter().find(|x| x.rec == rec).map(|x| x.assign.clone()).unwrap_or_default();
+            let leash = vox.villages.get(rec).map(|r| ((f64::from(r.center.0), f64::from(r.center.2)), f64::from(r.radius + HOME_MARGIN)));
             let r2 = GUARD_RADIUS * GUARD_RADIUS;
             let threats: Vec<Threat> = ms
                 .into_iter()
                 .map(|(id, p, kind, hunts)| {
                     let near = |child: bool| folk.iter().any(|(f, q, c)| (!child || *c) && (Some(*f) == hunts || ((q[0] - p[0]).powi(2) + (q[2] - p[2]).powi(2) <= r2 && (q[1] - p[1]).abs() < 3.0)));
                     let vill_d = folk.iter().map(|(_, q, _)| flat(*q, p)).fold(f64::MAX, f64::min);
-                    let bow_only = combat.unreach.iter().any(|((_, m), u)| *m == id && u.0 > now && (u.1[0] - p[0]).powi(2) + (u.1[1] - p[1]).powi(2) + (u.1[2] - p[2]).powi(2) <= UNREACH_MON_MOVE * UNREACH_MON_MOVE);
+                    let bow_only = combat.unreach.iter().any(|((_, m), u)| {
+                        *m == id && u.0 > now && (u.1[0] - p[0]).powi(2) + (u.1[1] - p[1]).powi(2) + (u.1[2] - p[2]).powi(2) <= UNREACH_MON_MOVE * UNREACH_MON_MOVE && flat(u.1, u.2) <= BOW_ONLY_NEAR
+                    });
                     Threat {
                         id,
                         pos: p,
@@ -254,11 +290,13 @@ impl World {
                         near_child: near(true) || vox.rt.menace.house_mobs.contains(&id),
                         vill_d,
                         bow_only,
+                        // (the pick's leash reads the block the monster stands in)
+                        leash_out: leash.map_or(0.0, |(c, lim)| (p[0].floor() - c.0).hypot(p[2].floor() - c.1) - lim),
                     }
                 })
                 .collect();
             let unreach = |g: u64, t: u64| combat.unreach.get(&(g, t)).is_some_and(|u| u.0 > now);
-            let assign = assign(&threats, &guards, unreach);
+            let assign = assign(&threats, &guards, &prev, unreach);
             boards.push(Board { rec, threats, guards, assign });
         }
         if let Some(v) = self.vox.as_mut() {
@@ -267,8 +305,9 @@ impl World {
         }
     }
 
-    /// The boards built now, outside the menace scan (a guard's pick found itself on none): the same box per village, monsters only.
-    pub(in crate::world) fn vox_board_refresh(&mut self) {
+    /// The boards built now, outside the menace scan (a guard's pick found itself on none): the same box per village, monsters only. `me`: the picking guard
+    /// and its detection range.
+    pub(in crate::world) fn vox_board_refresh(&mut self, me: (u64, f64)) {
         let mut mons: Vec<VillageMons> = Vec::new();
         for &a in &self.villages.list {
             let v = &self.villages.arena[a];
@@ -290,7 +329,7 @@ impl World {
                 mons.push((a, b, bm));
             }
         }
-        self.vox_board_build(mons);
+        self.vox_board_build(mons, Some(me));
     }
 
     /// The board guard `id` is on.
@@ -307,7 +346,7 @@ mod tests {
     use super::*;
 
     fn t(id: u64, x: f64, vill_d: f64) -> Threat {
-        Threat { id, pos: [x, 61.0, 0.0], kind: MobKind::Zombie, hunts: None, near_villager: vill_d < 99.0, near_child: false, vill_d, bow_only: false }
+        Threat { id, pos: [x, 61.0, 0.0], kind: MobKind::Zombie, hunts: None, near_villager: vill_d < 99.0, near_child: false, vill_d, bow_only: false, leash_out: 0.0 }
     }
 
     fn g(id: u64, x: f64) -> BGuard {
@@ -319,7 +358,7 @@ mod tests {
         // guards on the east side, zombies 15 east (far from the folk) and 28 west (13 from the folk)
         let threats = [t(10, 21.5, 30.0), t(11, -21.5, 13.0), t(12, -22.5, 14.0)];
         let guards = [g(1, 6.5), g(2, 6.0), g(3, 7.0)];
-        let a = assign(&threats, &guards, |_, _| false);
+        let a = assign(&threats, &guards, &[], |_, _| false);
         let of = |th: u64| a.iter().filter(|x| x.1 == th).count();
         assert_eq!((of(10), of(11), of(12)), (1, 1, 1), "one each: {a:?}");
         // the west zombie nearest the folk took the guard nearest to it
@@ -334,26 +373,61 @@ mod tests {
         let mut a2 = g(2, -2.0);
         a2.target = Some(10);
         // each has a threat: nobody changes, though guard 1 is nearer to 10
-        let a = assign(&threats, &[a1.clone(), a2.clone()], |_, _| false);
+        let a = assign(&threats, &[a1.clone(), a2.clone()], &[], |_, _| false);
         assert!(a.contains(&(1, 11)) && a.contains(&(2, 10)), "{a:?}");
         // both on 11: 10 has nobody, the one of the pair nearer to it goes
         a2.target = Some(11);
-        let a = assign(&threats, &[a1.clone(), a2.clone()], |_, _| false);
+        let a = assign(&threats, &[a1.clone(), a2.clone()], &[], |_, _| false);
         assert!(a.contains(&(1, 10)) && a.contains(&(2, 11)), "{a:?}");
         // but not one at its own threat's feet
         let mut a3 = g(3, -9.0);
         a3.target = Some(11);
         let mut a4 = g(4, -11.0);
         a4.target = Some(11);
-        let a = assign(&threats, &[a3, a4], |_, _| false);
+        let a = assign(&threats, &[a3, a4], &[], |_, _| false);
         assert_eq!(a, vec![(3, 11), (4, 11)], "both at 11's feet");
         // a threat at the villagers with nobody takes a guard from one that is not
         let mut urgent = t(12, 20.0, 5.0);
         urgent.near_villager = true;
-        let mut a5 = g(5, 8.0);
+        let mut a5 = g(5, 14.0);
         a5.target = Some(10);
-        let a = assign(&[threats[0].clone(), urgent], &[a5], |_, _| false);
+        let a = assign(&[threats[0].clone(), urgent.clone()], &[a5.clone()], &[], |_, _| false);
         assert_eq!(a, vec![(5, 12)]);
+        // (RB23B) but not from one already engaged with its own (within 8 blocks): it would leave that one with nobody
+        a5.pos = [6.0, 61.0, 0.0];
+        let a = assign(&[threats[0].clone(), urgent], &[a5], &[], |_, _| false);
+        assert_eq!(a, vec![(5, 10)]);
+    }
+
+    #[test]
+    fn the_board_keeps_its_own_assignment_while_the_guard_still_fights_its_old_target() {
+        // guard 1 was sent to 11 (west) by the board before; its target is still 10 (east, not at its feet): the board does not send another guard to 11
+        let threats = [t(10, 9.0, 99.0), t(11, -9.0, 99.0)];
+        let mut a1 = g(1, 0.0);
+        a1.target = Some(10);
+        let mut a2 = g(2, 1.0);
+        a2.target = Some(10);
+        let a = assign(&threats, &[a1.clone(), a2.clone()], &[(1, 11), (2, 10)], |_, _| false);
+        assert!(a.contains(&(1, 11)) && a.contains(&(2, 10)), "{a:?}");
+        // a target at its feet wins over the board's word
+        a1.pos = [8.0, 61.0, 0.0];
+        let a = assign(&threats, &[a1.clone(), a2.clone()], &[(1, 11), (2, 10)], |_, _| false);
+        assert!(a.contains(&(1, 10)), "{a:?}");
+        // an assignment the guard can no longer take (no path) falls back to its target
+        a1.pos = [0.0, 61.0, 0.0];
+        let a = assign(&threats, &[a1, a2], &[(1, 11), (2, 10)], |g, t| (g, t) == (1, 11));
+        assert!(a.contains(&(1, 10)) && !a.contains(&(1, 11)), "{a:?}");
+    }
+
+    #[test]
+    fn a_threat_beyond_the_leash_gets_no_guard_and_a_kept_one_has_the_slack() {
+        let mut out = t(10, 30.0, 99.0);
+        out.leash_out = 2.0;
+        assert!(assign(&[out.clone()], &[g(1, 0.0)], &[], |_, _| false).is_empty());
+        // (the board gave it to guard 1 when it was within: kept up to `LEASH_SLACK` past)
+        assert_eq!(assign(&[out.clone()], &[g(1, 0.0)], &[(1, 10)], |_, _| false), vec![(1, 10)]);
+        out.leash_out = f64::from(LEASH_SLACK) + 1.0;
+        assert!(assign(&[out], &[g(1, 0.0)], &[(1, 10)], |_, _| false).is_empty());
     }
 
     #[test]
@@ -365,14 +439,14 @@ mod tests {
         // (busy with a zombie 2 blocks off: it is not at its feet, it is pulled)
         far_bow.target = Some(13);
         let near_sword = g(1, 3.0);
-        let a = assign(&[sk.clone(), t(13, 66.0, 99.0)], &[near_sword.clone(), far_bow.clone()], |_, _| false);
+        let a = assign(&[sk.clone(), t(13, 66.0, 99.0)], &[near_sword.clone(), far_bow.clone()], &[], |_, _| false);
         assert!(a.contains(&(2, 10)) && !a.iter().any(|x| x.0 == 1 && x.1 == 10), "the bow guard 60 blocks off is pulled, the swordsman is not sent: {a:?}");
         let mut cr = t(11, 0.0, 99.0);
         cr.kind = MobKind::Creeper;
-        let a = assign(&[cr], &[near_sword], |_, _| false);
+        let a = assign(&[cr], &[near_sword], &[], |_, _| false);
         assert!(a.is_empty(), "no swordsman on a creeper");
         // a guard that found no path to a zombie is not sent to it
-        let a = assign(&[t(12, 5.0, 99.0)], &[g(1, 0.0)], |g, t| (g, t) == (1, 12));
+        let a = assign(&[t(12, 5.0, 99.0)], &[g(1, 0.0)], &[], |g, t| (g, t) == (1, 12));
         assert!(a.is_empty());
     }
 }

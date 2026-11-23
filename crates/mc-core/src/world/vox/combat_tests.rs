@@ -265,16 +265,21 @@ pub(super) fn siege_from(guards: usize, zombie_count: usize, limit: i64, start: 
 #[test]
 fn voxcombat_siege_of_a_village_from_two_sides_at_night() {
     let report = std::env::var("VOXCOMBAT_REPORT").ok();
+    // (VOX-FIGHT-RB23B: `FIGHT_AB=<mask>,...` with the report: the siege again with those parts of `combat::ab` off)
+    let masks: Vec<u32> = if report.is_some() { std::env::var("FIGHT_AB").map(|v| v.split(',').filter_map(|m| m.trim().parse().ok()).collect()).unwrap_or_default() } else { Vec::new() };
     let (mut lines, mut tail) = (vec![], vec![]);
     // (13490: the night patrol is out at the ring; 12290: the guards are at the muster by the bell, in the heart of the village)
-    for (g, z, start) in [(6, 6, 13490), (6, 10, 13490), (4, 8, 13490), (6, 10, 12290)] {
+    let runs = std::iter::once(0).chain(masks).flat_map(|m| [(6, 6, 13490, m), (6, 10, 13490, m), (4, 8, 13490, m), (6, 10, 12290, m)]);
+    for (g, z, start, mask) in runs {
+        super::combat::ab::OFF.with(|o| o.set(mask));
         let s = siege(g, z, 3600, start);
-        lines.push(format!("SIEGE guards {g} zombies {z} at {start}: villagers dead {} guards dead {} cleared {:?} left {} max-on-one {:.2} engaged {:.2} switches/s {:.3} look-aways/s {:.3} gear-toggles-max {}",
+        super::combat::ab::OFF.with(|o| o.set(0));
+        lines.push(format!("SIEGE (off {mask}) guards {g} zombies {z} at {start}: villagers dead {} guards dead {} cleared {:?} left {} max-on-one {:.2} engaged {:.2} switches/s {:.3} look-aways/s {:.3} gear-toggles-max {}",
             s.villagers_dead, s.guards_dead, s.cleared_at, s.zombies_left, s.max_on_one, s.engaged_share, s.switches_per_s, s.look_aways_per_s, s.gear_toggles_max));
-        if report.as_deref() == Some("2") && start == 12290 {
+        if report.as_deref() == Some("2") && start == 12290 && mask == 0 {
             tail.push(s.timeline.join("\n"));
         }
-        if start == 12290 {
+        if start == 12290 && mask == 0 {
             tail.push(format!("SCENE {}", s.scene));
         }
         if report.is_none() {

@@ -250,7 +250,7 @@ impl World {
             self.vox_menace_dispatch(a, cell);
         }
         if board {
-            self.vox_board_build(board_mons);
+            self.vox_board_build(board_mons, None);
         }
     }
 

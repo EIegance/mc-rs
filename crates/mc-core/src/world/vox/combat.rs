@@ -64,6 +64,8 @@ pub const UNREACH_TICKS: i64 = 40;
 pub const UNREACH_MON_MOVE: f64 = 2.0;
 pub const UNREACH_GUARD_MOVE: f64 = 3.0;
 pub const UNREACH_MIN_DIST: f64 = 4.0;
+/// VOX-FIGHT-RB23B: how long a guard's failed search on a monster that stays put keeps the board's assignment of it from skipping the guard's sight check.
+pub const UNREACH_TRIED: i64 = 600;
 /// A guard of the overhaul takes monsters up to this many blocks (horizontal) beyond its village record's radius (H1; vanilla: 0.6 x the village radius).
 pub const HOME_MARGIN: i32 = 16;
 /// VOX-FIGHT-RB1: a target taken within the leash is kept (and chased) up to this many blocks past it, so a monster at the edge is not let go and taken again every
@@ -106,11 +108,17 @@ pub mod ab {
     pub const BOARD: u32 = 2;
     /// Slice 2: the strike in reach at every ready blow, in front of the guard (before: every 4th tick, all round).
     pub const STRIKE: u32 = 4;
+    /// EXPERIMENT: the strike in reach all round.
+    pub const X_ROUND: u32 = 16;
+    /// EXPERIMENT: the strike in reach within 120 degrees of the look.
+    pub const X_WIDE: u32 = 32;
 
     #[cfg(test)]
     thread_local! {
         /// The parts switched off on this thread.
         pub static OFF: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// DEBUG: the pick's tries.
+        pub static LOG: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
     /// Whether the part `bit` runs.
@@ -370,7 +378,7 @@ impl World {
         let kit = self.vox_menace_shoots_creepers(ax);
         // (VOX-FIGHT-RB23: a guard on no board yet - the monsters came since the last scan - has the boards built now, once a tick at most)
         if ab::on(ab::BOARD) && self.vox_board_of(e.id).is_none() && self.vox.as_ref().is_some_and(|v| v.rt.combat.boards_at != self.time) {
-            self.vox_board_refresh();
+            self.vox_board_refresh((e.id, l.follow_range()));
         }
         let mut cands = self.vox_guard_cands(e, l, kit)?;
         let archer = is_archer(l);
@@ -384,8 +392,9 @@ impl World {
         let mut searches = 0;
         for c in cands {
             // (VOX-GUARD-DEFEND-2: a monster inside an infested house is known from the village's scan: no sight needed)
-            // (VOX-FIGHT-RB23: the board's assignment needs no sight: the village's scan knows where it is)
-            let far = c.dist > SENSE_THROUGH_WALLS && !c.assigned && !self.vox_menace_house_mob(c.id);
+            // (VOX-FIGHT-RB23: the board's assignment needs no sight: the village's scan knows where it is. RB23B: unless this guard already found no way to it
+            // where it stands: then, as before the board, it looks again once it sees it - a swordsman in cover from a ledge skeleton searched every 40 ticks)
+            let far = c.dist > SENSE_THROUGH_WALLS && !(c.assigned && !self.vox_unreach_tried(e.id, c.id)) && !self.vox_menace_house_mob(c.id);
             if far && !self.mob_can_see_cached(e, l, c.id) {
                 // (VOX-GUARD-TACTICS: an archer takes a creeper it cannot see from here when a cell with a line of sight exists)
                 if !(kit && self.vox_vantage_pickable(e, ax, c.id, c.dist)) {
@@ -394,6 +403,11 @@ impl World {
             }
             let (mut flag, mut cooldown) = (0, 0);
             let ok = self.track_can_target(e, l, m, nav, ax, Some(c.id), false, Some((&mut flag, &mut cooldown)));
+            #[cfg(test)]
+            {
+                let line = format!("pick t{} g{} c{} d{:.1} far{} as{} ok{ok} f{flag}", self.time, e.id, c.id, c.dist, u8::from(far), u8::from(c.assigned));
+                ab::LOG.with(|g| g.borrow_mut().push(line));
+            }
             if ok {
                 (*nav_flag, *nav_cooldown) = (flag, cooldown);
                 return Some(c.id);
@@ -438,6 +452,15 @@ impl World {
             }
         }
         ax.vil.is_valid_goal_target(x, y, z)
+    }
+
+    /// VOX-FIGHT-RB23B: guard `g` found no path to monster `t` within the last [`UNREACH_TRIED`] ticks, and `t` has not moved `UNREACH_MON_MOVE` since.
+    fn vox_unreach_tried(&self, g: u64, t: u64) -> bool {
+        let Some(Entity::PathMob(o)) = self.entity_map.get(&t) else { return false };
+        let now = self.time;
+        self.vox.as_ref().and_then(|v| v.rt.combat.unreach.get(&(g, t))).is_some_and(|c| {
+            c.0 > now - UNREACH_TRIED && (c.1[0] - o.base.x).powi(2) + (c.1[1] - o.base.y).powi(2) + (c.1[2] - o.base.z).powi(2) <= UNREACH_MON_MOVE * UNREACH_MON_MOVE
+        })
     }
 
     /// M1: the path verdict of a search for guard `g` on monster `t` (`flag` 2: no path): remembered `UNREACH_TICKS`.
@@ -782,13 +805,14 @@ impl World {
         false
     }
 
-    /// VOX-FIGHT-RB23 (the `Contact` rule): whether a guard whose target stands at `cur` keeps it against a blow from `attacker`: the target at its feet (within
-    /// [`CONTACT_HOLD`], level) is fought on; else the guard turns on an attacker within [`CONTACT`] (level), and keeps its target against one further away.
+    /// VOX-FIGHT-RB23 (the `Contact` rule): whether a guard whose target stands at `cur` keeps it against a blow from `attacker`: a target in contact (within
+    /// [`CONTACT`], level) is fought on; else the guard turns on an attacker in contact, and keeps its target against one further away. (RB23B: kept within
+    /// `CONTACT`, not `CONTACT_HOLD`: a lone guard in a crowd held a zombie knocked out of its reach while two others struck it; A2 kills 7 -> 8.)
     fn vox_contact_keeps(&self, e: &EntityBase, cur: (f64, f64, f64), attacker: Option<u64>) -> bool {
         let at_feet = |p: (f64, f64, f64), r: f64| (p.0 - e.x).hypot(p.2 - e.z) <= r && (p.1 - e.y).abs() < CONTACT_DY;
         let Some((ax_, ay, az, ..)) = attacker.and_then(|a| self.target_body(a)) else { return true };
         let hit_at_feet = at_feet((ax_, ay, az), CONTACT);
-        if at_feet(cur, CONTACT_HOLD) {
+        if at_feet(cur, CONTACT) {
             return true;
         }
         !hit_at_feet
@@ -871,7 +895,9 @@ impl World {
                 return;
             }
             // (in front: within 90 degrees of the look; `d` points from the monster to the guard)
-            if every && -dx * fx - dz * fz < 0.0 {
+            let front = -dx * fx - dz * fz;
+            let lim = if !ab::on(ab::X_ROUND) { f64::MIN } else if !ab::on(ab::X_WIDE) { -0.5 * dx.hypot(dz) } else { 0.0 };
+            if every && front < lim {
                 return;
             }
             if best.is_none_or(|(h, i)| o.living.health < h || (o.living.health == h && id < i)) {

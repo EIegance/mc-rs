@@ -490,6 +490,9 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
             let drawing = tgt.is_some() && m.living.equipment[0].as_ref().is_some_and(|s| s.id == BOW);
             if still && near && !contact && !drawing {
                 out.idle += 1;
+                if sw_trace.len() < 24 && out.idle % 20 == 1 {
+                    sw_trace.push(format!("idle t{t} g{g} {:.0},{:.0} tg{:?}", pos.0, pos.2, m.mob.attack_target));
+                }
             }
         }
         if in_door >= 2 {
@@ -506,15 +509,18 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
             let bs: Vec<String> = v.rt.combat.boards.iter().map(|b| format!("rec{} g{:?} a{:?} t{:?}", b.rec, b.guards.iter().map(|g| (g.id, g.target)).collect::<Vec<_>>(), b.assign, b.threats.iter().map(|x| (x.id, x.vill_d.min(999.0) as i32)).collect::<Vec<_>>())).collect();
             trace.push(format!("t{t} boards[{}] patrol{:?}", bs.join(" "), v.rt.assign));
         }
-        if t % 100 == 0 && trace.len() < 12 {
+        // (`FIGHT_EVERY=<ticks>`: the trace's step, default 100)
+        let every: i64 = std::env::var("FIGHT_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
+        if t % every == 0 && trace.len() < 60 {
             let gs: Vec<String> = guards
                 .iter()
                 .map(|&g| match live(&w, g) {
-                    Some(m) => format!("{:.0},{:.0}h{:.0}{}", m.base.x, m.base.z, m.living.health, if m.mob.attack_target.is_some() { "*" } else { "" }),
+                    Some(m) => format!("{:.0},{:.0}h{:.0}{}", m.base.x, m.base.z, m.living.health, m.mob.attack_target.map_or(String::new(), |x| format!("*{x}"))),
                     None => "dead".into(),
                 })
                 .collect();
-            trace.push(format!("t{t} m{} g[{}]", live_mons.len(), gs.join(" ")));
+            let c = &w.vox.as_ref().unwrap().rt;
+            trace.push(format!("t{t} m{} g[{}] s{} u{} cv{}", live_mons.len(), gs.join(" "), c.combat.searches, c.combat.unreach.len(), c.vantage.cover_taken));
         }
         if live_mons.is_empty() {
             out.clear = t;
@@ -528,6 +534,7 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
     out.guards_dead = guards.iter().filter(|&&g| live(&w, g).is_none()).count();
     out.archers_flagged = flagged.len();
     trace.extend(sw_trace);
+    trace.extend(super::combat::ab::LOG.with(|g| std::mem::take(&mut *g.borrow_mut())).into_iter().take(12));
     out.trace = trace.join(" | ");
     out
 }
@@ -820,11 +827,15 @@ fn voxfight_bench_table() {
             lines.push(format!("{} (off {mask})", row(*sc, b)));
         }
     }
-    let rows: Vec<(Scene, Agg)> = rows.into_iter().map(|(s, a, _)| (s, a)).collect();
     if rep == "2" {
-        for (sc, a) in &rows {
+        for (sc, a, b) in &rows {
             let r = &a.runs[seed.saturating_sub(1).min(4)];
-            lines.push(format!("{sc:?} seed {seed}: {}", r.trace.chars().take(2500).collect::<String>()));
+            lines.push(format!("{sc:?} seed {seed}: {}", r.trace.chars().take(6000).collect::<String>()));
+            // (the rows with parts off: their trace too)
+            for (mask, b) in b {
+                let r = &b.runs[seed.saturating_sub(1).min(4)];
+                lines.push(format!("{sc:?} (off {mask}) seed {seed}: {}", r.trace.chars().take(6000).collect::<String>()));
+            }
         }
     }
     panic!("FIGHT BENCH\n{}", lines.join("\n"));
