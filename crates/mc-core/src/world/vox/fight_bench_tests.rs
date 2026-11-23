@@ -18,8 +18,9 @@ use std::collections::{HashMap, HashSet};
 const NIGHT: i64 = 13_000;
 /// A creeper's blast reaches twice its power (3): the damage radius of `explode`.
 const BLAST_R: f64 = 6.0;
-/// A monster within this many blocks (flat, 2.5 up or down) of a guard is "in contact".
-const CONTACT: f64 = 3.0;
+/// A monster within this many blocks (flat, 2.5 up or down) of a guard is "in contact"; a hit from within it is a sword hit (the melee reach is 1.43 blocks,
+/// the rest is the knock-back of the blow).
+const CONTACT: f64 = 3.5;
 
 struct Lcg(u64);
 impl Lcg {
@@ -223,9 +224,10 @@ fn build(scene: Scene, seed: u64) -> Built {
         Scene::A5 => {
             let g = guard(&mut w, post(0), 0.5, 0.5, false);
             guards.push(g);
-            let z = spawn_mon(&mut w, MobKind::Zombie, 3.5 + r.j(0.3), 61.0, 0.5 + r.j(0.3), Aim::Raider);
+            // (A1's zombie, and an idle creeper 5 blocks off the guard beside its way to it: any delay against A1 is the creeper's)
+            let z = spawn_mon(&mut w, MobKind::Zombie, 8.5 + r.j(1.0), 61.0, 0.5 + r.j(1.0), Aim::Raider);
             mons.push(z);
-            mons.push(spawn_mon(&mut w, MobKind::Creeper, 0.5 + r.j(0.5), 61.0, 5.5, Aim::Vanilla));
+            mons.push(spawn_mon(&mut w, MobKind::Creeper, 4.5 + r.j(0.3), 61.0, 3.5 + r.j(0.3), Aim::Vanilla));
             set_target(&mut w, g, z);
         }
         Scene::A6 | Scene::A7 => {
@@ -389,7 +391,7 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
                 if let Some(by) = m.and_then(|m| m.living.attacker).filter(|b| guard_set.contains(b)) {
                     out.hits += 1;
                     let gm = live(&w, by);
-                    let near = gm.zip(m).is_some_and(|(g, o)| flat_d(g, o) <= 3.5);
+                    let near = gm.zip(m).is_some_and(|(g, o)| flat_d(g, o) <= CONTACT);
                     if near {
                         out.melee_hits += 1;
                     }
