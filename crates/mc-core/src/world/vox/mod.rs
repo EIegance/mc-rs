@@ -101,6 +101,8 @@ mod menace_tests;
 #[cfg(test)]
 mod vantage_tests;
 #[cfg(test)]
+mod fight3_tests;
+#[cfg(test)]
 mod menace_scene_tests;
 #[cfg(test)]
 mod fisher_tests;
