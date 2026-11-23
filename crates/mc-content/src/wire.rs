@@ -6,7 +6,7 @@
 //!
 //! | direction | kind | body |
 //! |---|---|---|
-//! | server -> client | 1 `Offer` | `[count u8]` then per pack `[sha256 32 bytes][size u32][name: u8 length + UTF-8]`, in the world's order |
+//! | server -> client | 1 `Offer` | `[count u8]` then per pack `[sha256 32 bytes][size u32][name: u8 length + UTF-8]`, in the world's order. ATM-6 (live apply): sent again to a client in the game when the packs change (World Studio's publish); `[count 0]`: the last pack was removed, drop them |
 //! | client -> server | 2 `Need` | `[count u8][index u8 ...]`: the packs of the offer the client's cache lacks |
 //! | server -> client | 3 `Chunk` | `[index u8][offset u32][length u16][bytes]`, in order, at most [`CHUNK`] bytes |
 //! | client -> server | 4 `Ready` | empty: the client holds every offered pack (from its cache or downloaded, each checked against its hash) |

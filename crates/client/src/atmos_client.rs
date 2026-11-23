@@ -354,6 +354,8 @@ pub struct Loaded {
 
 static REGISTRY: RwLock<Option<Arc<Loaded>>> = RwLock::new(None);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// [`mc_content::atmos::atmos_key`] of the packs `set_packs` last read (the live re-offer's no-op check).
+static KEY: Mutex<Option<String>> = Mutex::new(None);
 /// Whether the Deep's dust is replaced anywhere right now (the one predictable branch of `display.rs`).
 static DUST_ON: AtomicBool = AtomicBool::new(false);
 static DUST_BIOMES: RwLock<Vec<u32>> = RwLock::new(Vec::new());
@@ -362,6 +364,12 @@ static F3_LINE: Mutex<String> = Mutex::new(String::new());
 /// The atmosphere of a world's packs (called beside `content_entities::set_packs` when the join sync completes, with an empty list on a
 /// disconnect). A set without profiles empties the registry.
 pub fn set_packs(packs: &[(String, ContentPack)]) {
+    // (ATM-6: a live re-offer whose atmosphere is the one already loaded changes nothing: no new generation, so the running particles and the fog
+    // blend go on, and the atlas is not uploaded again)
+    let key = mc_content::atmos::atmos_key(packs.iter().map(|p| &p.1));
+    if !take_new_key(&mut KEY.lock().unwrap_or_else(|e| e.into_inner()), key, loaded().is_some()) {
+        return;
+    }
     // (a rebuilt set: nothing of the old one may still replace the Deep's dust)
     DUST_ON.store(false, Ordering::Relaxed);
     let loaded = load_packs(packs.iter().map(|p| &p.1));
@@ -372,6 +380,15 @@ pub fn set_packs(packs: &[(String, ContentPack)]) {
         eprintln!("[client] atmosphere: {} profile(s), {} emitter(s)", l.set.profiles.len(), l.set.emitters.len());
     }
     *REGISTRY.write().unwrap_or_else(|e| e.into_inner()) = loaded;
+}
+
+/// Whether `key` is a new atmosphere for a registry that is (`have`) or is not holding one; `last` takes it when it is.
+fn take_new_key(last: &mut Option<String>, key: Option<String>, have: bool) -> bool {
+    if *last == key && key.is_some() == have {
+        return false;
+    }
+    *last = key;
+    true
 }
 
 /// The atmosphere of some packs, or `None` when they bring no profile.

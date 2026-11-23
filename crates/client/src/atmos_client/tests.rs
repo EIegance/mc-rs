@@ -572,3 +572,55 @@ fn the_full_tier_hands_the_renderer_the_haze_and_leaves_the_fog_end_to_the_game(
     assert!((at.full_frame(0.5, cam, ident).unwrap().drift[0] - 0.95).abs() < 1e-9);
     assert_eq!(f.drift[1], 0.0);
 }
+
+// ---------------------------------------------------------------------------------------------------------------- ATM-6: live re-offers
+
+/// `mixed_pack` with the one profile's biome changed (a changed atmosphere), and the same pack with an entity file added (an unchanged one).
+#[test]
+fn a_live_re_offer_swaps_the_registry_only_when_the_atmosphere_changed() {
+    let desert = mixed_pack(&["desert"], false);
+    let forest = mixed_pack(&["forest"], false);
+    let mut with_entity = desert.entries.clone();
+    with_entity.insert("entities/x.json".into(), b"{}".to_vec());
+    let desert_plus = ContentPack::build(&Meta { name: "Atmos Test".into(), author: "t".into(), version: "1".into(), ..Meta::default() }, "test 1", None, with_entity).unwrap();
+
+    let key = |p: &ContentPack| atmos::atmos_key([p]);
+    assert!(key(&desert).is_some());
+    assert_eq!(key(&desert), key(&mixed_pack(&["desert"], false)), "the same atmosphere, the same key");
+    assert_eq!(key(&desert), key(&desert_plus), "an entity file is not an atmosphere change");
+    assert_ne!(key(&desert), key(&forest), "another biome is");
+    assert_ne!(key(&desert), key(&mixed_pack(&["desert"], true)), "so is the dust flag");
+    assert_eq!(key(&ContentPack::build(&Meta::default(), "t", None, std::collections::BTreeMap::new()).unwrap()), None, "a pack without an atmosphere has no key");
+
+    // the registry's gate: the first set loads, the same one and the entity-only change are no-ops, another one loads, none clears, none again is a no-op
+    let mut last = None;
+    assert!(take_new_key(&mut last, key(&desert), false));
+    assert!(!take_new_key(&mut last, key(&desert), true));
+    assert!(!take_new_key(&mut last, key(&desert_plus), true));
+    assert!(take_new_key(&mut last, key(&forest), true));
+    assert!(take_new_key(&mut last, None, true));
+    assert!(!take_new_key(&mut last, None, false));
+    // (a set whose profiles did not load leaves the registry empty: it is tried again rather than trusted)
+    assert!(take_new_key(&mut last, key(&desert), false));
+    assert!(take_new_key(&mut last, key(&desert), false));
+}
+
+/// The running sim is not touched by a no-op and is by a change: `tick_with` on the same `Loaded` keeps the particles, a new generation clears them.
+#[test]
+fn a_swapped_atmosphere_replaces_the_profiles_in_a_running_world() {
+    let _g = lock();
+    let w = world(2);
+    let mut at = AtmosClient::default();
+    let first = load_packs([&mixed_pack(&["desert"], false)]).unwrap();
+    for _ in 0..60 {
+        at.tick_with(Quality::High, false, Some(first.clone()), &input(&w, &lit));
+    }
+    assert!(at.stats().alive > 0);
+    // the profile moves to a biome the camera is not in: after the swap nothing new spawns, and what was alive is gone (no rejoin, one client)
+    let second = load_packs([&mixed_pack(&["forest"], false)]).unwrap();
+    assert!(second.generation > first.generation);
+    for _ in 0..60 {
+        at.tick_with(Quality::High, false, Some(second.clone()), &input(&w, &lit));
+    }
+    assert_eq!(at.stats().alive, 0, "the old profile is gone, the new one does not cover this biome");
+}

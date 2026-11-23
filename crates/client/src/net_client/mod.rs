@@ -1043,6 +1043,14 @@ impl Remote {
             }
         };
         match msg {
+            // (ATM-6: the server removed its last pack while this client is in the world: the packs and the atmosphere go, no rejoin)
+            Message::Offer(items) if items.is_empty() => {
+                self.content = None;
+                self.content_packs.clear();
+                crate::content_entities::set_packs(&self.content_packs);
+                crate::atmos_client::set_packs(&self.content_packs);
+                self.note(format!("{}: the server offers no packs any more", wire::CHANNEL));
+            }
             Message::Offer(items) => {
                 let mut session = wire::ClientSession::new(content_cache_dir());
                 let n = items.len();
