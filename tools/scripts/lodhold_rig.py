@@ -115,10 +115,11 @@ def is_clear(r_, g_, b_):
     return r_ >= 120 and b_ >= 225 and g_ >= 150 and 40 <= b_ - r_ <= 130
 
 
-def clear_px(w, h, rgb):
-    """Pixels of the sky colour (rows and columns sampled every 2nd: a hole is many pixels wide), scaled to the full picture."""
+def clear_px(w, h, rgb, from_row=0.0):
+    """Pixels of the sky colour (rows and columns sampled every 2nd: a hole is many pixels wide), scaled to the full picture. `from_row`: only the rows from this fraction of the
+    picture's height down (a view near the horizon has real sky above the terrain: count below it)."""
     n = 0
-    for yy in range(0, h, 2):
+    for yy in range(int(h * from_row) // 2 * 2, h, 2):
         row = rgb[yy * w * 3:(yy + 1) * w * 3]
         for xx in range(0, w, 2):
             i = xx * 3
@@ -156,7 +157,7 @@ def count(a):
     rows = []
     for k, (name, w, h, rgb) in enumerate(imgs):
         fl = flash_px(imgs[k - 1][3], rgb, imgs[k + 1][3], w, h, a.flash) if a.flash and 0 < k < len(imgs) - 1 else 0
-        rows.append((name, clear_px(w, h, rgb), fl))
+        rows.append((name, clear_px(w, h, rgb, a.rows_from), fl))
     for name, n, fl in rows:
         print(f"{name}\t{n}\t{fl}")
     tot = [n for _, n, _ in rows]
@@ -235,6 +236,7 @@ def main():
     c.add_argument("--clear", default="191,217,255")
     c.add_argument("--tol", type=int, default=10)
     c.add_argument("--min", type=int, default=200, help="a frame has holes above this many pixels")
+    c.add_argument("--rows-from", type=float, default=0.0, help="count the clear colour only from this fraction of the picture's height down (a horizon view: 0.5)")
     c.add_argument("--flash", type=int, default=0, help="the flash px metric's colour threshold (mean absolute RGB step, e.g. 20); 0: off")
     d = sub.add_parser("diff")
     d.add_argument("--dir", required=True)
