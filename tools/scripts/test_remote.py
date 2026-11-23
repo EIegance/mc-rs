@@ -439,6 +439,12 @@ class LoadAware(unittest.TestCase):
     """--vm auto ranks by queue and load (compute-efficiency.md item 1), the disk only gates."""
     GOLD = ("gcp", "oracle")
 
+    def setUp(self):  # "gcp" / "oracle" are two generic VMs of 2 slots here: no overflow tiers (OverflowOrder below tests those)
+        for patch in (mock.patch.dict(remote.VMS, {"oracle": dict(remote.VMS["oracle"], slots=2, jobs=10)}),
+                      mock.patch.object(remote, "AUTO_TIER", {})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
     def p(self, free_gb, jobs=0, load=0.0, cores=16, target=False, pending=0):
         return {"free": free_gb * GB, "goldens": 544, "target": target, "jobs": jobs, "pending": pending, "load": load, "cores": cores}
 
@@ -471,11 +477,12 @@ class LoadAware(unittest.TestCase):
     def test_pending_bookings_count_as_queue(self):
         self.assertEqual(self.pick({"gcp": self.p(400, jobs=1), "oracle": self.p(100, jobs=0, pending=3)})[0], "gcp")
 
-    def test_the_held_target_stays_unless_its_queue_is_much_longer(self):
-        def held(jobs):
-            return {"gcp": self.p(400, jobs=jobs, target=True), "oracle": self.p(100, jobs=1)}
-        self.assertEqual(self.pick(held(5))[:2], ("gcp", "holds this checkout's target dir"))  # 2.5 vs 0.5 jobs/slot: exactly 2 more
-        vm, _, notes = self.pick(held(6))  # 3.0 vs 0.5: more than 2 longer: move, say so
+    def test_the_held_target_stays_unless_its_slots_are_busy_and_another_vm_is_free(self):
+        def held(jobs, other=1):  # gcp has 2 slots: jobs 1 = 0.5 per slot (free), 2 = 1.0 (busy); oracle (2 slots here) other jobs
+            return {"gcp": self.p(400, jobs=jobs, target=True), "oracle": self.p(100, jobs=other)}
+        self.assertEqual(self.pick(held(1))[:2], ("gcp", "holds this checkout's target dir"))  # a free slot: stay
+        self.assertEqual(self.pick(held(20, other=2))[:2], ("gcp", "holds this checkout's target dir"))  # busy, but the other is busy too: stay
+        vm, _, notes = self.pick(held(2))  # busy slot, oracle's free: move, say so
         self.assertEqual(vm, "oracle")
         self.assertTrue(any("moving" in n for n in notes), notes)
 
@@ -510,6 +517,126 @@ class LoadAware(unittest.TestCase):
             picks = [remote.resolve_vm("auto", f"s-agent-{i}", "test", 10, True) for i in range(4)]
         # gcp 0 jobs, oracle 1: gcp, then (0.5 vs 0.5, load/core 0.03 vs 0.025) oracle, then gcp, oracle: the jobs alternate
         self.assertEqual(picks, ["gcp", "oracle", "gcp", "oracle"])
+
+
+class OverflowOrder(unittest.TestCase):
+    """`--vm auto` with the production lists (2026-11-23): civo first, oracle when civo's heavy slot is taken; the small akamai (4x
+    slower) takes light jobs first and a heavy job only when both big VMs are taken and its target dir for the agent is warm there."""
+
+    def pr(self, civo=0, oracle=0, akamai=0, held=None, ovh=None, **free):
+        """Probes of civo, oracle, akamai (jobs given), plus ovh when `ovh` (its jobs) is given: otherwise ovh does not answer."""
+        def one(vm, jobs):
+            return {"free": free.get(vm, 100) * GB, "goldens": 1165, "target": vm == held, "jobs": jobs, "load": 0.0, "cores": 16}
+        out = {"civo": one("civo", civo), "oracle": one("oracle", oracle), "akamai": one("akamai", akamai)}
+        if ovh is not None:
+            out["ovh"] = one("ovh", ovh)
+        return out
+
+    def pick(self, probes, goldens=True, size=remote.HEAVY, last_vm=None):
+        return remote.choose_vm(probes, 10, goldens, size=size, last_vm=last_vm)
+
+    def test_civo_first_when_its_slot_is_free(self):
+        self.assertEqual(self.pick(self.pr())[0], "civo")
+        self.assertEqual(self.pick(self.pr(), goldens=False)[0], "civo")
+
+    def test_oracle_when_civo_is_taken(self):
+        self.assertEqual(self.pick(self.pr(civo=1))[0], "oracle")
+        self.assertEqual(self.pick(self.pr(civo=5))[0], "oracle")
+
+    def test_ovh_is_second_big_then_oracle_then_akamai(self):
+        # ovh has 2 slots: 1 job = 0.5 per slot (a free slot), 2 jobs = taken
+        self.assertEqual(self.pick(self.pr(ovh=0))[0], "civo")
+        self.assertEqual(self.pick(self.pr(civo=1, ovh=1))[0], "ovh")  # before oracle
+        self.assertEqual(self.pick(self.pr(civo=1, ovh=2))[0], "oracle")
+        self.assertEqual(self.pick(self.pr(civo=1, ovh=2, oracle=1, held="akamai"))[0], "akamai")  # all big full, warm akamai
+        self.assertEqual(self.pick(self.pr(civo=1, ovh=2, oracle=1))[0], "civo")  # all full, cold akamai: a big queue
+        self.assertEqual(self.pick(self.pr(ovh=0), size=remote.LIGHT)[0], "akamai")
+
+    def test_a_heavy_job_never_goes_to_a_cold_akamai_while_a_big_vm_qualifies(self):
+        self.assertEqual(self.pick(self.pr(civo=1, oracle=1))[0], "civo")  # both full: the shorter big queue, not the 4-vCPU box
+        self.assertEqual(self.pick(self.pr(civo=3, oracle=1, akamai=0))[0], "oracle")
+
+    def test_a_heavy_job_falls_back_to_a_warm_akamai_when_both_big_vms_are_full(self):
+        self.assertEqual(self.pick(self.pr(civo=1, oracle=1, held="akamai"))[0], "akamai")
+        self.assertEqual(self.pick(self.pr(civo=1, oracle=1, akamai=1, held="akamai"))[0], "akamai")  # affinity, all busy
+        self.assertEqual(self.pick(self.pr(civo=0, oracle=1, held="akamai"))[0], "civo")  # a big slot is free: not akamai
+
+    def test_all_taken_ranks_by_weighted_queue(self):
+        self.assertEqual(self.pick(self.pr(civo=2, oracle=3, akamai=1))[0], "civo")
+        self.assertEqual(self.pick(self.pr(civo=9, oracle=9, akamai=1, held="akamai"))[0], "akamai")  # warm and all busy: stay
+
+    def test_light_jobs_prefer_a_free_akamai(self):
+        self.assertEqual(self.pick(self.pr(), size=remote.LIGHT)[0], "akamai")
+        self.assertEqual(self.pick(self.pr(akamai=1), size=remote.LIGHT)[0], "civo")  # akamai's slot is taken
+        self.assertEqual(self.pick(self.pr(civo=1, akamai=1), size=remote.LIGHT)[0], "oracle")
+
+    def test_a_k_filtered_job_is_light_only_on_a_warm_target(self):
+        self.assertEqual(self.pick(self.pr(), size=remote.LIGHT_WARM)[0], "civo")  # cold akamai: not light there
+        self.assertEqual(self.pick(self.pr(held="akamai"), size=remote.LIGHT_WARM)[0], "akamai")
+
+    def test_job_size_classes(self):
+        self.assertEqual(remote.job_size([]), remote.HEAVY)  # a workspace job
+        self.assertEqual([remote.job_size(["mc-settings"]), remote.job_size(["mc-core", "mc-server"])], [remote.LIGHT] * 2)
+        self.assertEqual(remote.job_size(["mc-core", "mc-server", "mc-net"]), remote.HEAVY)
+        for big in ("client", "render-vk", "render-gl"):
+            self.assertEqual(remote.job_size(["mc-core", big]), remote.HEAVY)
+        self.assertEqual(remote.job_size([], ["oracle_x"]), remote.LIGHT_WARM)
+        self.assertEqual(remote.test_size(["--profile", "release", "-p", "mc-settings"]), remote.LIGHT)
+        self.assertEqual(remote.test_size(["--profile", "release", "-k", "a", "-k", "b"]), remote.LIGHT_WARM)
+        self.assertEqual(remote.test_size(["--profile", "release"]), remote.HEAVY)
+
+    def test_vms_without_room_or_answer_are_skipped(self):
+        pr = self.pr()
+        pr["civo"] = None  # civo down: oracle
+        self.assertEqual(self.pick(pr)[0], "oracle")
+        pr["oracle"] = None  # only a cold akamai is left: a heavy job waits (no VM), a light one runs there
+        self.assertIsNone(self.pick(pr)[0])
+        self.assertEqual(self.pick(pr, size=remote.LIGHT)[0], "akamai")
+        pr = self.pr()
+        pr["civo"]["free"] = 1 * GB  # no room for the job: oracle
+        self.assertEqual(self.pick(pr)[0], "oracle")
+
+    def test_affinity_stays_on_the_warm_vm_unless_its_slot_is_busy_and_another_is_idle(self):
+        self.assertEqual(self.pick(self.pr(held="oracle"))[:2], ("oracle", "holds this checkout's target dir"))  # civo is free too: stay
+        vm, _, notes = self.pick(self.pr(civo=0, oracle=1, held="oracle"))  # busy + civo idle: move
+        self.assertEqual(vm, "civo")
+        self.assertTrue(any("moving" in n for n in notes), notes)
+        self.assertEqual(self.pick(self.pr(civo=1, oracle=1, held="oracle"))[0], "oracle")  # busy, nobody idle: stay
+
+    def test_the_last_vm_breaks_a_tie(self):
+        self.assertEqual(self.pick(self.pr(), last_vm="civo")[0], "civo")
+        pr = self.pr(civo=1, oracle=1)  # both taken, same rank: the one this agent used last
+        self.assertEqual(self.pick(pr, last_vm="oracle")[0], "oracle")
+        self.assertEqual(self.pick(pr, last_vm="civo")[0], "civo")
+
+    def test_resolve_records_the_last_vm_per_agent(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        now = time.time()
+        table = {v: {"free": 400 * GB, "total": 0, "goldens": 1165, "dirs": {}, "tp": 0, "load": 0.5, "cores": 16, "probe_t": now}
+                 for v in ("civo", "ovh", "oracle", "akamai")}
+        with mock.patch.object(remote, "PROBE_FILE", Path(td.name) / "probe.json"), \
+                mock.patch.object(remote, "gc_agent_dirs", lambda vm, free, root=None: free), \
+                mock.patch.object(remote, "probe_vm", side_effect=lambda vm, n: table[vm]):
+            heavy = remote.resolve_vm("auto", "s-agent-a", "test", 10, True)
+            light = remote.resolve_vm("auto", "s-agent-b", "test", 10, True, size=remote.LIGHT)
+            last = remote.load_cache()["last_vm"]
+        self.assertEqual((heavy, light), ("civo", "akamai"))
+        self.assertEqual(last, {"s-agent-a": "civo", "s-agent-b": "akamai"})
+
+    def test_ovh_is_a_big_vm_whose_slots_are_one_number(self):
+        self.assertIn("ovh", remote.AUTO_VMS)
+        self.assertIn("ovh", remote.GOLDENS_VMS)
+        self.assertFalse(remote.vm_small("ovh"))
+        self.assertTrue(remote.vm_small("akamai") and not remote.vm_small("civo"))
+        self.assertEqual((remote.VMS["ovh"]["slots"], remote.OVH_SLOTS), (2, 2))  # 2 at 32 vCPU
+        self.assertEqual((remote.VMS["ovh"]["user"], remote.VMS["ovh"]["key"]), ("ubuntu", "~/.ssh/ovh_build"))
+        with mock.patch.dict(remote.VMS, {"ovh": dict(remote.VMS["ovh"], host="")}), self.assertRaises(SystemExit):  # a row without a host refuses ssh
+            remote._ssh_base("ovh")
+
+    def test_overflow_pool_names(self):
+        self.assertEqual(remote.overflow_pool(["civo", "oracle", "akamai"], self.pr(civo=1)), ["oracle"])
+        self.assertEqual(remote.overflow_pool([], {}), [])
 
 
 class VmAuto(unittest.TestCase):
@@ -712,11 +839,16 @@ class OracleOnly(unittest.TestCase):
 
     def test_defaults_name_civo_gcp_retired(self):
         self.assertEqual(remote.DEFAULT_VM, "civo")
-        self.assertEqual(remote.AUTO_VMS, ("civo",))
-        self.assertEqual(remote.GOLDENS_VMS, ("oracle", "civo"))
+        self.assertEqual(remote.AUTO_VMS, ("civo", "ovh", "oracle", "akamai"))  # overflow order
+        self.assertEqual(remote.GOLDENS_VMS, ("oracle", "civo", "ovh", "akamai"))
+        self.assertEqual([remote.vm_tier(v) for v in remote.AUTO_VMS], [0, 1, 2, 3])
+        self.assertEqual((remote.vm_slots("ovh"), remote.vm_jobs("ovh"), remote.vm_floor_gb("ovh")), (2, 12, 40))
+        self.assertEqual((remote.vm_slots("oracle"), remote.vm_jobs("oracle"), remote.vm_floor_gb("oracle")), (1, 10, 25))
+        self.assertEqual((remote.vm_slots("akamai"), remote.vm_jobs("akamai"), remote.vm_floor_gb("akamai"), remote.vm_weight("akamai")), (1, 3, 10, 4))
+        self.assertEqual((remote.VMS["akamai"]["user"], remote.VMS["akamai"]["key"]), ("mcrs", "~/.ssh/akamai_build"))
         self.assertIn("gcp", remote.VMS)  # still named: its draining jobs attach and status
         self.assertNotIn("gcp", remote.RETIRED_VMS)  # a retired name refuses every ssh from its day, which would stop the draining jobs
-        self.assertEqual((remote.vm_slots("civo"), remote.vm_jobs("civo"), remote.vm_floor_gb("civo")), (1, 14, 40))
+        self.assertEqual((remote.vm_slots("civo"), remote.vm_jobs("civo"), remote.vm_floor_gb("civo")), (1, 8, 40))
         self.assertEqual((remote.vm_slots("aws"), remote.vm_jobs("aws"), remote.vm_floor_gb("aws")), (1, 6, 40))
         self.assertEqual(remote.VMS["gcp"]["user"], "mc-rs-gcp")
 
@@ -1276,6 +1408,71 @@ class ProbeAllDeadVm(unittest.TestCase):
                 mock.patch.object(remote.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + 5)), \
                 mock.patch.object(remote.time, "time", lambda: clock[0]), \
                 mock.patch.object(remote, "_lock_stale", lambda p: False):
+            self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True), "civo")
+
+    def _seed(self, vm, t, **extra):
+        e = {"t": t, "free": 40 * GB, "total": 290 * GB, "goldens": 544, "dirs": {"target-s-agent-x": 30 * GB}, **extra}
+        remote.PROBE_FILE.write_text(json.dumps({"probes": {vm: e}}), encoding="utf-8")
+
+    def test_probe_script_runs_no_du_on_the_critical_path(self):
+        pre = remote.PROBE_SH.split("MCWT_REFRESH_EOF")[0]  # what runs before the detached refresh script (the heredoc)
+        self.assertNotIn("du ", pre)
+        self.assertIn("MCWT_REFRESH_EOF", remote.PROBE_SH)
+        self.assertIn("du -sk", remote.PROBE_REFRESH_SH)  # the sizes come from the background refresh
+        self.assertIn("nice -n 19", remote.PROBE_SH)
+        self.assertIn("</dev/null &", remote.PROBE_SH)  # detached: the ssh does not wait for it
+
+    def test_probe_parses_with_df_only(self):
+        out = f"GOLDENS 544\n/dev/root {290 * GB} {252 * GB} {38 * GB} 87% /\nLOAD 3.0 16 1\n".encode()
+        with mock.patch.object(remote, "ssh", return_value=(0, out, b"")):
+            p = remote.probe_vm("civo", 1000)
+        self.assertEqual((p["free"], p["goldens"], p["dirs"], p["cores"], p["tp"]), (38 * GB, 544, {}, 16, 1))
+        self.assertNotIn("stale", p)
+
+    def test_failed_probe_falls_back_to_the_last_known_values(self):
+        self._seed("civo", 1000, load=2.0, cores=16, tp=3)
+        with mock.patch.object(remote, "ssh", return_value=(255, b"", b"ssh timed out")):
+            p = remote.probe_vm("civo", 1000 + remote.PROBE_TTL_S + 5)
+        self.assertTrue(p["stale"])
+        self.assertEqual((p["free"], p["goldens"], p["dirs"], p["probe_t"], p["tp"]), (40 * GB, 544, {"target-s-agent-x": 30 * GB}, 1000, 3))
+
+    def test_garbled_probe_output_also_falls_back(self):
+        self._seed("civo", 1000)
+        with mock.patch.object(remote, "ssh", return_value=(0, b"nonsense\n", b"")):
+            p = remote.probe_vm("civo", 1000 + remote.PROBE_TTL_S + 5)
+        self.assertTrue(p and p["stale"])
+
+    def test_too_old_or_missing_values_are_not_used(self):
+        self._seed("civo", 1000)
+        with mock.patch.object(remote, "ssh", return_value=(255, b"", b"")):
+            self.assertIsNone(remote.probe_vm("civo", 1000 + remote.PROBE_STALE_S + 1))
+            self.assertIsNone(remote.probe_vm("aws", 1010))  # never probed
+        remote.PROBE_FILE.unlink()
+        with mock.patch.object(remote, "ssh", return_value=(255, b"", b"")):
+            self.assertIsNone(remote.probe_vm("civo", 1010))  # no cache file at all
+
+    def test_a_slow_probe_does_not_fail_job_admission(self):
+        import threading
+        self._seed("civo", 1000)
+        release = threading.Event()
+        self.addCleanup(release.set)
+        # the real probe_vm hangs in ssh (a saturated disk); probe_all gives up after wait_s and uses the last known values
+        def hang(vm, cmd, **kw):
+            release.wait(10)
+            return 255, b"", b""
+
+        with mock.patch.object(remote, "ssh", hang):
+            t0 = time.time()
+            out = remote.probe_all(("civo", "aws"), 1000 + remote.PROBE_TTL_S + 5, wait_s=0.3)
+        self.assertLess(time.time() - t0, 3)
+        self.assertTrue(out["civo"]["stale"])
+        self.assertEqual(out["civo"]["free"], 40 * GB)
+        self.assertIsNone(out["aws"])  # nothing known about aws
+
+    def test_resolve_admits_on_a_stale_probe(self):
+        self._seed("civo", 1000, free=300 * GB)
+        clock = [1000.0 + remote.PROBE_TTL_S + 5]
+        with mock.patch.object(remote, "AUTO_VMS", ("civo",)), mock.patch.object(remote, "GOLDENS_VMS", ("civo",)),                 mock.patch.object(remote, "ssh", return_value=(255, b"", b"ssh timed out after 60s")),                 mock.patch.object(remote, "gc_agent_dirs", lambda vm, free, root=None: free),                 mock.patch.object(remote.time, "time", lambda: clock[0]), mock.patch.object(remote.time, "sleep", lambda s: None):
             self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True), "civo")
 
     def test_no_ssh_runs_under_the_lock(self):
