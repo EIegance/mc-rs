@@ -1551,8 +1551,14 @@ mod tests {
             seed ^= seed << 17;
             seed % m
         };
+        let mut view = LodView::new(ing.store_handle());
+        let mut ready_seen = 0usize;
         for round in 0..40 {
-            let mut view = LodView::new(ing.store_handle());
+            view.leaves.clear();
+            view.wanted.clear();
+            view.node_index.clear();
+            view.full_nodes.clear();
+            view.ready_nodes.clear();
             let count = 1 + next(30) as usize;
             let mut nodes = Vec::new();
             for _ in 0..count {
@@ -1587,10 +1593,12 @@ mod tests {
                 for cx in window.0..=window.1 {
                     let got = grid[((cz - window.2) * w + (cx - window.0)) as usize];
                     assert_eq!(got, view.column_ready(cx, cz), "round {round} column ({cx}, {cz})");
+                    ready_seen += usize::from(got);
                 }
             }
         }
-        assert!(LodView::new(ing.store_handle()).ready_columns((3, 2, 0, 5)).is_empty(), "an empty window");
+        assert!(ready_seen > 0, "the plans had ready columns to compare");
+        assert!(view.ready_columns((3, 2, 0, 5)).is_empty(), "an empty window");
     }
 
     #[test]
