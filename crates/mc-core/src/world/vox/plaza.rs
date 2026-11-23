@@ -1012,3 +1012,7 @@ mod spread_tests;
 #[cfg(test)]
 #[path = "places_tests.rs"]
 mod places_tests;
+
+#[cfg(test)]
+#[path = "places_p2_tests.rs"]
+mod places_p2_tests;
