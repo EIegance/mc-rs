@@ -15,3 +15,4 @@ Decisions the brief did not settle (all in `world/vox/minions.rs` constants, eas
 - Protocol: metadata slot 29 (byte) for the minion flag and bit 18 of villager metadata 17 for the cast; `COMPAT` 50 (48 and 49 taken by ragdoll-v2 and integ-b31; another branch may also
   take 50).
 - `gen_settings_doc.py` does not know the `.ext()` row method (broken before this branch): the SETTINGS.md row was added by hand.
+- Review fixes (2026-11-23): minions drop no XP, call no zombie reinforcements, never get a revenge target on a hitter, shoot arrows that pass villagers / golems / minions / every player but their target; a cast ends when the cleric trades; spectator and creative players are never targets.
