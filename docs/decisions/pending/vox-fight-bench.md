@@ -19,4 +19,9 @@ Choices the spec left open:
 7. Strike uptime = melee hits (a guard within 3.5 blocks of the monster it hurt) x 20 / guard-ticks with a monster within 3 blocks.
 8. Bands bound only the worse side, with room around the baseline (see COMBAT-BENCH.md); the user decisions are hard bands in every
    scene: no sword hit on a creeper, no swordsman targeting a creeper (D1); the kit guard is an archer (A7, A8a).
-9. The bench runs in the normal test run (13 tests, about ... s each in release); the table is `voxfight_bench_table` with `FIGHT_BENCH=1`.
+9. The bench runs in the normal test run (13 scene tests, under 0.5 s each in release, deterministic: two runs gave the same table);
+   the table is `voxfight_bench_table` with `FIGHT_BENCH=1` (a no-op test without it).
+10. A5 puts A1's zombie (same cell, 8 blocks) with the idle creeper 5 blocks off the guard beside its way: its kill time compares with A1
+    (the spec's "the zombie dead by the baseline time"). With the zombie at 3 blocks the creeper changed nothing (65 ticks).
+11. Uptime counts hits from within 3.5 blocks over guard-ticks within 3.5 blocks (the spec says 3): at 3.0 the knock-back of each hit
+    ended the contact and A1 read 203 %. It is a relative number; it can still pass 100 % in short fights.

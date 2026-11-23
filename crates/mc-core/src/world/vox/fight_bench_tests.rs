@@ -75,6 +75,10 @@ impl Scene {
         }
     }
 
+    fn name(self) -> String {
+        format!("{self:?}")
+    }
+
     fn what(self) -> &'static str {
         match self {
             Scene::A1 => "1 guard, 1 zombie",
@@ -579,9 +583,6 @@ impl Agg {
 
 const SEEDS: [u64; 5] = [1, 2, 3, 4, 5];
 
-/// A5's band on the zombie's kill time (mean ticks).
-const KT_A5: f64 = 9999.0;
-
 fn agg(scene: Scene) -> Agg {
     Agg { runs: SEEDS.iter().map(|&s| bench(scene, s)).collect() }
 }
@@ -591,7 +592,7 @@ fn row(scene: Scene, a: &Agg) -> String {
     let mons: usize = a.runs.iter().map(|r| r.mons).sum();
     format!(
         "{:<4} {:<28} {:>2}/{:<2} {}/5 {:>5.0} {:>5.0} {:>2} {:>2} {:>5.1} {:>4.0} {:>6.1} {:>3.0} {:>5.0} {:>4.0} {:>2}/{:<2} {:>3.0} {:>4.0} {:>5.0} {:>2.0} {:>4.0} {}",
-        format!("{scene:?}"),
+        scene.name(),
         scene.what(),
         a.get(M::Kills),
         mons,
@@ -646,7 +647,7 @@ fn bands(scene: Scene) -> Vec<B> {
             B::Hi(M::Idle, 60.0),
         ],
         Scene::A4 => vec![B::Lo(M::Kills, 30.0), B::Lo(M::Cleared, 5.0), B::Hi(M::Clear, 340.0), B::Hi(M::FolkDead, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Uncovered, 550.0), B::Hi(M::Switches, 18.0), B::Hi(M::Idle, 40.0)],
-        Scene::A5 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::KillTime, KT_A5), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Booms, 0.0)],
+        Scene::A5 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::KillTime, 140.0), B::Hi(M::PathPerKill, 110.0), B::Hi(M::FacingPct, 45.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Booms, 0.0)],
         // (user decision 2026-11-23: on a lit fuse every guard steps out: nobody in the blast)
         Scene::A6 => vec![B::Hi(M::GuardsDead, 0.0), B::Hi(M::InBlast, 0.0), B::Hi(M::PathPerKill, 1500.0)],
         Scene::A7 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 260.0), B::Hi(M::Booms, 0.0), B::Hi(M::InBlast, 0.0), B::Hi(M::GuardsDead, 0.0)],
@@ -770,7 +771,7 @@ fn voxfight_bench_table() {
     }
     if rep == "2" {
         for (sc, a) in &rows {
-            let r = &a.runs[(seed - 1).min(4)];
+            let r = &a.runs[seed.saturating_sub(1).min(4)];
             lines.push(format!("{sc:?} seed {seed}: {}", r.trace.chars().take(300).collect::<String>()));
         }
     }

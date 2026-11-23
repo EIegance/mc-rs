@@ -1,0 +1,70 @@
+# Guard combat bench (combat rebuild, slice 0)
+
+The fight scenes of `vox-combat-review.md` section 6, as tests: `crates/mc-core/src/world/vox/fight_bench_tests.rs`. Each scene runs seeds
+1-5 on the flat village arena at night (tick 13000), the seeds move only the spawn cells, and the whole bench takes under a second in
+release. Every scene is a test of its own (`voxfight_a1_...` .. `voxfight_a11_...`) that asserts its bands in the normal test run;
+`voxfight_bench_is_deterministic` checks that a scene gives the same numbers twice.
+
+Table (prints as the test's failure):
+`python -I tools/scripts/remote.py test --summary -- --profile release -p mc-core -k voxfight_bench_table --env FIGHT_BENCH=1`
+(`FIGHT_BENCH=2` adds a trace of seed `FIGHT_SEED` per scene: every 100 ticks, each guard's cell, health, `*` = has a target).
+
+## Rules
+
+- A band bounds only the worse side of a number. A slice lands only when no band gets worse; a band that has to move changes in the same
+  commit, with the reason. Improvements tighten the band in the slice that makes them.
+- User decisions are bands in every scene: no sword hit on a creeper and no guard without a kit targeting one (`swC`, `swCt` = 0; creepers
+  only for guards with a fletcher bow, 2026-11-21); on a lit fuse every guard steps out (A6 / A7 `blast` = 0); a guard with a
+  fletcher-supplied bow (a bow and arrows in its post's store) counts as an archer (asserted in A7 and A8a).
+
+## Columns
+
+`kills` monsters killed / spawned (5 seeds); `clr` seeds where every monster was killed or blew up; `clear` mean ticks to that (the limit
+when not); `kill` mean ticks until every monster but the creepers is dead; `vd` / `gd` villagers / guards dead; `dmg/k` health the guards
+lost per kill; `up%` sword hits x 20 / guard-ticks with a monster within 3.5 blocks (strike uptime; above 100 when a fight is short, as
+the knock-back of a hit ends the contact); `path/k` blocks the guards walked per kill (the total when nothing was killed); `sw` target
+switches; `idle` guard-ticks still for 40 ticks with a monster within 16 blocks and none within 3.5, not drawing a bow; `fac%` share of
+guard-ticks with a target within 8 blocks and the head more than 60 degrees off it; `blast` guards within 6 blocks of a creeper as it blew
+/ creepers that blew; `uncov` ticks a monster within 6 blocks of a villager had no guard within 8 blocks of it; `pas` siege mobs never
+aimed at a villager or a guard before they were hurt (A11 only); `jam` ticks with two guards in the house's door cell.
+
+## Baseline (2026-11-23: vox-guard-tactics dca09e745 + main 0a238c492, branch vox-fight-bench)
+
+```
+scn  what                         kills clr clear  kill vd gd dmg/k up% path/k sw  idle fac% blast  swC swCt uncov pas jam known-bad
+A1   1 guard, 1 zombie             5/5  5/5    88    88  0  0   5.2  151    9.9   0     0    4  0/0    0    0     0  0    0
+A2   1 guard, crowd of 5           7/25 0/5  1200  1200  0  5  18.5   54   28.2   7     0   11  0/0    0    0     0  0    0 P19-V1
+A3   4 guards, 8 zombies one side 40/40 5/5   252   252  0  1   6.9   67   20.6  20    10    3  0/0    0    0     0  0    0 P19-V1
+A4   3+3 zombies, folk far side   30/30 5/5   270   270  0  0   4.4   77   33.4  12     4    3  0/0    0    0   437  0    0
+A5   zombie + idle creeper 5 off   5/10 0/5   600   112  0  0   6.0  118   88.7   0   533   35  0/0    0    0     0  0    0 P19-V5
+A6   creeper hunts, no archer      0/5  2/5  1009     0  0  0   0.0    0 1200.9   0    28    0  0/2    0    0     0  0    0 P19-V2
+A7   creeper hunts, 1 archer       5/5  5/5   201     0  0  0   0.0    0   64.1   0    30   34  0/0    0    0     0  0    0
+A8a  ledge skeleton, archer near   5/5  5/5   501   501  0  0   0.0    0   20.7   0  1389    0  0/0    0    0     0  0    0
+A8b  ledge skeleton, archer away   5/5  5/5  1128  1128  0  0   0.0    0   90.1   0  3925    0  0/0    0    0     0  0    0 P19-V3
+A8c  ledge skeleton, no archer     0/5  0/5  1200  1200  0  0   0.0    0  125.7   0  4286    0  0/0    0    0     0  0    0 P19-V3
+A9   hit from behind              10/10 5/5   142   142  0  0   6.3   94    9.6   5     4   11  0/0    0    0     0  0    0 item 26
+A10  6 guards, door, zombie in     5/5  5/5    88    88  0  0   3.9   58   33.2   0    71    1  0/0    0    0     0  0    0
+A11  siege: spiders+witch         30/30 5/5   256   256  0  0   2.5   77   27.2   9    23    2  0/0    0    0     0 14    0 P19-V4
+```
+
+## Known bad today, and what the rebuild aims at
+
+| Scene | Today | Aim |
+|---|---|---|
+| A2 (P19-V1) | the guard dies in every seed after 7 kills of 25; 7 switches | kills >= 10, guard alive in some seeds, `up%` above 60 |
+| A3 (P19-V1) | 20 switches for 40 kills, one guard dead | switches <= 1 per 2 kills, no guard dead |
+| A5 (P19-V5) | the zombie takes 112 ticks against A1's 88; 9 x A1's walk; 35 % facing away | A1's numbers (`kill` <= 95, `path/k` <= 15) |
+| A6 (P19-V2) | one guard runs 1 200 blocks in 5 seeds (a lap of the village per seed) | holds 4-6 blocks off, far less walk, `blast` 0 |
+| A8b (P19-V3) | the archer away comes only after ~800 ticks; 3 925 idle guard-ticks | the board pulls the archer: `clear` under 700 |
+| A8c (P19-V3) | nothing can reach the skeleton; the swordsman stands in cover | a hold between it and the villagers with a timeout (slice 4) |
+| A9 (item 26) | 5 switches in 5 seeds, 11 % facing away | the guard kills the one behind first (`Contact` rule), fewer switches |
+| A11 (P19-V4) | 14 of the 15 spiders and witches never go for the village | 0 (siege focus for every kind: `vox-guard-fight-3`) |
+
+A4: 437 ticks (over 5 seeds) with a zombie at the villagers and no guard near: the arrival-time assignment (slice 3) aims at under 100.
+
+## Bands (in `bands()`)
+
+Set on the baseline with room on the worse side (about 25 % on times and counts). A1 `clear` <= 110, `dmg/k` <= 7; A2 `kills` >= 5,
+`up%` >= 40; A3 `kills` >= 38, `clear` <= 320, `gd` <= 2, `up%` >= 50, `sw` <= 28; A4 `clear` <= 340, `uncov` <= 550, `vd` = 0; A5 `kill` <=
+140, `path/k` <= 110, `fac%` <= 45; A6 `gd` = 0, `blast` = 0; A7 `kills` >= 5, `clear` <= 260, no blast; A8a `clear` <= 630; A8b `kills` >= 4;
+A9 `clear` <= 180, `sw` <= 8; A10 `clear` <= 110, `jam` = 0; A11 `kills` >= 28, `vd` = `gd` = 0, `pas` <= 15. The full list is the code.
