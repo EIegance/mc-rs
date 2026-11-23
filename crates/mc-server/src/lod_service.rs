@@ -8,6 +8,9 @@
 //! - **Surface only.** A section hidden by its six neighbours ([`mc_lod::column::is_buried`]) is not sent; a column's version covers what is sent.
 //! - **Refresh.** Every [`REFRESH_TICKS`] the region files near players are looked at again; chunks saved since are voxelized again; the sections that changed
 //!   are announced to the players that were sent them (`Dirty`), batched, and the client asks again.
+//! - **Priority (LOD-MEM-E).** The wanted nodes are not read in the order they came: coarse levels first, then the nearest to where the player is *now*
+//!   ([`LodState::pick_reads`]); an `Unwant` (the client's view moved on) drops a node from the queue and from the answers not sent yet. What a client holds
+//!   (`held`, for `Dirty`) is pruned to the nodes near the player every [`HELD_PRUNE_TICKS`].
 //! - **Limits.** Per player [`BYTES_PER_TICK`] bytes and [`SECTIONS_PER_TICK`] sections a tick, [`MAX_INFLIGHT`] reads, [`MAX_QUEUE`] wanted nodes; the tick brake
 //!   (`far_brake`) scales the budget down and, when high, stops the reads, the sends and the import.
 //! - **Versioned.** `<world>/lod/version.txt` names the store format; another one (or none) empties the store and it is rebuilt.
@@ -43,6 +46,14 @@ pub const MAX_WANTS_PER_TICK: u32 = 16;
 pub const MAX_REASKS_PER_TICK: u32 = 64;
 /// Entries of the wanted list looked at in a tick.
 const SCAN_PER_TICK: usize = 64;
+/// A wanted node found not ready (its regions are not imported yet) is looked at again after this many ticks (the others are tried meanwhile).
+const RETRY_TICKS: i32 = 10;
+/// Ticks between two prunes of a player's `held` set.
+pub const HELD_PRUNE_TICKS: i32 = 200;
+/// A held node is kept while its nearest edge is within the player's LOD distance plus this many chunks.
+pub const HELD_MARGIN: i64 = 16;
+/// Cancelled nodes remembered (for reads already under way) at most.
+const MAX_CANCELLED: usize = 1024;
 /// A wanted node whose region is not imported yet waits this long (ticks), then is answered from what the store has.
 const WAIT_TICKS: i32 = 1200;
 /// Ticks between two looks at the region files near the players.
@@ -67,6 +78,122 @@ type Node = (u8, i32, i32);
 /// Whether a node's corner is inside the section key's range (`unsigned_abs`: `i32::MIN` has no `abs()`).
 fn node_in_range(node: Node) -> bool {
     node.1.unsigned_abs() < (1 << 20) && node.2.unsigned_abs() < (1 << 20)
+}
+
+/// The node's centre, in chunks, from `c` (a chunk): squared distance.
+fn node_dist2(node: Node, c: (i32, i32)) -> i64 {
+    let mid = |v: i32, c: i32| ((((v as i64) * 32 + 16) << node.0) >> 4) - c as i64;
+    let (dx, dz) = (mid(node.1, c.0), mid(node.2, c.1));
+    dx * dx + dz * dz
+}
+
+/// How far the node's nearest edge is from chunk `c`, in chunks (the larger of the two axes).
+fn node_edge_dist(node: Node, c: (i32, i32)) -> i64 {
+    let size = 2i64 << node.0;
+    let d = |v: i32, c: i32| {
+        let lo = v as i64 * size;
+        (lo - c as i64).max(c as i64 - (lo + size - 1)).max(0)
+    };
+    d(node.1, c.0).max(d(node.2, c.1))
+}
+
+/// The region files under node `node` are all imported: every region the node spans either has no file (`has_file`) or is ready (`region_ready`).
+fn regions_ready(node: Node, has_file: impl Fn(i32, i32) -> bool, region_ready: impl Fn(i32, i32) -> bool) -> bool {
+    let size = 32i64 << node.0;
+    let (x0, z0) = (node.1 as i64 * size, node.2 as i64 * size);
+    let (rx0, rx1) = ((x0 >> 9) as i32, ((x0 + size - 1) >> 9) as i32);
+    let (rz0, rz1) = ((z0 >> 9) as i32, ((z0 + size - 1) >> 9) as i32);
+    (rz0..=rz1).all(|rz| (rx0..=rx1).all(|rx| !has_file(rx, rz) || region_ready(rx, rz)))
+}
+
+impl Answer {
+    fn node(&self) -> Node {
+        match self {
+            Answer::Same(n) => *n,
+            Answer::Column { node, .. } => *node,
+        }
+    }
+}
+
+impl LodState {
+    /// The client no longer needs these nodes: they leave the queue and the answers not sent yet; a read of one that is under way is dropped when it
+    /// finishes (`cancelled`).
+    fn unwant(&mut self, nodes: &[Node]) {
+        let set: HashSet<Node> = nodes.iter().copied().collect();
+        let mut in_queue = false;
+        for n in &set {
+            in_queue |= self.queued.remove(n);
+            if self.inflight > 0 && self.cancelled.len() < MAX_CANCELLED {
+                self.cancelled.insert(*n);
+            }
+        }
+        if in_queue {
+            self.queue.retain(|e| !set.contains(&e.0));
+        }
+        self.outbox.retain(|a| !set.contains(&a.node()));
+    }
+
+    /// The reads to start now (at most the room left of [`MAX_INFLIGHT`]): coarse levels first, then the nearest to the player's chunk `center`, a node
+    /// that is not ready (`ready`; at most [`SCAN_PER_TICK`] are looked at in a tick) is tried again [`RETRY_TICKS`] later, and one that waited
+    /// [`WAIT_TICKS`] is read as it is. They leave the queue.
+    fn pick_reads(&mut self, center: (i32, i32), tick: i32, mut ready: impl FnMut(Node) -> bool) -> Vec<(Node, u32)> {
+        let room = MAX_INFLIGHT.saturating_sub(self.inflight);
+        if room == 0 || self.queue.is_empty() {
+            return Vec::new();
+        }
+        let mut order: Vec<(std::cmp::Reverse<u8>, i64, usize)> = self
+            .queue
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.3 <= tick || tick - e.2 >= WAIT_TICKS)
+            .map(|(i, e)| (std::cmp::Reverse(e.0 .0), node_dist2(e.0, center), i))
+            .collect();
+        order.sort_unstable();
+        let (mut checks, mut picked, mut deferred) = (0usize, Vec::<usize>::new(), Vec::new());
+        for &(_, _, i) in &order {
+            if picked.len() >= room || checks >= SCAN_PER_TICK {
+                break;
+            }
+            let e = self.queue[i];
+            if tick - e.2 < WAIT_TICKS {
+                checks += 1;
+                if !ready(e.0) {
+                    deferred.push(i);
+                    continue;
+                }
+            }
+            picked.push(i);
+        }
+        for i in deferred {
+            self.queue[i].3 = tick + RETRY_TICKS;
+        }
+        if picked.is_empty() {
+            return Vec::new();
+        }
+        // (in priority order: the pool reads in the order it is given)
+        let out: Vec<(Node, u32)> = picked.iter().map(|&i| (self.queue[i].0, self.queue[i].1)).collect();
+        let gone: HashSet<usize> = picked.into_iter().collect();
+        let old = std::mem::take(&mut self.queue);
+        for (i, e) in old.into_iter().enumerate() {
+            if gone.contains(&i) {
+                self.queued.remove(&e.0);
+            } else {
+                self.queue.push_back(e);
+            }
+        }
+        out
+    }
+
+    /// Forgets the held nodes that are further from the player (chunk `center`) than its LOD `distance` plus [`HELD_MARGIN`]. A client drops its answer for
+    /// a node that left its plan, so such a node is asked for again when it comes back: no `Dirty` is needed for it meanwhile. Returns how many went.
+    fn prune_held(&mut self, center: (i32, i32), distance: i32) -> usize {
+        let limit = i64::from(distance) + HELD_MARGIN;
+        let before = self.held.len();
+        self.held.retain(|&n| node_edge_dist(n, center) <= limit);
+        let held = &self.held;
+        self.dirty.retain(|n| held.contains(n));
+        before - self.held.len()
+    }
 }
 
 /// What a read job found.
@@ -109,16 +236,20 @@ pub(crate) struct LodState {
     /// Bumped when the dimension changes: older reads are dropped.
     epoch: u32,
     dim: Option<i8>,
-    /// Asked for and not read yet: the node, the version the client has, and the tick it was asked.
-    queue: VecDeque<(Node, u32, i32)>,
+    /// Asked for and not read yet: the node, the version the client has, the tick it was asked, and the tick before which it is not looked at again
+    /// (it was found not ready).
+    queue: VecDeque<(Node, u32, i32, i32)>,
     /// The nodes in `queue` (a new node is not looked for in the list).
     queued: HashSet<Node>,
     /// The tick `wants` and `reasks` count for.
     want_tick: i32,
     wants: u32,
     reasks: u32,
-    /// Nodes answered: they get a `Dirty` when they change.
+    /// Nodes answered: they get a `Dirty` when they change. Pruned to the nodes near the player (`prune_held`).
     held: HashSet<Node>,
+    held_prune_tick: i32,
+    /// Nodes the client cancelled (`Unwant`) while a read of them was under way: that read's answer is dropped when it finishes.
+    cancelled: HashSet<Node>,
     dirty: HashSet<Node>,
     dirty_tick: i32,
     inflight: usize,
@@ -145,6 +276,8 @@ struct DimInfo {
     region_dir: PathBuf,
     has_sky: bool,
     files: Vec<RegionFileInfo>,
+    /// `(rx, rz)` of every entry of `files` (`node_ready` looks a region up, not scans the list).
+    file_set: HashSet<(i32, i32)>,
     files_tick: i32,
     planned: Vec<(i32, i32)>,
     refresh_tick: i32,
@@ -221,11 +354,7 @@ impl LodService {
             return true;
         }
         let Some(info) = self.dims.get(&dim) else { return true };
-        let size = 32i64 << node.0;
-        let (x0, z0) = (node.1 as i64 * size, node.2 as i64 * size);
-        let (rx0, rx1) = ((x0 >> 9) as i32, ((x0 + size - 1) >> 9) as i32);
-        let (rz0, rz1) = ((z0 >> 9) as i32, ((z0 + size - 1) >> 9) as i32);
-        (rz0..=rz1).all(|rz| (rx0..=rx1).all(|rx| !info.files.iter().any(|f| f.rx == rx && f.rz == rz) || self.ingest.region_ready(dim, rx, rz)))
+        regions_ready(node, |rx, rz| info.file_set.contains(&(rx, rz)), |rx, rz| self.ingest.region_ready(dim, rx, rz))
     }
 
     /// Once a server tick (the first player's): positions, import plans, refresh, the changed sections, the finished reads.
@@ -257,6 +386,7 @@ impl LodService {
             let info = self.dims.get_mut(&dim).expect("listed");
             if tick - info.files_tick >= 100 || info.files.is_empty() {
                 info.files = list_regions(&info.region_dir);
+                info.file_set = info.files.iter().map(|f| (f.rx, f.rz)).collect();
                 info.files_tick = tick;
             }
             let moved = centers.iter().any(|c| !info.planned.iter().any(|p| (p.0 - c.0).abs().max((p.1 - c.1).abs()) < REPLAN_CHUNKS));
@@ -434,6 +564,7 @@ impl Net {
                     (l.st.want_tick, l.st.wants, l.st.reasks) = (tick, 0, 0);
                 }
                 for (node, have) in nodes {
+                    l.st.cancelled.remove(&node);
                     if l.st.queue.len() >= MAX_QUEUE {
                         break;
                     }
@@ -450,11 +581,18 @@ impl Net {
                         l.st.reasks += 1;
                         l.st.queue.retain(|e| e.0 != node);
                     }
-                    l.st.queue.push_back((node, have, tick));
+                    l.st.queue.push_back((node, have, tick, 0));
                 }
                 if let Some(s) = self.lod_svc.as_mut() {
                     s.stats.wants += 1;
                 }
+            }
+            Some(lc::ToServer::Unwant { dim, nodes }) => {
+                let l = &mut self.players[idx].lod;
+                if l.distance == 0 || l.st.dim != Some(dim) {
+                    return;
+                }
+                l.st.unwant(&nodes);
             }
             None => {}
         }
@@ -474,6 +612,7 @@ impl Net {
         let Some(storage) = world.storage.as_ref() else { return };
         let tick = self.ticks;
         let eid = self.players[idx].eid;
+        let center = ((x.floor() as i32) >> 4, (z.floor() as i32) >> 4);
         if self.lod_svc.is_none() {
             let world_dir = if world.dimension == 0 { storage.dir.clone() } else { storage.dir.parent().map(Path::to_path_buf).unwrap_or_else(|| storage.dir.clone()) };
             match LodService::open(&world_dir) {
@@ -495,11 +634,12 @@ impl Net {
                 region_dir: storage.dir.join("region"),
                 has_sky: world.has_sky_light,
                 files: Vec::new(),
+                file_set: HashSet::new(),
                 files_tick: i32::MIN / 2,
                 planned: Vec::new(),
                 refresh_tick: tick,
             });
-            svc.seen.insert(eid, (dim, ((x.floor() as i32) >> 4, (z.floor() as i32) >> 4), tick));
+            svc.seen.insert(eid, (dim, center, tick));
         }
         // a new dimension starts the client over
         let mut link = std::mem::take(&mut self.players[idx].lod);
@@ -520,21 +660,21 @@ impl Net {
                 for d in list {
                     if d.epoch == st.epoch {
                         st.inflight = st.inflight.saturating_sub(1);
+                        // (the client cancelled the node while this read was under way: the answer is not sent)
+                        if st.cancelled.remove(&d.answer.node()) {
+                            continue;
+                        }
                         st.outbox.push_back(d.answer);
                     }
                 }
             }
-            // 2. new reads: the wanted nodes whose region is imported
-            let mut scanned = 0;
+            if st.inflight == 0 {
+                st.cancelled.clear();
+            }
+            // 2. new reads: the wanted nodes whose region is imported, coarse first, the nearest to the player first
             let store = svc.ingest.store_handle();
-            while st.inflight < MAX_INFLIGHT && scanned < SCAN_PER_TICK && scanned < st.queue.len() {
-                let Some((node, have, asked)) = st.queue.pop_front() else { break };
-                scanned += 1;
-                if !svc.node_ready(dim, node) && tick - asked < WAIT_TICKS {
-                    st.queue.push_back((node, have, asked));
-                    continue;
-                }
-                st.queued.remove(&node);
+            let reads = st.pick_reads(center, tick, |node| svc.node_ready(dim, node));
+            for (node, have) in reads {
                 st.inflight += 1;
                 svc.stats.nodes_read += 1;
                 let (s2, epoch) = (store.clone(), st.epoch);
@@ -576,6 +716,13 @@ impl Net {
                 out.push(lc::ToClient::Same { dim, nodes: part.to_vec() }.encode());
             }
         }
+        // (the held set follows the player: what it left far behind is forgotten)
+        if tick - link.st.held_prune_tick >= HELD_PRUNE_TICKS {
+            link.st.held_prune_tick = tick;
+            if covered {
+                link.st.prune_held(center, link.distance);
+            }
+        }
         // 4. what changed since it was sent (batched)
         if svc.routed_tick == tick && !link.st.held.is_empty() {
             for &(d, n) in &svc.routed {
@@ -601,5 +748,185 @@ impl Net {
         for p in out {
             self.send_lod(idx, p);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn st_with(nodes: &[Node]) -> LodState {
+        let mut st = LodState::default();
+        for &n in nodes {
+            st.queued.insert(n);
+            st.queue.push_back((n, 0, 0, 0));
+        }
+        st
+    }
+
+    /// `node_ready`'s old scan of the file list, for the comparison.
+    fn scan_ready(files: &[RegionFileInfo], node: Node, ready: impl Fn(i32, i32) -> bool) -> bool {
+        let size = 32i64 << node.0;
+        let (x0, z0) = (node.1 as i64 * size, node.2 as i64 * size);
+        let (rx0, rx1) = ((x0 >> 9) as i32, ((x0 + size - 1) >> 9) as i32);
+        let (rz0, rz1) = ((z0 >> 9) as i32, ((z0 + size - 1) >> 9) as i32);
+        (rz0..=rz1).all(|rz| (rx0..=rx1).all(|rx| !files.iter().any(|f| f.rx == rx && f.rz == rz) || ready(rx, rz)))
+    }
+
+    #[test]
+    fn node_ready_by_the_index_is_what_the_scan_says() {
+        let files: Vec<RegionFileInfo> =
+            (-6..6).flat_map(|rx| (-6..6).map(move |rz| (rx, rz))).filter(|&(rx, rz)| (rx * 7 + rz * 13).rem_euclid(3) != 0).map(|(rx, rz)| RegionFileInfo { rx, rz, len: 1, mtime: 1 }).collect();
+        let set: HashSet<(i32, i32)> = files.iter().map(|f| (f.rx, f.rz)).collect();
+        let ready = |rx: i32, rz: i32| (rx + rz).rem_euclid(2) == 0;
+        let (mut yes, mut no) = (0, 0);
+        for level in 0..=7u8 {
+            for x in -9..9 {
+                for z in -9..9 {
+                    let want = scan_ready(&files, (level, x, z), ready);
+                    assert_eq!(regions_ready((level, x, z), |rx, rz| set.contains(&(rx, rz)), ready), want, "node {level} {x} {z}");
+                    if want {
+                        yes += 1;
+                    } else {
+                        no += 1;
+                    }
+                }
+            }
+        }
+        assert!(yes > 100 && no > 100, "the comparison is not vacuous: {yes} ready, {no} not");
+        // no file at all: ready
+        assert!(regions_ready((7, 0, 0), |_, _| false, |_, _| false));
+    }
+
+    #[test]
+    fn reads_start_coarse_first_then_the_nearest_to_where_the_player_is_now() {
+        let mut nodes: Vec<Node> = (0..40).map(|i| (0u8, i, 0)).collect();
+        nodes.push((3, 0, 0));
+        nodes.push((2, 5, 5));
+        let mut st = st_with(&nodes);
+        let got: Vec<Node> = st.pick_reads((0, 0), 100, |_| true).into_iter().map(|p| p.0).collect();
+        assert_eq!(got.len(), MAX_INFLIGHT, "up to the room");
+        assert_eq!(&got[..4], &[(3, 0, 0), (2, 5, 5), (0, 0, 0), (0, 1, 0)], "coarse levels first, then the nearest");
+        assert_eq!(st.queue.len(), nodes.len() - MAX_INFLIGHT);
+        assert_eq!(st.queued.len(), st.queue.len(), "the set follows the list");
+        // the same queue with the player far along x (a fast move): the nodes at its feet go first, whatever the order they were asked in
+        let mut st = st_with(&nodes);
+        let got: Vec<Node> = st.pick_reads((79, 0), 100, |_| true).into_iter().map(|p| p.0).collect();
+        assert_eq!(&got[2..5], &[(0, 39, 0), (0, 38, 0), (0, 37, 0)]);
+        // no room: nothing
+        st.inflight = MAX_INFLIGHT;
+        assert!(st.pick_reads((0, 0), 100, |_| true).is_empty());
+    }
+
+    #[test]
+    fn a_node_that_is_not_ready_waits_its_turn_without_holding_the_others_and_is_read_anyway_after_the_wait() {
+        let mut nodes: Vec<Node> = vec![(5, 0, 0)];
+        nodes.extend((0..30).map(|i| (0u8, i, 0)));
+        let mut st = st_with(&nodes);
+        let got = st.pick_reads((0, 0), 10, |n| n.0 != 5);
+        assert_eq!(got.len(), MAX_INFLIGHT);
+        assert!(got.iter().all(|p| p.0 .0 == 0), "the coarse node that is not ready is passed over");
+        assert_eq!(st.queue.iter().find(|e| e.0 == (5, 0, 0)).map(|e| e.3), Some(10 + RETRY_TICKS), "and looked at again later");
+        // until then it is not even asked about
+        st.inflight = 0;
+        let mut asked = Vec::new();
+        let got = st.pick_reads((0, 0), 12, |n| {
+            asked.push(n);
+            true
+        });
+        assert_eq!(got.len(), 6);
+        assert!(!asked.contains(&(5, 0, 0)));
+        // a node that waited WAIT_TICKS is read as it is
+        st.inflight = 0;
+        let got = st.pick_reads((0, 0), WAIT_TICKS, |_| panic!("a forced read is not looked at"));
+        assert_eq!(got.iter().map(|p| p.0).collect::<Vec<_>>(), vec![(5, 0, 0)]);
+        assert!(st.queue.is_empty() && st.queued.is_empty());
+    }
+
+    #[test]
+    fn a_long_list_of_nodes_that_are_not_ready_does_not_starve_a_ready_one_behind_them() {
+        let mut nodes: Vec<Node> = (0..200).map(|i| (1u8, i, 0)).collect();
+        nodes.push((0, 500, 0));
+        let mut st = st_with(&nodes);
+        let mut found = None;
+        for tick in 0..6 {
+            let got = st.pick_reads((0, 0), tick, |n| n.0 == 0);
+            if !got.is_empty() {
+                found = Some((tick, got));
+                break;
+            }
+        }
+        let (tick, got) = found.expect("found within a few ticks");
+        assert!(tick <= 4, "tick {tick}");
+        assert_eq!(got[0].0, (0, 500, 0));
+    }
+
+    #[test]
+    fn an_unwant_leaves_nothing_of_the_node_to_send_and_remembers_a_read_under_way() {
+        let mut st = st_with(&[(0, 1, 1), (0, 2, 2), (0, 3, 3)]);
+        st.outbox.push_back(Answer::Same((0, 2, 2)));
+        st.outbox.push_back(Answer::Same((0, 9, 9)));
+        st.inflight = 1;
+        st.unwant(&[(0, 2, 2), (0, 3, 3), (0, 7, 7)]);
+        assert_eq!(st.queue.iter().map(|e| e.0).collect::<Vec<_>>(), vec![(0, 1, 1)]);
+        assert_eq!(st.queued, HashSet::from([(0, 1, 1)]));
+        assert_eq!(st.outbox.len(), 1);
+        assert_eq!(st.outbox[0].node(), (0, 9, 9));
+        assert!(st.cancelled.contains(&(0, 2, 2)) && st.cancelled.contains(&(0, 7, 7)));
+        // nothing under way: nothing to remember
+        let mut st = LodState::default();
+        st.unwant(&[(0, 1, 1)]);
+        assert!(st.cancelled.is_empty());
+        // the cap holds
+        st.inflight = 1;
+        let many: Vec<Node> = (0..MAX_CANCELLED as i32 + 50).map(|i| (0, i, 0)).collect();
+        st.unwant(&many);
+        assert_eq!(st.cancelled.len(), MAX_CANCELLED);
+    }
+
+    #[test]
+    fn the_held_set_follows_the_player_and_stays_bounded_over_a_long_flight() {
+        let mut st = LodState::default();
+        // a flight along x, 4 chunks a step, 4 level-0 nodes answered each step (a node is 2 chunks wide), the set pruned every 50 steps
+        let mut peak = 0;
+        for step in 0..5000i32 {
+            let cx = step * 4;
+            for k in 0..4 {
+                st.held.insert((0, (cx >> 1) + 20 + k, 0));
+            }
+            if step % 50 == 49 {
+                st.prune_held((cx, 0), 32);
+                peak = peak.max(st.held.len());
+            }
+        }
+        assert!(peak < 200, "held peaked at {peak}");
+        assert!(st.held.len() < 200);
+        // what stays is near the player
+        let cx = 4999 * 4;
+        assert!(st.held.iter().all(|&n| node_edge_dist(n, (cx, 0)) <= 32 + HELD_MARGIN));
+        // a coarse node over the player stays, a far one goes; the dirty set follows
+        let mut st = LodState::default();
+        st.held.extend([(7, 7, 0), (7, 100, 100), (0, 10, 0), (0, 10, 1)]);
+        st.dirty.extend([(7, 100, 100), (7, 7, 0)]);
+        let gone = st.prune_held((2000, 0), 32);
+        assert_eq!(gone, 3);
+        assert_eq!(st.held, HashSet::from([(7, 7, 0)]));
+        assert_eq!(st.dirty, HashSet::from([(7, 7, 0)]));
+        // nothing held, nothing to do
+        assert_eq!(LodState::default().prune_held((0, 0), 80), 0);
+    }
+
+    #[test]
+    fn node_distances() {
+        // level 0, node 0: chunks 0..1, centre at chunk 1 (block 16 -> chunk 1)
+        assert_eq!(node_edge_dist((0, 0, 0), (0, 0)), 0);
+        assert_eq!(node_edge_dist((0, 0, 0), (5, 0)), 4);
+        assert_eq!(node_edge_dist((0, -1, 0), (5, 0)), 6);
+        assert_eq!(node_edge_dist((7, 0, 0), (200, 100)), 0, "inside a level 7 node (256 chunks)");
+        assert_eq!(node_dist2((0, 0, 0), (1, 1)), 0);
+        assert!(node_dist2((0, 0, 0), (0, 0)) < node_dist2((0, 5, 0), (0, 0)));
+        // the extreme corner does not overflow
+        let _ = node_dist2((7, (1 << 20) - 1, -(1 << 20) + 1), (1_875_000, -1_875_000));
+        let _ = node_edge_dist((7, (1 << 20) - 1, -(1 << 20) + 1), (i32::MIN, i32::MAX));
     }
 }
