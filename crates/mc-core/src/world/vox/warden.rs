@@ -128,7 +128,8 @@ impl World {
         }
         let cfg = vox.cfg.clone();
         // (arena index, village id, the alarm rings, centre, radius)
-        let mut vils: Vec<(usize, i32, bool, (i32, i32, i32), i32)> = Vec::new();
+        type Vil = (usize, i32, bool, (i32, i32, i32), i32);
+        let mut vils: Vec<Vil> = Vec::new();
         for &a in &self.villages.list {
             let Some(ri) = self.vox_rec_of_arena(a) else { continue };
             let rec = &vox.villages[ri];
