@@ -326,7 +326,7 @@ class JobEnv(unittest.TestCase):
 
     def test_test_job_caps_cargo_jobs_and_the_probe_counts_sccache(self):
         import inspect
-        self.assertIn("CARGO_BUILD_JOBS={vm_jobs(vm)} MCR_HEAVY_SLOTS={vm_slots(vm)}", inspect.getsource(remote.cmd_test))
+        self.assertIn("CARGO_BUILD_JOBS=$(( J < {cj} ? J : {cj} )) MCR_HEAVY_SLOTS={vm_slots(vm)}", inspect.getsource(remote.cmd_test))
         self.assertIn("/tmp/mcwt-sccache", remote.PROBE_SH)
         self.assertEqual(remote.parse_dirs("DIR 5 /tmp/mcwt-sccache\nDIR 2 target-s-x"), {"/tmp/mcwt-sccache": 5120, "target-s-x": 2048})
 
@@ -377,7 +377,7 @@ class JobIds(unittest.TestCase):
         self.assertIn(f'export MCR_JOB_LEASE="$HOME/mcwt/jobs/{a}/lease"; touch "$MCR_JOB_LEASE"', script)
         self.assertIn('touch "$d/lease"', remote.poll_cmd(a))
 
-    def test_full_test_jobs_get_j_from_nproc_per_slot_but_k_and_land_jobs_do_not(self):
+    def test_full_and_land_test_jobs_get_j_from_nproc_per_slot_but_k_jobs_do_not(self):
         import argparse
         seen = []
 
@@ -396,10 +396,29 @@ class JobIds(unittest.TestCase):
         full = go(["--profile", "release"], {"MCR_HEAVY_CLASS": ""})
         self.assertIn('J=$(( $(nproc) / 2 ))', full)
         self.assertIn('-j "$J" --report', full)
-        for args, env in ((["-k", "x"], {"MCR_HEAVY_CLASS": ""}), (["-j", "5"], {"MCR_HEAVY_CLASS": ""}), (["--profile", "release"], {"MCR_HEAVY_CLASS": "0"})):
-            body = go(args, env)
-            self.assertNotIn("nproc", body)
+        land = go(["--profile", "release"], {"MCR_HEAVY_CLASS": "0"})  # the land lane shares the cores too (2026-11-23)
+        self.assertIn('-j "$J" --report', land)
+        for args in (["-k", "x"], ["-j", "5"]):
+            body = go(args, {"MCR_HEAVY_CLASS": ""})
             self.assertNotIn('-j "$J"', body)
+            self.assertIn("CARGO_BUILD_JOBS=$(( J < 8 ? J : 8 ))", body)  # cargo is capped by the share in every test job
+
+    def test_slot_cores_split_the_vm_over_its_heavy_slots(self):
+        self.assertEqual([remote.slot_cores(n, s) for n, s in ((16, 1), (32, 2), (16, 2), (4, 1), (4, 2), (2, 1), (8, 0))],
+                         [16, 16, 8, 4, 4, 4, 8])
+        self.assertEqual((remote.vm_slots("ovh"), remote.vm_jobs("ovh"), remote.vm_jobs("civo")), (2, 8, 8))
+        # light-job count: the cargo -j of all the slots together stays within 1.25 x the cores
+        for vm, nproc in (("ovh", 32), ("civo", 16)):
+            self.assertLessEqual(remote.vm_slots(vm) * remote.vm_jobs(vm), 1.25 * nproc)
+
+    def test_the_shell_share_matches_slot_cores(self):
+        import subprocess
+        bash = next((b for b in ("C:/Program Files/Git/bin/bash.exe", "/usr/bin/bash") if os.path.exists(b)), None)
+        if not bash:
+            self.skipTest("no bash")
+        for nproc, slots in ((32, 2), (16, 1), (16, 2), (4, 2), (2, 1)):
+            out = subprocess.run([bash, "-c", f"nproc() {{ echo {nproc}; }}; {remote.share_sh(slots)}echo $J"], capture_output=True, text=True, check=True).stdout
+            self.assertEqual(int(out), remote.slot_cores(nproc, slots), (nproc, slots))
 
     def test_an_id_already_in_use_fails_the_start(self):
         failed = mock.Mock(returncode=1, stdout=b"", stderr=b"mkdir: cannot create directory: File exists\n")
@@ -842,7 +861,7 @@ class OracleOnly(unittest.TestCase):
         self.assertEqual(remote.AUTO_VMS, ("civo", "ovh", "oracle", "akamai"))  # overflow order
         self.assertEqual(remote.GOLDENS_VMS, ("oracle", "civo", "ovh", "akamai"))
         self.assertEqual([remote.vm_tier(v) for v in remote.AUTO_VMS], [0, 1, 2, 3])
-        self.assertEqual((remote.vm_slots("ovh"), remote.vm_jobs("ovh"), remote.vm_floor_gb("ovh")), (2, 12, 40))
+        self.assertEqual((remote.vm_slots("ovh"), remote.vm_jobs("ovh"), remote.vm_floor_gb("ovh")), (2, 8, 40))
         self.assertEqual((remote.vm_slots("oracle"), remote.vm_jobs("oracle"), remote.vm_floor_gb("oracle")), (1, 10, 25))
         self.assertEqual((remote.vm_slots("akamai"), remote.vm_jobs("akamai"), remote.vm_floor_gb("akamai"), remote.vm_weight("akamai")), (1, 3, 10, 4))
         self.assertEqual((remote.VMS["akamai"]["user"], remote.VMS["akamai"]["key"]), ("mcrs", "~/.ssh/akamai_build"))

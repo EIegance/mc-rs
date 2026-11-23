@@ -517,19 +517,31 @@ pub struct Image {
     pub rgba: Vec<u8>,
 }
 
+/// The largest side (pixels) of a PNG `Image::decode_png` reads; a header claiming more is refused before anything is allocated.
+pub const MAX_PNG_SIDE: u32 = 16384;
+/// The most pixels of a PNG `Image::decode_png` reads (8192 x 8192 = 256 MB of RGBA).
+pub const MAX_PNG_PIXELS: u64 = 8192 * 8192;
+
 impl Image {
-    /// Decodes a PNG (any colour type and bit depth, expanded to 8-bit RGBA like `ImageIO` + `getRGB`).
+    /// Decodes a PNG (any colour type and bit depth, expanded to 8-bit RGBA like `ImageIO` + `getRGB`). A header with a side over
+    /// [`MAX_PNG_SIDE`] or more than [`MAX_PNG_PIXELS`] pixels is an `Err` (a crafted file must not make the client allocate gigabytes).
     pub fn decode_png(bytes: &[u8]) -> Result<Image, String> {
         let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
         dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA);
         let mut reader = dec.read_info().map_err(|e| e.to_string())?;
+        {
+            let i = reader.info();
+            if i.width > MAX_PNG_SIDE || i.height > MAX_PNG_SIDE || i.width as u64 * i.height as u64 > MAX_PNG_PIXELS {
+                return Err(format!("PNG too large ({}x{})", i.width, i.height));
+            }
+        }
         let mut buf = vec![0; reader.output_buffer_size().ok_or("image too large")?];
         let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
         let (w, h) = (info.width, info.height);
         let rgba = match info.color_type {
-            png::ColorType::Rgba => buf[..(w * h * 4) as usize].to_vec(),
+            png::ColorType::Rgba => buf[..w as usize * h as usize * 4].to_vec(),
             png::ColorType::GrayscaleAlpha => {
-                buf[..(w * h * 2) as usize].chunks(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect()
+                buf[..w as usize * h as usize * 2].chunks(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect()
             }
             other => return Err(format!("unexpected PNG colour type {other:?}")),
         };
@@ -586,6 +598,63 @@ impl Texture {
 
     pub fn bind(self) {
         unsafe { gl::BindTexture(gl::TEXTURE_2D, self.0) };
+    }
+}
+
+#[cfg(test)]
+mod png_cap_tests {
+    use super::*;
+
+    fn crc32(parts: &[&[u8]]) -> u32 {
+        let mut c = 0xFFFF_FFFFu32;
+        for b in parts.iter().flat_map(|p| p.iter()) {
+            c ^= *b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+            }
+        }
+        !c
+    }
+
+    /// A PNG file with an IHDR of `w` x `h` (8-bit RGBA) and no image data: only the header is real.
+    pub(crate) fn header_only_png(w: u32, h: u32) -> Vec<u8> {
+        let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&w.to_be_bytes());
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        out.extend_from_slice(&(ihdr.len() as u32).to_be_bytes());
+        out.extend_from_slice(b"IHDR");
+        out.extend_from_slice(&ihdr);
+        out.extend_from_slice(&crc32(&[b"IHDR", &ihdr]).to_be_bytes());
+        // a one-byte-ish IDAT: the decoder reads the header chunks up to the first image data
+        out.extend_from_slice(&[0, 0, 0, 2, b'I', b'D', b'A', b'T', 0x78, 0x01, 0xec, 0x1a, 0x7e, 0xd2]);
+        out
+    }
+
+    #[test]
+    fn a_header_claiming_a_huge_picture_is_refused_before_allocating() {
+        let t = std::time::Instant::now();
+        for (w, h) in [(100_000, 100_000), (i32::MAX as u32, 1), (1, 20_000), (10_000, 10_000)] {
+            // (a refusal by our cap or by the decoder's own limits: either way an Err, no allocation)
+            assert!(Image::decode_png(&header_only_png(w, h)).is_err(), "{w}x{h}");
+        }
+        assert!(t.elapsed().as_secs() < 2);
+    }
+
+    #[test]
+    fn a_normal_png_still_decodes_and_garbage_is_an_error() {
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, 64, 32);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut w = enc.write_header().unwrap();
+            w.write_image_data(&vec![200u8; 64 * 32 * 4]).unwrap();
+        }
+        let img = Image::decode_png(&out).unwrap();
+        assert_eq!((img.width, img.height, img.rgba.len()), (64, 32, 64 * 32 * 4));
+        assert!(Image::decode_png(b"not a png").is_err());
     }
 }
 

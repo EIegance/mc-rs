@@ -34,6 +34,16 @@ struct State {
     /// `zoom=1`: the zoom key counts as held from path tick `zoom_at` on (the zoom amount is the option's).
     zoom: bool,
     zoom_at: i32,
+    /// LOD-SEAM-HOLD (a teleport): from path tick `jump_at` on (0: never) the whole path is shifted by `jump_dx` / `jump_dz` blocks.
+    jump_at: i32,
+    jump: (f64, f64),
+    /// LOD-FIX-B (the handover rigs): `vamp` blocks of vertical triangle wave during the flight at `vspeed` blocks a tick (0: level), P19-6's vertical-only move.
+    vamp: f64,
+    vspeed: f64,
+    /// LOD-FIX-B: at path tick `rd_at` (0: never) the render distance is set to `rd_to` chunks (`gfx_options::set_render_distance`), P19-9's drop.
+    rd_at: i32,
+    rd_to: i32,
+    rd_done: bool,
     /// Ticks the player has stood in the world.
     ticks: i32,
     done: bool,
@@ -76,6 +86,13 @@ fn parse(text: &str) -> State {
         clear: get("clear", 0.0) != 0.0,
         zoom: get("zoom", 0.0) != 0.0,
         zoom_at: get("zoom_at", 0.0) as i32,
+        jump_at: get("jump_at", 0.0) as i32,
+        jump: (get("jump_dx", 0.0), get("jump_dz", 0.0)),
+        vamp: get("vamp", 0.0),
+        vspeed: get("vspeed", 0.5),
+        rd_at: get("rd_at", 0.0) as i32,
+        rd_to: get("rd_to", 0.0) as i32,
+        rd_done: false,
         ticks: 0,
         done: false,
         synced: false,
@@ -91,7 +108,7 @@ pub fn init() {
 }
 
 fn pose_at(s: &State, bt: i32) -> Pose {
-    let (mut x, y, mut z) = (s.sx, s.sy, s.sz);
+    let (mut x, mut y, mut z) = (s.sx, s.sy, s.sz);
     let (mut yaw, mut pitch) = s.look;
     if bt >= s.warm && bt < s.warm + s.spin {
         let a = (bt - s.warm) as f64 / s.spin as f64;
@@ -105,10 +122,19 @@ fn pose_at(s: &State, bt: i32) -> Pose {
         let rad = s.fly_yaw.to_radians();
         x = s.sx + (-rad.sin()) * s.speed * k;
         z = s.sz + rad.cos() * s.speed * k;
+        if s.vamp > 0.0 {
+            // (a triangle wave: up `vamp` blocks, back down, at `vspeed` a tick)
+            let m = (k * s.vspeed).rem_euclid(2.0 * s.vamp);
+            y = s.sy + if m < s.vamp { m } else { 2.0 * s.vamp - m };
+        }
         if !s.steady {
             yaw = (s.fly_yaw + 25.0 * (2.0 * std::f64::consts::PI * k / 200.0).sin()) as f32;
             pitch = (5.0 + 8.0 * (2.0 * std::f64::consts::PI * k / 130.0).sin()) as f32;
         }
+    }
+    if s.jump_at > 0 && bt >= s.jump_at {
+        x += s.jump.0;
+        z += s.jump.1;
     }
     Pose { x, y, z, yaw, pitch }
 }
@@ -131,6 +157,19 @@ pub fn next_pose() -> Option<(Pose, bool)> {
 /// The path's tick of this frame (0 before the path starts); counted in the frame log.
 pub fn tick_index() -> u64 {
     STATE.lock().unwrap().as_ref().map_or(0, |s| (s.ticks - SETTLE).max(0) as u64)
+}
+
+/// LOD-FIX-B: the render distance (chunks) the spec sets now, once: from path tick `rd_at` on. None without a bench, before that tick and after it was handed out.
+pub fn render_distance_due() -> Option<i32> {
+    take_render_distance(STATE.lock().unwrap().as_mut()?)
+}
+
+fn take_render_distance(s: &mut State) -> Option<i32> {
+    if s.rd_at > 0 && !s.rd_done && s.ticks - SETTLE >= s.rd_at {
+        s.rd_done = true;
+        return Some(s.rd_to);
+    }
+    None
 }
 
 /// LOD-V2 V2-0: the sky the spec pins (the world's day time and clear weather), None without a bench or when the spec pins neither.
@@ -200,6 +239,25 @@ steady=1
         let old = spec();
         assert_eq!((pose_at(&old, 3).yaw, pose_at(&old, 3).pitch), (0.0, 0.0));
         assert_ne!(pose_at(&old, 10 + 100 + 40).yaw, -90.0);
+    }
+
+    #[test]
+    fn the_spec_rises_and_sinks_and_sets_the_render_distance_once() {
+        // (LOD-FIX-B) `vamp` / `vspeed`: a vertical-only move; `rd_at` / `rd_to`: the drop of the render distance
+        let s = parse("x=0\ny=100\nz=0\nwarm=10\nspin=0\nfly=400\nspeed=0\nvamp=40\nvspeed=0.5\n");
+        let at = |k: i32| pose_at(&s, 10 + k);
+        assert_eq!((at(0).y, at(0).x, at(0).z), (100.0, 0.0, 0.0));
+        assert!((at(40).y - 120.0).abs() < 1e-9, "20 blocks up after 40 ticks");
+        assert!((at(80).y - 140.0).abs() < 1e-9 && (at(120).y - 120.0).abs() < 1e-9 && (at(160).y - 100.0).abs() < 1e-9, "up 40 and back down");
+        assert_eq!(at(60).x, 0.0, "horizontally still");
+        let level = parse("x=0\ny=100\nz=0\nwarm=10\nspin=0\nfly=400\nspeed=0.5\n");
+        assert_eq!(pose_at(&level, 10 + 50).y, 100.0, "no vamp: level");
+        let mut r = parse("rd_at=30\nrd_to=8\n");
+        r.ticks = SETTLE + 29;
+        assert_eq!(take_render_distance(&mut r), None, "not yet");
+        r.ticks = SETTLE + 30;
+        assert_eq!(take_render_distance(&mut r), Some(8));
+        assert_eq!(take_render_distance(&mut r), None, "once");
     }
 
     #[test]

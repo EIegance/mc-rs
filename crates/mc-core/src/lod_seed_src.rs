@@ -32,6 +32,15 @@ pub fn thread_count(setting: u32, logical: usize) -> usize {
     }
 }
 
+/// [`thread_count`] with the `MC_LOD_SEED_THREADS` override (`env`, its text; 1..=16): the low-power test sessions of the PC gate cap the workers with it
+/// (`tools/scripts/pc_gate.py`); unset or garbage: the setting decides, as before.
+pub fn thread_count_env(setting: u32, logical: usize, env: Option<&str>) -> usize {
+    match env.and_then(|v| v.trim().parse::<usize>().ok()) {
+        Some(n) => n.clamp(1, MAX_THREADS),
+        None => thread_count(setting, logical),
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }

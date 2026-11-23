@@ -96,7 +96,7 @@ VMS = {
     "civo": {"user": "ubuntu", "host": "212.2.243.132", "key": "~/.ssh/civo_build", "slots": 1, "jobs": 8, "floor_gb": 40},  # Civo, 16 vCPU / 29 GB, Ubuntu 24.04 (jobs 14 -> 8 on 2026-11-23: load ~107 on 16 vCPU, server timing tests hit the 600 s limit), 73 GB root + 296 GB /data (/home and /tmp are bind mounts of it) (2026-11-19)
     "aws": {"user": "ubuntu", "host": "3.144.251.75", "key": "~/.ssh/aws_build", "slots": 1, "jobs": 6, "floor_gb": 40},  # EC2 c7i.2xlarge-class 8 vCPU / 15 GB, us-east-2, 968 GB root, Ubuntu 24.04, temporary (credit): 2026-11-22..11-27
     "akamai": {"user": "mcrs", "host": "172.232.171.164", "key": "~/.ssh/akamai_build", "slots": 1, "jobs": 3, "floor_gb": 10, "weight": 4, "small": True},  # Akamai/Linode, 4 vCPU / 15 GB + 8 GB swap, 161 GB root, Ubuntu 24.04 (2026-11-23). About 4x slower than civo ("weight": its queue counts 4x); auto overflow, last
-    "ovh": {"user": "ubuntu", "host": "40.160.15.198", "key": "~/.ssh/ovh_build", "slots": OVH_SLOTS, "jobs": 12, "floor_gb": 40},  # OVH, 32 vCPU / 61 GB, 400 GB root + 500 GB /data (/home and /tmp bind mounts, like civo), 8 GB swap, new instance 2026-11-23 (the first one, 16 vCPU at 135.148.170.55, was replaced), Ubuntu 24.04, 400 GB root + 500 GB /data (/home and /tmp are bind mounts of it, like civo) (2026-11-23). May grow to 32 vCPU: change OVH_SLOTS
+    "ovh": {"user": "ubuntu", "host": "40.160.15.198", "key": "~/.ssh/ovh_build", "slots": OVH_SLOTS, "jobs": 8, "floor_gb": 40},  # OVH, 32 vCPU / 61 GB, 400 GB root + 500 GB /data (/home and /tmp bind mounts, like civo), 8 GB swap, new instance 2026-11-23 (the first one, 16 vCPU at 135.148.170.55, was replaced), Ubuntu 24.04, 400 GB root + 500 GB /data (/home and /tmp are bind mounts of it, like civo) (2026-11-23). May grow to 32 vCPU: change OVH_SLOTS (jobs 12 -> 8 on 2026-11-23: two land checks at once ran every cargo and testpar at the whole machine's size, server timing tests timed out; see slot_cores)
     "azure": {"user": "azureuser", "host": "20.3.145.205", "key": "~/.ssh/mcrs-build_key.pem"},  # D16as_v6, x86_64, 16 vCPU / 62 GB (2026-10-28)
     "ibm": {"user": "ubuntu", "host": "174.37.175.82", "key": "~/.ssh/ibm_build", "slots": 2, "jobs": 8, "floor_gb": 40},  # IBM VPC bx2d-16x64, Dallas 1, 16 vCPU / 62 GB, 559 GB local NVMe (/home, /tmp; wiped on a STOP), Ubuntu 24.04 (2026-11-12, $200 credit). RETIRED 2026-11-19: see RETIRED_VMS
 }
@@ -2098,22 +2098,41 @@ def target_prep(dirs, kind, env=None, cap_gb=None):
     return vm_disk.target_prep_sh(dirs, sig, vm_disk.recycle_gb() if cap_gb is None else cap_gb, IN_USE_SH)
 
 
+MIN_SHARE = 4  # fewest cores (cargo -j / test workers) a heavy job gets, however many slots share a small VM
+
+
+def slot_cores(nproc, slots):
+    """Cores one heavy job sizes its cargo -j and testpar workers to: the VM's cores split over its heavy slots, at least
+    MIN_SHARE (two land checks on the 32 vCPU ovh each took the whole box: load 100+, timing tests timed out).
+    >>> [slot_cores(16, 1), slot_cores(32, 2), slot_cores(16, 2), slot_cores(4, 1), slot_cores(4, 2), slot_cores(8, 0)]
+    [16, 16, 8, 4, 4, 8]
+    """
+    return max(MIN_SHARE, nproc // max(1, slots))
+
+
+def share_sh(slots):
+    """Shell for `J=slot_cores(nproc, slots)`, computed on the VM.
+    >>> share_sh(2)
+    'J=$(( $(nproc) / 2 )); [ "$J" -ge 4 ] || J=4; '
+    """
+    return f'J=$(( $(nproc) / {max(1, slots)} )); [ "$J" -ge {MIN_SHARE} ] || J={MIN_SHARE}; '
+
+
 def test_workers_sh(slots, args, env=None):
-    """The shell prefix of a `remote.py test` job that sets J = the VM's nproc / its heavy slots (2 x 8 workers on 16 vCPU instead
-    of 2 x 14: load 50-66 bought no throughput). Empty for a job that names its own -j, for a `-k` job (testpar caps it at
-    K_LANE_J: it runs in the short lane) and for the land's class 0 (MCR_HEAVY_CLASS=0); the caller adds `-j "$J"` only then.
+    """The shell prefix of a `remote.py test` job that sets J = slot_cores (the VM's nproc / its heavy slots, at least 4): 2 x 16
+    workers on 32 vCPU instead of 2 x 30. The land's class 0 (MCR_HEAVY_CLASS=0, its own lock beside the slots) gets the same
+    share. Empty for a job that names its own -j and for a `-k` job (testpar caps it at K_LANE_J: it runs in the short lane);
+    the caller adds `-j "$J"` only then.
     >>> test_workers_sh(2, ["--profile", "release"], {})
-    'J=$(( $(nproc) / 2 )); [ "$J" -ge 1 ] || J=1; '
+    'J=$(( $(nproc) / 2 )); [ "$J" -ge 4 ] || J=4; '
     >>> [test_workers_sh(2, x, {}) for x in (["-k", "a"], ["-j", "3"], ["-j4"])]
     ['', '', '']
-    >>> test_workers_sh(2, [], {"MCR_HEAVY_CLASS": "0"})
-    ''
+    >>> test_workers_sh(2, [], {"MCR_HEAVY_CLASS": "0"}) == share_sh(2)
+    True
     """
-    e = os.environ if env is None else env
-    if e.get("MCR_HEAVY_CLASS", "").strip() == "0" or "-k" in args \
-            or any(x == "-j" or (x.startswith("-j") and x[2:].isdigit()) for x in args):
+    if "-k" in args or any(x == "-j" or (x.startswith("-j") and x[2:].isdigit()) for x in args):
         return ""
-    return f'J=$(( $(nproc) / {max(1, slots)} )); [ "$J" -ge 1 ] || J=1; '
+    return share_sh(slots)
 
 
 def cmd_test(a):
@@ -2130,9 +2149,10 @@ def cmd_test(a):
     args = " ".join(shlex.quote(x) for x in a.args)
     wsh = test_workers_sh(vm_slots(vm), a.args)
     jflag = '-j "$J" ' if wsh else ""
+    cj = vm_jobs(vm)  # cargo -j: the VMS row's jobs, never above the slot's share of the cores
     job, rc = run(vm, "test", name, sha,
                   target_prep(target_dirs(name, "test"), "test", job_env(a)) +
-                  f"{REPORTS_DIR_SH}export CARGO_BUILD_JOBS={vm_jobs(vm)} MCR_HEAVY_SLOTS={vm_slots(vm)}; {wsh}python3 -I tools/scripts/testpar.py --root \"$PWD\" --target-dir \"$HOME/mcwt/target-{name}\" "
+                  f"{REPORTS_DIR_SH}{share_sh(vm_slots(vm))}export CARGO_BUILD_JOBS=$(( J < {cj} ? J : {cj} )) MCR_HEAVY_SLOTS={vm_slots(vm)}; python3 -I tools/scripts/testpar.py --root \"$PWD\" --target-dir \"$HOME/mcwt/target-{name}\" "
                   f"{jflag}--report \"$HOME/mcwt/reports/test-{name}.json\" {args}", job_env(a))
     REPORTS.mkdir(parents=True, exist_ok=True)
     scp_from(vm, f"mcwt/reports/test-{name}.json", REPORTS / f"test-{name}-{vm}.json")

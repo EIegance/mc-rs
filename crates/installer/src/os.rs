@@ -237,6 +237,19 @@ fn powershell(script: &str) -> Command {
     c
 }
 
+/// The script that prints a special folder's path. A redirected PowerShell 5.1 prints in the console's OEM code page, which the reader (UTF-8) would
+/// mangle for a profile named José or a Desktop called "Área de Trabalho", Cyrillic, CJK: the script switches its output to UTF-8 first
+/// (installer audit 2026-11-22, finding 4).
+fn folder_path_script(kind: &str) -> String {
+    format!("[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding $false; [Environment]::GetFolderPath('{kind}')")
+}
+
+/// The path a [`folder_path_script`] printed (a BOM, a line break and spaces around it are not part of the path).
+fn parse_path_output(out: &str) -> Option<PathBuf> {
+    let p = out.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    (!p.is_empty()).then(|| PathBuf::from(p))
+}
+
 pub struct WinOs;
 
 impl Os for WinOs {
@@ -260,9 +273,8 @@ impl Os for WinOs {
             (Folder::Desktop, scope) => {
                 // (it can be redirected, e.g. into OneDrive: ask the shell)
                 let kind = if scope == Scope::User { "Desktop" } else { "CommonDesktopDirectory" };
-                let out = run(powershell(&format!("[Environment]::GetFolderPath('{kind}')"))).ok()?;
-                let p = out.trim();
-                (!p.is_empty()).then(|| PathBuf::from(p))
+                let out = run(powershell(&folder_path_script(kind))).ok()?;
+                parse_path_output(&out)
             }
         }
     }
@@ -452,6 +464,20 @@ mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_desktop_path_survives_a_non_ascii_profile() {
+        // installer audit 2026-11-22, finding 4: the script asks for UTF-8 output, and the reader takes the bytes as UTF-8 and drops a BOM / line break
+        let script = folder_path_script("Desktop");
+        assert!(script.starts_with("[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding $false;"), "{script}");
+        assert!(script.contains("GetFolderPath('Desktop')"));
+        for p in ["C:\\Users\\José\\Desktop", "C:\\Users\\Ольга\\Área de Trabalho", "D:\\桌面\\游戏"] {
+            let printed = format!("\u{feff}{p}\r\n");
+            let bytes = printed.as_bytes().to_vec();
+            assert_eq!(parse_path_output(&String::from_utf8_lossy(&bytes)), Some(PathBuf::from(p)));
+        }
+        assert_eq!(parse_path_output(" \r\n"), None);
+    }
 
     #[test]
     fn powershell_text_is_quoted_and_encoded() {

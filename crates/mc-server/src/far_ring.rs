@@ -314,7 +314,8 @@ pub(crate) struct FarState {
     center: Option<(i32, i32)>,
     /// The radius the cells were made for.
     built_for: i32,
-    cells: Vec<(i32, i32)>,
+    /// The ring's cells as offsets from `center`, nearest first (shared by every ring of the same view and radius).
+    offsets: std::sync::Arc<[(i32, i32)]>,
     cursor: usize,
     /// The brake's allowed radius when the cursor last started over.
     scanned_at: i32,
@@ -535,7 +536,7 @@ impl Net {
         if st.center != Some(center) || st.built_for != want {
             st.center = Some(center);
             st.built_for = want;
-            st.cells = fr::ring_cells(center, view, want);
+            st.offsets = fr::ring_offsets(view, want);
             st.cursor = 0;
             st.wrapped_at = tick;
             let keys: Vec<(i32, i32)> = st.sent.keys().copied().collect();
@@ -739,8 +740,9 @@ impl Net {
         }
         let (ticket, has_sky, zstd) = (st.ticket, world.has_sky_light, self.wire_zstd(idx));
         let mut scanned = 0;
-        while st.inflight.len() + st.ready.len() < MAX_AHEAD && st.cursor < st.cells.len() && scanned < SCAN_PER_TICK {
-            let key = st.cells[st.cursor];
+        while st.inflight.len() + st.ready.len() < MAX_AHEAD && st.cursor < st.offsets.len() && scanned < SCAN_PER_TICK {
+            let (ox, oz) = st.offsets[st.cursor];
+            let key = (center.0 + ox, center.1 + oz);
             st.cursor += 1;
             scanned += 1;
             if st.sent.contains_key(&key) || st.inflight.contains(&key) || fr::distance(center, key.0, key.1) > allowed {
@@ -754,7 +756,7 @@ impl Net {
             pool.submit(Job { ticket, dir: dir.clone(), cx: key.0, cz: key.1, has_sky, zstd, known: None, region: false });
         }
         // the whole ring was looked at: start over after a while (a miss may have been saved since)
-        if st.cursor >= st.cells.len() && tick - st.wrapped_at >= ABSENT_RETRY_TICKS / 2 {
+        if st.cursor >= st.offsets.len() && tick - st.wrapped_at >= ABSENT_RETRY_TICKS / 2 {
             st.cursor = 0;
             st.wrapped_at = tick;
         }
@@ -797,7 +799,7 @@ impl FarState {
         map(&self.sent)
             + map(&self.absent)
             + self.inflight.capacity() * (std::mem::size_of::<(i32, i32)>() + 1)
-            + (self.cells.capacity() + self.demoted.capacity() + self.unload.capacity() + self.regions.capacity()) * std::mem::size_of::<(i32, i32)>()
+            + (self.demoted.capacity() + self.unload.capacity() + self.regions.capacity()) * std::mem::size_of::<(i32, i32)>()
             + self.refresh.capacity() * std::mem::size_of::<((i32, i32), i32)>()
             + self.ready.capacity() * std::mem::size_of::<Ready>()
             + ready

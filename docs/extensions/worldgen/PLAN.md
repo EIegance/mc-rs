@@ -489,3 +489,16 @@ Per biome (band or column), optional `mobs { health, damage, speed, follow_range
 elite_chance, elite { same multipliers } }`, applied at spawn through attribute modifiers with fixed UUIDs (the DMD 2.2
 mechanism) and stacking with DMD (multiplicatively; recorded in wg-g2.md). Imported/new mobs come with the mod system.
 
+
+## 14. WORLDGEN-FIX-B: user decisions (2026-11-22)
+- **Rock rim at water (`ExtraCarver::dry_sides`)**: ON for every cave carver made by `ExtraCarver::new` (all cave presets, the deep carvers,
+  new Studio carvers): a cell with water at one of its four sides is not carved, as the vanilla carvers skip any step touching water. A document
+  without the key (a world made before) keeps the old carve, so an old world never changes under its chunks. Per-carver switch: the key
+  `dry_sides` (Studio: "Rock rim at water" in each carver's rows); false turns it off for that carver. Frozen rows re-blessed (engine 1, new
+  preset definitions): echoing-chasms 7, cheese-hollows 7, cavebuilder-swiss-cheese 7, cavebuilder-big-caverns 7, cavebuilder-long-tunnels 7,
+  cavebuilder-echoing-chasms 7, deep-cavebuilder 12345 / 7 / 42, more-biomes+karst_spires 101, hollow-hills+hollow_hills 0,
+  windcut-steppe+windcut_steppe 0, crevasse-glacier+crevasse_glacier 1.
+- **Biome Size (grow)**: a bigger Size means bigger, never rarer, patches: each coarse cell is decided by a share draw (Weight is the share), so
+  "rare but large" = low Weight + high Size. Size 4 gives a patch (the one a cell of the biome lies in) 13 to 15 times the area of size 1; under
+  0.05% of its cells lie in patches under 16 cells. Rivers and the later layers were measured and need no extra protection: the small
+  pieces left are river cuts (bridged in the statistics) and mountain-edge rings, both also in vanilla.

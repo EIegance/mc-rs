@@ -56,6 +56,16 @@ fn the_setting_scales_with_the_cores() {
 }
 
 #[test]
+fn the_env_override_caps_the_workers() {
+    assert_eq!(thread_count_env(0, 16, None), 4);
+    assert_eq!(thread_count_env(0, 16, Some("2")), 2);
+    assert_eq!(thread_count_env(5, 16, Some(" 2 ")), 2);
+    assert_eq!(thread_count_env(0, 16, Some("0")), 1);
+    assert_eq!(thread_count_env(0, 16, Some("99")), 16);
+    assert_eq!(thread_count_env(3, 16, Some("garbage")), 3);
+}
+
+#[test]
 fn the_workers_fill_the_cache_and_answer_the_nodes() {
     let (_d, ing) = ingest();
     let i = info(5);

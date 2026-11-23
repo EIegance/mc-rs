@@ -1021,3 +1021,94 @@ fn far_nodes_take_their_biomes_from_the_density_windows() {
         }
     });
 }
+
+use super::stamped_world_for_tests as stamped_world;
+
+/// The chunks the stamp tests compare (a spread: the stamps are 64 apart).
+const STAMP_CHUNKS: [(i32, i32); 9] = [(0, 0), (-3, 2), (3, -3), (6, 6), (-6, -6), (1, 5), (-5, 1), (4, 0), (0, -4)];
+
+/// A server that published a stamp sends it with the generator message: a client whose library is empty gets it from `from_wire`, then its seed sections equal the
+/// chunks the server makes (the stamps shape the ground); without the stamp the sampler refuses to run instead of making terrain without the peaks.
+#[test]
+fn a_stamp_on_the_wire_makes_the_clients_seed_terrain_equal_the_servers_chunks() {
+    let (server_info, sha) = stamped_world(4711, 11);
+    let wire = server_info.to_wire();
+    let wanted: Vec<ChunkColumn> = STAMP_CHUNKS.iter().map(|&(cx, cz)| reference(&server_info, cx, cz)).collect();
+
+    // the client: no stamp in its library
+    mc_worldgen_config::stamps::forget(&sha);
+    let without: Vec<ChunkColumn> = STAMP_CHUNKS.iter().map(|&(cx, cz)| reference(&server_info, cx, cz)).collect();
+    assert!(wanted.iter().zip(&without).any(|(a, b)| a.slabs != b.slabs), "the stamp shapes some of the chunks (else the test proves nothing)");
+    assert_eq!(server_info.missing_stamps().len(), 1);
+    assert!(Sampler::new(&server_info).is_none(), "no sampler while the stamp is missing");
+    assert!(!server_info.supported());
+
+    let client = SeedInfo::from_wire(&wire).expect("decodes");
+    assert!(client.missing_stamps().is_empty(), "the wire form brought the stamp");
+    assert_eq!(client.stamp(), server_info.stamp());
+    assert_eq!(*client.config, *server_info.config);
+    let mut s = Sampler::new(&client).expect("every stamp is here");
+    for (&(cx, cz), want) in STAMP_CHUNKS.iter().zip(&wanted) {
+        let mine = s.column_with(cx, cz, false);
+        for sy in mine.min_sy.max(0)..=(client.bounds.max_y - 1).div_euclid(32) {
+            let (a, b) = (row(&mine, sy), row(want, sy));
+            assert_eq!(a.is_some(), b.is_some(), "chunk ({cx},{cz}) row {sy}: present");
+            if let (Some(a), Some(b)) = (a, b) {
+                assert!(a == &shaded(sy, b)[..], "chunk ({cx},{cz}) row {sy} differs from the server's chunk");
+            }
+        }
+    }
+}
+
+/// A message of a server that sends no stamps (an older one) and a library that gets the stamp later (the pack arriving): the sampler waits, then runs, and the
+/// stamp of the sections is the same before and after (they are only made once the stamp is here, so none is stored short).
+#[test]
+fn a_stamp_that_arrives_later_is_waited_for() {
+    let (server_info, sha) = stamped_world(4712, 12);
+    let raw = mc_worldgen_config::stamps::raw(&sha).expect("registered").to_vec();
+    // (the older server's form: the message made while the sender's library did not have the stamp: no stamp section)
+    mc_worldgen_config::stamps::forget(&sha);
+    let old_wire = server_info.to_wire();
+    assert!(!old_wire.windows(4).any(|w| w == WIRE_STAMPS), "nothing to send for a stamp the sender does not have");
+    let client = SeedInfo::from_wire(&old_wire).expect("decodes");
+    assert_eq!(client.missing_stamps().len(), 1);
+    assert!(Sampler::new(&client).is_none());
+    let before = client.stamp();
+    mc_worldgen_config::stamps::register(&raw).unwrap();
+    assert!(client.missing_stamps().is_empty());
+    assert!(Sampler::new(&client).is_some(), "the stamp arrived: the sampler runs");
+    assert_eq!(client.stamp(), before);
+    // a world with no stamps is untouched
+    let plain = SeedInfo::vanilla(4712);
+    assert!(plain.missing_stamps().is_empty());
+    assert!(Sampler::new(&plain).is_some());
+    assert_eq!(plain.stamp(), SeedInfo::from_wire(&plain.to_wire()).unwrap().stamp());
+}
+
+/// An older client reads the deflated config and ignores what follows (the stamp section and the world id); a damaged stamp section is none.
+#[test]
+fn the_stamp_section_does_not_hurt_an_older_reader_and_junk_is_ignored() {
+    let (i, sha) = stamped_world(4713, 13);
+    let i = i.with_world_id(Some(0x1234_5678_9ABC_DEF0));
+    let wire = i.to_wire();
+    assert!(wire.windows(4).any(|w| w == WIRE_STAMPS), "the stamp is in it");
+    let mut json = Vec::new();
+    std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&wire[24..]), &mut json).expect("an older reader copes");
+    assert!(serde_json::from_slice::<GenConfig>(&json).is_ok());
+    assert_eq!(SeedInfo::from_wire(&wire).unwrap().world_id, Some(0x1234_5678_9ABC_DEF0), "the world id still comes after the stamps");
+    // a section whose length lies, or one that is cut: the config is still read
+    let at = wire.len() - 12;
+    let mut lie = wire.clone();
+    lie[at - 8..at - 4].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert!(SeedInfo::from_wire(&lie).is_some());
+    assert!(SeedInfo::from_wire(&wire[..wire.len() - 5]).is_some());
+    // a section that holds garbage for a stamp registers nothing
+    mc_worldgen_config::stamps::forget(&sha);
+    let mut junk = wire.clone();
+    let start = at - 8 - (u32::from_be_bytes(wire[at - 8..at - 4].try_into().unwrap()) as usize);
+    for b in &mut junk[start + 4..at - 8] {
+        *b ^= 0x5A;
+    }
+    let back = SeedInfo::from_wire(&junk).expect("the config is whole");
+    assert_eq!(back.missing_stamps().len(), 1, "a damaged stamp is not registered");
+}

@@ -88,10 +88,40 @@ pub fn unique_name(servers_dir: &Path, base: &str) -> String {
 /// The profile names, sorted (a folder under `servers/`).
 pub fn list(servers_dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(servers_dir)
-        .map(|d| d.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().to_string()).collect())
+        .map(|d| d.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with(crate::worlds::TMP_PREFIX)).collect())
         .unwrap_or_default();
     v.sort_by_key(|n| n.to_lowercase());
     v
+}
+
+/// Removes the half-done imports a closed or crashed program left (`servers/.mgr-tmp-*`). Called at the program's start.
+pub fn sweep_tmp(servers_dir: &Path) {
+    if let Ok(rd) = std::fs::read_dir(servers_dir) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with(crate::worlds::TMP_PREFIX) && e.file_type().is_ok_and(|t| t.is_dir()) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+}
+
+/// The temporary folder an import is built in (renamed to the profile's name when it is complete).
+fn import_tmp(servers_dir: &Path, profile: &str) -> PathBuf {
+    servers_dir.join(format!("{}{profile}", crate::worlds::TMP_PREFIX))
+}
+
+/// Moves the finished import into place; the half-done folder is removed on any failure.
+fn finish_import(tmp: &Path, dest: &Path, result: Result<(), String>) -> Result<(), String> {
+    let result = result.and_then(|()| {
+        if dest.exists() {
+            return Err(format!("A profile named '{}' exists already.", dest.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+        }
+        std::fs::rename(tmp, dest).map_err(|e| format!("{}: {e}", dest.display()))
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+    result
 }
 
 /// A new, empty profile: a folder with a `server.properties` that names the world and keeps the server offline.
@@ -223,7 +253,9 @@ pub fn import_server(servers_dir: &Path, src: &Path, name: Option<&str>) -> Resu
         }
         None => unique_name(servers_dir, &default_name),
     };
-    let dest = servers_dir.join(&profile);
+    let final_dest = servers_dir.join(&profile);
+    let dest = import_tmp(servers_dir, &profile);
+    let _ = std::fs::remove_dir_all(&dest);
     report.profile = profile;
     let result = (|| -> Result<(), String> {
         std::fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
@@ -242,6 +274,8 @@ pub fn import_server(servers_dir: &Path, src: &Path, name: Option<&str>) -> Resu
             Some(w) => {
                 let (files, bytes) = copy_tree(&src.join(w), &dest.join(w), &["session.lock"])?;
                 report.copied.push(format!("{w}/ - the world: {files} files, {}; {}", human(bytes), dims(&src.join(w))));
+                // (the copy is another world to the clients' far-terrain caches: no shared identity)
+                crate::worlds::drop_identity(&dest.join(w))?;
             }
             None => report.warnings.push("No world folder in the source: the server generates a new one at its first start.".to_string()),
         }
@@ -296,10 +330,7 @@ pub fn import_server(servers_dir: &Path, src: &Path, name: Option<&str>) -> Resu
         ProfileSettings::default().save(&dest)?;
         Ok(())
     })();
-    if let Err(e) = result {
-        let _ = std::fs::remove_dir_all(&dest);
-        return Err(e);
-    }
+    finish_import(&dest, &final_dest, result)?;
     Ok(report)
 }
 
@@ -320,12 +351,15 @@ pub fn import_world(servers_dir: &Path, world: &Path, name: Option<&str>) -> Res
         }
         None => unique_name(servers_dir, &folder),
     };
-    let dest = servers_dir.join(&profile);
+    let final_dest = servers_dir.join(&profile);
+    let dest = import_tmp(servers_dir, &profile);
+    let _ = std::fs::remove_dir_all(&dest);
     let mut report = ImportReport { profile, ..Default::default() };
     let result = (|| -> Result<(), String> {
         std::fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
         let (files, bytes) = copy_tree(world, &dest.join(&folder), &["session.lock"])?;
         report.copied.push(format!("{folder}/ - the world: {files} files, {}; {}", human(bytes), dims(world)));
+        crate::worlds::drop_identity(&dest.join(&folder))?;
         let mut props = PropsFile::default();
         props.set("level-name", &folder);
         props.set("online-mode", "false");
@@ -335,10 +369,7 @@ pub fn import_world(servers_dir: &Path, world: &Path, name: Option<&str>) -> Res
         ProfileSettings::default().save(&dest)?;
         Ok(())
     })();
-    if let Err(e) = result {
-        let _ = std::fs::remove_dir_all(&dest);
-        return Err(e);
-    }
+    finish_import(&dest, &final_dest, result)?;
     Ok(report)
 }
 
@@ -456,6 +487,43 @@ mod tests {
         assert!(r.warnings.iter().any(|w| w.contains("'Other'")), "{:?}", r.warnings);
         assert_eq!(PropsFile::load(&servers.join("Second/server.properties")).unwrap().get("level-name"), Some("Other"));
         assert!(import_server(&servers, &b, Some("Second")).unwrap_err().contains("exists already"));
+    }
+
+    #[test]
+    fn an_import_drops_the_cache_identity_and_leaves_no_half_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = fake_server(tmp.path());
+        write(&src.join("Survival/mcrs-world-id.txt"), "00000000000000ab\n");
+        write(&src.join("Survival/lod/uid.txt"), "00000000000000cd\n");
+        write(&src.join("Survival/lod/version.txt"), "5\n");
+        let servers = tmp.path().join("servers");
+        let report = import_server(&servers, &src, Some("copy")).unwrap();
+        let w = servers.join(&report.profile).join("Survival");
+        assert!(w.join("level.dat").is_file() && w.join("lod/version.txt").is_file());
+        assert!(!w.join("mcrs-world-id.txt").exists() && !w.join("lod/uid.txt").exists(), "an imported world is another world to the clients' caches");
+        assert!(src.join("Survival/mcrs-world-id.txt").is_file(), "the source keeps its own");
+        // the same world folder imported on its own
+        let r2 = import_world(&servers, &src.join("Survival"), Some("copy2")).unwrap();
+        assert!(!servers.join(&r2.profile).join("Survival/mcrs-world-id.txt").exists());
+        // no temporary folder, and one that a closed program left is neither listed nor kept
+        write(&servers.join(format!("{}half/server.properties", crate::worlds::TMP_PREFIX)), "x");
+        assert_eq!(list(&servers), ["copy", "copy2"]);
+        sweep_tmp(&servers);
+        assert_eq!(std::fs::read_dir(&servers).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_failed_import_removes_its_temporary_folder_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let servers = tmp.path().join("servers");
+        write(&servers.join("keep/server.properties"), "x");
+        let src = tmp.path().join("nothing");
+        assert!(import_server(&servers, &src, None).is_err());
+        let src2 = tmp.path().join("notaworld");
+        write(&src2.join("a.txt"), "x");
+        assert!(import_world(&servers, &src2, None).is_err());
+        assert_eq!(list(&servers), ["keep"]);
+        assert_eq!(std::fs::read_dir(&servers).unwrap().count(), 1);
     }
 
     #[test]

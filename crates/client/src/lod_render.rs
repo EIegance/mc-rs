@@ -238,6 +238,10 @@ pub struct ViewStats {
     /// Gauges: the plan's leaves that are not ready (the walk draws a coarser ancestor there), and those the horizon does not call hidden.
     pub fallback_leaves: usize,
     pub fallback_view: usize,
+    /// P19-6 (d): resident sections the renderer dropped again (an upload the arena could not take: the node stays unready and the walk draws its parent), and resident
+    /// sections a mesh job answered with no mesh for (the section is gone from the store). Each one can open a hole under the hide rule (`too_coarse`: levels 1 and 2 never stand in).
+    pub upload_failed: u64,
+    pub mesh_gone: u64,
 }
 
 /// SESSION-AUDIT 1115: owns a `T` whose drop waits for worker threads (a [`LodView`]'s pools join after their running job, a tint worker after its cycle):
@@ -775,6 +779,7 @@ impl LodView {
                 None => {
                     if self.layers.contains(r.key) {
                         taken += 1;
+                        self.stats.mesh_gone += 1;
                         target.remove(r.key);
                         self.layers.remove(r.key);
                         self.versions.remove(&r.key);
@@ -787,6 +792,7 @@ impl LodView {
         // 4b. uploads the target had to drop are not resident: the node stays unready (the walk draws the coarser parent) and the next plan asks again
         for k in target.take_failed() {
             if self.layers.contains(k) {
+                self.stats.upload_failed += 1;
                 target.remove(k);
                 self.layers.remove(k);
                 self.versions.remove(&k);

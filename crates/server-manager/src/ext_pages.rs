@@ -287,7 +287,7 @@ impl ExtPage {
             return Err(e);
         }
         let text = self.doc.to_text();
-        match std::fs::write(&self.path, &text) {
+        match mc_settings::file::write_atomic_bytes(&self.path, text.as_bytes()) {
             Ok(()) => {
                 self.base = text;
                 self.exists = true;
