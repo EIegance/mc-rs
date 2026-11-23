@@ -72,6 +72,7 @@ fn reach(creative: bool) -> f64 {
 /// `compileChunks` call; the layer merges up to this many milliseconds of calls into it).
 const MESH_GROUP_MS: f64 = 4.0;
 /// P19-9: the most ticks a lower render distance is held back (10 s).
+#[cfg(feature = "vulkan")]
 const RD_HOLD_MAX_TICKS: u32 = 200;
 /// How often (ticks) `prune_render_window` looks.
 const PRUNE_TICKS: i32 = 20;
