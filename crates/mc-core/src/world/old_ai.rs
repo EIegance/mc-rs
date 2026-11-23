@@ -113,6 +113,8 @@ impl World {
                     None
                 }
             }
+            // (VOX-CLERIC-SUMMON: a spectral minion takes its target from its cleric's village, never a player of its own accord)
+            MobKind::Spider | MobKind::CaveSpider if l.minion => None,
             MobKind::Spider | MobKind::CaveSpider => {
                 // VOX-GUARD-FIGHT-3 (P19-V4): a spider of a village siege goes for the villagers and guards as a zombie does (a raider: only them; a hunter: after the players)
                 let siege = if self.vox.is_some() { self.vox_siege_mob_focus(e.id) } else { None };
@@ -224,7 +226,7 @@ impl World {
         if matches!(kind, MobKind::Spider | MobKind::CaveSpider) {
             let b = self.entity_brightness(e);
             // (DEEP-HUNT: a hunting spider does not lose interest in the light)
-            if b > 0.5f32 && !self.hunting && l.random.next_int_bounded(100) == 0 {
+            if b > 0.5f32 && !self.hunting && !l.minion && l.random.next_int_bounded(100) == 0 {
                 m.walk_target = None;
                 return;
             }

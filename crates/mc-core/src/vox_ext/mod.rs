@@ -137,6 +137,8 @@ pub struct VoxRuntime {
     pub covered_chunks: std::collections::HashSet<(i32, i32)>,
     /// E1: the chunks each village (record index) flagged tonight; `covered_chunks` is their union (a village removes exactly what it added).
     pub covered_by: std::collections::HashMap<usize, Vec<(i32, i32)>>,
+    /// VOX-CLERIC-SUMMON: the live minions and the clerics' casts and cooldowns (`world/vox/minions.rs`; never saved).
+    pub minions: crate::world::vox::minions::MinionRt,
     /// E2: the world time each cleric (entity id) may splash again.
     pub cleric_cd: std::collections::HashMap<u64, i64>,
     /// A5 audit: the world time before which a producer or porter (entity id) whose delivery pick found nothing to carry does not look again.

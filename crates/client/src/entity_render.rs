@@ -2523,6 +2523,14 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
             unsafe { gl::Color4f(bright * c[0], bright * c[1], bright * c[2], 1.0) };
         }
     }
+    // VOX-CLERIC-SUMMON: a spectral minion is drawn translucent and blue-white, so it never passes for a real mob
+    if l.minion {
+        unsafe {
+            gl::Enable(gl::BLEND);
+            gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+            gl::Color4f(bright * 0.45, bright * 0.85, bright, 0.55);
+        }
+    }
     let skin = skin_pass(&k);
     if skin == SkinPass::Blended {
         // (EXT-SKINA, the batch's last act: the blended texels of this player and nothing else; the end of the renderer's state)
@@ -2554,6 +2562,9 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
         unsafe { gl::AlphaFunc(gl::GREATER, 0.1) };
     } else {
         draw_main(r, &k, &a);
+    }
+    if l.minion {
+        unsafe { gl::Disable(gl::BLEND) };
     }
     // the decoration layers
     for layer in 0..4 {

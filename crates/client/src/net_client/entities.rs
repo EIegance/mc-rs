@@ -222,6 +222,10 @@ fn kv_of(kind: &str, d: &BTreeMap<i32, SyncedValue>) -> BTreeMap<String, String>
     if let Some(SyncedValue::Str(k)) = d.get(&crate::content_entities::VARIANT_DATA) {
         put("variant", k.to_string());
     }
+    // VOX-CLERIC-SUMMON: a spectral minion (byte 29, only from a server with the overhaul on)
+    if byte(d, 29) == Some(1) {
+        put("minion", "1".into());
+    }
     let age = int(d, 12).unwrap_or(0);
     match kind {
         "pig" => {

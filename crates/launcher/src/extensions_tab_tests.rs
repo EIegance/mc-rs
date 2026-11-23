@@ -44,7 +44,9 @@ fn every_page_shows_its_rows_in_the_order_of_the_games_screen() {
         let shown: Vec<&str> = page_rows(id, &vulkan_build()).iter().map(|s| s.label).collect();
         let game: Vec<&str> = mc_settings::launcher_page_settings(id).map(|s| s.label).collect();
         assert_eq!(shown, game, "{id:?}");
-        assert!(shown.len() <= mc_settings::MAX_CONTROLS, "{id:?}");
+        // (the parts of the villager overhaul fold out under their switch)
+        let top = page_rows(id, &vulkan_build()).iter().filter(|s| !s.is_sub_option()).count();
+        assert!(top <= mc_settings::MAX_CONTROLS, "{id:?}");
     }
     // the first page, label by label
     let video: Vec<&str> = page_rows(PageId::Video, &vulkan_build()).iter().map(|s| s.label).collect();
@@ -162,14 +164,14 @@ fn every_page_draws() {
     }
 }
 
-/// VOX one switch (user 2026-11-18): the Villagers page lists the overhaul once; its nine parts fold out under it.
+/// VOX one switch (user 2026-11-18): the Villagers page lists the overhaul once; its ten parts fold out under it.
 #[test]
 fn the_villagers_page_lists_one_switch_and_the_parts_fold_out_under_it() {
     let rows = page_rows(PageId::Villagers, &vulkan_build());
     let listed: Vec<&str> = rows.iter().filter(|s| listed_on_page(s)).map(|s| s.key).collect();
-    // (Villager Looks folds out under the overhaul with the nine parts, user 2026-11-22)
+    // (Villager Looks folds out under the overhaul with the ten parts, user 2026-11-22)
     assert_eq!(listed, ["villager_overhaul"]);
-    assert_eq!(rows.iter().filter(|s| s.parent == Some("villager_overhaul")).count(), 10);
+    assert_eq!(rows.iter().filter(|s| s.parent == Some("villager_overhaul")).count(), 11);
     assert!(rows.iter().any(|s| s.key == "vox_looks" && s.parent == Some("villager_overhaul")));
     // no other page loses a row
     for (id, _) in page_list(&vulkan_build()).into_iter().filter(|(id, _)| *id != PageId::Villagers) {

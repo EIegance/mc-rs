@@ -285,6 +285,8 @@ pub mod flag {
     pub const NIGHT_DUTY: i32 = 1 << 13;
     /// VOX-GUARD fix (playtest 0.7.16 item 9): a guard that has an attack target now (a runtime bit for the clients, metadata index 17 bit 17: the attacking arms; never saved).
     pub const FIGHTING_NOW: i32 = 1 << 14;
+    /// VOX-CLERIC-SUMMON: a master cleric is casting its summon (a runtime bit for the clients, metadata index 17 bit 18: the arms raised; never saved).
+    pub const CASTING_NOW: i32 = 1 << 15;
 }
 
 /// A guard's duty state (`VoxVillager::duty`, `Vox.Duty`): `off -> gearing (at the post) -> on -> ungearing (at the post) -> off` (ALPHA5 1.2).
