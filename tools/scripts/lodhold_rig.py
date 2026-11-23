@@ -166,6 +166,36 @@ def count(a):
               f"flash frames {sum(1 for n in fls if n > a.min)} flash mean {sum(fls) / len(fls):.0f} max {max(fls)} | last-10 clear mean {sum(tot[-10:]) / len(tot[-10:]):.0f}")
 
 
+def diff_px(a, b, w, h, thr):
+    """Pixels (sampled every 2nd row and column) whose colour differs by `thr` or more (mean absolute RGB) between two pictures."""
+    n = 0
+    for yy in range(0, h, 2):
+        base = yy * w * 3
+        for xx in range(0, w, 2):
+            i = base + xx * 3
+            if abs(a[i] - b[i]) + abs(a[i + 1] - b[i + 1]) + abs(a[i + 2] - b[i + 2]) >= 3 * thr:
+                n += 1
+    return n * 4
+
+
+def diff(a):
+    """A/B of two runs of the same scripted path: per picture, the pixels that differ between DIR_A / LABEL_A-* and DIR_B / LABEL_B-* (same file index): what one arm draws and the other does not."""
+    sys.path.insert(0, str(HERE))
+    import screendiff
+    fa = sorted(Path(a.dir).glob(f"{a.label}-*.png"))
+    fb = sorted(Path(a.dir_b).glob(f"{a.label_b}-*.png"))
+    out = []
+    for x, y in zip(fa, fb):
+        wa, ha, ra = screendiff.read_png(str(x))[:3]
+        wb, hb, rb = screendiff.read_png(str(y))[:3]
+        out.append((x.name, diff_px(ra, rb, wa, ha, a.flash or 30) if (wa, ha) == (wb, hb) else -1))
+    for name, n in out:
+        print(f"{name}\t{n}")
+    v = [n for _, n in out if n >= 0]
+    if v:
+        print(f"DIFF {a.label} vs {a.label_b}: pictures {len(v)} mean {sum(v) / len(v):.0f} max {max(v)} pictures-over-{a.min} {sum(1 for n in v if n > a.min)}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -206,8 +236,17 @@ def main():
     c.add_argument("--tol", type=int, default=10)
     c.add_argument("--min", type=int, default=200, help="a frame has holes above this many pixels")
     c.add_argument("--flash", type=int, default=0, help="the flash px metric's colour threshold (mean absolute RGB step, e.g. 20); 0: off")
+    d = sub.add_parser("diff")
+    d.add_argument("--dir", required=True)
+    d.add_argument("--label", required=True)
+    d.add_argument("--dir-b", required=True)
+    d.add_argument("--label-b", required=True)
+    d.add_argument("--flash", type=int, default=30, help="the colour step (mean absolute RGB) that counts as a difference")
+    d.add_argument("--min", type=int, default=200)
     a = ap.parse_args()
-    if a.cmd == "gen":
+    if a.cmd == "diff":
+        diff(a)
+    elif a.cmd == "gen":
         cb.gen(a)
     elif a.cmd == "run":
         run(a)

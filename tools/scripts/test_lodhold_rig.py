@@ -46,6 +46,15 @@ class Metrics(unittest.TestCase):
         self.assertEqual(rig.flash_px(still, with_px(still, 1, 1, RED), still, W, H, 20), 0)
 
 
+class Diff(unittest.TestCase):
+    def test_diff_px_counts_the_sampled_pixels_that_differ(self):
+        still = image(GROUND)
+        self.assertEqual(rig.diff_px(still, still, W, H, 30), 0)
+        self.assertEqual(rig.diff_px(still, with_px(still, 2, 2, RED), W, H, 30), 4)
+        self.assertEqual(rig.diff_px(still, with_px(still, 2, 2, (100, 125, 65)), W, H, 30), 0, "under the threshold")
+        self.assertEqual(rig.diff_px(still, image(RED), W, H, 30), W * H, "every sampled pixel, scaled back up")
+
+
 class Scenes(unittest.TestCase):
     def test_the_scenes_are_known(self):
         text = Path(rig.__file__).read_text(encoding="utf-8")

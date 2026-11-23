@@ -1509,7 +1509,13 @@ impl Game {
                 // once it does, or after `RD_HOLD_MAX_TICKS`)
                 self.rd_pending = (key, crate::rd_state::TICKS_TO_APPLY - 1);
                 self.rd_hold_ticks += 1;
+                if self.rd_hold_ticks == 1 && std::env::var_os("MC_LOD_LOG").is_some() {
+                    eprintln!("[lod-rd] the window of {} columns is held while the distant terrain takes the columns a window of {} gives up", render_world::chunk_count(self.view_distance), render_world::chunk_count(key));
+                }
             } else if apply {
+                if std::env::var_os("MC_LOD_LOG").is_some() {
+                    eprintln!("[lod-rd] window of {} columns made after {} held ticks (age {})", render_world::chunk_count(key), self.rd_hold_ticks, self.age);
+                }
                 self.rd_hold_ticks = 0;
                 self.view_distance = key;
                 self.rebuild_chunks(ctx);
