@@ -797,7 +797,7 @@ impl World {
             h ^= h >> 29;
             h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
             h ^= h >> 32;
-            if h % u64::from(self.ragdoll_mob_odds) == 0 {
+            if h.is_multiple_of(u64::from(self.ragdoll_mob_odds)) {
                 self.ragdoll_hold.insert(e.id);
                 self.ragdoll_corpses_new.push(e.id);
             }
