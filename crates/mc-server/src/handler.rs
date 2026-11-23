@@ -652,35 +652,48 @@ impl Net {
                 }
                 // the Rust port's own skin channel (extension; any other channel is ignored, as `handleCustomPayload` does)
                 if ch == mc_net::skin_channel::REGISTER {
+                    // `server-hardening` (audit 1122 #6): the first few REGISTERs of a connection only, each reduced to its distinct names once (about 20 handlers scan it)
+                    let canonical;
+                    let data = if self.hardening {
+                        let n = &mut self.players[idx].register_count;
+                        if *n >= crate::hardening::MAX_REGISTERS {
+                            return;
+                        }
+                        *n += 1;
+                        canonical = p.data.as_deref().map(crate::hardening::canonical_register);
+                        canonical.as_deref()
+                    } else {
+                        p.data.as_deref()
+                    };
                     // (one REGISTER lists every channel the client listens on: the rework's too, ignored with the switch off)
                     // (the gated channels first: what the other registrations send may ride them)
-                    let newly = self.channels_register(idx, p.data.as_deref());
+                    let newly = self.channels_register(idx, data);
                     self.channels_resend(world, idx, newly);
-                    self.ench_register(idx, p.data.as_deref());
-                    self.vox_register(world, idx, p.data.as_deref());
-                    self.sort_register(idx, p.data.as_deref());
-                    self.sonar_register(world, idx, p.data.as_deref());
-                    self.ext_register(idx, p.data.as_deref());
+                    self.ench_register(idx, data);
+                    self.vox_register(world, idx, data);
+                    self.sort_register(idx, data);
+                    self.sonar_register(world, idx, data);
+                    self.ext_register(idx, data);
                     // (after the registrations that set what the level is made of: a level that rose resends what the client was sent as stand-ins)
-                    self.ids_register(world, idx, p.data.as_deref());
-                    self.proto2_register(idx, p.data.as_deref());
-                    self.biomes_register(idx, p.data.as_deref());
-                    self.gen_register(idx, p.data.as_deref());
-                    self.content_register(idx, p.data.as_deref());
-                    self.pace_register(idx, p.data.as_deref());
-                    self.far_register(idx, p.data.as_deref());
-                    self.voice_register(idx, p.data.as_deref());
+                    self.ids_register(world, idx, data);
+                    self.proto2_register(idx, data);
+                    self.biomes_register(idx, data);
+                    self.gen_register(idx, data);
+                    self.content_register(idx, data);
+                    self.pace_register(idx, data);
+                    self.far_register(idx, data);
+                    self.voice_register(idx, data);
                     let art_before = self.art.is_registered(self.players[idx].conn);
-                    self.art_register(idx, p.data.as_deref());
+                    self.art_register(idx, data);
                     if !art_before && self.art.is_registered(self.players[idx].conn) {
                         self.art_late_spawns(world, idx);
                     }
-                    self.sugg_register(idx, p.data.as_deref());
-                    self.prec_register(idx, p.data.as_deref());
-                    if p.data.as_deref().is_some_and(mc_net::zstd_channel::registers) {
+                    self.sugg_register(idx, data);
+                    self.prec_register(idx, data);
+                    if data.is_some_and(mc_net::zstd_channel::registers) {
                         self.players[idx].zstd_wire = true;
                     }
-                    return self.skin_register(idx, p.data.as_deref());
+                    return self.skin_register(idx, data);
                 }
                 if ch == mc_net::ids_channel::CHANNEL {
                     return self.ids_message(world, idx, p.data.as_deref());

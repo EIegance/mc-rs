@@ -158,6 +158,10 @@ pub struct Memory {
     pub heaps: Vec<Heap>,
     /// Size of the largest heap that has a DEVICE_LOCAL | HOST_VISIBLE memory type (ReBAR window, or all of UMA memory).
     pub device_local_host_visible_bytes: u64,
+    /// GP-6: size of the largest heap that has a DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT type (the write-in-place arenas need the coherent one).
+    pub device_local_host_coherent_bytes: u64,
+    /// GP-6: unified memory (an integrated or software device whose device-local heap is mappable, see `uma::is_uma`).
+    pub uma: bool,
     /// A discrete GPU whose device-local host-visible window is larger than the classic 256 MiB BAR.
     pub rebar: bool,
 }
@@ -480,9 +484,19 @@ impl Caps {
             .map(|i| mem.memory_heaps[mem.memory_types[i].heap_index as usize].size)
             .max()
             .unwrap_or(0);
+        let want_coherent = want | vk::MemoryPropertyFlags::HOST_COHERENT;
+        let dl_hv_coherent = (0..mem.memory_type_count as usize)
+            .filter(|&i| mem.memory_types[i].property_flags.contains(want_coherent))
+            .map(|i| mem.memory_heaps[mem.memory_types[i].heap_index as usize].size)
+            .max()
+            .unwrap_or(0);
+        let largest_dl_heap = heaps.iter().filter(|h| h.device_local).map(|h| h.size_bytes).max().unwrap_or(0);
+        let soft_or_integrated = matches!(props.device_type, vk::PhysicalDeviceType::INTEGRATED_GPU | vk::PhysicalDeviceType::CPU);
         let memory = Memory {
             heaps,
             device_local_host_visible_bytes: dl_hv,
+            device_local_host_coherent_bytes: dl_hv_coherent,
+            uma: crate::uma::is_uma(soft_or_integrated, dl_hv_coherent, largest_dl_heap),
             rebar: props.device_type == vk::PhysicalDeviceType::DISCRETE_GPU && dl_hv > 256 * 1024 * 1024,
         };
 

@@ -115,6 +115,7 @@ pub const REMOVED_KEYS: &[(&str, &str)] = &[
     ("vk_table_cull", "Table Culling, removed"),
     ("surface_ruins", "moved to the world gen config (World Studio)"),
     ("deep_ruins", "moved to the world gen config (World Studio)"),
+    ("smooth_skies", "always on, user 2026-11-19"),
 ];
 
 /// The text of the file for the `key=value` map `file`: the header, the keys of the registry that differ from their default in registry order (a

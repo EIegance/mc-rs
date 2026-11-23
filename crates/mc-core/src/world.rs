@@ -1068,7 +1068,7 @@ pub struct World {
     pub foreign_throwers: Vec<ForeignThrower>,
     /// The players that are in other dimensions, as the maps' holders see them (`SavedMapData.Holder.player` is a Java object that lives where
     /// its player is): kept by the server while a map exists.
-    pub foreign_map_players: Vec<crate::entity::PlayerEntity>,
+    pub foreign_map_players: Vec<maps::MapPlayerView>,
     /// The players in other dimensions whose `fishingBobber` a bobber of this world cleared (`remove()`): the server does it.
     pub foreign_hook_clears: Vec<u64>,
     /// The fishing bobbers whose chunk unloaded (they leave the entity list, nobody ticks them, `thrower.fishingBobber` still names them),
@@ -1777,10 +1777,11 @@ impl World {
     }
 
     /// `getSurfaceHeight(x, z)`: one above the highest block that blocks movement and is not leaves, scanning down
-    /// from the top of the highest section; -1 if none.
+    /// from the top of the highest section (of the high bands too in a tall world: `highest_offset_all`, equal to the core
+    /// band's top in a vanilla-height world); -1 if none.
     pub fn get_surface_height(&mut self, x: i32, z: i32) -> i32 {
         let c = self.chunk_at(x >> 4, z >> 4);
-        let mut y = c.highest_section_offset() + 15;
+        let mut y = c.highest_offset_all() + 15;
         while y > 0 {
             let id = c.get_block(x & 15, y, z & 15);
             if id != 0 {
@@ -3762,6 +3763,9 @@ mod bp2_tests;
 #[cfg(test)]
 #[path = "world/bp4_tests.rs"]
 mod bp4_tests;
+#[cfg(test)]
+#[path = "world/ghost_refresh_tests.rs"]
+mod ghost_refresh_tests;
 #[cfg(test)]
 #[path = "world/bp5_tests.rs"]
 mod bp5_tests;

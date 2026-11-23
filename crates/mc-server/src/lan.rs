@@ -319,7 +319,11 @@ impl LanHost {
         if self.stub_port.is_none() && net.voice_cfg.enabled && net.voice.is_none() {
             let cfg = net.voice_cfg;
             match net.start_voice(&self.net.bind_address().to_string(), port.parse().unwrap_or(0), &cfg) {
-                Ok(udp) => crate::slog!("[voice] proximity voice chat on UDP {udp}"),
+                Ok(udp) => {
+                    crate::slog!("[voice] proximity voice chat on UDP {udp}");
+                    // (the players who registered the channel before the relay existed, the host first of all, get their session now)
+                    net.voice_register_listed();
+                }
                 Err(e) => crate::slog!("[voice] proximity voice chat is off: {e}"),
             }
         }

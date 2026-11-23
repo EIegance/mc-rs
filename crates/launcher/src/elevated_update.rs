@@ -33,7 +33,8 @@ pub fn needs_admin(install: &Path) -> bool {
             let _ = std::fs::remove_file(&probe);
             false
         }
-        Err(_) => true,
+        // (only "no right" or "no folder" means administrator rights: a full disk or a sharing problem is not cured by a UAC prompt, installer audit 2026-11-22, finding 7)
+        Err(e) => matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound),
     }
 }
 

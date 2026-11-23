@@ -787,7 +787,8 @@ impl Game {
     /// server's address; `None` outside a game on a server.
     pub fn voice_view(&self, own_name: &str) -> Option<crate::voice::WorldView> {
         let r = self.remote.as_ref()?;
-        let places = self.voice_places().filter(|_| crate::voice::net::has_session()).unwrap_or_default();
+        // (the entity walk only for a client that has a voice session: with voice off it is never done)
+        let places = if crate::voice::net::has_session() { self.voice_places().unwrap_or_default() } else { Default::default() };
         let roster: Vec<String> = r.net.online.iter().map(|o| o.name.clone()).filter(|n| !n.eq_ignore_ascii_case(own_name)).collect();
         Some(crate::voice::WorldView { places, roster, server: format!("{}:{}", r.net.host, r.net.port).to_ascii_lowercase() })
     }
@@ -1581,6 +1582,8 @@ impl Game {
                     ring_chunks: ring_n,
                     meshed: &|cx, cz| renderer.column_meshed(cx, cz) && w.chunk(cx, cz).is_none_or(|c| mesh.column_compiled_to(cx, cz, c.highest_section_offset() >> 4)),
                     meshed_gen: renderer.meshed_generation(),
+                    complete: &|cx, cz| w.chunk(cx, cz).is_some_and(|c| mesh.column_compiled_to(cx, cz, c.highest_section_offset() >> 4)),
+                    compile_gen: mesh.compile_generation(),
                     mesh_epoch: renderer.mesh_epoch(),
                     chunk_biomes: &|cx, cz| w.chunk(cx, cz).map(mc_core::lod_vox::tint_biomes),
                     atlas: &self.atlas,

@@ -527,6 +527,7 @@ impl Remote {
         }
         // (a new connection has not been announced yet: the grid shift-click is asked for only after its `MCRS|Ext`)
         mc_core::menu::set_craft_shift_announced(false);
+        crate::settings_screens::world_applied();
         Remote {
             conn,
             phase,
@@ -559,7 +560,9 @@ impl Remote {
                 crate::custom_painting::new_connection();
                 crate::my_art::new_connection();
                 crate::vox_ui::new_connection();
-                mc_net::art_client::ArtClient::new(mc_net::art_client::ArtCache::new(art_cache_dir(), mc_net::art_client::DEFAULT_CACHE_BYTES))
+                let cache = mc_net::art_client::ArtCache::new(art_cache_dir(), mc_net::art_client::DEFAULT_CACHE_BYTES);
+                cache.sweep();
+                mc_net::art_client::ArtClient::new(cache)
             },
             art_remote: false,
             content_packs: Vec::new(),
@@ -1098,7 +1101,7 @@ impl Remote {
                 mc_core::client_bands::set(
                     defs.into_iter()
                         .map(|d| {
-                            let biome = mc_core::biome::Biome::custom_raw(i32::from(d.id), &d.title, d.temperature, d.rainfall, 1, 1, d.snowy, d.rainy);
+                            let biome = mc_core::biome::Biome::custom_raw(i32::from(d.id), if d.title.is_empty() { &d.name } else { &d.title }, d.temperature, d.rainfall, 1, 1, d.snowy, d.rainy);
                             (d.id, mc_core::client_bands::ClientBand { biome, grass: d.grass, foliage: d.foliage, water: d.water, sky: d.sky, fog: d.fog })
                         })
                         .collect(),

@@ -121,12 +121,137 @@ pub(crate) fn place(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+// ---- the swap journal (installer audit 2026-11-22, finding 3) ----
+
+/// `<install>/.staging/swap-journal.jsonl`: one line per file, written (and flushed) BEFORE the file is touched. A swap that dies half way (power
+/// loss, Task Manager) leaves it; [`recover_journal`] at the next start puts every file back, nested ones included (the `.old` scan of
+/// [`cleanup_old`] only knows programs). It is removed when the swap ends, committed or rolled back.
+pub const JOURNAL_FILE: &str = "swap-journal.jsonl";
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+struct JournalEntry {
+    /// The file, relative to the install folder (`/` separated).
+    target: String,
+    /// Where the old copy is moved to (None: the file is new).
+    old: Option<String>,
+    /// Where the new file came from, relative to the install folder (a staging folder inside it): an undone new file goes back there, so the
+    /// download is not repeated. None for a staging folder elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    src: Option<String>,
+}
+
+fn journal_path(install: &Path) -> PathBuf {
+    install.join(crate::suite::STAGING_DIR).join(JOURNAL_FILE)
+}
+
+/// A relative path made of plain names only (a journal is a local file, but it names files to delete and rename).
+fn safe_rel(p: &str) -> bool {
+    !p.is_empty() && !p.contains(':') && !p.contains('\\') && Path::new(p).components().all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+struct Journal {
+    file: std::fs::File,
+}
+
+impl Journal {
+    fn create(install: &Path) -> std::io::Result<Journal> {
+        let p = journal_path(install);
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        Ok(Journal { file: std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(p)? })
+    }
+
+    fn note(&mut self, target: &str, old: Option<&str>, src: Option<String>) -> std::io::Result<()> {
+        let e = JournalEntry { target: target.to_string(), old: old.map(String::from), src };
+        let mut line = serde_json::to_string(&e).map_err(std::io::Error::other)?;
+        line.push('\n');
+        self.file.write_all(line.as_bytes())?;
+        self.file.sync_data()
+    }
+}
+
+/// The swap ended (committed or rolled back): the journal goes. If it cannot be deleted it is emptied, so a later start never undoes a finished swap.
+fn end_journal(install: &Path, j: Journal) {
+    drop(j);
+    let p = journal_path(install);
+    if std::fs::remove_file(&p).is_err() {
+        let _ = std::fs::write(&p, b"");
+    }
+    // (the folder only if nothing else is in it: the lock, blobs and files of an update stay)
+    let _ = std::fs::remove_dir(install.join(crate::suite::STAGING_DIR));
+}
+
+/// Undoes the swap a journal in `install` records: for each entry, newest first, the file is put back from its `.old` (a new file is removed). Returns
+/// false when something could not be done (the journal then stays for the next try). Does not look at the update lock: see [`recover_journal`].
+pub(crate) fn recover_unlocked(install: &Path) -> bool {
+    let p = journal_path(install);
+    let Ok(text) = std::fs::read_to_string(&p) else { return true };
+    // (a last line cut by the crash is dropped: its action had not started)
+    let entries: Vec<JournalEntry> =
+        text.lines().filter_map(|l| serde_json::from_str::<JournalEntry>(l).ok()).filter(|e| safe_rel(&e.target) && e.old.as_deref().is_none_or(safe_rel) && e.src.as_deref().is_none_or(safe_rel)).collect();
+    let mut ok = true;
+    for e in entries.iter().rev() {
+        let target = install.join(&e.target);
+        // (a new file goes back to its staged place when that is free, else it is deleted)
+        let drop_new = |target: &Path| -> bool {
+            if let Some(src) = e.src.as_deref().map(|s| install.join(s)) {
+                if !src.exists() && std::fs::rename(target, &src).is_ok() {
+                    return true;
+                }
+            }
+            std::fs::remove_file(target).is_ok()
+        };
+        match &e.old {
+            Some(o) => {
+                let old = install.join(o);
+                // (the old copy is not there: it was never moved aside, the target is still the original)
+                if old.is_file() {
+                    if target.exists() && !drop_new(&target) {
+                        ok = false;
+                        continue;
+                    }
+                    ok &= std::fs::rename(&old, &target).is_ok();
+                }
+            }
+            None => {
+                if target.is_file() {
+                    ok &= drop_new(&target);
+                }
+            }
+        }
+    }
+    if ok {
+        let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_dir(install.join(crate::suite::STAGING_DIR));
+    }
+    ok
+}
+
+/// Rolls back a swap that was interrupted (the journal of [`apply_files`] is still there). Does nothing while another update of the folder runs (its
+/// lock is held). Returns whether the install is consistent now.
+pub fn recover_journal(install: &Path) -> bool {
+    if !journal_path(install).is_file() {
+        return true;
+    }
+    let Ok(_lock) = crate::suite_update::UpdateLock::acquire(install) else { return false };
+    recover_unlocked(install)
+}
+
 /// Replaces `names` in `install` by the files of `files_dir`. Each existing target is renamed to `<name>.old` first (a running executable can be
-/// renamed); if anything fails, everything done so far is undone and the install is as it was. `place_file` puts one file in place (the real one
-/// is [`place`]; the tests inject a failure).
+/// renamed); if anything fails, everything done so far is undone and the install is as it was (a new file that was already placed goes back to
+/// `files_dir`, so a retry does not download it again). A journal of the steps lets the next start undo a swap that was killed. `place_file` puts
+/// one file in place (the real one is [`place`]; the tests inject a failure).
 pub fn apply_files(install: &Path, files_dir: &Path, names: &[String], place_file: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>) -> Result<(), UpdateError> {
-    // (renamed old file or None, the target)
-    let mut done: Vec<(Option<PathBuf>, PathBuf)> = Vec::new();
+    // (a journal that is still here belongs to a swap that died, or to one that runs right now: the caller undoes it first under the update lock, see
+    // `recover_unlocked` / `recover_journal`; truncating it here would lose what is needed to undo it)
+    if std::fs::metadata(journal_path(install)).is_ok_and(|m| m.len() > 0) {
+        return Err(UpdateError::Io("an earlier interrupted update has not been undone yet; start the launcher again".into()));
+    }
+    let mut journal = Journal::create(install)?;
+    let src_rel = |name: &str| files_dir.strip_prefix(install).ok().map(|d| format!("{}/{name}", d.to_string_lossy().replace('\\', "/")));
+    // (renamed old file or None, the target, the staged source)
+    let mut done: Vec<(Option<PathBuf>, PathBuf, PathBuf)> = Vec::new();
     let result = (|| -> std::io::Result<()> {
         for name in names {
             let target = install.join(name);
@@ -135,28 +260,33 @@ pub fn apply_files(install: &Path, files_dir: &Path, names: &[String], place_fil
             if target.exists() {
                 // (an `.old` left by an earlier update that could not be deleted: take the next free name)
                 let mut n = 0;
-                let o = loop {
+                let (o, o_rel) = loop {
                     let o = old_name(&target, n);
                     if !o.exists() || std::fs::remove_file(&o).is_ok() {
-                        break o;
+                        break (o, if n == 0 { format!("{name}.old") } else { format!("{name}.old{n}") });
                     }
                     n += 1;
                     if n > 20 {
                         return Err(std::io::Error::other(format!("no free name for the old {name}")));
                     }
                 };
+                journal.note(name, Some(&o_rel), src_rel(name))?;
                 rename_retry(&target, &o)?;
                 old = Some(o);
+            } else {
+                journal.note(name, None, src_rel(name))?;
             }
-            done.push((old, target.clone()));
+            done.push((old, target.clone(), src.clone()));
             place_file(&src, &target)?;
         }
         Ok(())
     })();
     match result {
         Ok(()) => {
+            // (committed: the journal goes first, so a crash from here on never undoes a finished swap)
+            end_journal(install, journal);
             // (the old copies go; a running executable's cannot be deleted on Windows and is cleaned at the next start)
-            for (old, _) in &done {
+            for (old, _, _) in &done {
                 if let Some(o) = old {
                     let _ = std::fs::remove_file(o);
                 }
@@ -164,11 +294,18 @@ pub fn apply_files(install: &Path, files_dir: &Path, names: &[String], place_fil
             Ok(())
         }
         Err(e) => {
-            for (old, target) in done.iter().rev() {
-                let _ = std::fs::remove_file(target);
-                if let Some(o) = old {
-                    let _ = std::fs::rename(o, target);
+            let mut all_back = true;
+            for (old, target, src) in done.iter().rev() {
+                // (the new file returns to the staging folder when it was moved from there; a half-copied one is deleted)
+                if target.is_file() && (src.exists() || std::fs::rename(target, src).is_err()) {
+                    let _ = std::fs::remove_file(target);
                 }
+                if let Some(o) = old {
+                    all_back &= std::fs::rename(o, target).is_ok();
+                }
+            }
+            if all_back {
+                end_journal(install, journal);
             }
             Err(UpdateError::Io(format!("the update was not installed, the old files are back: {e}")))
         }
@@ -190,34 +327,60 @@ pub fn cleanup_old(install: &Path) {
 }
 
 /// [`cleanup_old`] that leaves `<keep>.old` alone: the running launcher's own old file is the rollback of a self-update whose new launcher has not
-/// shown a window yet (it is deleted when it has, see the launcher's `self_update::mark_started`).
+/// shown a window yet (it is deleted when it has, see the launcher's `self_update::mark_started`). A swap journal left by a killed update is undone
+/// first ([`recover_journal`]); the scan then also covers the sub-folders of the install (programs and libraries there), never `data/`, the staging
+/// folders or a linked folder.
 pub fn cleanup_old_keeping(install: &Path, keep: Option<&str>) {
-    let Ok(rd) = std::fs::read_dir(install) else { return };
+    // (a swap that is not undone yet (another update runs, or a file could not be put back) keeps its `.old` copies: they are what undoes it)
+    if !recover_journal(install) {
+        return;
+    }
+    cleanup_dir(install, keep, 0);
+}
+
+fn cleanup_dir(dir: &Path, keep: Option<&str>, depth: u32) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
     let mut olds: Vec<(String, u32, PathBuf)> = Vec::new();
+    let mut subs: Vec<PathBuf> = Vec::new();
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if let Some((base, n)) = old_target(&name) {
-            if keep.is_some_and(|k| k.eq_ignore_ascii_case(base)) {
-                continue;
+        // (the entry's own type: a link is neither a file nor a folder here, so it is never followed)
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() {
+            let lc = name.to_ascii_lowercase();
+            let skip = depth == 0 && (lc == crate::suite::DATA_DIR || lc == crate::suite::STAGING_DIR || lc == STAGING_DIR);
+            if !skip && depth < 6 {
+                subs.push(e.path());
             }
-            olds.push((base.to_string(), n, e.path()));
+        } else if ft.is_file() {
+            if let Some((base, n)) = old_target(&name) {
+                if depth == 0 && keep.is_some_and(|k| k.eq_ignore_ascii_case(base)) {
+                    continue;
+                }
+                olds.push((base.to_string(), n, e.path()));
+            }
         }
     }
     // (the highest number is the newest copy: `apply_files` takes the first free name)
     olds.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
     let mut restored: Option<String> = None;
     for (base, _, path) in olds {
-        if restored.as_deref() != Some(base.as_str()) && !install.join(&base).exists() && std::fs::rename(&path, install.join(&base)).is_ok() {
+        if restored.as_deref() != Some(base.as_str()) && !dir.join(&base).exists() && std::fs::rename(&path, dir.join(&base)).is_ok() {
             restored = Some(base);
             continue;
         }
         let _ = std::fs::remove_file(path);
+    }
+    for s in subs {
+        cleanup_dir(&s, keep, depth + 1);
     }
 }
 
 /// Checks the staging folder again and swaps its files into `install`; on success the staging folder and the pending pointer are removed.
 pub fn apply_staged(install: &Path, staging: &Path, pubkey: Option<&[u8; 32]>) -> Result<(Manifest, Option<Relaunch>), UpdateError> {
     let manifest = bundle::verify_staged(staging, pubkey)?;
+    // (an interrupted swap of an earlier update is undone first; nothing happens while another update of the folder runs)
+    recover_journal(install);
     let relaunch = read_relaunch(staging);
     let names: Vec<String> = manifest.files.iter().map(|f| f.name.clone()).collect();
     apply_files(install, &staging.join("files"), &names, &mut place)?;
@@ -681,4 +844,155 @@ mod tests {
         assert!(log.contains("NOT installed") && log.contains("could not start the client"), "{log}");
     }
 
+
+    // ---- the swap journal (installer audit 2026-11-22, finding 3) ----
+
+    /// An install with nested files and the new files staged in `<install>/.staging/files`.
+    fn nested_install(dir: &Path) -> (PathBuf, PathBuf, Vec<String>) {
+        let inst = dir.join("install");
+        let w = |root: &Path, n: &str, c: &[u8]| {
+            let p = root.join(n);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, c).unwrap();
+        };
+        let files = inst.join(".staging").join("files");
+        for (n, old) in [("mc-client.exe", "old client"), ("tools/a.dll", "old dll"), ("assets/lang/en.txt", "old lang"), ("updates/x.mcu", "old mcu")] {
+            w(&inst, n, old.as_bytes());
+            w(&files, n, format!("NEW {n}").as_bytes());
+        }
+        w(&files, "tools/brand-new.txt", b"NEW brand new");
+        w(&inst, "data/saves/level.dat", b"PRECIOUS");
+        let names = ["mc-client.exe", "tools/a.dll", "assets/lang/en.txt", "tools/brand-new.txt", "updates/x.mcu"].map(String::from).to_vec();
+        (inst, files, names)
+    }
+
+    fn snapshot(inst: &Path) -> Vec<(String, Vec<u8>)> {
+        fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                if rel == ".staging" {
+                    continue;
+                }
+                if p.is_dir() {
+                    walk(root, &p, out);
+                } else {
+                    out.push((rel, std::fs::read(&p).unwrap()));
+                }
+            }
+        }
+        let mut v = Vec::new();
+        walk(inst, inst, &mut v);
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_swap_killed_at_any_step_is_undone_at_the_next_start_nested_files_included() {
+        for die_at in 0..5 {
+            let d = tempfile::tempdir().unwrap();
+            let (inst, files, names) = nested_install(d.path());
+            let before = snapshot(&inst);
+            let mut calls = 0;
+            let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = apply_files(&inst, &files, &names, &mut |s, t| {
+                    if calls == die_at {
+                        panic!("power loss");
+                    }
+                    calls += 1;
+                    place(s, t)
+                });
+            }));
+            assert!(died.is_err());
+            assert!(inst.join(".staging").join(JOURNAL_FILE).is_file(), "the journal is left (step {die_at})");
+            if die_at > 0 {
+                assert_ne!(snapshot(&inst), before, "the install is a mix of old and new at step {die_at}");
+            }
+            // the next start (the launcher's / the client's cleanup) puts everything back
+            cleanup_old(&inst);
+            assert_eq!(snapshot(&inst), before, "step {die_at}: every file is the old one again, no .old, no new file");
+            assert!(!inst.join(".staging").join(JOURNAL_FILE).exists());
+            // the new files that were placed went back to the staging folder: nothing is downloaded again
+            assert!(files.join("mc-client.exe").is_file() && files.join("tools/brand-new.txt").is_file(), "step {die_at}: staged files are back");
+            // (and a second start changes nothing)
+            cleanup_old(&inst);
+            assert_eq!(snapshot(&inst), before);
+        }
+    }
+
+    #[test]
+    fn a_finished_swap_leaves_no_journal_and_a_failed_one_returns_the_new_files_to_staging() {
+        let d = tempfile::tempdir().unwrap();
+        let (inst, files, names) = nested_install(d.path());
+        apply_files(&inst, &files, &names, &mut place).unwrap();
+        assert!(!inst.join(".staging").join(JOURNAL_FILE).exists());
+        assert_eq!(std::fs::read(inst.join("tools/a.dll")).unwrap(), b"NEW tools/a.dll");
+        let d2 = tempfile::tempdir().unwrap();
+        let (inst2, files2, names2) = nested_install(d2.path());
+        let before = snapshot(&inst2);
+        let mut n = 0;
+        let r = apply_files(&inst2, &files2, &names2, &mut |s, t| {
+            n += 1;
+            if n == 3 {
+                return Err(std::io::Error::other("access denied"));
+            }
+            place(s, t)
+        });
+        assert!(r.is_err());
+        assert_eq!(snapshot(&inst2), before);
+        assert!(!inst2.join(".staging").join(JOURNAL_FILE).exists(), "rolled back: the journal goes");
+        assert_eq!(std::fs::read(files2.join("mc-client.exe")).unwrap(), b"NEW mc-client.exe", "the placed new files are back in staging");
+        assert_eq!(std::fs::read(files2.join("tools/a.dll")).unwrap(), b"NEW tools/a.dll");
+    }
+
+    #[test]
+    fn a_journal_is_not_undone_while_another_update_holds_the_lock_and_never_names_files_outside_the_install() {
+        let d = tempfile::tempdir().unwrap();
+        let (inst, files, names) = nested_install(d.path());
+        let before = snapshot(&inst);
+        let mut calls = 0;
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = apply_files(&inst, &files, &names, &mut |s, t| {
+                calls += 1;
+                if calls == 3 {
+                    panic!("kill");
+                }
+                place(s, t)
+            });
+        }));
+        let lock = crate::suite_update::UpdateLock::acquire(&inst).unwrap();
+        cleanup_old(&inst);
+        assert_ne!(snapshot(&inst), before, "a running update's swap is not touched");
+        drop(lock);
+        // a journal naming a path outside the install is ignored line by line
+        let j = inst.join(".staging").join(JOURNAL_FILE);
+        let mut text = std::fs::read_to_string(&j).unwrap();
+        text.push_str("{\"target\":\"../outside.txt\",\"old\":null}\n{\"target\":\"x\",\"old\":\"/etc/passwd\"}\n{\"target\": cut");
+        std::fs::write(&j, text).unwrap();
+        std::fs::write(d.path().join("outside.txt"), b"mine").unwrap();
+        cleanup_old(&inst);
+        assert_eq!(snapshot(&inst), before);
+        assert_eq!(std::fs::read(d.path().join("outside.txt")).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn cleanup_also_covers_programs_in_sub_folders_but_never_data_or_staging() {
+        let d = tempfile::tempdir().unwrap();
+        let w = |n: &str, c: &[u8]| {
+            let p = d.path().join(n);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, c).unwrap();
+        };
+        w("tools/b.dll.old", b"only copy");
+        w("tools/deep/c.exe", b"new");
+        w("tools/deep/c.exe.old1", b"stale");
+        w("data/d.dll.old", b"user data");
+        w(".staging/e.dll.old", b"staging");
+        w("tools/readme.old", b"keep");
+        cleanup_old(d.path());
+        assert_eq!(std::fs::read(d.path().join("tools/b.dll")).unwrap(), b"only copy");
+        assert!(!d.path().join("tools/deep/c.exe.old1").exists());
+        assert!(d.path().join("data/d.dll.old").exists() && d.path().join(".staging/e.dll.old").exists());
+        assert!(d.path().join("tools/readme.old").exists());
+    }
 }

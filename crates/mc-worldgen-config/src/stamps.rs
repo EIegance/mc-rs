@@ -368,6 +368,11 @@ pub fn lookup(sha: &str) -> Option<Arc<Stamp>> {
     lib().read().unwrap_or_else(|e| e.into_inner()).get(sha).map(|e| e.stamp.clone())
 }
 
+/// Takes a stamp out of the library again (tests of a client that does not have it yet).
+pub fn forget(sha: &str) {
+    lib().write().unwrap_or_else(|e| e.into_inner()).remove(sha);
+}
+
 /// The bytes of a registered stamp.
 pub fn raw(sha: &str) -> Option<Arc<Vec<u8>>> {
     lib().read().unwrap_or_else(|e| e.into_inner()).get(sha).map(|e| e.bytes.clone())

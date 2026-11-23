@@ -125,6 +125,8 @@ fn host_config(
     villagers: Option<std::sync::Arc<mc_core::vox_ext::VoxConfig>>,
 ) -> HostConfig {
     let ext = crate::ext_options::current();
+    // (the next-world options as they stand are applied by this world: the options screen's "Applies to the next world" line starts over)
+    crate::settings_screens::world_applied();
     // (LIGHT-HELMET: the single-player server offers Illumination when the world opens; this process holds the switch)
     mc_core::illum::set_active(ext.illumination_enchant);
     // (CUSTOM-ART: the Easel and the Disc Lathe, recipes and creative entries)

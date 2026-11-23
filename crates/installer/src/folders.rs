@@ -2,7 +2,7 @@
 //! every other fixed drive, Browse...) and the checks on a folder (not a drive root, empty or an earlier install, room for the suite).
 
 use crate::os::{Drive, EnvDir, Os, NAME};
-use mc_update::suite::INSTALL_INFO;
+use mc_update::suite::{DATA_DIR, INSTALLED_MANIFEST, INSTALLED_SIGNATURE, INSTALL_INFO, STAGING_DIR};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +68,37 @@ pub fn browse_target(picked: &Path) -> PathBuf {
     }
 }
 
+/// Whether `dir` holds only what an install that stopped half way leaves (an earlier setup that was cancelled, lost its connection, ran out of disk or
+/// crashed, before `install-info.json` was written; installer audit 2026-11-22, finding 1): the staging folder, the setup's own bookkeeping files,
+/// an empty or first-start-only `data`, and the program files the install record lists. Anything else makes it a foreign folder. A folder with
+/// `install-info.json` is not looked at here (it is an install already).
+pub fn is_failed_first_install(dir: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else { return false };
+    let record: Vec<String> = crate::uninstall::record_files(dir).unwrap_or_default();
+    let known_top = |name: &str| record.iter().any(|r| r.split('/').next().is_some_and(|c| c.eq_ignore_ascii_case(name)));
+    let mut any = false;
+    for e in rd.flatten() {
+        any = true;
+        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+        let Ok(ft) = e.file_type() else { return false };
+        let base = name.split(".old").next().unwrap_or(&name).to_string();
+        let ok = match name.as_str() {
+            n if n == STAGING_DIR || n == INSTALLED_MANIFEST || n == INSTALLED_SIGNATURE || n == INSTALL_INFO => true,
+            "uninstall.exe" | "uninstall.exe.part" | "update-apply.log" | "launcher-update.log" => true,
+            n if n == DATA_DIR => {
+                // (only what the setup itself puts there: nothing, or its first-start launcher.json)
+                ft.is_dir()
+                    && std::fs::read_dir(e.path()).is_ok_and(|rd| rd.flatten().all(|d| d.file_name().to_string_lossy().eq_ignore_ascii_case("launcher.json")))
+            }
+            _ => known_top(&name) || (base != name && known_top(&base)),
+        };
+        if !ok {
+            return false;
+        }
+    }
+    any
+}
+
 /// Checks a folder before installing `need` bytes there. Err = the reason, shown to the user.
 pub fn check_folder(dir: &Path, need: u64, drives: &[Drive]) -> Result<(), String> {
     if drive_letter(dir).is_none() && !dir.is_absolute() {
@@ -79,7 +110,7 @@ pub fn check_folder(dir: &Path, need: u64, drives: &[Drive]) -> Result<(), Strin
     if dir.is_file() {
         return Err("That path is a file.".into());
     }
-    if dir.is_dir() && !dir.join(INSTALL_INFO).is_file() {
+    if dir.is_dir() && !dir.join(INSTALL_INFO).is_file() && !is_failed_first_install(dir) {
         let empty = std::fs::read_dir(dir).map(|mut rd| rd.next().is_none()).unwrap_or(false);
         if !empty {
             return Err("That folder already has files in it and is not an installation of this program. Pick an empty or new folder.".into());
@@ -167,6 +198,43 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         assert!(check_folder(&file, 1, &[]).unwrap_err().contains("file"));
         assert!(check_folder(&t.path().join("new"), 1, &[]).is_ok());
+    }
+
+    #[test]
+    fn a_folder_with_only_a_failed_first_install_is_accepted_but_a_foreign_one_is_not() {
+        let t = tempfile::tempdir().unwrap();
+        // a cancelled / failed web install: only the staging folder (blobs, a half download, the lock)
+        let failed = t.path().join("failed");
+        std::fs::create_dir_all(failed.join(STAGING_DIR).join("blobs")).unwrap();
+        std::fs::write(failed.join(STAGING_DIR).join("blobs").join("ab12.part"), b"half").unwrap();
+        assert!(is_failed_first_install(&failed));
+        assert!(check_folder(&failed, 1, &[]).is_ok(), "setup resumes into it");
+        // a crash after the swap, before the info file: the program files the record lists, the record, the uninstaller and a first-start data folder
+        let swapped = t.path().join("swapped");
+        std::fs::create_dir_all(swapped.join("data")).unwrap();
+        std::fs::create_dir_all(swapped.join("vendor-private/1.6.4")).unwrap();
+        std::fs::write(swapped.join("data/launcher.json"), b"{}").unwrap();
+        std::fs::write(swapped.join("mc-launcher.exe"), b"MZ").unwrap();
+        std::fs::write(swapped.join("mc-launcher.exe.old"), b"MZ").unwrap();
+        std::fs::write(swapped.join("vendor-private/1.6.4/a.json"), b"{}").unwrap();
+        std::fs::write(swapped.join("uninstall.exe"), b"MZ").unwrap();
+        let m = mc_update::suite::testing::manifest_for("0.7.0", &[("mc-launcher.exe", b"MZ"), ("vendor-private/1.6.4/a.json", b"{}")]);
+        std::fs::write(swapped.join(INSTALLED_MANIFEST), serde_json::to_vec(&m).unwrap()).unwrap();
+        assert!(is_failed_first_install(&swapped));
+        assert!(check_folder(&swapped, 1, &[]).is_ok());
+        // a user's own file next to it, or a data folder with worlds: foreign
+        std::fs::write(swapped.join("my-notes.txt"), b"x").unwrap();
+        assert!(!is_failed_first_install(&swapped));
+        assert!(check_folder(&swapped, 1, &[]).unwrap_err().contains("already has files"));
+        let worlds = t.path().join("worlds");
+        std::fs::create_dir_all(worlds.join(STAGING_DIR)).unwrap();
+        std::fs::create_dir_all(worlds.join("data/saves")).unwrap();
+        std::fs::write(worlds.join("data/saves/level.dat"), b"x").unwrap();
+        assert!(!is_failed_first_install(&worlds));
+        // an empty folder is not "a failed install" (it is simply empty)
+        let empty = t.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(!is_failed_first_install(&empty) && check_folder(&empty, 1, &[]).is_ok());
     }
 
     #[test]
