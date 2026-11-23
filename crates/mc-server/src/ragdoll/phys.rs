@@ -29,6 +29,8 @@ pub const SUPPORT_GAP: f64 = 0.08;
 pub const IMPACT_SPEED: f64 = 0.35;
 /// The fastest a part may move (blocks per second), against an explosion of the solver.
 const MAX_SPEED: f32 = 80.0;
+/// The liquid is looked for this far above a part's centre (blocks): a floating part rides with its upper half out.
+const FLOAT_LINE: f64 = 0.12;
 /// Blocks around the body whose boxes are colliders.
 const REACH: f64 = 1.5;
 /// Shrink of every part's half extents (blocks): the model's legs overlap by 0.2 pixel and the arms touch the body.
@@ -386,7 +388,8 @@ impl Body {
         let mut wet = false;
         for i in 0..self.parts.len() {
             let b = self.part_box(i);
-            let c = [(b[0] + b[3]) * 0.5, (b[1] + b[4]) * 0.5, (b[2] + b[5]) * 0.5];
+            // (the point a little above the centre: a floating part shows its upper half above the surface)
+            let c = [(b[0] + b[3]) * 0.5, (b[1] + b[4]) * 0.5 + FLOAT_LINE, (b[2] + b[5]) * 0.5];
             let l = env.liquid(c[0].floor() as i32, c[1].floor() as i32, c[2].floor() as i32);
             wet |= l == Liquid::Water;
             let changed = l != self.in_liquid[i];
