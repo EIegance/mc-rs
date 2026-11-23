@@ -25,8 +25,7 @@ Single-use places and the overflow rule. Builder decisions where the spec left r
    their own build day (rebuilt at the first claim of a new day); the heart/stalls still wait for the dawn install.
 9. `full_until` is per (villager, anchor) now (a full chest must not block the villager's next station claim).
 10. Not done (P3-P5): shows on seats, attendance rules, triggered moves, field/fisher/play adapters (`Play` stays the exact-cell `Spot` for now).
-11. **Tests changed on purpose.** `town_bench` state hash (day state and night-raid state) re-recorded. `vox_h2_an_l5_armorer_delivers_three_pieces...` accepts 2 pieces for level 5: the third
-    walk needs the last minutes of the smith's window and the walk home from the post is path-chaotic (a different post seat, the kiln claim); level 1 and the walk count stay exact.
+11. **Tests changed on purpose.** `town_bench` state hash (day state and night-raid state) re-recorded. the level-5 armorer test stays at 3 pieces: a producer that has just made its goods clears its 600-tick empty-look wait (`stores.rs`), so its walks start ~500 ticks earlier and the third one no longer depends on the last minutes of the window.
     Beat arrival is now at the own seat (within 1.5 blocks), a walker stuck short of it within the old 3 blocks stands where it is after 100 idle ticks.
 12. **Known soft spot (from P1):** the gather pick claims a heart seat as a side effect even when a later step of the pick overrides it (beats, home walk), so such a villager holds a
     phantom heart seat up to `TTL` ticks; the goal tick re-claims its own place every 20 ticks (`mine` check in `vox_goal_tick`). A claim-on-commit for the plaza is P4 material.
