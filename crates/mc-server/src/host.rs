@@ -1412,6 +1412,8 @@ mod tests {
     }
 
     fn saved_time(dir: &Path) -> i64 {
+        // (SRV-SAVE-THREAD: an autosave's files are written by the writer thread; read them once they are on disk)
+        crate::save_writer::drain();
         let bytes = std::fs::read(dir.join("world").join("level.dat")).expect("level.dat");
         match mc_core::level::load_level(Some(&bytes), None) {
             LevelLoad::Loaded { data, .. } => data.time,
