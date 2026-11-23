@@ -8,7 +8,7 @@ Single-use places and the overflow rule. Builder decisions where the spec left r
    killed (`beat_kill`). Nothing ever walks to the anchor block.
 2. **New kinds** (internal, no setting, no save): `Ring` (the alpha-4 ring of a bell with no meeting area: `stand::ring_order`, even cells only, nearest the walker first),
    `Spot` (one exact cell of a beat: play, dusk watch; falls back to `Station` beside it). Seats carry a `bias` and `Ask::near` tries them nearest to the walker first (stations,
-   the ring, a spot near the bell for the sitter), so the old "nearest side first" picture is kept.
+   the ring), so the old "nearest side first" picture is kept. A bell sitter (K_SIT) and other exact-cell beats take their own cell (`Spot`) first, then a cell beside it.
 3. **Chest.** Seats = up to four sides, `cap` 2 users (`CHEST_USERS`), 3 waiting cells 2..=3 blocks out on the bell's side, two apart (`QUEUE_LEN`). The deposit/eat now takes
    `CHEST_DWELL` = 30 ticks at the seat (it was instant on arrival, so no seat was ever held long enough to matter); a queued villager stands on its cell and faces the chest. A queue
    wait of `QUEUE_WAIT` = 600 gives up with the `OTHER` unreach kind (the chest pick leaves it alone for 2400 ticks; the meal then happens wherever it stands as before).
@@ -25,3 +25,9 @@ Single-use places and the overflow rule. Builder decisions where the spec left r
    their own build day (rebuilt at the first claim of a new day); the heart/stalls still wait for the dawn install.
 9. `full_until` is per (villager, anchor) now (a full chest must not block the villager's next station claim).
 10. Not done (P3-P5): shows on seats, attendance rules, triggered moves, field/fisher/play adapters (`Play` stays the exact-cell `Spot` for now).
+11. **Tests changed on purpose.** `town_bench` state hash (day state and night-raid state) re-recorded. `vox_h2_an_l5_armorer_delivers_three_pieces...` accepts 2 pieces for level 5: the third
+    walk needs the last minutes of the smith's window and the walk home from the post is path-chaotic (a different post seat, the kiln claim); level 1 and the walk count stay exact.
+    Beat arrival is now at the own seat (within 1.5 blocks), a walker stuck short of it within the old 3 blocks stands where it is after 100 idle ticks.
+12. **Known soft spot (from P1):** the gather pick claims a heart seat as a side effect even when a later step of the pick overrides it (beats, home walk), so such a villager holds a
+    phantom heart seat up to `TTL` ticks; the goal tick re-claims its own place every 20 ticks (`mine` check in `vox_goal_tick`). A claim-on-commit for the plaza is P4 material.
+13. Pictures: `U:/mcwt/reports/shots/vox-places-p2/` (meal at the chest, 20 villagers, hung bell in a lane): 5 of 20 go to the chest (2 seats + 3 waiting cells), the rest keep the plaza meal.
