@@ -614,9 +614,10 @@ enum B {
 /// decisions are bands of their own: no sword on a creeper (D1, 2026-11-21) is 0 everywhere.
 fn bands(scene: Scene) -> Vec<B> {
     let mut b = vec![B::Hi(M::SwordOnCreeper, 0.0), B::Hi(M::CreeperSwordTarget, 0.0)];
-    b.extend(match scene {
+    let extra: Vec<B> = match scene {
         _ => vec![],
-    });
+    };
+    b.extend(extra);
     b
 }
 
