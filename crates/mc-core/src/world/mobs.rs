@@ -754,6 +754,7 @@ impl World {
         if l.minion {
             // VOX-CLERIC-SUMMON: a spectral minion falls without drops, experience, statistics or kill credit
             l.dead = true;
+            l.player_hit_timer = 0;
             self.entity_notify(EntityEvent::Status { entity: e.network_id, status: 3 });
             return;
         }
@@ -1054,7 +1055,7 @@ impl World {
         l.death_ticks += 1;
         if l.death_ticks == 20 {
             // (`bp_baby_zombies`: a zombie-type baby gives experience as an adult; the child's factor is on the base, before the equipment bonus)
-            if mob_xp && l.player_hit_timer > 0 && (!l.baby || crate::bp_ext::baby::drops_as_adult(self.backports, l)) && self.game_rules.get_bool("doMobLoot") {
+            if mob_xp && !l.minion && l.player_hit_timer > 0 && (!l.baby || crate::bp_ext::baby::drops_as_adult(self.backports, l)) && self.game_rules.get_bool("doMobLoot") {
                 // (ST-6) the table's experience, else the mob's own
                 let table_xp = self.mob_table_xp(e, l);
                 let base = table_xp.unwrap_or(l.xp_drop);

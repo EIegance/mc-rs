@@ -124,6 +124,10 @@ impl World {
 
     /// [`World::zombie_reinforcements`] with the zombie's `(attackTarget, walkTarget)` instead of its mob fields.
     pub(super) fn zombie_reinforcements_targets(&mut self, e: &crate::entity::EntityBase, l: &mut LivingBase, targets: (Option<u64>, Option<u64>), attacker: Option<Attacker>, held_out: Option<crate::entity::Aabb>) {
+        // (VOX-CLERIC-SUMMON: a spectral minion calls no real zombie to the village)
+        if l.minion {
+            return;
+        }
         let mut target = targets.0;
         // (`getWalkTarget() instanceof LivingEntity`, `source.getAttacker() instanceof LivingEntity`: the arrow of a dispenser, which
         // is its own attacker and so the walk target of a monster it hit, is neither)

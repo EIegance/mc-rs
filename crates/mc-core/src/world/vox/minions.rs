@@ -135,7 +135,14 @@ impl World {
     /// Every 10th tick of a cleric (called from `vox_villager_tick` with `vox-cleric-summon` on): a master cleric in a village fight casts, and a cast that is done
     /// conjures the minions.
     pub(in crate::world) fn vox_cleric_summon_tick(&mut self, _cfg: &std::sync::Arc<VoxConfig>, e: &EntityBase, ax: &mut AnimalCtx) {
-        if ax.age < 0 || ax.vil.customer.is_some() || (self.time + e.id as i64) % EVERY != 0 {
+        if (self.time + e.id as i64) % EVERY != 0 {
+            return;
+        }
+        if ax.age < 0 || ax.vil.customer.is_some() {
+            // (trading or a child: a cast in progress ends, the arms come down)
+            if ax.vil.vox.as_ref().is_some_and(|v| v.flags & flag::CASTING_NOW != 0) {
+                self.vox_cast_end(e, ax);
+            }
             return;
         }
         let Some((level, bandit, flags)) = ax.vil.vox.as_ref().map(|v| (v.level, v.bandit, v.flags)) else { return };
@@ -309,6 +316,7 @@ impl World {
         m.living.head_yaw = yaw;
         m.living.body_yaw = yaw;
         m.living.minion = true;
+        m.living.reinforcements = 0.0;
         // (a persistent mob is no despawn candidate and no mob-cap count: the vanilla rules for a named or leashed mob)
         m.living.persistent = true;
         m.living.can_despawn = false;
@@ -336,6 +344,14 @@ impl World {
         let now = self.time;
         if now % EVERY != 0 {
             return;
+        }
+        if now % 200 == 0 {
+            // (a cleric that died or went with its chunk keeps no cooldown or cast)
+            let map = &self.entity_map;
+            if let Some(v) = self.vox.as_mut() {
+                v.rt.minions.cd.retain(|id, _| map.contains_key(id));
+                v.rt.minions.casting.retain(|id, _| map.contains_key(id));
+            }
         }
         let Some(vox) = self.vox.as_ref() else { return };
         if vox.rt.minions.live.is_empty() {
@@ -401,7 +417,7 @@ impl World {
         if let Some(t) = cur {
             match self.entity_map.get(&t) {
                 Some(Entity::PathMob(m)) if is_enemy(m) && within((m.base.x, m.base.y, m.base.z)) => return Some(t),
-                Some(Entity::Player(p)) if !p.base.removed && p.living.health > 0.0 && self.vox_aggressor_active(t, centre) && within((p.base.x, p.base.y, p.base.z)) => return Some(t),
+                Some(Entity::Player(p)) if !p.base.removed && p.living.health > 0.0 && !p.is_spectator() && !p.abilities.invulnerable && self.vox_aggressor_active(t, centre) && within((p.base.x, p.base.y, p.base.z)) => return Some(t),
                 _ => {}
             }
         }
@@ -415,7 +431,7 @@ impl World {
                 continue;
             }
             let Some(Entity::Player(p)) = self.entity_map.get(pid) else { continue };
-            if p.base.removed || p.living.health <= 0.0 {
+            if p.base.removed || p.living.health <= 0.0 || p.is_spectator() || p.abilities.invulnerable {
                 continue;
             }
             let d2 = (p.base.x - pos.0).powi(2) + (p.base.z - pos.2).powi(2);

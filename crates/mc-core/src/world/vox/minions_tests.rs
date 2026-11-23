@@ -199,3 +199,86 @@ fn minions_end_after_half_a_minute_or_when_nothing_is_left_to_fight() {
     assert!(minions(&w).is_empty(), "no minion is left");
     assert!(w.vox.as_ref().unwrap().rt.minions.live.is_empty());
 }
+
+#[test]
+fn a_minion_killed_by_a_player_drops_no_experience() {
+    let (mut w, _g, _c) = scene();
+    let m = w.vox_minion_build(MinionKind::Brute, (0.5, 61.0, 6.5), 0.0);
+    let id = w.add_entity_id(Entity::PathMob(Box::new(m))).expect("added");
+    // (the last blow was a player's: a real zombie drops its experience at the 20th tick of its death)
+    let hit = |w: &mut World| {
+        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+            m.living.player_hit_timer = 100;
+        }
+    };
+    hit(&mut w);
+    assert!(w.kill_entity(id));
+    for t in 0..60 {
+        hit(&mut w);
+        run(&mut w, t, 1);
+    }
+    assert!(!w.entity_map.values().any(|e| matches!(e, Entity::XpOrb(_) | Entity::Item(_))), "no experience, no items");
+}
+
+#[test]
+fn a_minion_calls_no_reinforcements_on_hard() {
+    let (mut w, _g, _c) = scene();
+    w.difficulty = 3;
+    let attacker = crate::world::mobs::Attacker { id: 99, x: 3.0, y: 61.0, z: 3.0, player: true, living: true, looting: 0 };
+    let zombies = |w: &World| w.entity_map.values().filter(|e| matches!(e, Entity::PathMob(m) if m.kind == MobKind::Zombie && !m.living.minion)).count();
+    // a minion is built with the reinforcement chance at 0, and even with it forced up it returns first
+    let mut m = w.vox_minion_build(MinionKind::Brute, (0.5, 61.0, 6.5), 0.0);
+    assert_eq!(m.living.reinforcements, 0.0);
+    m.living.reinforcements = 1.0;
+    let before = zombies(&w);
+    for _ in 0..40 {
+        w.zombie_reinforcements_targets(&m.base, &mut m.living, (None, Some(99)), Some(attacker), None);
+    }
+    assert_eq!(zombies(&w), before, "no real zombie appeared");
+}
+
+#[test]
+fn a_spider_minion_does_not_turn_on_the_player_who_hits_it() {
+    let (mut w, _g, _c) = scene();
+    let m = w.vox_minion_build(MinionKind::Spider, (0.5, 61.0, 2.5), 0.0);
+    let id = w.add_entity_id(Entity::PathMob(Box::new(m))).expect("added");
+    let pid = player_at(&mut w, "Innocent", 0.5, 4.0);
+    let Some(Entity::Player(mut p)) = w.entity_map.remove(&pid) else { panic!("a player") };
+    w.player_attack(&mut p, id);
+    w.entity_map.insert(pid, Entity::Player(p));
+    let Some(Entity::PathMob(m)) = w.entity_map.get(&id) else { panic!("the minion") };
+    assert!(m.living.health < m.living.max_health, "the blow landed");
+    assert_eq!(m.mob.walk_target, None, "no revenge on an innocent player");
+}
+
+#[test]
+fn a_minions_arrow_flies_through_friends_and_stops_at_its_target() {
+    let (mut w, g, c) = scene();
+    let m = w.vox_minion_build(MinionKind::Archer, (0.5, 61.0, 2.5), 0.0);
+    let id = w.add_entity_id(Entity::PathMob(Box::new(m))).expect("added");
+    let player = player_at(&mut w, "Innocent", 0.5, 8.0);
+    let z = zombie_at(&mut w, 0.5, 12.0);
+    assert!(w.vox_arrow_passes(Some(id), g), "a guard");
+    assert!(w.vox_arrow_passes(Some(id), c), "a villager");
+    assert!(w.vox_arrow_passes(Some(id), player), "a player that is not its target");
+    assert!(!w.vox_arrow_passes(Some(id), z), "a hostile mob");
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+        m.mob.attack_target = Some(player);
+    }
+    assert!(!w.vox_arrow_passes(Some(id), player), "a player it is shooting at (a village attacker)");
+}
+
+#[test]
+fn the_books_forget_dead_clerics() {
+    let (mut w, _g, c) = scene();
+    let now = w.time;
+    {
+        let rt = &mut w.vox.as_mut().unwrap().rt.minions;
+        rt.cd.insert(c, now + 5000);
+        rt.cd.insert(987_654, now + 5000);
+        rt.casting.insert(987_654, now + 5000);
+    }
+    run(&mut w, 200, 1);
+    let rt = &w.vox.as_ref().unwrap().rt.minions;
+    assert!(rt.cd.contains_key(&c) && !rt.cd.contains_key(&987_654) && !rt.casting.contains_key(&987_654));
+}
