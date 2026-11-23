@@ -179,28 +179,3 @@ fn a_village_without_doors_bell_or_workers_leaves_the_wander_alone() {
     // the scenes had no place: the slot is cached as given up, a few entity queries only
     assert!(BUILDS.with(|c| c.get()) < 100);
 }
-
-#[test]
-fn zz_debug_watch() {
-    let (mut w, ids) = village(cfg_free(), 14);
-    player(&mut w, 0.5, 0.5);
-    let mut out = Vec::new();
-    for t in 100..4300 {
-        run(&mut w, t, 1);
-        if t % 50 != 0 {
-            continue;
-        }
-        for &id in &ids {
-            let Some(c) = cur_of(&w, id) else { continue };
-            if c.kind != K_WATCH {
-                continue;
-            }
-            let g = match &w.entity_map[&id] {
-                Entity::PathMob(m) => m.goals.goals.iter().find_map(|(_, g)| if let Goal::VoxSchedule { phase, target, goto, .. } = g { Some((*phase, *target, *goto)) } else { None }),
-                _ => None,
-            };
-            out.push(format!("t{t} id{id} pt{:?} dead{} goal{:?} pos{:?} place{:?}", c.pt, c.pt == crate::vox_ext::beats::DEAD, g, at(&w, id), w.place_of(id)));
-        }
-    }
-    panic!("DBG\n{}", out.join("\n"));
-}
