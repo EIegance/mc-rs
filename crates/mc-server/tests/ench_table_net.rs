@@ -471,7 +471,8 @@ fn with_messages_off_the_table_says_nothing() {
     let from = sent(&mut server, van);
     open_table(&mut server, van, table);
     let packets = since(&mut server, van, from);
-    assert!(opens(&packets).is_empty() && chats(&packets).is_empty(), "refused, without a line");
+    // (ENCH-FIX-1122 E3: the refusal is an error, said even with the hints off)
+    assert!(opens(&packets).is_empty() && chats(&packets).len() == 1, "refused, with the one line saying why");
 
     let mut server = server_with(EnchConfig::default());
     let (rust, table) = join(&mut server, "rust", true);
