@@ -1556,6 +1556,9 @@ impl Game {
             let p = crate::lod_cfg::params();
             eprintln!("[lod] age {} enabled {} ring {} n {} client {} world {}", self.lod_age, p.enabled, p.ring, p.ring_chunks, self.lod.is_some(), self.world.is_some());
         }
+        // (P19-9: the window keys the drawing side's masks and plan follow, taken before the cache is borrowed)
+        #[cfg(feature = "vulkan")]
+        let (window_key, target_key) = (self.pass_key(ctx), self.lod_target_key(ctx));
         if let (Some(l), Some(w)) = (self.lod.as_mut(), self.world.as_deref()) {
             let now = std::time::Instant::now();
             // (GP-1 R1: the full detail ring's N, for the ingest's quiet times; the drawing side below takes it from the same words)
@@ -1571,7 +1574,6 @@ impl Game {
                 let p = crate::lod_cfg::params();
                 let renderer = &self.renderer;
                 let mesh = &self.mesh;
-                let (window_key, target_key) = (self.pass_key(ctx), self.lod_target_key(ctx));
                 l.draw_tick(crate::lod_draw::DrawArgs {
                     now,
                     dim: dimension as i8,

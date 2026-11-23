@@ -1869,6 +1869,7 @@ impl Game {
     /// still moving (VK-RD, `tick`) the window the game last made.
     /// P19-9: the window key the distant terrain's plan follows: the render distance the player has set once it has held for a few ticks (the window itself follows
     /// half a second later, or when the distant terrain has the columns a lower one gives up), else the key the window has.
+    #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
     fn lod_target_key(&self, ctx: &Ctx) -> i32 {
         let key = ctx.options.window_key();
         if self.rd_pending.0 == key && self.rd_pending.1 >= 2 {
