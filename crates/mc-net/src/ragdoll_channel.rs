@@ -165,9 +165,7 @@ mod tests {
         assert_eq!((entity, flags, feet), (-7, 3, [1.0e6 + 0.125, 64.5, -3.0e5]));
         for (a, b) in got.iter().zip(parts.iter()) {
             assert_eq!(a.pos, b.pos);
-            for j in 0..4 {
-                assert!((a.rot[j] - b.rot[j]).abs() < 1e-4, "{:?} {:?}", a.rot, b.rot);
-            }
+            assert!(a.rot.iter().zip(&b.rot).all(|(x, y)| (x - y).abs() < 1e-4), "{:?} {:?}", a.rot, b.rot);
         }
         let one = Down::Pose { entity: 3, flags: 0, feet: [0.0; 3], parts: vec![parts[1]] };
         assert_eq!(encode_down(&one).len(), len_pose(1));

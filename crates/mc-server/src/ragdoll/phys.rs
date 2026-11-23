@@ -270,9 +270,8 @@ impl Body {
         let mut b = self.part_box(0);
         for i in 1..self.parts.len() {
             let p = self.part_box(i);
-            for k in 0..3 {
-                b[k] = b[k].min(p[k]);
-                b[k + 3] = b[k + 3].max(p[k + 3]);
+            for (k, v) in p.into_iter().enumerate() {
+                b[k] = if k < 3 { b[k].min(v) } else { b[k].max(v) };
             }
         }
         b
