@@ -427,6 +427,10 @@ impl World {
         if self.vox_menace_backoff(e, l, nav, ax) {
             return true;
         }
+        // VOX-GUARD-TACTICS: an archer on a creeper (or a target only it can shoot) walks to a line of sight, or stands and shoots (`vantage.rs`)
+        if self.vox_vantage_move(e, l, nav, ax) {
+            return true;
+        }
         let Some(t) = self.vox.as_ref().and_then(|v| v.rt.tactics.of.get(&e.id)).copied() else { return false };
         if !t.stance.pins() || ax.attack_target != Some(t.target) {
             return false;

@@ -337,7 +337,27 @@ pub struct Anim {
     pub sitting: bool,
     /// RAGDOLL (not vanilla): a limp player's pose; the humanoid's parts are placed by it instead of the animation (None: vanilla).
     pub limp: Option<crate::ragdoll::pose::LimpPose>,
+    /// VOX (playtest 0.7.19 P19-V6): a guard's armour layers wear the villager legs' pose (`guard_leg_swing`, the pivots of `defs::villager`) and the activity
+    /// pose's drop / head pitch / sitting legs, so they follow the guard's own limbs every frame (None: the plain biped).
+    pub guard: Option<GuardPose>,
 }
+
+/// The part of `vox_show::VoxPose` the armour layers of a guard need (the arms keep the biped pose, which the guard's separate arms share).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GuardPose {
+    pub drop: f32,
+    pub head_x: f32,
+    pub legs_x: Option<f32>,
+}
+
+/// `VillagerModel.setupAnimation`'s legs: half the biped's swing (`cos(walk * 0.6662 [+ PI]) * 1.4 * speed * 0.5`). One function for the villager model and the
+/// guard armour, so they cannot drift apart.
+pub fn guard_leg_swing(walk: f32, speed: f32) -> (f32, f32) {
+    (cos(walk * 0.6662) * 1.4 * speed * 0.5, cos(walk * 0.6662 + PI) * 1.4 * speed * 0.5)
+}
+
+/// The pivot of the villager's legs (`defs::villager`: x = -2 / 2, y = 12, z = 0), not the biped's (-1.9 / 1.9, z 0.1).
+pub const GUARD_LEG_X: f32 = 2.0;
 
 // ---------------------------------------------------------------------------------------------------------------
 // QuadrupedModel
@@ -730,8 +750,35 @@ impl Humanoid {
             HumanoidKind::Zombie | HumanoidKind::Skeleton => self.setup_zombie(a),
             HumanoidKind::Enderman => self.setup_enderman(a),
         }
+        if let Some(g) = &a.guard {
+            self.apply_guard_pose(g, a);
+        }
         if let Some(limp) = &a.limp {
             self.apply_limp(limp);
+        }
+    }
+
+    /// VOX: a guard's armour follows the guard's limbs: the villager's leg swing and pivots, the activity pose (every part sinks by `drop`, the head nods, the
+    /// legs sit) exactly as `Villager::render_guard` does for the guard's own parts.
+    fn apply_guard_pose(&mut self, g: &GuardPose, a: &Anim) {
+        let rest = self.rest;
+        let (r, l) = guard_leg_swing(a.walk, a.speed);
+        self.right_leg.rotation_x = r;
+        self.left_leg.rotation_x = l;
+        self.right_leg.rotation_y = 0.0;
+        self.left_leg.rotation_y = 0.0;
+        (self.right_leg.x, self.right_leg.z) = (-GUARD_LEG_X, 0.0);
+        (self.left_leg.x, self.left_leg.z) = (GUARD_LEG_X, 0.0);
+        self.head.rotation_x += g.head_x;
+        self.hat.rotation_x += g.head_x;
+        if let Some(x) = g.legs_x {
+            self.right_leg.rotation_x = x;
+            self.left_leg.rotation_x = x;
+            self.right_leg.rotation_y = 0.2;
+            self.left_leg.rotation_y = -0.2;
+        }
+        for (p, r) in self.parts_mut().into_iter().zip(rest) {
+            p.y = r[1] + g.drop;
         }
     }
 
