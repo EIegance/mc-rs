@@ -15,6 +15,7 @@ fn scene(spectator: bool) -> (Server, [i32; 2], (f64, f64)) {
     world.spawn_animals = false;
     world.do_mob_spawning = false;
     let mut server = Server::new(world, 3, 20, 16);
+    server.net().arbitrary_attr_hashes = true;
     let a = server.login("alice");
     let b = server.login("bob");
     let nids = [server.net().players[a].network_id, server.net().players[b].network_id];
@@ -22,7 +23,6 @@ fn scene(spectator: bool) -> (Server, [i32; 2], (f64, f64)) {
         server.tick();
     }
     let origin = server.with_net(|net, world| {
-        net.arbitrary_attr_hashes = true;
         net.keep_bytes_up_to = usize::MAX;
         net.spectator_mode = spectator;
         let (sx, sy, sz) = world.spawn_point;
