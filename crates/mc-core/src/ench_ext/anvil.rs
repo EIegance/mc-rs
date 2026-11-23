@@ -175,7 +175,7 @@ pub fn merged_enchantments(left: &ItemStack, right: &ItemStack, creative: bool) 
             }
         }
         if ok {
-            new = new.min(crate::enchant::max_level(id));
+            new = new.min(crate::enchant::max_level(id).max(current).max(level));
             anvil::map_put(&mut m, id, new);
         }
     }
@@ -333,7 +333,7 @@ fn vanilla(op: &AnvilOp) -> AnvilOutcome {
 
 fn vanilla_on(left: &ItemStack, right: &Option<ItemStack>, name: &Option<String>, creative: bool) -> AnvilOutcome {
     let mut st = AnvilState { item_name: name.clone(), ..Default::default() };
-    let (result, end) = anvil::update_result_with(&mut st, &Some(left.clone()), right, creative, false, hoes::can_enchant);
+    let (result, end) = anvil::update_result_with(&mut st, &Some(left.clone()), right, creative, false, hoes::can_enchant, true);
     let levels = if result.is_some() { st.repair_cost } else { 0 };
     AnvilOutcome { result, levels, ..AnvilOutcome::none(end) }
 }
@@ -407,6 +407,8 @@ fn item_merge(cfg: &EnchConfig, op: &AnvilOp) -> AnvilOutcome {
     let Some(mut result) = v.result else { return AnvilOutcome::none(v.end) };
     let restored = item_repair_amount(l, r);
     let (mut state, p) = state_of(cfg, l);
+    // The donor's history counts too (spec 5.5 / 8): the higher of the two items' debts, so a fresh left tool never launders it.
+    state = state.max_each(&RepairState::read(r));
     let mut levels = i64::from(v.levels) + i64::from(rename_charge(cfg, op));
     let mut delta = 0;
     if restored > 0 {

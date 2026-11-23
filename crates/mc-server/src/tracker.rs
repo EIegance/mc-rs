@@ -1807,6 +1807,7 @@ impl Net {
         }
         // (`entity-net-smooth`: this tick's exact positions follow its position packets)
         self.prec_flush();
+        self.ench_quote_flush();
     }
 
     /// The pass of a player that moved (`EntityMap.tick()`): `tracker_update_player(k, p)` for every tracked entity `k` but `p`, in table order.

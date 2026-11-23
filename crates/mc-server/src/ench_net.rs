@@ -48,6 +48,11 @@ impl Net {
         if !self.ench_config.as_ref().is_some_and(|c| c.messages_hints) {
             return;
         }
+        self.ench_chat_always(idx, text);
+    }
+
+    /// [`Net::ench_chat`] without the `messages.hints` gate: for an error the player must be told (a refused table).
+    pub(crate) fn ench_chat_always(&mut self, idx: usize, text: &str) {
         let json = crate::commands::Tx::lit(text).to_json();
         let tick = self.ticks;
         self.send_chat(idx, tick, &ChatMessage { message: JString::from(json.as_str()), system: true });
@@ -73,10 +78,37 @@ impl Net {
         let Some(line) = quote_line else {
             // no quote now: the same quote later is news again
             self.players[idx].ench_quote_text.clear();
+            self.players[idx].ench_quote_pending = None;
             return;
         };
         let p = &self.players[idx];
-        if line != p.ench_quote_text && i64::from(tick) - i64::from(p.ench_quote_tick) >= 20 {
+        if line != p.ench_quote_text {
+            if i64::from(tick) - i64::from(p.ench_quote_tick) >= 20 {
+                self.players[idx].ench_quote_text = line.clone();
+                self.players[idx].ench_quote_tick = tick;
+                self.players[idx].ench_quote_pending = None;
+                self.ench_chat(idx, &line);
+            } else {
+                // inside the 1/s window: keep the newest line, `ench_quote_flush` sends it once the window is over
+                self.players[idx].ench_quote_pending = Some((id, line));
+            }
+        } else {
+            self.players[idx].ench_quote_pending = None;
+        }
+    }
+
+    /// The quote line held back by the 1/s limit goes out on the first tick after the window, if its anvil window is still the open one.
+    pub(crate) fn ench_quote_flush(&mut self) {
+        let tick = self.ticks;
+        for idx in 0..self.players.len() {
+            let p = &self.players[idx];
+            if p.ench_quote_pending.is_none() || i64::from(tick) - i64::from(p.ench_quote_tick) < 20 {
+                continue;
+            }
+            let Some((id, line)) = self.players[idx].ench_quote_pending.take() else { continue };
+            if id != self.players[idx].open_id || line == self.players[idx].ench_quote_text {
+                continue;
+            }
             self.players[idx].ench_quote_text = line.clone();
             self.players[idx].ench_quote_tick = tick;
             self.ench_chat(idx, &line);
