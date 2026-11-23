@@ -76,7 +76,7 @@ impl Net {
             let tick = self.ticks;
             self.send_played(idx, tick);
         }
-        if newly & CH_RAGDOLL != 0 {
+        if newly & CH_RAGDOLL != 0 && !self.ragdolls.is_empty() {
             for (nid, _) in self.tracked_by(idx) {
                 self.ragdoll_state_to(idx, nid);
             }

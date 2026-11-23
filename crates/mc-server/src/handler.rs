@@ -211,6 +211,10 @@ impl Net {
             }
             return;
         }
+        if self.ragdoll_holds(world, idx, eid) {
+            // RAGDOLL V2 (not vanilla; only while the player is a ragdoll): the body puts the player where it lies, the moves are not looked at
+            return;
+        }
         if world.entity_map[&eid].base().vehicle.is_some() {
             // a player on a vehicle: the vehicle puts it where it belongs, it ticks, and the world ticks it as a rider
             let (mut nyaw, mut npitch) = match &world.entity_map[&eid] {
@@ -725,6 +729,9 @@ impl Net {
                 }
                 if ch == mc_net::vehicle_channel::CHANNEL {
                     return self.vehicle_message(world, idx, p.data.as_deref());
+                }
+                if ch == mc_net::ragdoll_channel::CHANNEL {
+                    return self.ragdoll_message(world, idx, p.data.as_deref());
                 }
                 return;
             }

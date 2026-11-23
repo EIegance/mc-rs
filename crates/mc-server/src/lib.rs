@@ -58,6 +58,7 @@ pub mod sort_net;
 pub mod vox_patrol_net;
 pub mod ext_net;
 pub mod spectator;
+pub mod ragdoll;
 pub mod chan_gate;
 pub mod pick_net;
 pub mod vehicle_net;
@@ -631,6 +632,14 @@ pub struct Net {
     /// `spectator-mode` (SPECTATOR, extension, default on in the servers, off in the core): game mode 3 exists (`/gamemode spectator`,
     /// `/defaultgamemode`, a saved `playerGameType` 3); off is vanilla's three modes (`spectator.rs`).
     pub spectator_mode: bool,
+    /// `ragdoll-physics` (RAGDOLL V2, extension, default on in the servers, off in the core): the ragdoll key's collapse is simulated here and
+    /// streamed on `MCRS|Ragdoll` (`ragdoll/`).
+    pub ragdoll_physics: bool,
+    /// `ragdoll-mob-death-odds` (RAGDOLL V2): a mob a player kills dies as a ragdoll, 1 in this (0 = never, the core's default).
+    pub ragdoll_mob_odds: u32,
+    /// The ragdolls by network id (players and mob corpses), and each player's `MCRS|Ragdoll` messages in the current second.
+    pub(crate) ragdolls: std::collections::BTreeMap<i32, ragdoll::Ragdoll>,
+    pub(crate) ragdoll_rate: std::collections::HashMap<i32, (i32, u8)>,
     /// `server-hardening` (extension, default on in the servers, off in the core): the limits of `hardening.rs` on what one client can ask of the server in
     /// a packet: a move that is too far, a far block use that would load chunks, a book of too many pages. Off is vanilla 1.6.4.
     pub hardening: bool,
@@ -849,6 +858,10 @@ impl Net {
             entity_net_smooth: false,
             fix_traveller_position: false,
             spectator_mode: false,
+            ragdoll_physics: false,
+            ragdoll_mob_odds: 0,
+            ragdolls: Default::default(),
+            ragdoll_rate: Default::default(),
             hardening: false,
             network_io_threads: false,
             modern_commands: false,
@@ -2430,6 +2443,8 @@ impl Server {
         self.with_net(|net, world| net.refresh_ghost_players(world));
         self.world.tick_entities();
         self.with_net(|net, world| net.process_transfers(world));
+        // (RAGDOLL V2: nothing while no ragdoll exists)
+        self.with_net(|net, world| net.ragdoll_tick(world));
         self.with_net(|net, world| net.entity_map_tick(world));
         // (SPAWN-SONAR: the pings the overworld asked for, and this tick's share of the scans; nothing with the switch off)
         self.with_net(|net, world| net.sonar_tick(world));
@@ -2457,6 +2472,7 @@ impl Server {
             self.with_net(|net, world| net.refresh_ghost_players(world));
             self.world.tick_entities();
             self.with_net(|net, world| net.process_transfers(world));
+            self.with_net(|net, world| net.ragdoll_tick(world));
             self.with_net(|net, world| net.entity_map_tick(world));
             // (SPAWN-SONAR: a Sonar of this dimension does nothing: its requests are dropped)
             self.with_net(|net, world| net.sonar_tick(world));
