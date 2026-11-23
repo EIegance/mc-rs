@@ -100,10 +100,12 @@ pub const CONTACT_DY: f64 = 2.5;
 /// VOX-FIGHT-RB23: a test-only A/B switch of the combat rebuild's new logic, per thread (the fight bench runs each scene on its own thread: `FIGHT_AB=<mask>` on
 /// `voxfight_bench_table` prints every scene with the masked parts off beside the row with them on). Outside the tests every part is always on.
 pub mod ab {
-    /// Slice 2: the `Contact` rule in place of the revenge special cases, and the strike in reach at every ready blow.
+    /// Slice 2: the `Contact` rule in place of the revenge special cases.
     pub const CONTACT: u32 = 1;
     /// Slice 3: the village threat board (assignment by arrival time, shares counted from the board, bow-only threats to a bow guard).
     pub const BOARD: u32 = 2;
+    /// Slice 2: the strike in reach at every ready blow, in front of the guard (before: every 4th tick, all round).
+    pub const STRIKE: u32 = 4;
 
     #[cfg(test)]
     thread_local! {
@@ -836,7 +838,7 @@ impl World {
     /// (no creeper: user 2026-11-22, never the sword; no enderman). `reach2` is the melee goal's squared reach less the target's width. Looked at every 4th tick.
     pub(in crate::world) fn vox_guard_reach_strike(&self, e: &EntityBase, l: &LivingBase, ax: &AnimalCtx, target: u64, reach2: f64) -> Option<u64> {
         // (VOX-FIGHT-RB23, review 4.4: at every ready blow, what is in front of the guard; before, every 4th tick, all round)
-        let every = ab::on(ab::CONTACT);
+        let every = ab::on(ab::STRIKE);
         if !is_guard(ax) || !self.vox_menace_on() || (!every && (self.time + e.id as i64) % 4 != 0) {
             return None;
         }

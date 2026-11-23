@@ -5,10 +5,12 @@
 //! query, for the village's villagers, only when there is a monster): the threats (where, what, whom they hunt, whether they are at the villagers, whether a swordsman
 //! found no way to them: `BowOnly`), the village's guards, and one assignment of guards to threats, greedy by urgency and arrival:
 //!
-//! 1. a guard with its target at its feet (the `Contact` rule) keeps it;
-//! 2. the threats at the villagers first, the one nearest a villager first; then the others, the one nearest a guard first;
-//! 3. round one gives each threat its nearest able guard (a guard's current target is [`ASSIGN_HYST`] blocks nearer), round two fills the shares (`combat::caps`);
-//! 4. a creeper or a `BowOnly` threat only goes to a guard with a bow kit, and pulls the nearest one of the village whatever its distance (user 2026-11-23).
+//! 1. a guard keeps the threat it fights: the assignment changes only where a threat has nobody (few target switches);
+//! 2. the order: the threats only a bow reaches, then those at the villagers (the one nearest a villager first), then the others (nearest a guard first);
+//! 3. round one gives each threat with nobody its nearest able guard: a free one, or ([`DONOR_COST`] blocks dearer) one that is not at its own threat's feet and
+//!    whose threat has a second guard, or is not at the villagers while this one is; round two lets the free guards fill the shares (`combat::caps`);
+//! 4. a creeper or a `BowOnly` threat only goes to a guard with a bow kit, and pulls the nearest one of the village whatever its distance and whatever (not at its
+//!    feet) it fights (user 2026-11-23).
 //!
 //! The guards read it in their choice (`combat.rs`): the assigned threat is [`ASSIGNED_BONUS`] blocks cheaper, the shares are counted from the board (only guards
 //! within [`ARRIVE_COUNT`] of a threat fill it), and the spread check hands a target over when the board assigns another one. No Random draw.
@@ -17,8 +19,8 @@ use super::combat::{caps, CONTACT_DY, CONTACT_HOLD, GUARD_RADIUS, UNREACH_MON_MO
 use super::*;
 use crate::vox_ext::types::{duty, flag};
 
-/// Blocks a guard's current target is nearer in the assignment (it changes only for a clear gain).
-pub const ASSIGN_HYST: f64 = 8.0;
+/// Blocks a guard already on a threat is dearer than a free one when a threat with nobody takes a guard.
+pub const DONOR_COST: f64 = 4.0;
 /// Blocks the assigned threat is cheaper in the guard's own choice (a monster at its feet that is after it, `combat::CONTACT_BONUS`, still comes first).
 pub const ASSIGNED_BONUS: f64 = 40.0;
 /// A guard fills a threat's share only within this many blocks of it (a far guard is no help yet: review R3).
@@ -96,60 +98,68 @@ fn flat(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 /// The assignment of a board (its threats and guards filled): see the file's head. `unreach(g, t)`: guard `g` found no path to `t`.
 pub fn assign(threats: &[Threat], guards: &[BGuard], unreach: impl Fn(u64, u64) -> bool) -> Vec<(u64, u64)> {
-    let mut out: Vec<(u64, u64)> = Vec::new();
-    let mut free: Vec<usize> = Vec::new();
-    // 1. the target at its feet
-    for (i, g) in guards.iter().enumerate() {
-        let feet = g.target.and_then(|t| threats.iter().find(|x| x.id == t)).filter(|t| flat(g.pos, t.pos) <= CONTACT_HOLD && (g.pos[1] - t.pos[1]).abs() < CONTACT_DY);
-        match feet {
-            Some(t) => out.push((g.id, t.id)),
-            None => free.push(i),
-        }
-    }
-    // 2. the order: at the villagers first (the nearest to one first), then the nearest to a guard
-    let near_guard = |t: &Threat| guards.iter().map(|g| flat(g.pos, t.pos)).fold(f64::MAX, f64::min);
-    let mut order: Vec<(bool, f64, u64, usize)> = threats.iter().enumerate().map(|(i, t)| {
-        let urgent = t.near_villager || t.near_child;
-        (!urgent, if urgent { t.vill_d } else { near_guard(t) }, t.id, i)
-    }).collect();
-    order.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+    let bow_need = |t: &Threat| t.kind == MobKind::Creeper || t.bow_only;
+    let urgent = |t: &Threat| t.near_villager || t.near_child;
     let able = |g: &BGuard, t: &Threat| {
-        let bow_only = t.kind == MobKind::Creeper || t.bow_only;
-        if bow_only {
+        if bow_need(t) {
             // (a creeper or a monster only a bow reaches: a guard with a kit, at any distance in the board, no path needed: the nearest is pulled)
             return g.kit;
         }
-        let d = flat(g.pos, t.pos);
-        d <= g.range && !unreach(g.id, t.id)
+        flat(g.pos, t.pos) <= g.range && !unreach(g.id, t.id)
     };
-    let share = |t: &Threat| {
-        let c = caps(t.kind);
-        (c.0 + c.1) as usize
-    };
-    let count = |out: &[(u64, u64)], t: u64| out.iter().filter(|a| a.1 == t).count();
-    // 3. round one: each threat its nearest able guard; round two: the shares
-    for round in 0..2 {
-        for &(_, _, tid, ti) in &order {
-            let t = &threats[ti];
-            let want = if round == 0 { 1 } else { share(t) };
-            while count(&out, tid) < want {
-                let best = free
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, &gi)| able(&guards[gi], t))
-                    .map(|(k, &gi)| {
-                        let g = &guards[gi];
-                        let cost = flat(g.pos, t.pos) - if g.target == Some(tid) { ASSIGN_HYST } else { 0.0 };
-                        (cost, g.id, k)
-                    })
-                    .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-                let Some((_, gid, k)) = best else { break };
-                free.remove(k);
-                out.push((gid, tid));
-            }
+    let at_feet = |g: &BGuard, t: &Threat| flat(g.pos, t.pos) <= CONTACT_HOLD && (g.pos[1] - t.pos[1]).abs() < CONTACT_DY;
+    // 1. a guard keeps the threat it fights (the assignment changes only where a threat has nobody)
+    let mut on: Vec<Option<usize>> = guards.iter().map(|g| g.target.and_then(|t| threats.iter().position(|x| x.id == t)).filter(|&ti| able(g, &threats[ti]))).collect();
+    // 2. the order: what only a bow reaches first, then at the villagers (the nearest to one first), then the nearest to a guard
+    let near_guard = |t: &Threat| guards.iter().map(|g| flat(g.pos, t.pos)).fold(f64::MAX, f64::min);
+    let mut order: Vec<(u8, f64, u64, usize)> = threats
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let rank = if bow_need(t) { 0 } else if urgent(t) { 1 } else { 2 };
+            (rank, if rank == 1 { t.vill_d } else { near_guard(t) }, t.id, i)
+        })
+        .collect();
+    order.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+    let count = |on: &[Option<usize>], ti: usize| on.iter().filter(|o| **o == Some(ti)).count();
+    // 3. round one: a threat with nobody takes its nearest able guard: a free one, or one that is not at its own threat's feet and whose threat has another guard,
+    // is not at the villagers while this one is, or (for a bow guard) is no bow-only threat while this one is ([`DONOR_COST`] blocks dearer)
+    for &(_, _, _, ti) in &order {
+        let t = &threats[ti];
+        if count(&on, ti) > 0 {
+            continue;
+        }
+        let best = guards
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| able(g, t))
+            .filter_map(|(gi, g)| {
+                let cost = flat(g.pos, t.pos);
+                match on[gi] {
+                    None => Some((cost, g.id, gi)),
+                    Some(cur) => {
+                        let c = &threats[cur];
+                        let donor = !at_feet(g, c) && (count(&on, cur) >= 2 || (urgent(t) && !urgent(c) && !bow_need(c)) || (bow_need(t) && !bow_need(c)));
+                        donor.then_some((cost + DONOR_COST, g.id, gi))
+                    }
+                }
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        if let Some((_, _, gi)) = best {
+            on[gi] = Some(ti);
         }
     }
-    out
+    // 4. round two: the free guards fill the shares (2 swords + 1 bow, a witch twice), in the same order
+    for &(_, _, _, ti) in &order {
+        let t = &threats[ti];
+        let c = caps(t.kind);
+        while count(&on, ti) < (c.0 + c.1) as usize {
+            let best = guards.iter().enumerate().filter(|(gi, g)| on[*gi].is_none() && able(g, t)).map(|(gi, g)| (flat(g.pos, t.pos), g.id, gi)).min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            let Some((_, _, gi)) = best else { break };
+            on[gi] = Some(ti);
+        }
+    }
+    guards.iter().zip(on).filter_map(|(g, o)| o.map(|ti| (g.id, threats[ti].id))).collect()
 }
 
 impl World {
@@ -279,20 +289,33 @@ mod tests {
     }
 
     #[test]
-    fn a_guard_keeps_the_monster_at_its_feet_and_its_target_against_a_small_gain() {
+    fn a_guard_keeps_its_target_and_only_a_threat_with_nobody_takes_one_from_a_pair_or_from_afar() {
         let threats = [t(10, 3.0, 99.0), t(11, -10.0, 99.0)];
         let mut a1 = g(1, 0.0);
         a1.target = Some(11);
         let mut a2 = g(2, -2.0);
         a2.target = Some(10);
-        // guard 1 is 3 blocks from 10 and 10 from 11 (its target): 11 - 8 = 2 < 3, it keeps 11; guard 2 is 5 from 10 (its target)
+        // each has a threat: nobody changes, though guard 1 is nearer to 10
         let a = assign(&threats, &[a1.clone(), a2.clone()], |_, _| false);
         assert!(a.contains(&(1, 11)) && a.contains(&(2, 10)), "{a:?}");
-        // at its feet (3 blocks): kept whatever else
-        let mut a3 = g(3, 0.5);
-        a3.target = Some(10);
-        let a = assign(&threats, &[a3], |_, _| false);
-        assert_eq!(a, vec![(3, 10)]);
+        // both on 11: 10 has nobody, the one of the pair nearer to it goes
+        a2.target = Some(11);
+        let a = assign(&threats, &[a1.clone(), a2.clone()], |_, _| false);
+        assert!(a.contains(&(1, 10)) && a.contains(&(2, 11)), "{a:?}");
+        // but not one at its own threat's feet
+        let mut a3 = g(3, -9.0);
+        a3.target = Some(11);
+        let mut a4 = g(4, -11.0);
+        a4.target = Some(11);
+        let a = assign(&threats, &[a3, a4], |_, _| false);
+        assert_eq!(a, vec![(3, 11), (4, 11)], "both at 11's feet");
+        // a threat at the villagers with nobody takes a guard from one that is not
+        let mut urgent = t(12, 20.0, 5.0);
+        urgent.near_villager = true;
+        let mut a5 = g(5, 8.0);
+        a5.target = Some(10);
+        let a = assign(&[threats[0].clone(), urgent], &[a5], |_, _| false);
+        assert_eq!(a, vec![(5, 12)]);
     }
 
     #[test]
@@ -301,9 +324,11 @@ mod tests {
         sk.bow_only = true;
         let mut far_bow = g(2, 60.0);
         far_bow.kit = true;
+        // (busy with a zombie 2 blocks off: it is not at its feet, it is pulled)
+        far_bow.target = Some(13);
         let near_sword = g(1, 3.0);
-        let a = assign(&[sk.clone()], &[near_sword.clone(), far_bow.clone()], |_, _| false);
-        assert_eq!(a, vec![(2, 10)], "the bow guard 60 blocks off is pulled, the swordsman is not sent");
+        let a = assign(&[sk.clone(), t(13, 66.0, 99.0)], &[near_sword.clone(), far_bow.clone()], |_, _| false);
+        assert!(a.contains(&(2, 10)) && !a.iter().any(|x| x.0 == 1 && x.1 == 10), "the bow guard 60 blocks off is pulled, the swordsman is not sent: {a:?}");
         let mut cr = t(11, 0.0, 99.0);
         cr.kind = MobKind::Creeper;
         let a = assign(&[cr], &[near_sword], |_, _| false);
