@@ -504,6 +504,11 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
         if live_mons.iter().any(|o| lf.iter().any(|f| flat_d(f, o) <= 6.0) && !lg.iter().any(|g| flat_d(g, o) <= 8.0)) {
             out.uncovered += 1;
         }
+        // (VOX-FIGHT-RB23B: `FIGHT_SCENE_AT=<tick>`: the scene line of the screenshot tool, `tools/scripts/voxcombat_shots.py` `--siege`, at that tick)
+        if std::env::var("FIGHT_SCENE_AT").ok().and_then(|v| v.parse::<i64>().ok()) == Some(t) {
+            let all: Vec<u64> = guards.iter().chain(folk.iter()).chain(mons.iter()).copied().collect();
+            trace.insert(0, format!("SCENE t{t} {}", super::combat_tests::scene_dump(&w, &all)));
+        }
         if t == 12 || t == 32 {
             let v = w.vox.as_ref().unwrap();
             let bs: Vec<String> = v.rt.combat.boards.iter().map(|b| format!("rec{} g{:?} a{:?} t{:?}", b.rec, b.guards.iter().map(|g| (g.id, g.target)).collect::<Vec<_>>(), b.assign, b.threats.iter().map(|x| (x.id, x.vill_d.min(999.0) as i32)).collect::<Vec<_>>())).collect();
@@ -661,19 +666,19 @@ fn bands(scene: Scene) -> Vec<B> {
     // (known-bad scenes: the band holds today's bad number; the goal of the rebuild is in COMBAT-BENCH.md)
     let extra: Vec<B> = match scene {
         Scene::A1 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 110.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 7.0), B::Hi(M::Switches, 1.0), B::Hi(M::Idle, 20.0), B::Hi(M::FacingPct, 10.0)],
-        Scene::A2 => vec![B::Lo(M::Kills, 8.0), B::Hi(M::GuardsDead, 5.0), B::Hi(M::DmgPerKill, 18.0), B::Lo(M::Uptime, 40.0), B::Hi(M::Switches, 12.0), B::Hi(M::FacingPct, 16.0)],
+        Scene::A2 => vec![B::Lo(M::Kills, 8.0), B::Hi(M::GuardsDead, 5.0), B::Hi(M::DmgPerKill, 16.0), B::Lo(M::Uptime, 40.0), B::Hi(M::Switches, 12.0), B::Hi(M::FacingPct, 16.0)],
         Scene::A3 => vec![
             B::Lo(M::Kills, 38.0),
             B::Lo(M::Cleared, 5.0),
-            B::Hi(M::Clear, 270.0),
+            B::Hi(M::Clear, 250.0),
             B::Hi(M::FolkDead, 0.0),
             B::Hi(M::GuardsDead, 0.0),
             B::Hi(M::DmgPerKill, 9.0),
             B::Lo(M::Uptime, 50.0),
-            B::Hi(M::Switches, 18.0),
+            B::Hi(M::Switches, 14.0),
             B::Hi(M::Idle, 60.0),
         ],
-        Scene::A4 => vec![B::Lo(M::Kills, 30.0), B::Lo(M::Cleared, 5.0), B::Hi(M::Clear, 340.0), B::Hi(M::FolkDead, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Uncovered, 550.0), B::Hi(M::Switches, 18.0), B::Hi(M::Idle, 40.0)],
+        Scene::A4 => vec![B::Lo(M::Kills, 30.0), B::Lo(M::Cleared, 5.0), B::Hi(M::Clear, 300.0), B::Hi(M::FolkDead, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Uncovered, 200.0), B::Hi(M::Switches, 18.0), B::Hi(M::Idle, 40.0)],
         Scene::A5 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::KillTime, 90.0), B::Hi(M::PathPerKill, 25.0), B::Hi(M::FacingPct, 10.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Booms, 0.0)],
         // (user decision 2026-11-23: on a lit fuse every guard steps out: nobody in the blast)
         Scene::A6 => vec![B::Hi(M::GuardsDead, 0.0), B::Hi(M::InBlast, 0.0), B::Hi(M::Booms, 0.0), B::Hi(M::PathPerKill, 1500.0)],
@@ -683,7 +688,7 @@ fn bands(scene: Scene) -> Vec<B> {
         Scene::A8c => vec![B::Hi(M::GuardsDead, 0.0), B::Hi(M::Idle, 4800.0)],
         Scene::A9 => vec![B::Lo(M::Kills, 10.0), B::Hi(M::Clear, 165.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 8.0), B::Hi(M::Switches, 8.0), B::Hi(M::FacingPct, 16.0)],
         Scene::A10 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 90.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DoorJam, 0.0), B::Hi(M::Idle, 60.0)],
-        Scene::A11 => vec![B::Lo(M::Kills, 28.0), B::Lo(M::Cleared, 5.0), B::Hi(M::Clear, 320.0), B::Hi(M::FolkDead, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Passive, 2.0)],
+        Scene::A11 => vec![B::Lo(M::Kills, 28.0), B::Lo(M::Cleared, 5.0), B::Hi(M::Clear, 260.0), B::Hi(M::FolkDead, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Passive, 2.0)],
     };
     b.extend(extra);
     b
