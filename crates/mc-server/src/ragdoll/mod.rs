@@ -427,6 +427,16 @@ impl Net {
         self.ragdoll_send(eid, nid, ch::encode_down(&ch::Down::End { entity: nid, feet }));
     }
 
+    /// Player `idx` is teleported (a command, a correction): a living player's body ends where the teleport puts it.
+    pub(crate) fn ragdoll_teleported(&mut self, idx: usize, to: [f64; 3]) {
+        let nid = self.players[idx].network_id;
+        if matches!(self.ragdolls.get(&nid), Some(Ragdoll { kind: Kind::Player { dead: false, .. }, .. })) {
+            if let Some(rd) = self.ragdolls.remove(&nid) {
+                self.ragdoll_end_message(rd.eid, nid, to);
+            }
+        }
+    }
+
     /// Player `pidx` now tracks `nid` (or just listed the channel): a ragdoll's last pose.
     pub(crate) fn ragdoll_state_to(&mut self, pidx: usize, nid: i32) {
         let Some(data) = self.ragdolls.get(&nid).and_then(|r| r.last_pose.clone()) else { return };

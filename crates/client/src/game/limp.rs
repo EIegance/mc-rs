@@ -187,10 +187,12 @@ impl Game {
                         // (a corpse or a dead player's body stays past its 20th death tick until the end)
                         w.ragdoll_hold.insert(id);
                     }
+                    eprintln!("[ragdoll] body of entity {entity} starts ({} parts{})", parts.len(), if own { ", own" } else { "" });
                     self.ragdoll.streamed.insert(id, crate::ragdoll::stream::Streamed::new(feet, flags, &parts, yaw, half));
                 }
             }
             Down::End { feet, .. } => {
+                eprintln!("[ragdoll] body of entity {entity} ends");
                 if let Some(s) = self.ragdoll.streamed.get_mut(&id) {
                     s.end(feet);
                 }

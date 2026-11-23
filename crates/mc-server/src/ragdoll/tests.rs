@@ -266,3 +266,15 @@ fn a_corpse_rests_then_goes() {
     assert!(s.net().ragdolls.values().all(|r| r.eid != z));
     assert!(!s.world.ragdoll_hold.contains(&z));
 }
+
+#[test]
+fn a_teleport_ends_the_body() {
+    let (mut s, a, b, _c, nid) = three();
+    up(&mut s, a, ch::Up::Collapse);
+    s.tick();
+    got(&mut s, b);
+    s.with_net(|n, w| n.handler_teleport(w, a, 100.5, 80.0, 100.5, 0.0, 0.0));
+    assert!(!s.net().ragdolls.contains_key(&nid));
+    s.tick();
+    assert_eq!(ends(&got(&mut s, b)), 1, "the viewer is told");
+}

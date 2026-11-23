@@ -52,6 +52,10 @@ impl Net {
     /// `ServerPlayNetworkHandler.teleport(x, y, z, yaw, pitch)`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn handler_teleport(&mut self, world: &mut World, idx: usize, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) {
+        // RAGDOLL V2 (not vanilla; nothing while no ragdoll exists): a teleport ends the player's body (the get-up's own teleport comes after its end)
+        if !self.ragdolls.is_empty() {
+            self.ragdoll_teleported(idx, [x, y, z]);
+        }
         let tick = self.ticks;
         let eid = self.players[idx].eid;
         if std::env::var_os("MC_TRACE_MOVE").is_some() {
