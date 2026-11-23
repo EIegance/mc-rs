@@ -16,8 +16,10 @@ Decisions (closest to the spec, open to change):
 1. The swordsman's cover (`vox_cover_cell`) stays a pick of a guard with no target: its maps are slice 4, and it never runs for a fighting guard.
 2. A guard with no target that stepped out of an idle creeper's range holds there facing it while the creeper is within 6.5 + 3 (`EVADE_HOLD`; not for a
    creeper that hunts: it walks in, the guard keeps backing off). A5's walk per kill 93 -> 16.
-3. Accepted regressions of the yield (an A/B with the schedule beside the attack goal again gives the old numbers exactly): A8b clear 602 -> 761, A10 idle
-   71 -> 186, siege switches 0.076 -> 0.125. The schedule's alert walk did part of the approach; the approach is the board's (slices 3-4). Bands moved with reasons.
+3. Three things leaned on the schedule running beside the attack goal (A/B-proven): the far archer's vantage walk (A8b), the door queue order (A10), a fighting
+   patrol leader's hand-out (siege switches). Fixes: the Vantage intent searches again from a cell without a line (`vantage::RESEARCH` = 2 a fight, a
+   `Fight::vantage_tries` field), a guard 1 block nearer a door than its claimer takes the claim (`combat.rs` `DOOR_NEARER`), a fighting leader on patrol hands out
+   targets from the patrol target hook. A8b 602 -> 604, A10 clear 88 -> 74; still worse within bands: A4 uncov, A11 clear, A6 path, A1 dmg/k (COMBAT-BENCH.md).
 4. An off-duty guard (pick `None`) no longer steps back from an unlit creeper (the blast pick ran before the duty check); a lit fuse still sends villagers away.
 5. Backing off keeps the look on the creeper, but the body turns to the walk (vanilla 75-degree head clamp): facing while backing needs a strafe walk.
 6. Slice 2 (the Contact rule in place of `vox_guard_keeps_focus`) did not fall out of this one: not done.

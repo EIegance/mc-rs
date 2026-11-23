@@ -94,8 +94,11 @@ clear <= 760; A9 clear <= 165; A11 pas <= 2.
 ## After vox-fight-rb1 (2026-11-23; combat rebuild slice 1, `docs/decisions/pending/vox-fight-rb1.md`)
 
 New column `sch`: guard-ticks with a monster as target while the schedule goal ran (the fight record owns a fighting guard: band 0 in every scene). Before
-(the vox-guard-fight-3 tip 9af4a857d, the table above) it was 25 / 41 / 251 / 248 / 15 / 0 / 25 / - / 40 / - / 38 / 150 / - in A1..A11: the schedule's walk
-(alert cell, house answer, rounds) ran beside the attack goal for a few ticks at each start of it.
+(the vox-guard-fight-3 tip 9af4a857d, the table above) it was 25 / 41 / 251 / 248 / 15 / 0 / 25 / - / 40 / - / 38 / 150 / - in A1..A11: the schedule ran beside
+the attack goal for a few ticks at each start of it, and three things leaned on that by accident (an A/B with the yield off on one thread gave the old numbers
+exactly): the far archer's walk to a line of sight (A8b), the door queue's order (A10: the stall let the first guard pass) and a fighting patrol leader's
+hand-out (siege switches). Each got a fix of its own: the Vantage intent holds (from a cell without a line the archer searches again, up to 2 times a fight,
+instead of chasing under the ledge), a guard 1 block nearer a door than its claimer takes the claim, and a fighting patrol leader goes on handing out targets.
 
 ```
 scn  what                         kills clr clear  kill vd gd dmg/k up% path/k sw  idle fac% blast  swC swCt uncov pas jam sch
@@ -107,21 +110,18 @@ A5   zombie + idle creeper 5 off   5/10 0/5   600    69  0  0   5.6  112   15.6 
 A6   creeper hunts, no archer      0/5  0/5  1200     0  0  0   0.0    0 1443.2   0    66    0  0/0    0    0     0  0    0   0
 A7   creeper hunts, 1 archer       5/5  5/5   188     0  0  0   0.0  714   63.0   0    30    6  0/0    0    0     0  0    0   0
 A8a  ledge skeleton, archer near   5/5  5/5   428   428  0  0   0.0    0   20.4   0  1024    0  0/0    0    0     0  0    0   0
-A8b  ledge skeleton, archer away   5/5  5/5   761   761  0  0   0.0    0   46.1   0  2223    0  0/0    0    0     0  0    0   0
+A8b  ledge skeleton, archer away   5/5  5/5   604   604  0  0   0.0    0   44.3   0  1527    0  0/0    0    0     0  0    0   0
 A8c  ledge skeleton, no archer     0/5  0/5  1200  1200  0  0   0.0    0  125.7   0  4286    0  0/0    0    0     0  0    0   0
 A9   hit from behind              10/10 5/5   137   137  0  0   6.5  108    9.9   5     0    5  0/0    0    0     0  0    0   0
-A10  6 guards, door, zombie in     5/5  5/5   106   106  0  0   3.9   38   33.9   0   186    0  0/0    0    0     0  0    0   0
+A10  6 guards, door, zombie in     5/5  5/5    74    74  0  0   5.2  110   35.8   0    48    0  0/0    0    0     0  0    0   0
 A11  siege: spiders+witch         30/30 5/5   273   273  0  0   4.3   80   28.0  11    18    4  0/0    0    0     0  1    0   0
 ```
 
-Better: A5 path/k 92.6 -> 15.6 (a guard with no target that stepped out of an idle creeper's range stays out, facing it, instead of walking its round back in;
-its `idle` 746 -> 2356 is that hold), A2 kills 8 -> 9 and dmg/k 16.2 -> 14.4, A3 sw 17 -> 15, A8a clear 501 -> 428 and idle 1389 -> 1024, A6 idle 327 -> 66, `sch`
-0 everywhere. Worse (explained, the bands moved with the reason in `bands()`): A8b clear 602 -> 761 and A10 idle 71 -> 186 / clear 88 -> 106: a guard with a target
-is moved by its attack goal alone now; before, the schedule's alert walk or house answer ran beside it for a few ticks at each start and did part of the approach.
-An A/B with the schedule allowed beside the attack goal again gave back exactly the old numbers, so this is the yield, not the record. The approach belongs to
-the board's assignment (review slices 3-4). Also moved: A4 uncov 437 -> 525 (band 550), A1 dmg/k 5.2 -> 6.5 (band 7), A6 path/k 1314 -> 1443 (band 1500: the
-hunted guard's laps, slice 5), A11 clear 253 -> 273 (band 320); `voxcombat_siege...` switches/s 0.076 -> 0.125 at 13490 (bound 0.1 -> 0.15).
-Bands tightened: A2 kills >= 8, dmg/k <= 18; A3 sw <= 18; A5 path/k <= 25; A8a clear <= 530; every scene `sch` = 0.
+Better: A10 clear 88 -> 74, idle 71 -> 48; A5 path/k 92.6 -> 15.6 (a guard with no target that stepped out of an idle creeper's range stays out facing it
+instead of walking its round back in; its `idle` 746 -> 2356 is that hold); A8a clear 501 -> 428, idle 1389 -> 1024; A2 kills 8 -> 9, dmg/k 16.2 -> 14.4; A3 sw
+17 -> 15, idle 23 -> 15; A6 idle 327 -> 66; A1 clear 88 -> 83; `sch` 0 everywhere. Same: A8b 602 -> 604. Still worse, within their bands: A4 uncov 437 -> 525,
+A11 clear 253 -> 273, A6 path/k 1314 -> 1443 (the hunted guard's laps, slice 5), A1 dmg/k 5.2 -> 6.5 (with the quicker kill), A7 fac% 2 -> 6.
+Bands tightened: A2 kills >= 8, dmg/k <= 18; A3 sw <= 18; A5 path/k <= 25; A8a clear <= 530; A10 clear <= 90, idle <= 60; every scene `sch` = 0.
 
 ## Bands (in `bands()`)
 
