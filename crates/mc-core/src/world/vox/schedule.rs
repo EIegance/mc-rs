@@ -220,6 +220,11 @@ impl World {
                 }
                 return none;
             }
+            // (VOX-BELL-SPREAD, user: gatherings are attended "most, by need": a villager in the middle of a work visit with the goods of its trade is busy with urgent work and
+            // stays at it; the others come, a crowd past the seats of the area stays at its own place)
+            if phase == PHASE_GATHER && v.flags & flag::CARRY != 0 {
+                return none;
+            }
             if let Some(r) = self.vox_plaza_gather(cfg, e, v) {
                 // (VOX-BELL-SPREAD: the area has no free seat: the villager stays with its own schedule instead of piling up)
                 return if r.0 == PHASE_NONE { none } else { r };
