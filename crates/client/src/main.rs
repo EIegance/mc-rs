@@ -1046,6 +1046,8 @@ struct App {
     /// grabs, warps or hides the mouse, so a background test client never steals the user's keyboard, cursor or focus.
     no_focus: bool,
     has_focus: bool,
+    /// An instant dimension trip left the player's open screens alone (DS3): the arrival does not close them either.
+    travel_kept: bool,
     /// The scaled size the current screen was initialised with.
     screen_size: (i32, i32),
     /// `TitleScreen.RANDOM` (a static `new Random()`): seeded from the clock.
@@ -1298,6 +1300,29 @@ impl App {
                 let _ = window.set_cursor_position(winit::dpi::PhysicalPosition::new(size.width / 2, size.height / 2));
             }
             window.set_cursor_visible(!grab);
+        }
+    }
+
+    /// Whether the window may take the mouse: vanilla's `Display.isActive()`. A test window and a screenshot run count as active (they never grab anyway).
+    fn active_window(&self) -> bool {
+        self.has_focus || self.no_focus || self.screenshot.is_some()
+    }
+
+    fn pause_on_lost_focus(&self) -> bool {
+        self.ctx.as_ref().is_some_and(|c| c.options.pause_on_lost_focus)
+    }
+
+    /// The screens and the mouse after a dimension arrival (`instant_travel::arrival`).
+    fn apply_arrival(&mut self, a: instant_travel::Arrival, event_loop: &ActiveEventLoop) {
+        if a.clear {
+            self.clear_stack();
+        }
+        if a.grab {
+            self.set_grab(true);
+        }
+        if a.pause {
+            self.set_grab(false);
+            self.handle(Action::Open(Box::new(game::GameMenuScreen::new())), event_loop);
         }
     }
 
@@ -2406,18 +2431,25 @@ impl App {
             return;
         }
         if again {
-            // `openScreen(new DownloadingTerrainScreen)` closes whatever screen is open; with instant travel (not vanilla) no screen follows
-            self.clear_stack();
             if instant_travel::shows_screen(instant_travel::enabled()) {
+                // `openScreen(new DownloadingTerrainScreen)` closes whatever screen is open
+                self.clear_stack();
                 self.stack.push(Box::new(connect::DownloadingTerrainScreen::new()));
                 self.init_top();
                 self.set_grab(false);
+                self.travel_kept = false;
             } else {
-                self.set_grab(true);
+                // instant travel (not vanilla): no screen follows, and what the player opened meanwhile (chat, inventory, the pause menu) stays;
+                // only the death screen closes
+                let top_is_death = self.stack.last().is_some_and(|s| s.is_death());
+                self.apply_arrival(instant_travel::arrival(top_is_death, self.stack.len(), self.active_window(), self.pause_on_lost_focus()), event_loop);
+                self.travel_kept = !top_is_death;
             }
         }
         if entered {
-            self.resume();
+            // (a trip that kept the player's screens does not close them now either)
+            let kept = std::mem::take(&mut self.travel_kept);
+            self.apply_arrival(instant_travel::arrival(!kept, self.stack.len(), self.active_window(), self.pause_on_lost_focus()), event_loop);
         }
         // handleGameEvent 4: `openScreen(new CreditsScreen())`
         if credits {
@@ -5799,6 +5831,7 @@ fn main() {
         grabbed: false,
         no_focus: test_window,
         has_focus: !test_window,
+        travel_kept: false,
         screen_size: (0, 0),
         random: mc_jvm::JavaRandom::new(clock_seed()),
         screenshot: arg("--screenshot").map(|p| (p.into(), arg("--frames").and_then(|s| s.parse().ok()).unwrap_or(60))),
