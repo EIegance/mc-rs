@@ -8,6 +8,7 @@
 #![allow(clippy::arc_with_non_send_sync)]
 
 pub mod adopt;
+pub mod attend; // VOX places P4
 pub mod barracks;
 pub mod beats;
 pub mod bell;

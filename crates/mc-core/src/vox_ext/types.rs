@@ -287,6 +287,8 @@ pub mod flag {
     pub const FIGHTING_NOW: i32 = 1 << 14;
     /// VOX-CLERIC-SUMMON: a master cleric is casting its summon (a runtime bit for the clients, metadata index 17 bit 18: the arms raised; never saved).
     pub const CASTING_NOW: i32 = 1 << 15;
+    /// VOX places P4: the villager is below half its health (a runtime bit `attend.rs` keeps every 20 ticks; a hurt villager stays away from gatherings and goes home; never saved).
+    pub const HURT_NOW: i32 = 1 << 16;
 }
 
 /// A guard's duty state (`VoxVillager::duty`, `Vox.Duty`): `off -> gearing (at the post) -> on -> ungearing (at the post) -> off` (ALPHA5 1.2).

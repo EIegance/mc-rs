@@ -11,6 +11,7 @@ use crate::block_entity::BlockEntity;
 use crate::vox_ext::chronicle;
 use crate::vox_ext::events as ev;
 use crate::vox_ext::events::show_kind;
+use super::places::{Ask, AnchorKey, Claim, Kind, Prio};
 use crate::vox_ext::types::{act, flag};
 
 /// The bell's ring (A3-1 ships `sound/bp/bell/ring.ogg` with the bell block).
@@ -445,7 +446,7 @@ impl World {
     }
 
     /// The schedule override of an event (the alarm: bed early, run to the bell; the gather shows): `Some((PHASE_EVENT, bell))`. Called first in `vox_override_pick`.
-    pub(in crate::world) fn vox_events_pick(&mut self, cfg: &VoxConfig, v: &VoxVillager, ax: &AnimalCtx, tod: i32) -> Option<(u8, (i32, i32, i32))> {
+    pub(in crate::world) fn vox_events_pick(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, ax: &AnimalCtx, tod: i32) -> Option<(u8, (i32, i32, i32))> {
         let ri = self.vox_events_night_look(cfg, ax, tod)?;
         let now = self.time;
         let vox = self.vox.as_ref()?;
@@ -473,9 +474,67 @@ impl World {
         }
         let (from, to) = ev::window(kind, cfg);
         if now < end && tod >= from && tod < to && self.vox_player_near(bell, cfg.events_show_range) {
-            return Some((super::schedule::PHASE_EVENT, pos(bell)));
+            // (VOX places P4: attended "most, by need": the busy keep their work, the hurt go home, everyone else comes; the seat is claimed by `vox_goto`)
+            return match self.vox_attend(cfg, e, v, super::attend::Gathering::Show(kind)) {
+                None => Some((super::schedule::PHASE_EVENT, pos(bell))),
+                Some(super::attend::Away::Home) => v.bed.map(|b| (super::schedule::PHASE_EVENT, pos(b))),
+                Some(super::attend::Away::Busy) => None,
+            };
         }
         self.vox_birth_pick(cfg, v, ax, vid, tod)
+    }
+
+    /// The cell a `PHASE_EVENT` goal walks to (VOX places P3, audit F5): at the villager's own bell a seat of the places service, never the bell block or the floor under it:
+    /// the ringer of the alarm and the Consul on his errand take the rope's seat, the garrison an outer seat of the heart (it looks outward), the wedding pair the two front
+    /// seats (each looks at the other), everyone else a seat of the heart of its gather group; a village with no area uses the ring round the bell. `None`: the place is full
+    /// (or not built yet this tick): the goal does not start and the villager keeps its own day. Every other target (a refuge house, a home, a post) is walked to as it is.
+    pub(in crate::world) fn vox_event_goto(&mut self, e: &EntityBase, ax: &AnimalCtx, t: (i32, i32, i32)) -> Option<(i32, i32, i32)> {
+        let Some(v) = ax.vil.vox.as_deref() else { return Some(t) };
+        let Some(bell) = v.bell.filter(|b| (b[0], b[1], b[2]) == t) else { return Some(t) };
+        let Some(ri) = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a)) else { return Some(t) };
+        let Some(vox) = self.vox.as_ref() else { return Some(t) };
+        let (cfg, vid, now, day) = (vox.cfg.clone(), vox.villages[ri].id, self.time, self.day_time / 24000);
+        let alarm = ev::alarm_active(vox.rt.alarm.get(&vid).copied(), now);
+        let ringer = vox.rt.show_step.get(&key(vid, K_RINGER)).copied();
+        let show = vox.rt.show.get(&vid).copied();
+        let ringing = alarm && ringer.is_some() && v.bed.map(bed_key) == ringer;
+        let consul = v.prof == Prof::Consul && (alarm || show.is_none());
+        let garrison = alarm && v.prof == Prof::Guard;
+        let pair = show.is_some_and(|(k, _)| k == show_kind::WEDDING) && vox.rt.moments.pairs.get(&vid).is_some_and(|p| p.contains(&e.id));
+        let vk = super::plaza::plaza_key(bell);
+        let at = |c: super::places::PCell| Some((c[0], c[1], c[2]));
+        let seat = |c: Claim| match c {
+            Claim::Seat { cell, .. } | Claim::Queue { cell, .. } => at(cell),
+            _ => None,
+        };
+        if ringing || consul {
+            return seat(self.place_claim(vk, e.id, AnchorKey { kind: Kind::Rope, at: bell }, Prio::Role, 0, 0));
+        }
+        if cfg.parts.work {
+            self.plaza_ensure(&cfg, bell, day);
+        }
+        let Some((group, centre)) = self.plaza_show_group(bell, e) else {
+            return seat(self.vox_ring_claim(e, t));
+        };
+        let heart = AnchorKey { kind: Kind::Heart, at: bell };
+        let claim = if pair {
+            self.place_claim(vk, e.id, AnchorKey { kind: Kind::Front, at: bell }, Prio::Role, super::places::STALL_GROUP - 1 - (vid as u16 & 0x3fff), 0)
+        } else if garrison {
+            self.place_ask(vk, e.id, heart, Prio::Role, group, centre, Ask { outer: true, ..Ask::default() })
+        } else {
+            self.place_claim(vk, e.id, heart, Prio::Social, group, centre)
+        };
+        seat(claim)
+    }
+
+    /// The cell a show's guest looks at from its seat: the bell for the ringer, the toll and the funeral, the other of the pair at a wedding, outward for the garrison, else
+    /// the nearest villager (`places.rs` `place_face`).
+    fn vox_event_face(&self, e: &EntityBase, show: Option<(u8, i64)>, ringing: bool, bell: (i32, i32, i32)) -> Option<(i32, i32, i32)> {
+        let rope = matches!(self.place_of(e.id), Some((k, _)) if k.kind == Kind::Rope);
+        if ringing || rope || show.is_some_and(|(k, _)| k == show_kind::FUNERAL) {
+            return Some(bell);
+        }
+        self.place_face(e, e.id).map(|c| (c[0], c[1], c[2]))
     }
 
     /// The guards' part of an event, called first in `vox_guard_pick` (E1's pick): while the alarm rings the garrison guards, and the billeted guards in their sleep
@@ -513,7 +572,8 @@ impl World {
         nav: &mut Navigation,
         ax: &mut AnimalCtx,
         target: (i32, i32, i32),
-        _spot: &mut Option<(i32, i32, i32)>,
+        goto: (i32, i32, i32),
+        spot: &mut Option<(i32, i32, i32)>,
         timer: &mut i32,
     ) {
         let Some(ri) = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a)) else { return };
@@ -526,8 +586,10 @@ impl World {
         // (VOX-BELL-SPREAD: a show gathers on the floor under a hanging bell, not at the bell block up in the air)
         // (only for the village's own bell: `PHASE_EVENT` is also the walk to a refuge house, a child's far cell, a garrison post)
         let at_bell = ax.vil.vox.as_deref().and_then(|v| v.bell).is_some_and(|b| (b[0], b[1], b[2]) == target);
-        let (bx, by, bz) = if at_bell { self.vox_bell_floor(target) } else { target };
-        if super::schedule::dist2(e, bx as f64 + 0.5, by as f64, bz as f64 + 0.5) > 25.0 {
+        // (VOX places P3: at the own bell the goal's `goto` is the villager's seat, reached to a block; the bell's floor is only the walk of a village with no seat to give)
+        let seated = at_bell && goto != target;
+        let (bx, by, bz) = if seated { goto } else if at_bell { self.vox_bell_floor(target) } else { target };
+        if super::schedule::dist2(e, bx as f64 + 0.5, by as f64, bz as f64 + 0.5) > if seated { 1.0 } else { 25.0 } {
             *timer -= 1;
             if *timer <= 0 || nav.is_done() {
                 *timer = 40;
@@ -538,6 +600,13 @@ impl World {
             }
             super::show::set_event_activity(ax, act::IDLE);
             return;
+        }
+        if seated {
+            // (on its seat the walk is over; it looks where the seat says, asked again every 40 ticks)
+            nav.path = None;
+            if spot.is_none() || (now + e.id as i64) % 40 == 0 {
+                *spot = self.vox_event_face(e, show, ringing, target);
+            }
         }
         // VOX-THREATS hook 7b: the Consul who knows reaches the rope: the alarm (or, hurt, he goes home)
         if self.vox_threat_consul_at_bell(e, l, ax, ri, target) {
@@ -556,6 +625,10 @@ impl World {
             return;
         }
         if self.vox_birth_stand(cfg, e, ax, vid, target) {
+            return;
+        }
+        // (a goal to a refuge or a home has no part in the show)
+        if !at_bell {
             return;
         }
         let Some((kind, _)) = show else { return };

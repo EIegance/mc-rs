@@ -56,6 +56,8 @@ pub enum Kind {
     BedFoot,
     /// One exact cell (a beat's place): the cell is the seat.
     Spot,
+    /// The wedding pair's two seats, the two heart seats nearest to the bell's floor, each facing the other (P3).
+    Front,
 }
 
 /// The key of an anchor: its kind and the cell it is built at (the bell, the stall's spot).
@@ -110,6 +112,8 @@ pub struct Hold {
     pub centre: u8,
     pub last: i64,
     pub since: i64,
+    /// The seat was asked for on the outer side of the area (the garrison): its face is `Outward`.
+    pub out: bool,
 }
 
 /// What a claim may ask besides the anchor, the priority and the group.
@@ -123,6 +127,10 @@ pub struct Ask {
     pub hint: Option<PCell>,
     /// The village's heart block, for a village the table does not know yet (the side of a chest's waiting cells).
     pub heart: Option<PCell>,
+    /// The outer seats first, and the holder looks away from the anchor (the garrison at the alarm, P3).
+    pub outer: bool,
+    /// Only this cell (a step along the heart's seats, P4).
+    pub only: Option<PCell>,
 }
 
 /// The answer of a claim.
@@ -346,6 +354,18 @@ impl World {
         Some(Anchor { key, floor: spot, seats, by_centre, centres: Vec::new(), queue, waiting: Vec::new(), cap: 0, spaced: true, dead: vec![false; n], day: 0 })
     }
 
+    /// The wedding pair's seats (P3): the heart seat nearest to the bell's floor and the heart seat nearest to that one, each facing the other (no block reads).
+    fn places_front(vp: &VillagePlaces, key: AnchorKey) -> Option<Anchor> {
+        let heart = &vp.anchors[*vp.index.get(&AnchorKey { kind: Kind::Heart, at: key.at })? as usize];
+        let c = heart.floor;
+        let mut by: Vec<PCell> = heart.seats.iter().map(|s| s.cell).collect();
+        by.sort_by_key(|x| (d2xz(*x, c), x[0], x[2], x[1]));
+        let a = *by.first()?;
+        let b = by.iter().copied().skip(1).min_by_key(|x| (d2xz(*x, a), d2xz(*x, c), x[0], x[2], x[1]))?;
+        let seats = vec![Seat { cell: a, face: Face::Point(b), bias: 0 }, Seat { cell: b, face: Face::Point(a), bias: 0 }];
+        Some(Anchor { key, floor: c, seats, by_centre: vec![vec![0, 1]], centres: Vec::new(), queue: Vec::new(), waiting: Vec::new(), cap: 2, spaced: false, dead: vec![false; 2], day: 0 })
+    }
+
     /// The standable cell at the column of `(x, z)` near `y` (the feet level, a step down, a step up).
     fn places_cell_at(&mut self, x: i32, y: i32, z: i32) -> Option<PCell> {
         [0, -1, 1].into_iter().map(|dy| [x, y + dy, z]).find(|c| self.vox_step_cell_ok(c[0], c[1], c[2]))
@@ -478,6 +498,7 @@ impl World {
             Kind::Heart => None,
             Kind::Rope => Some(self.places_rope(a)),
             Kind::Stall(_) => self.places_stall(vk, vp, a),
+            Kind::Front => Self::places_front(vp, a),
             Kind::Ring => Some(self.places_ring(a)),
             Kind::Chest => Some(self.places_chest(a, vp.heart.or(ask.heart))),
             Kind::Station => Some(self.places_station(a)),
@@ -514,7 +535,7 @@ impl World {
         let day = self.day_time / 24000;
         let Some(v) = self.vox.as_mut() else { return Claim::Full };
         let mingle = i64::from(v.cfg.plaza_mingle_ticks.max(100));
-        let needs_heart = matches!(a.kind, Kind::Heart | Kind::Stall(_));
+        let needs_heart = matches!(a.kind, Kind::Heart | Kind::Stall(_) | Kind::Front);
         // (a villager is at one place at a time, also across two villages' tables)
         if let Some(old) = v.rt.places.of.get(&id).copied().filter(|o| *o != vk) {
             if let Some(vp) = v.rt.places.villages.get_mut(&old) {
@@ -563,7 +584,7 @@ impl World {
 
     #[allow(clippy::too_many_arguments)]
     fn places_claim_in(&mut self, vp: &mut VillagePlaces, vk: i32, id: u64, a: AnchorKey, prio: Prio, group: u16, centre: u8, ask: &Ask, now: i64, mingle: i64, day: i64) -> (Claim, bool) {
-        let heart_kind = matches!(a.kind, Kind::Heart | Kind::Stall(_));
+        let heart_kind = matches!(a.kind, Kind::Heart | Kind::Stall(_) | Kind::Front);
         // the anchor: built at its first claim of the day (a small one again on a new day)
         let idx = match vp.index.get(&a).copied() {
             Some(i) => i as usize,
@@ -666,7 +687,7 @@ impl World {
                 let cell = vp.anchors[idx].seats[s].cell;
                 let face = vp.anchors[idx].seats[s].face;
                 vp.taken.insert(xz(cell), (id, group));
-                vp.holds.insert(id, Hold { anchor: idx as u16, pos: Pos::Seat(s as u16), prio, group, centre, last: now, since: now });
+                vp.holds.insert(id, Hold { anchor: idx as u16, pos: Pos::Seat(s as u16), prio, group, centre, last: now, since: now, out: ask.outer });
                 vp.full_until.remove(&(id, idx as u16));
                 (Claim::Seat { cell, face }, false)
             }
@@ -678,11 +699,12 @@ impl World {
     #[allow(clippy::too_many_arguments)]
     fn places_scan(&mut self, vp: &mut VillagePlaces, idx: usize, id: u64, prio: Prio, group: u16, centre: u8, ask: &Ask, now: i64) -> Option<(usize, Option<u64>)> {
         let kind = vp.anchors[idx].key.kind;
-        let rope_or_stall = matches!(kind, Kind::Rope | Kind::Stall(_));
+        let rope_or_stall = matches!(kind, Kind::Rope | Kind::Stall(_) | Kind::Front);
         let ci = centre as usize % vp.anchors[idx].by_centre.len().max(1);
         let n = vp.anchors[idx].by_centre.get(ci).map_or(0, Vec::len);
         let spaced = vp.anchors[idx].spaced;
-        let order: Option<Vec<u16>> = ask.near.map(|(x, z)| {
+        let outer: Option<Vec<u16>> = ask.outer.then(|| vp.anchors[idx].by_centre.get(ci).map(|o| o.iter().rev().copied().collect()).unwrap_or_default());
+        let order: Option<Vec<u16>> = outer.or_else(|| ask.near.map(|(x, z)| {
             let a = &vp.anchors[idx];
             let cost = |s: u16| {
                 let seat = &a.seats[s as usize];
@@ -691,8 +713,10 @@ impl World {
             let mut o = a.by_centre.get(ci).cloned().unwrap_or_default();
             o.sort_by(|p, q| cost(*p).total_cmp(&cost(*q)).then(p.cmp(q)));
             o
-        });
-        for k in 0..n.min(TRIES) {
+        }));
+        // (a step to one named seat looks at the whole list)
+        let lim = if ask.only.is_some() { n } else { n.min(TRIES) };
+        for k in 0..lim {
             let s = match &order {
                 Some(o) => o[k],
                 None => vp.anchors[idx].by_centre[ci][k],
@@ -701,14 +725,14 @@ impl World {
                 continue;
             }
             let cell = vp.anchors[idx].seats[s].cell;
-            if ask.not == Some(cell) {
+            if ask.not == Some(cell) || ask.only.is_some_and(|o| o != cell) {
                 continue;
             }
             let mut evict_of = None;
             if let Some(&(o, _)) = vp.taken.get(&xz(cell)) {
                 if o != id && live(self, &vp.holds, o, now) {
                     // (the keeper's seat of a stall, and the rope: the owner takes it from a lower priority)
-                    let evict = rope_or_stall && (matches!(kind, Kind::Rope) || s == 0) && vp.holds.get(&o).is_some_and(|h| h.prio < prio);
+                    let evict = rope_or_stall && (matches!(kind, Kind::Rope | Kind::Front) || s == 0) && vp.holds.get(&o).is_some_and(|h| h.prio < prio);
                     if !evict {
                         continue;
                     }
@@ -747,7 +771,7 @@ impl World {
             };
             if let Some(n) = n {
                 let since = if queued { vp.holds.get(&id).map_or(now, |h| h.since) } else { now };
-                vp.holds.insert(id, Hold { anchor: idx as u16, pos: Pos::Queue(n as u8), prio, group, centre, last: now, since });
+                vp.holds.insert(id, Hold { anchor: idx as u16, pos: Pos::Queue(n as u8), prio, group, centre, last: now, since, out: false });
                 return (Claim::Queue { cell: vp.anchors[idx].queue[n], n: n as u8 }, false);
             }
         }
@@ -767,11 +791,60 @@ impl World {
         let a = vp.anchors.get(h.anchor as usize)?;
         let Pos::Seat(s) = h.pos else { return None };
         let (key, own) = (a.key, a.seats[s as usize].cell);
-        let ask = Ask { near: Some((e.x, e.z)), not: Some(own), ..Ask::default() };
+        let ask = Ask { near: Some((e.x, e.z)), not: Some(own), outer: h.out, ..Ask::default() };
         match self.place_ask(vk, e.id, key, h.prio, h.group, h.centre, ask) {
             Claim::Seat { cell, .. } if cell != own => Some(cell),
             _ => None,
         }
+    }
+
+    /// A triggered move (P4, audit F7): the villager standing on a heart seat steps ONE seat along, the next free seat counter-clockwise round its centre within about
+    /// 70 degrees and 3 blocks of the same radius (so the way never crosses the heart: the chord of two seats that far from the bell and that close in angle keeps well over
+    /// 2 blocks from it). `None` when no such seat is free; the old seat is kept then. The new seat is the villager's hold at once.
+    pub(in crate::world) fn place_step(&mut self, e: &EntityBase) -> Option<PCell> {
+        let rt = &self.vox.as_ref()?.rt.places;
+        let vk = *rt.of.get(&e.id)?;
+        let vp = rt.villages.get(&vk)?;
+        let h = *vp.holds.get(&e.id)?;
+        let a = vp.anchors.get(h.anchor as usize)?;
+        let Pos::Seat(s) = h.pos else { return None };
+        if a.key.kind != Kind::Heart || h.out {
+            return None;
+        }
+        let own = a.seats[s as usize].cell;
+        let c = a.centres.get(h.centre as usize % a.centres.len().max(1)).copied().unwrap_or(a.floor);
+        let polar = |p: PCell| {
+            let (dx, dz) = (f64::from(p[0] - c[0]), f64::from(p[2] - c[2]));
+            (dz.atan2(dx), (dx * dx + dz * dz).sqrt())
+        };
+        let (a0, r0) = polar(own);
+        let mut cand: Vec<(f64, PCell)> = Vec::new();
+        for (i, seat) in a.seats.iter().enumerate() {
+            if i == s as usize || a.dead[i] || vp.taken.get(&xz(seat.cell)).is_some_and(|t| live(self, &vp.holds, t.0, self.time)) {
+                continue;
+            }
+            let (an, r) = polar(seat.cell);
+            let delta = (an - a0).rem_euclid(std::f64::consts::TAU);
+            if delta > 0.15 && delta <= 1.2 && (r - r0).abs() <= 3.0 {
+                cand.push((delta, seat.cell));
+            }
+        }
+        cand.sort_by(|p, q| p.0.total_cmp(&q.0).then((p.1[0], p.1[2], p.1[1]).cmp(&(q.1[0], q.1[2], q.1[1]))));
+        let key = a.key;
+        for (_, cell) in cand.into_iter().take(3) {
+            let ask = Ask { not: Some(own), only: Some(cell), ..Ask::default() };
+            let r = self.place_ask(vk, e.id, key, h.prio, h.group, h.centre, ask);
+            if let Some(vp) = self.vox.as_mut().and_then(|v| v.rt.places.villages.get_mut(&vk)) {
+                // (a seat that was not free is no reason to call the whole area full)
+                vp.full_until.retain(|(o, _), _| *o != e.id);
+            }
+            if let Claim::Seat { cell: got, .. } = r {
+                if got == cell {
+                    return Some(cell);
+                }
+            }
+        }
+        None
     }
 
     /// The running goal's keep-alive (every 20 ticks): `Some` while the villager holds a place (a queued one may be promoted to a seat), `None` when it lost it (taken by a
@@ -841,7 +914,7 @@ impl World {
             Pos::Seat(s) => a.seats[s as usize],
             Pos::Queue(_) => return Some(a.key.at),
         };
-        match own.face {
+        match if h.out { Face::Outward } else { own.face } {
             Face::Anchor => Some(a.key.at),
             Face::Point(c) => Some(c),
             Face::Outward => Some([own.cell[0] + (own.cell[0] - a.floor[0]), own.cell[1], own.cell[2] + (own.cell[2] - a.floor[2])]),

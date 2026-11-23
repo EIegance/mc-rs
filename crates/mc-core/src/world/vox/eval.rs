@@ -147,6 +147,10 @@ impl World {
                 super::show::tick_held(l, ax);
             }
         }
+        // VOX places P4: the hurt stay away from gatherings
+        if cfg.parts.village_life && (self.time + e.id as i64) % 20 == 0 {
+            Self::vox_hurt_tick(l, ax);
+        }
         // VOX-HOUSE-SAFETY: cornered by a monster of an infested house, an adult strikes it (after the show of the work: the item stays in the hand)
         self.vox_menace_cornered_tick(e, l, ax);
         // alpha 5 (A5-6): 40 ticks after a trade screen closes (the 1.14 delay; `villager_trade` set the countdown, the vanilla tick below runs it down) the trades' XP

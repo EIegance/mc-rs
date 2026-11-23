@@ -323,6 +323,12 @@ impl World {
         Some((s[0], s[1], s[2]))
     }
 
+    /// Whether the fisherman is reeling in or holding up the day's last catch (VOX places P4: urgent work, so it stays away from a gathering).
+    pub(in crate::world) fn vox_fish_landing(&self, id: u64) -> bool {
+        let day = self.day_time / 24000;
+        self.vox.as_ref().and_then(|w| w.rt.fishing.get(&id)).is_some_and(|f| matches!(f.stage, Stage::Reel | Stage::Landed) && f.day == day)
+    }
+
     /// The spots the other fishermen stand on (or walk to); a fisherman that is gone (dead, unloaded) holds none.
     fn fish_taken(&self, me: u64) -> Vec<[i32; 3]> {
         let Some(w) = self.vox.as_ref() else { return Vec::new() };
