@@ -1327,6 +1327,7 @@ mod tests {
         let deep = ing.take_changed_reach();
         let old_path = deep.iter().map(|e| if e.0.level() == 0 { 1 + e.1.count_ones() as usize } else { 1 + ALL_FACES.count_ones() as usize }).sum::<usize>();
         assert!(deep.iter().any(|e| e.0.level() > 0));
+        eprintln!("[lod-mem-d] mesh jobs for one deep edit flush: {} now, {old_path} before", jobs(&deep));
         assert!(jobs(&deep) < old_path, "mesh jobs per flush: {} now, {old_path} before: {deep:?}", jobs(&deep));
     }
 
