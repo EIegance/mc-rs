@@ -964,14 +964,15 @@ impl Net {
             })
             .collect();
         // the maps are the dimensions' common storage: a holder is the very player object, wherever it is
+        // (only the players some map has a holder for are looked up by `tickHolder`, and only what it reads of them is kept)
         world.foreign_map_players = if world.maps.is_empty() {
             Vec::new()
         } else {
             self.players
                 .iter()
-                .filter(|p| p.dim != world.dimension)
+                .filter(|p| p.dim != world.dimension && world.map_has_holder(p.eid, p.network_id))
                 .filter_map(|p| match self.others.iter().find(|o| o.world.dimension == p.dim)?.world.entity_map.get(&p.eid) {
-                    Some(mc_core::entity::Entity::Player(pl)) => Some((**pl).clone()),
+                    Some(mc_core::entity::Entity::Player(pl)) => Some(mc_core::world::maps::MapPlayerView::of(pl)),
                     _ => None,
                 })
                 .collect()
@@ -986,10 +987,14 @@ impl Net {
             return;
         }
         let dim = world.dimension;
-        for p in self.players.iter().filter(|p| p.dim != dim) {
-            if let Some(e) = self.others.iter().find(|o| o.world.dimension == p.dim).and_then(|o| o.world.entity_map.get(&p.eid)) {
-                world.refresh_ghost_player(p.network_id, e);
-            }
+        let away: Vec<(i32, &mc_core::entity::Entity)> = self
+            .players
+            .iter()
+            .filter(|p| p.dim != dim)
+            .filter_map(|p| Some((p.network_id, self.others.iter().find(|o| o.world.dimension == p.dim).and_then(|o| o.world.entity_map.get(&p.eid))?)))
+            .collect();
+        if !away.is_empty() {
+            world.refresh_ghost_players(&away);
         }
     }
 

@@ -1061,7 +1061,7 @@ pub struct World {
     pub foreign_throwers: Vec<ForeignThrower>,
     /// The players that are in other dimensions, as the maps' holders see them (`SavedMapData.Holder.player` is a Java object that lives where
     /// its player is): kept by the server while a map exists.
-    pub foreign_map_players: Vec<crate::entity::PlayerEntity>,
+    pub foreign_map_players: Vec<maps::MapPlayerView>,
     /// The players in other dimensions whose `fishingBobber` a bobber of this world cleared (`remove()`): the server does it.
     pub foreign_hook_clears: Vec<u64>,
     /// The fishing bobbers whose chunk unloaded (they leave the entity list, nobody ticks them, `thrower.fishingBobber` still names them),
@@ -3752,6 +3752,9 @@ mod bp2_tests;
 #[cfg(test)]
 #[path = "world/bp4_tests.rs"]
 mod bp4_tests;
+#[cfg(test)]
+#[path = "world/ghost_refresh_tests.rs"]
+mod ghost_refresh_tests;
 #[cfg(test)]
 #[path = "world/bp5_tests.rs"]
 mod bp5_tests;
