@@ -437,10 +437,13 @@ mod real {
             let ring = want.map(|k| {
                 let mut r = crate::lod_ring::Ring::new(k.n, k.player, k.window);
                 let (x0, x1, z0, z1) = k.window;
+                // (CLI-CPU-SMALL: one walk over the plan's leaves answers `column_ready` for every column of the window)
+                let ready = self.view.ready_columns(k.window);
+                let w = (x1 - x0 + 1).max(0) as usize;
                 for cz in z0..=z1 {
                     for cx in x0..=x1 {
                         // (inside N the real terrain draws whatever the distant terrain has)
-                        if r.distance(cx, cz) > k.n && self.view.column_ready(cx, cz) {
+                        if r.distance(cx, cz) > k.n && ready[(cz - z0) as usize * w + (cx - x0) as usize] {
                             r.set_ready(cx, cz);
                         }
                     }
