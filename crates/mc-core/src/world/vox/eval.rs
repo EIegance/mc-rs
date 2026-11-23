@@ -13,7 +13,7 @@ use std::sync::Arc;
 mod dawn_tests;
 #[cfg(test)]
 #[path = "dawn_bench.rs"]
-mod dawn_bench;
+pub(in crate::world::vox) mod dawn_bench;
 #[cfg(test)]
 #[path = "town_bench.rs"]
 mod town_bench;

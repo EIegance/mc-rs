@@ -397,3 +397,32 @@ fn with_messages_off_the_anvil_says_nothing() {
 fn default_server() -> Server {
     server(Some(EnchConfig::default()))
 }
+
+#[test]
+fn a_quote_held_back_by_the_one_a_second_limit_is_sent_after_the_window() {
+    // E4 (ENCH-FIX-1122): the newest quote must not be lost when it changes inside the 20-tick window
+    let mut server = server(Some(hinted()));
+    let (idx, anvil) = join(&mut server, "vanilla", false);
+    give(&mut server, idx, 0, heavy(1561));
+    give(&mut server, idx, 1, ItemStack::new(DIAMOND, 64, 0));
+    set_level(&mut server, idx, 30);
+    open(&mut server, idx, anvil);
+    let from = sent(&mut server, idx);
+    place(&mut server, idx);
+    assert_eq!(chats(&since(&mut server, idx, from)).len(), 1);
+    // the diamonds go back to the cursor (no quote) and into the slot again (the same quote is news again) within the window
+    click(&mut server, idx, 1);
+    click(&mut server, idx, 1);
+    assert_eq!(chats(&since(&mut server, idx, from)).len(), 1, "inside the window: held back");
+    for _ in 0..25 {
+        server.tick();
+    }
+    let lines = chats(&since(&mut server, idx, from));
+    assert_eq!(lines.len(), 2, "the held line is sent after the window: {lines:?}");
+    assert!(lines[1].contains("7 x Diamond"), "{}", lines[1]);
+    // nothing more is sent later
+    for _ in 0..30 {
+        server.tick();
+    }
+    assert_eq!(chats(&since(&mut server, idx, from)).len(), 2);
+}

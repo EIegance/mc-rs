@@ -71,6 +71,9 @@ fn reach(creative: bool) -> f64 {
 /// The performance layer's group budget for a frame without a time limit (frame rate "max": vanilla makes one
 /// `compileChunks` call; the layer merges up to this many milliseconds of calls into it).
 const MESH_GROUP_MS: f64 = 4.0;
+/// P19-9: the most ticks a lower render distance is held back (10 s).
+#[cfg(feature = "vulkan")]
+const RD_HOLD_MAX_TICKS: u32 = 200;
 /// How often (ticks) `prune_render_window` looks.
 const PRUNE_TICKS: i32 = 20;
 /// GPU-COST-1: the vignette quad changes no pixel while its brightness is under this (a quarter of an 8-bit step at most: `render_vignette`).
@@ -540,6 +543,8 @@ pub struct Game {
     /// RAGDOLL (not vanilla): the bodies that went limp (the own player's, `game/limp.rs`) and the perspective the collapse replaced.
     ragdoll: crate::ragdoll::Bodies,
     ragdoll_perspective: Option<i32>,
+    /// RAGDOLL V2: a movement key was held last tick (a new press while limp asks for the get-up).
+    ragdoll_moves_down: bool,
     /// `Camera.x / y / z` of a third person view (the camera's offset from the eye), as the last frame's setup left it.
     camera_offset: Cell<(f64, f64, f64)>,
     /// A viewed scene's chunks as a world, for the third person camera's rays (made when first needed).
@@ -652,6 +657,8 @@ pub struct Game {
     view_distance: i32,
     /// VK-RD: a window key the render distance slider moved to and for how many ticks it has stayed (`tick`).
     rd_pending: (i32, u32),
+    /// P19-9: the ticks a lower render distance has been held back for the distant terrain to load under the columns it gives up.
+    rd_hold_ticks: u32,
     /// RD80-1: what `prune_render_window` last ran at (the world's removed chunks, the renderer's window epoch) and how many looks have skipped since.
     prune_at: Option<(u64, u64)>,
     prune_skipped: u32,
@@ -1004,6 +1011,7 @@ impl Game {
             orbit_clock: None,
             ragdoll: Default::default(),
             ragdoll_perspective: None,
+            ragdoll_moves_down: false,
             screen_request: false,
             book_request: false,
             sign_request: None,
@@ -1021,6 +1029,7 @@ impl Game {
             last_eased_pitch: 0.0,
             view_distance: ctx.options.window_key(),
             rd_pending: (0, 0),
+            rd_hold_ticks: 0,
             prune_at: None,
             prune_skipped: 0,
             live_gen: (crate::gfx_options::relight_generation(), crate::gfx_options::slab_generation()),
@@ -1499,7 +1508,19 @@ impl Game {
             // are made again once the value has stayed for half a second (a slider drag passes many values), as `loadRenderers` does for a preset
             let (pending, apply) = crate::rd_state::debounce(self.rd_pending, key);
             self.rd_pending = pending;
-            if apply {
+            if apply && self.rd_drop_waits(key) {
+                // (P19-9: the columns the lower render distance gives up are drawn by the real terrain until the distant terrain draws them: the window is made smaller
+                // once it does, or after `RD_HOLD_MAX_TICKS`)
+                self.rd_pending = (key, crate::rd_state::TICKS_TO_APPLY - 1);
+                self.rd_hold_ticks += 1;
+                if self.rd_hold_ticks == 1 && std::env::var_os("MC_LOD_LOG").is_some() {
+                    eprintln!("[lod-rd] the window of {} columns is held while the distant terrain takes the columns a window of {} gives up", render_world::chunk_count(self.view_distance), render_world::chunk_count(key));
+                }
+            } else if apply {
+                if std::env::var_os("MC_LOD_LOG").is_some() {
+                    eprintln!("[lod-rd] window of {} columns made after {} held ticks (age {})", render_world::chunk_count(key), self.rd_hold_ticks, self.age);
+                }
+                self.rd_hold_ticks = 0;
                 self.view_distance = key;
                 self.rebuild_chunks(ctx);
             }
@@ -1856,6 +1877,29 @@ impl Game {
 
     /// The window key the terrain passes are made for: the options' (as vanilla reads it each frame), but while the render distance slider is
     /// still moving (VK-RD, `tick`) the window the game last made.
+    /// P19-9: the window key the distant terrain's plan follows: the render distance the player has set once it has held for a few ticks (the window itself follows
+    /// half a second later, or when the distant terrain has the columns a lower one gives up), else the key the window has.
+    #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+    fn lod_target_key(&self, ctx: &Ctx) -> i32 {
+        let key = ctx.options.window_key();
+        if self.rd_pending.0 == key && self.rd_pending.1 >= 2 {
+            key
+        } else {
+            self.pass_key(ctx)
+        }
+    }
+
+    /// P19-9: a lower render distance (window key `key`) waits for the distant terrain to draw the columns it gives up, at most `RD_HOLD_MAX_TICKS`.
+    #[cfg(feature = "vulkan")]
+    fn rd_drop_waits(&self, key: i32) -> bool {
+        render_world::chunk_count(key) < render_world::chunk_count(self.view_distance) && self.rd_hold_ticks < RD_HOLD_MAX_TICKS && self.lod.as_ref().is_some_and(|l| !l.drop_covered())
+    }
+
+    #[cfg(not(feature = "vulkan"))]
+    fn rd_drop_waits(&self, _key: i32) -> bool {
+        false
+    }
+
     fn pass_key(&self, ctx: &Ctx) -> i32 {
         let key = ctx.options.window_key();
         if crate::rd_state::custom_involved(key, self.view_distance) {

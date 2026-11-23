@@ -53,11 +53,13 @@ pub mod respawn;
 pub mod singleplayer;
 pub mod skin_share;
 pub mod ench_net;
+pub mod pending_chunks;
 pub mod vox_net;
 pub mod sort_net;
 pub mod vox_patrol_net;
 pub mod ext_net;
 pub mod spectator;
+pub mod ragdoll;
 pub mod chan_gate;
 pub mod pick_net;
 pub mod vehicle_net;
@@ -87,6 +89,10 @@ pub mod shared_chunks;
 mod shared_chunks_tests;
 #[cfg(test)]
 mod far_ring_bench;
+#[cfg(test)]
+mod pkg3_bench;
+#[cfg(test)]
+mod menu_viewer_tests;
 #[cfg(test)]
 mod far_ring_tests;
 #[cfg(test)]
@@ -183,7 +189,7 @@ pub struct ServerPlayer {
     /// as for the oracle's in-process connections).
     pub ip: Option<String>,
     /// `pendingChunks` (a `LinkedList<ChunkPos>`).
-    pub pending_chunks: Vec<(i32, i32)>,
+    pub pending_chunks: pending_chunks::PendingChunks,
     /// The performance layer: packets sent whose compression is still on a worker (`deferred.rs`).
     #[cfg(feature = "perf-layer")]
     pub(crate) deferred: Vec<deferred::Deferred>,
@@ -332,6 +338,8 @@ pub struct ServerPlayer {
     /// ENCH-5: the last anvil quote line sent to a vanilla client as chat and the tick it was sent (at most one line a second).
     pub ench_quote_text: String,
     pub ench_quote_tick: i32,
+    /// The newest quote line held back by that limit with the window it belongs to; sent once the window is over (`ench_quote_flush`).
+    pub ench_quote_pending: Option<(i32, String)>,
     pub skin: Option<Vec<u8>>,
     pub skin_uploads: u8,
     /// `MCRS|Proto2` (WG-D5): the protocol v2 negotiation and the band sections this client has (see `proto2_net`).
@@ -371,7 +379,7 @@ impl ServerPlayer {
             network_id,
             name,
             ip: None,
-            pending_chunks: Vec::new(),
+            pending_chunks: Default::default(),
             far: Default::default(),
             lod: Default::default(),
             #[cfg(feature = "perf-layer")]
@@ -456,6 +464,7 @@ impl ServerPlayer {
             fb_hidden: Default::default(),
             ench_quote_text: String::new(),
             ench_quote_tick: i32::MIN,
+            ench_quote_pending: None,
             skin: None,
             skin_uploads: 0,
             v2: Default::default(),
@@ -548,6 +557,8 @@ pub struct Net {
     log_tick: Option<i32>,
     /// `AlphaWorldStorage.playerDataDir` (`players/`): player files are read on login and written on leaving / saving.
     pub player_dir: Option<std::path::PathBuf>,
+    /// The minute scan of the saved players' spawn points (VOX A4-6): only changed files are read again.
+    pub(crate) saved_spawns: vox_net::SavedSpawnCache,
     /// Console lines queued for the end of the tick's worlds (`DedicatedServer.queueCommand`; `console::run`).
     pub pending_console: Vec<String>,
     /// Test hook (crash safety): handling a packet with this id panics, with the player taken out of the world's entity map.
@@ -656,6 +667,14 @@ pub struct Net {
     /// `spectator-mode` (SPECTATOR, extension, default on in the servers, off in the core): game mode 3 exists (`/gamemode spectator`,
     /// `/defaultgamemode`, a saved `playerGameType` 3); off is vanilla's three modes (`spectator.rs`).
     pub spectator_mode: bool,
+    /// `ragdoll-physics` (RAGDOLL V2, extension, default on in the servers, off in the core): the ragdoll key's collapse is simulated here and
+    /// streamed on `MCRS|Ragdoll` (`ragdoll/`).
+    pub ragdoll_physics: bool,
+    /// `ragdoll-mob-death-odds` (RAGDOLL V2): a mob a player kills dies as a ragdoll, 1 in this (0 = never, the core's default).
+    pub ragdoll_mob_odds: u32,
+    /// The ragdolls by network id (players and mob corpses), and each player's `MCRS|Ragdoll` messages in the current second.
+    pub(crate) ragdolls: std::collections::BTreeMap<i32, ragdoll::Ragdoll>,
+    pub(crate) ragdoll_rate: std::collections::HashMap<i32, (i32, u8)>,
     /// `server-hardening` (extension, default on in the servers, off in the core): the limits of `hardening.rs` on what one client can ask of the server in
     /// a packet: a move that is too far, a far block use that would load chunks, a book of too many pages. Off is vanilla 1.6.4.
     pub hardening: bool,
@@ -823,6 +842,7 @@ impl Net {
             former_eids: std::collections::HashMap::new(),
             log_tick: None,
             player_dir: None,
+            saved_spawns: Default::default(),
             pending_console: Vec::new(),
             test_panic_packet: None,
             test_panic_tick: None,
@@ -874,6 +894,10 @@ impl Net {
             entity_net_smooth: false,
             fix_traveller_position: false,
             spectator_mode: false,
+            ragdoll_physics: false,
+            ragdoll_mob_odds: 0,
+            ragdolls: Default::default(),
+            ragdoll_rate: Default::default(),
             hardening: false,
             network_io_threads: false,
             modern_commands: false,
@@ -1512,7 +1536,7 @@ impl Net {
         self.menu_update_player(p, idx, true);
         self.furnace_properties(world, idx, p, false);
         self.brewing_properties(world, idx, p, 0);
-        if !self.check_open_menu(world, p) {
+        if !self.check_open_menu(world, &menu_net::MenuViewer::of(p)) {
             world.entity_map.insert(eid, Entity::Player(Box::new(p.clone())));
             self.close_menu(world, idx);
             if let Some(Entity::Player(q)) = world.entity_map.get(&eid) {
@@ -2470,6 +2494,8 @@ impl Server {
         self.with_net(|net, world| net.refresh_ghost_players(world));
         self.world.tick_entities();
         self.with_net(|net, world| net.process_transfers(world));
+        // (RAGDOLL V2: nothing while no ragdoll exists)
+        self.with_net(|net, world| net.ragdoll_tick(world));
         self.with_net(|net, world| net.entity_map_tick(world));
         // (SPAWN-SONAR: the pings the overworld asked for, and this tick's share of the scans; nothing with the switch off)
         self.with_net(|net, world| net.sonar_tick(world));
@@ -2497,6 +2523,7 @@ impl Server {
             self.with_net(|net, world| net.refresh_ghost_players(world));
             self.world.tick_entities();
             self.with_net(|net, world| net.process_transfers(world));
+            self.with_net(|net, world| net.ragdoll_tick(world));
             self.with_net(|net, world| net.entity_map_tick(world));
             // (SPAWN-SONAR: a Sonar of this dimension does nothing: its requests are dropped)
             self.with_net(|net, world| net.sonar_tick(world));

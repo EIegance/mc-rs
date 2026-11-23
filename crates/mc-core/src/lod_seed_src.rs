@@ -32,6 +32,15 @@ pub fn thread_count(setting: u32, logical: usize) -> usize {
     }
 }
 
+/// [`thread_count`] with the `MC_LOD_SEED_THREADS` override (`env`, its text; 1..=16): the low-power test sessions of the PC gate cap the workers with it
+/// (`tools/scripts/pc_gate.py`); unset or garbage: the setting decides, as before.
+pub fn thread_count_env(setting: u32, logical: usize, env: Option<&str>) -> usize {
+    match env.and_then(|v| v.trim().parse::<usize>().ok()) {
+        Some(n) => n.clamp(1, MAX_THREADS),
+        None => thread_count(setting, logical),
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -234,6 +243,42 @@ fn lower_priority() {
     }
 }
 
+/// A level-1 node was made from its four level-0 children (the full chunks, the dearest part of the near rings): the ones the view still waits for are taken out
+/// of the queue and put now, as the worker would put them (the same coverage rule), instead of making each chunk a second time. A child that is not queued
+/// (not wanted, or being made by another worker) is left alone: nothing is stored that the view did not ask for.
+fn put_children(sh: &Shared, kids: Vec<(i32, i32, std::collections::BTreeMap<i32, mc_lod::Section>)>) {
+    if kids.is_empty() {
+        return;
+    }
+    let queued: Vec<bool> = {
+        let mut q = lock(&sh.q);
+        kids.iter()
+            .map(|&(kx, kz, _)| match q.list.iter().position(|n| *n == (0u8, kx, kz)) {
+                Some(p) => {
+                    q.list.remove(p);
+                    true
+                }
+                None => false,
+            })
+            .collect()
+    };
+    for ((kx, kz, sections), queued) in kids.into_iter().zip(queued) {
+        if !queued {
+            continue;
+        }
+        match sh.sink.coverage(0, kx, kz, sh.stamp) {
+            Coverage::Full => {
+                sh.sink.put_node(0, kx, kz, sh.stamp, std::collections::BTreeMap::new(), false);
+                sh.skipped.fetch_add(1, Ordering::Relaxed);
+            }
+            c => {
+                sh.sink.put_node(0, kx, kz, sh.stamp, sections, c == Coverage::Missing);
+                sh.made.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
 fn worker(sh: Arc<Shared>, idx: usize) {
     let purge = idx == 0;
     lower_priority();
@@ -271,7 +316,7 @@ fn worker(sh: Arc<Shared>, idx: usize) {
             c => {
                 let t0 = Instant::now();
                 // (a panic in the sampler loses that node, not the worker: the node leaves the in-flight set and the counters stay true)
-                let Ok(sections) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sampler.node(level, x, z))) else {
+                let Ok((sections, kids)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sampler.node_with_children(level, x, z))) else {
                     eprintln!("[lod-seed] the sampler panicked on node L{level} ({x}, {z}): skipped");
                     sh.running.fetch_sub(1, Ordering::AcqRel);
                     lock(&sh.q).in_flight.remove(&node);
@@ -283,6 +328,7 @@ fn worker(sh: Arc<Shared>, idx: usize) {
                 sh.level_ns[level as usize & 7].fetch_add(ns, Ordering::Relaxed);
                 sh.sink.put_node(level, x, z, sh.stamp, sections, c == Coverage::Missing);
                 sh.made.fetch_add(1, Ordering::Relaxed);
+                put_children(&sh, kids);
             }
         }
         sh.running.fetch_sub(1, Ordering::AcqRel);

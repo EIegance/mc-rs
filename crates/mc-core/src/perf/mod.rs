@@ -8,6 +8,7 @@
 //! - `MC_PERF_WORKERS=N` sets the worker count per pool (default: half the logical CPUs, 1 to 8);
 //! - `MC_PERF_JITTER=SEED` makes every worker sleep a random 0-2 ms around each job (determinism stress tests).
 
+pub mod deep;
 pub mod pool;
 pub mod region_io;
 pub mod terrain;

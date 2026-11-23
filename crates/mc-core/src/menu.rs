@@ -577,7 +577,7 @@ impl Menu<'_> {
     fn can_pick_up(&self, slot: usize) -> bool {
         if self.is_anvil_result(slot) {
             let a = &self.menu.anvil;
-            return (self.creative || a.xp_level >= a.repair_cost) && a.repair_cost > 0 && self.menu.grid[2].is_some() && self.anvil_ext_result_valid();
+            return (self.creative || a.xp_level >= a.repair_cost) && (a.repair_cost > 0 || self.menu.ench_ext.is_some()) && self.menu.grid[2].is_some() && self.anvil_ext_result_valid();
         }
         true
     }

@@ -285,3 +285,17 @@ fn preview_equals_validation_for_10000_random_states() {
         assert_eq!(server.menu.anvil.repair_cost, out.levels, "case {i}");
     }
 }
+
+#[test]
+fn a_free_rename_can_still_be_taken() {
+    // E2 (ENCH-FIX-1122): anvil.rename-cost=0 showed the renamed item but the take refused a zero cost
+    let mut r = rig(true, false);
+    r.menu.ench_ext = Some(EnchExt { cfg: Arc::new(EnchConfig { anvil_rename_cost: 0, ..EnchConfig::default() }), capable: true });
+    r.put(Some(heavy(0)), None, 0);
+    r.run(false, 0, |m| m.anvil_set_item_name("Free"));
+    assert_eq!(r.menu.anvil.repair_cost, 0);
+    assert!(r.menu.grid[2].is_some(), "the renamed item is offered");
+    let (taken, _) = r.take(false, 0);
+    assert_eq!(anvil::custom_hover_name(&taken.expect("taken")).as_deref(), Some("Free"));
+    assert!(r.menu.grid[0].is_none() && r.menu.grid[2].is_none());
+}

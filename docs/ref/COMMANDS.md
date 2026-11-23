@@ -38,6 +38,17 @@ All Python runs use `python -I`. Needs Python 3.10+, a Java 17+ `java` on PATH (
 - Vanilla-export check of mc_serve's saved world (the original server loads and re-saves it): `python -I tools/scripts/check_world_export.py`
 - Zip for a friend (launcher, client, mc_serve, README, VERSION; refuses any Mojang material): `python -I tools/scripts/package_friend.py [--no-build] [--no-bump] [--highlights "..."]` â†’ `dist/mc164-rust-v<version>-<commit8>.zip` (version scheme and build log: `docs/BUILDS.md`, `VERSION`; the packager bumps VERSION's PATCH and appends the row, uncommitted); tests `python -I tools/scripts/test_package_friend.py`; hosting guide `docs/HOSTING.md`
 - Build the Rust client: `cargo build --release -p client` â†’ `target/release/mc-client.exe` (`--jar vendor-private/1.6.4/client.jar`; `--screenshot out.png --frames N` saves a frame and exits); the launcher's "Rust port" build starts it
+- PC game sessions are LOW POWER by default (user 2026-11-23; `pc_gate.py` item 5; overnight LOD runs were CPU heavy): the game process gets Windows EcoQoS
+  (per process, no admin, skipped where the API is missing) on top of below-normal priority, 4 logical cores (`MCR_PC_LOW_POWER_CORES`, the highest; never more than
+  the half-machine fraction), and the child environment caps `MC_LOD_MESH_THREADS`, `MC_LOD_SEED_THREADS` (new client knob), `MC_PERF_WORKERS` at
+  `MCR_PC_LOW_POWER_THREADS` (2) and `MC_BG_FPS` at `MCR_PC_LOW_POWER_FPS` (30; the client's unfocused-window cap, every test window is one; `--screenshot` / `--scene`
+  oracle runs ignore it); a value the caller sets itself wins. `--full-power` (`python -I tools/scripts/pc_gate.py run --full-power -- <cmd>`, or `MCR_PC_FULL_POWER=1`,
+  or `bgproc.mark_bench(full_power=True)` from a bench script's own flag) restores today's behaviour: **a bench that measures frame time or CPU must run `--full-power`
+  (or both arms in the same mode) and say which mode it ran in** (the `[pc-gate]` launch line says "LOW POWER" or "full power"; children see `MCR_PC_POWER=low|full`).
+  Normal play (launcher, play.bat) never goes through the gate. LOD disk cache: the scene scripts (`lod_seam_shots.py`, `gpu_gate.py`, `stress.py`, `lodload_run.py` ...)
+  already keep the game folder, and with it the LOD cache, between runs (only the save is re-copied; `lodload_run.py --cold` wipes it): reuse the same `--label` / folder
+  to skip the cold fill. A headless seedgen cache build on a VM that is copied to the PC is NOT provided (the client fills the cache itself; the cache format is
+  tied to the exe build, so a VM-made cache would have to come from the same commit): left out as not straightforward.
 
 ## Tooling notes
 - Original game targets **Java 8** and LWJGL 2.9.x. Use a JDK 8 for anything that must match the original runtime. Newer JDKs are fine for build tooling.

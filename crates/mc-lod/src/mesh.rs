@@ -156,9 +156,11 @@ pub fn occ_get(words: &[u32; OCC_WORDS], x: i32, y: i32, z: i32) -> bool {
 }
 
 /// LK-5: which voxels of `s` and its one-voxel apron are opaque (`Class::Opaque`: leaves and glass do not occlude, as `ao_light` of the block renderer counts only
-/// solid blocks), for the ambient occlusion of the distant terrain. The apron comes from the six face neighbours the mesher already holds; an apron voxel on an
-/// edge or a corner of the cube copies the nearest face-apron voxel (no further sections are read: terrain is continuous, the error is a faint AO change at the
-/// 12 edges of a section). An absent neighbour is open (not opaque), as the mesher reads it. `None` when no voxel is opaque.
+/// solid blocks), for the ambient occlusion of the distant terrain. The apron comes from the six face neighbours the mesher already holds. An apron voxel on an
+/// edge or a corner of the cube lies in a diagonal section the mesher does not have: it is opaque only when the nearest voxel of EVERY face neighbour it touches is
+/// (LOD-SHADOW-LINES, playtest P19-10: copying one of them, the first axis's, made flat ground whose top is the section's top layer read the ground beside the border as
+/// the cell above it, a dark line of occlusion along every section border in x, fanning out across deserts seen from high up; a missed corner shade at a section edge is
+/// invisible next to that). An absent neighbour is open (not opaque), as the mesher reads it. `None` when no voxel is opaque.
 pub fn occupancy(s: &Section, n: &Neighbors<'_>, table: &ClassTable) -> Option<Box<[u32; OCC_WORDS]>> {
     let mut out = Box::new([0u32; OCC_WORDS]);
     let mut any = false;
@@ -167,11 +169,12 @@ pub fn occupancy(s: &Section, n: &Neighbors<'_>, table: &ClassTable) -> Option<B
         for z in -1..=dim {
             for x in -1..=dim {
                 let c = [x, y, z];
-                // the first axis (x, y, z) that is outside names the neighbour; the other outside axes clamp to the nearest voxel of it
-                let out_axis = (0..3).find(|&a| c[a] < 0 || c[a] >= dim);
-                let v = match out_axis {
-                    None => s.get(x as usize, y as usize, z as usize),
-                    Some(a) => {
+                let outside = |a: usize| c[a] < 0 || c[a] >= dim;
+                let opaque = if !(0..3).any(outside) {
+                    table.class(s.get(x as usize, y as usize, z as usize)) == Class::Opaque
+                } else {
+                    // (every outside axis names a face neighbour; in it, the other outside axes clamp to its nearest voxel: all of them must be opaque)
+                    (0..3).filter(|&a| outside(a)).all(|a| {
                         // (vanilla's face order: 0 -Y, 1 +Y, 2 -Z, 3 +Z, 4 -X, 5 +X)
                         let face = match (a, c[a] < 0) {
                             (1, true) => FACE_DOWN,
@@ -181,7 +184,7 @@ pub fn occupancy(s: &Section, n: &Neighbors<'_>, table: &ClassTable) -> Option<B
                             (_, true) => FACE_WEST,
                             (_, false) => FACE_EAST,
                         };
-                        let Some(o) = n.sides[face as usize] else { continue };
+                        let Some(o) = n.sides[face as usize] else { return false };
                         let mut q = [0usize; 3];
                         for (b, qb) in q.iter_mut().enumerate() {
                             *qb = if b == a {
@@ -194,10 +197,10 @@ pub fn occupancy(s: &Section, n: &Neighbors<'_>, table: &ClassTable) -> Option<B
                                 c[b].clamp(0, dim - 1) as usize
                             };
                         }
-                        o.get(q[0], q[1], q[2])
-                    }
+                        table.class(o.get(q[0], q[1], q[2])) == Class::Opaque
+                    })
                 };
-                if table.class(v) == Class::Opaque {
+                if opaque {
                     let i = occ_index(x, y, z);
                     out[i >> 5] |= 1 << (i & 31);
                     any = true;
@@ -1052,19 +1055,44 @@ mod tests {
     }
 
     #[test]
-    fn an_edge_apron_voxel_copies_the_nearest_face_apron_voxel() {
+    fn an_edge_apron_voxel_is_opaque_only_where_every_face_neighbour_it_touches_is() {
         let air = section(|_, _, _| 0);
-        // the east neighbour is solid along its whole bottom row (y = 0): the apron voxels of x = 32 at y = -1 and y = 0 copy it as far as it goes
+        // the east neighbour is solid along its whole bottom row (y = 0), the down neighbour along its top row at x = 31
         let east = section(|x, y, _| if x == 0 && y == 0 { v(STONE) } else { 0 });
+        let down = section(|x, y, _| if x == 31 && y == 31 { v(STONE) } else { 0 });
         let nb = Neighbors { sides: [None, None, None, None, None, Some(&east)] };
         let o = occ(&air, &nb).unwrap();
         assert!(occ_get(&o, 32, 0, 5), "the face apron voxel");
-        // (32, -1, 5): the x axis names the neighbour, y clamps to 0 inside it: stone
-        assert!(occ_get(&o, 32, -1, 5), "the edge copies (32, 0, 5)");
-        assert!(occ_get(&o, 32, -1, -1), "the corner copies (32, 0, 0)");
+        // (32, -1, 5) touches the east neighbour (stone at (0, 0, 5)) and the absent down one (open): open
+        assert!(!occ_get(&o, 32, -1, 5), "an absent neighbour on one of its axes");
+        assert!(!occ_get(&o, 32, -1, -1), "the corner too");
         assert!(!occ_get(&o, 32, 1, 5));
+        // with the down neighbour solid under it as well: opaque; the corner also needs the north neighbour
+        let nb = Neighbors { sides: [Some(&down), None, None, None, None, Some(&east)] };
+        let o = occ(&air, &nb).unwrap();
+        assert!(occ_get(&o, 32, -1, 5), "both face neighbours are opaque");
+        assert!(!occ_get(&o, 32, -1, -1), "no north neighbour");
         // an absent neighbour is open
         assert!(!occ_get(&o, -1, 0, 5));
+    }
+
+    #[test]
+    fn flat_ground_on_the_top_layer_casts_no_occlusion_line_on_a_section_border() {
+        // P19-10 (LOD-SHADOW-LINES): ground (desert sand) whose top is the section's top layer (y = 31), the same in the four sections beside it, air above (a section of air, or none):
+        // the cells in front of the top faces along a border (y = 32, beyond the border) are air, else every border in x got a dark line of occlusion
+        let ground = section(|_, _, _| v(STONE));
+        let air = section(|_, _, _| 0);
+        for up in [Some(&air), None] {
+            let nb = Neighbors { sides: [Some(&ground), up, Some(&ground), Some(&ground), Some(&ground), Some(&ground)] };
+            let o = occ(&ground, &nb).unwrap();
+            for z in -1..=32 {
+                for x in -1..=32 {
+                    assert!(!occ_get(&o, x, 32, z), "the layer in front of the tops at ({x}, {z}), up {:?}", up.is_some());
+                    // (the ground beside the border, corners included, stays ground)
+                    assert!(occ_get(&o, x, 31, z), "the ground at ({x}, {z})");
+                }
+            }
+        }
     }
 
     #[test]
@@ -1075,8 +1103,8 @@ mod tests {
         let o = occ(&plane, &nb).unwrap();
         for z in -1..=32 {
             for y in -1..=32 {
-                // (an edge voxel at y = -1 copies the face apron voxel at y = 0)
-                let want = y.clamp(0, 31) <= 10;
+                // (an edge voxel at y = -1 or z = -1 / 32 also touches the absent down / north / south neighbour: open)
+                let want = (0..=10).contains(&y) && (0..32).contains(&z);
                 assert_eq!(occ_get(&o, 32, y, z), want, "y {y} z {z}");
                 assert_eq!(occ_get(&o, -1, y, z), want, "y {y} z {z}");
             }

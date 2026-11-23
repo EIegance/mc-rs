@@ -255,6 +255,12 @@ pub struct ExtraCarver {
     /// list its caves break through the surface of a biome made of them. Left out of the file and the hash while empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carves: Vec<i32>,
+    /// Rock rim: skip a cell with still or flowing water at its side (in its chunk), as the vanilla carvers skip every step that touches water.
+    /// Without it a cell next to a lake, a tarn or the sea is carved into a water wall that floods at the first neighbour update (WORLDGEN-FIX-B).
+    /// Every carver made by [`ExtraCarver::new`] (the presets, the Studio) has it on; a document without the key keeps the old behaviour (a world
+    /// made before stays what it was); set it to false to turn it off for a carver. Left out of the file and the hash while off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dry_sides: bool,
 }
 
 /// The most extra blocks one carver may cut (`ExtraCarver::carves`).
@@ -396,6 +402,7 @@ impl ExtraCarver {
             placement: None,
             cavity: None,
             carves: Vec::new(),
+            dry_sides: true,
         };
         match kind {
             ExtraKind::Cavity => e.cavity = Some(crate::cone::Cavity::new(crate::cone::ConeSpec::default())),

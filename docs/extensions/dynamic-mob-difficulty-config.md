@@ -87,7 +87,7 @@ the ones the loader checks.
 | Key | Default | Range | What it does |
 |---|---|---|---|
 | `damage.enabled` | `true` | `true` / `false` | Melee mobs hit harder against higher-level players. Health is never scaled. |
-| `damage.max` | `0.5` | 0 to 4 | The damage bonus the curve approaches, as a fraction of the mob's attack damage. |
+| `damage.max` | `0.5` | 0 to 4 | The damage bonus the curve approaches, as a fraction of the mob's attack damage. It is the damage bonus alone, not a cap on the total: skeleton arrows also get `arrow-speed` (hit damage follows the arrow's speed) and `burst` shots on top, so an arrow can hit for about 1.7 times its base damage at level 60 (user decision 2026-11-22: kept as designed). |
 | `damage.half-level` | `30` | 1 to 10000 | Levels above `damage.start-level` at which half of `damage.max` is reached. |
 | `damage.start-level` | `0` | 0 to 10000 | The level at which the damage bonus starts growing from 0. |
 | `damage.arrows` | `true` | `true` / `false` | Skeleton arrows get the same damage bonus. |

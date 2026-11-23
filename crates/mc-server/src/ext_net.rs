@@ -30,6 +30,8 @@ impl Net {
             // (the process holds both switches: the dedicated server's `main` or the single-player world's open sets them; off sends no bit)
             | if mc_core::sonar::active() { ch::FLAG_SONAR } else { 0 }
             | if mc_core::illum::active() { ch::FLAG_ILLUMINATION } else { 0 }
+            // (RAGDOLL V2: the server simulates a collapse and streams the body; without the bit the key is the client's own RD-1 collapse)
+            | if self.ragdoll_physics { ch::FLAG_RAGDOLL } else { 0 }
     }
 }
 

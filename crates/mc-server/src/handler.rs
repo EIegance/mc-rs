@@ -52,6 +52,10 @@ impl Net {
     /// `ServerPlayNetworkHandler.teleport(x, y, z, yaw, pitch)`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn handler_teleport(&mut self, world: &mut World, idx: usize, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) {
+        // RAGDOLL V2 (not vanilla; nothing while no ragdoll exists): a teleport ends the player's body (the get-up's own teleport comes after its end)
+        if !self.ragdolls.is_empty() {
+            self.ragdoll_teleported(idx, [x, y, z]);
+        }
         let tick = self.ticks;
         let eid = self.players[idx].eid;
         if std::env::var_os("MC_TRACE_MOVE").is_some() {
@@ -133,7 +137,7 @@ impl Net {
         // closed: the chest the player had open is in the old world, and the player's coordinates are the new world's
         let invalid = match &world.entity_map[&eid] {
             Entity::Player(p) if p.open_menu.is_some() => {
-                let p = (**p).clone();
+                let p = crate::menu_net::MenuViewer::of(p);
                 !self.check_open_menu(world, &p)
             }
             _ => false,
@@ -209,6 +213,10 @@ impl Net {
                 };
                 self.handler_teleport(world, idx, tx, ty, tz, yaw, pitch);
             }
+            return;
+        }
+        if self.ragdoll_holds(world, idx, eid) {
+            // RAGDOLL V2 (not vanilla; only while the player is a ragdoll): the body puts the player where it lies, the moves are not looked at
             return;
         }
         if world.entity_map[&eid].base().vehicle.is_some() {
@@ -738,6 +746,9 @@ impl Net {
                 }
                 if ch == mc_net::vehicle_channel::CHANNEL {
                     return self.vehicle_message(world, idx, p.data.as_deref());
+                }
+                if ch == mc_net::ragdoll_channel::CHANNEL {
+                    return self.ragdoll_message(world, idx, p.data.as_deref());
                 }
                 return;
             }
