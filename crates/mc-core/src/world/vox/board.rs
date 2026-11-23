@@ -109,8 +109,8 @@ pub fn assign(threats: &[Threat], guards: &[BGuard], unreach: impl Fn(u64, u64) 
         flat(g.pos, t.pos) <= g.range && !unreach(g.id, t.id)
     };
     let at_feet = |g: &BGuard, t: &Threat| flat(g.pos, t.pos) <= CONTACT_HOLD && (g.pos[1] - t.pos[1]).abs() < CONTACT_DY;
-    // 1. a guard keeps the threat it fights (the assignment changes only where a threat has nobody)
-    let mut on: Vec<Option<usize>> = guards.iter().map(|g| g.target.and_then(|t| threats.iter().position(|x| x.id == t)).filter(|&ti| able(g, &threats[ti]))).collect();
+    // 1. a guard keeps the threat it fights (the assignment changes only where a threat has nobody; its own pick found the way, whatever another search said)
+    let mut on: Vec<Option<usize>> = guards.iter().map(|g| g.target.and_then(|t| threats.iter().position(|x| x.id == t)).filter(|&ti| g.kit || !bow_need(&threats[ti]))).collect();
     // 2. the order: what only a bow reaches first, then the nearest to a villager, then (no villager in the box) the nearest to a guard
     let near_guard = |t: &Threat| guards.iter().map(|g| flat(g.pos, t.pos)).fold(f64::MAX, f64::min);
     let mut order: Vec<(u8, f64, u64, usize)> = threats
