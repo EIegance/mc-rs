@@ -3497,6 +3497,12 @@ impl App {
             frame_log::count("#terrain_record_us", record_us);
             frame_log::count("#terrain_calls", calls);
             frame_log::count("#terrain_cmds", cmds);
+            // (CLI-CPU-SMALL, measure only: the calls by pass kind; the ordered water pass breaks into one call per run of one region)
+            if let Some((opaque, water, water_depth)) = vk_backend::terrain_pass_calls() {
+                frame_log::count("#terrain_calls_opaque", opaque);
+                frame_log::count("#terrain_calls_water", water);
+                frame_log::count("#terrain_calls_water_depth", water_depth);
+            }
             // (running totals: the sections the blended passes listed, and those the GPU made the commands of)
             let (listed, ordered) = vk_backend::translucent_totals();
             frame_log::count("#translucent_listed", listed);
