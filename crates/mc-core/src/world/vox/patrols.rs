@@ -1697,6 +1697,29 @@ mod tests {
             w.observers_saw(i % 60 - 30, 64, i / 60 % 60 - 30);
         }
         let hook = (hw::instructions().unwrap_or(0) - a) / 20_000;
-        panic!("PKG3 finding 10 (instructions per question, 4040 entities, 40 guards): optio found {old_hit} -> {new_hit}, none {old_miss} -> {new_miss} ({sink}); finding 9 floor: {hook} instr per block-write hook");
+        // (the same with the POI index holding the 25 chunks' lists, as in a played world; and the lookup alone, SipHash map against the chunk-position hasher)
+        for cx in -2..=2 {
+            for cz in -2..=2 {
+                w.vox.as_mut().unwrap().poi.chunks.insert((cx, cz), Vec::new());
+            }
+        }
+        let a = hw::instructions().unwrap_or(0);
+        for i in 0..20_000 {
+            w.observers_saw(i % 60 - 30, 64, i / 60 % 60 - 30);
+        }
+        let hook_listed = (hw::instructions().unwrap_or(0) - a) / 20_000;
+        let sip: std::collections::HashMap<(i32, i32), u8> = (-2..=2).flat_map(|x| (-2..=2).map(move |z| ((x, z), 0u8))).collect();
+        let pos: crate::pos_hash::ChunkMap<u8> = sip.clone().into_iter().collect();
+        let a = hw::instructions().unwrap_or(0);
+        for i in 0..20_000 {
+            sink += usize::from(sip.contains_key(&(i % 5 - 2, i / 5 % 5 - 2)));
+        }
+        let look_sip = (hw::instructions().unwrap_or(0) - a) / 20_000;
+        let a = hw::instructions().unwrap_or(0);
+        for i in 0..20_000 {
+            sink += usize::from(pos.contains_key(&(i % 5 - 2, i / 5 % 5 - 2)));
+        }
+        let look_pos = (hw::instructions().unwrap_or(0) - a) / 20_000;
+        panic!("PKG3 finding 10 (instructions per question, 4040 entities, 40 guards): optio found {old_hit} -> {new_hit}, none {old_miss} -> {new_miss} ({sink}); finding 9: block-write hook {hook} instr (nothing listed), {hook_listed} (25 POI lists, new hasher); one chunk lookup {look_sip} (SipHash) -> {look_pos}");
     }
 }
