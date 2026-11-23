@@ -709,7 +709,9 @@ impl Host {
         // (the extension `content-packs`: what joining Rust clients are offered)
         if let Some(c) = &content {
             match mc_content::wire::ServerOffer::from_content(c) {
-                Ok(offer) => server.net().set_content_offer(offer),
+                Ok(offer) => {
+                    server.net().set_content_offer(offer);
+                }
                 Err(e) => crate::slog!("(content) not offered to clients: {e}"),
             }
         }
