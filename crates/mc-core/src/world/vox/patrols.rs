@@ -167,6 +167,33 @@ impl World {
         out
     }
 
+    /// `vox_guards_of(vi).any(|g| g.g.patrol == patrol && g.g.rank == rank::OPTIO)` without building the list (SRV-TICK-PKG3 finding 10: a hunting spot pick asked
+    /// this per guard; the list clones every guard's record and sorts them, the answer needs neither): the same walk, the same filter, stopping at the first Optio.
+    fn vox_patrol_has_optio(&self, vi: usize, patrol: u8) -> bool {
+        let Some(vox) = self.vox.as_ref() else { return false };
+        for e in self.entity_map.values() {
+            let Entity::PathMob(m) = e else { continue };
+            if m.kind != MobKind::Villager || m.age < 0 {
+                continue;
+            }
+            let Some(v) = m.vil.vox.as_deref() else { continue };
+            if v.prof != Prof::Guard || v.bandit {
+                continue;
+            }
+            let hit = match v.guard.as_ref() {
+                Some(g) => g.patrol == patrol && g.rank == rank::OPTIO,
+                None => {
+                    let g = new_guard(&vox.cfg, self.day_time / 24000);
+                    g.patrol == patrol && g.rank == rank::OPTIO
+                }
+            };
+            if hit && self.vox_guard_village(m.base.x, m.base.z) == Some(vi) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Changes a loaded guard's record (and its living stats) in place.
     fn vox_with_guard(&mut self, eid: u64, f: impl FnOnce(&mut VoxVillager, &mut LivingBase)) {
         let Some(vox) = self.vox.as_ref() else { return };
@@ -676,7 +703,7 @@ impl World {
             .flatten()
             .filter(|&s| s >= 0)
             .map(|s| ranks::sector_arc(s as usize, ranks::sector_count(cfg, radius)));
-        let optio = patrol != 0 && vi.is_some_and(|i| self.vox_guards_of(i).iter().any(|g| g.g.patrol == patrol && g.g.rank == rank::OPTIO));
+        let optio = patrol != 0 && vi.is_some_and(|i| self.vox_patrol_has_optio(i, patrol));
         let cap = if optio { cfg.patrol_path_max_optio } else { cfg.guard_path_max };
         for _ in 0..8 {
             let f = l.random.next_float() as f64;
@@ -1578,5 +1605,92 @@ mod tests {
         assert!(w.vox.as_ref().unwrap().rt.squads.is_empty());
         march(&mut w, &ids, 420, 20);
         assert_eq!(w.vox.as_ref().unwrap().rt.squads[&(1, patrol)].leader, leader, "the Centurion leads at the bell");
+    }
+
+    /// The hunting pick's old question, through the full guard list.
+    fn optio_by_list(w: &World, vi: usize, patrol: u8) -> bool {
+        w.vox_guards_of(vi).iter().any(|g| g.g.patrol == patrol && g.g.rank == rank::OPTIO)
+    }
+
+    /// SRV-TICK-PKG3 finding 10: `vox_patrol_has_optio` answers what the guard list answers, for every patrol and village, with the Optio demoted, away, a
+    /// bandit or a child, and for a guard with no record (it reads as a fresh one).
+    #[test]
+    fn the_optio_check_equals_the_guard_list() {
+        let (mut w, ids) = town(7);
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        assert_eq!(new_guard(&cfg, 3).patrol, 0, "a record-less guard belongs to no patrol");
+        w.vox_patrols_muster(&cfg, 0);
+        let same = |w: &World, what: &str| {
+            for vi in 0..3 {
+                for patrol in 0..5u8 {
+                    assert_eq!(w.vox_patrol_has_optio(vi, patrol), optio_by_list(w, vi, patrol), "{what}: village {vi} patrol {patrol}");
+                }
+            }
+        };
+        same(&w, "mustered");
+        assert!(w.vox_patrol_has_optio(0, 1) && w.vox_patrol_has_optio(0, 2), "both patrols have their Optio");
+        assert!(!w.vox_patrol_has_optio(0, 3) && !w.vox_patrol_has_optio(1, 1));
+        let optio1 = w.vox_guards_of(0).into_iter().find(|g| g.g.patrol == 1 && g.g.rank == rank::OPTIO).unwrap().eid;
+        let edit = |w: &mut World, id: u64, f: &dyn Fn(&mut crate::entity::PathMob)| {
+            if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+                f(m);
+            }
+        };
+        edit(&mut w, optio1, &|m| m.vil.vox.as_mut().map(Arc::make_mut).unwrap().bandit = true);
+        same(&w, "bandit");
+        assert!(!w.vox_patrol_has_optio(0, 1));
+        edit(&mut w, optio1, &|m| {
+            m.vil.vox.as_mut().map(Arc::make_mut).unwrap().bandit = false;
+            m.age = -10;
+        });
+        same(&w, "child");
+        edit(&mut w, optio1, &|m| {
+            m.age = 0;
+            m.base.x += 500.0;
+        });
+        same(&w, "away");
+        edit(&mut w, optio1, &|m| {
+            m.base.x -= 500.0;
+            m.vil.vox.as_mut().map(Arc::make_mut).unwrap().guard = None;
+        });
+        same(&w, "no record");
+        for id in ids {
+            edit(&mut w, id, &|m| m.vil.vox.as_mut().map(Arc::make_mut).unwrap().guard.as_mut().map_or((), |g| g.rank = rank::LEGIONARY));
+        }
+        same(&w, "demoted");
+        assert!(!w.vox_patrol_has_optio(0, 1) && !w.vox_patrol_has_optio(0, 2));
+        w.vox = None;
+        assert!(!w.vox_patrol_has_optio(0, 1));
+    }
+
+    /// SRV-TICK-PKG3 finding 10, the cost (env `PKG3_BENCH=1`; panics with the result line): one pick's question in a world of 4 000 entities with 40 guards.
+    #[test]
+    fn pkg3_optio_bench() {
+        if std::env::var_os("PKG3_BENCH").is_none() {
+            return;
+        }
+        use super::super::dawn_bench::hw;
+        let (mut w, _ids) = town(40);
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        w.vox_patrols_muster(&cfg, 0);
+        for i in 0..4000 {
+            let (x, z) = (-30.0 + f64::from(i % 60), -30.0 + f64::from(i / 60 % 60));
+            let m = w.new_animal(MobKind::Cow, x, 61.0, z);
+            w.add_loaded_entity(Entity::PathMob(Box::new(m)));
+        }
+        let mut sink = 0usize;
+        let mut measure = |f: &dyn Fn(&World) -> bool| -> u64 {
+            let a = hw::instructions().unwrap_or(0);
+            for _ in 0..50 {
+                sink += usize::from(f(&w));
+            }
+            (hw::instructions().unwrap_or(0) - a) / 50
+        };
+        // (an Optio of patrol 1 exists; patrol 5 has none: the full walk)
+        let old_hit = measure(&|w| optio_by_list(w, 0, 1));
+        let new_hit = measure(&|w| w.vox_patrol_has_optio(0, 1));
+        let old_miss = measure(&|w| optio_by_list(w, 0, 5));
+        let new_miss = measure(&|w| w.vox_patrol_has_optio(0, 5));
+        panic!("PKG3 finding 10 (instructions per question, 4040 entities, 40 guards): optio found {old_hit} -> {new_hit}, none {old_miss} -> {new_miss} ({sink})");
     }
 }
