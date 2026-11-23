@@ -747,6 +747,24 @@ impl World {
         }
     }
 
+    /// RAGDOLL V2 easter egg (not vanilla; odds 0 = never): the dice for a mob a player just killed (`ragdoll_mob_odds`: 1 in N); a hit holds
+    /// its body for the server's corpse (`ragdoll_hold`, `ragdoll_corpses_new`). A hash of the entity and the time, no Random draw. True: a corpse.
+    pub fn ragdoll_death_dice(&mut self, id: u64) -> bool {
+        if self.ragdoll_mob_odds == 0 || self.is_multiplayer {
+            return false;
+        }
+        let mut h = id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (self.time as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+        h ^= h >> 29;
+        h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        h ^= h >> 32;
+        let hit = h.is_multiple_of(u64::from(self.ragdoll_mob_odds));
+        if hit {
+            self.ragdoll_hold.insert(id);
+            self.ragdoll_corpses_new.push(id);
+        }
+        hit
+    }
+
     /// `LivingEntity.die(source)`: the killer's score and stat (`takeKillScore`: score 0, mobs killed), `onKill` (a
     /// monster: the killEnemy achievement - not ported), the drops (the player attacker's Looting level) and, when a player hit it, the rare drop's
     /// roll; entity event 3.
@@ -797,6 +815,11 @@ impl World {
             }
         }
         l.dead = true;
+        // RAGDOLL V2 easter egg (not vanilla; odds 0 = never): a mob a player killed may die as a physics ragdoll. The dice is a hash of the
+        // entity and the time, no Random draw.
+        if attacker.is_some_and(|a| a.player) && l.dragon.is_none() {
+            self.ragdoll_death_dice(e.id);
+        }
         // `bp_wither_rose`: a mob the wither killed leaves a wither rose
         if self.backports.is(mc_backports::Feature::WitherRose) && !self.is_multiplayer {
             self.wither_rose_on_kill(e, l, attacker);
@@ -1052,6 +1075,10 @@ impl World {
             // EnderDragonEntity.tickPostDeath
             return self.dragon_tick_post_death(e, l);
         }
+        // RAGDOLL V2 (not vanilla; the set is empty unless a ragdoll shows this body): the body stays after its experience, until released
+        if l.death_ticks >= 20 && self.ragdoll_hold.contains(&e.id) {
+            return;
+        }
         l.death_ticks += 1;
         if l.death_ticks == 20 {
             // (`bp_baby_zombies`: a zombie-type baby gives experience as an adult; the child's factor is on the base, before the equipment bonus)
@@ -1081,6 +1108,9 @@ impl World {
                     let o = crate::entity::XpOrbEntity::new(e.x, e.y, e.z, r, self.entity_randoms);
                     self.add_entity(Entity::XpOrb(o));
                 }
+            }
+            if self.ragdoll_hold.contains(&e.id) {
+                return;
             }
             // SlimeEntity.remove(): a big slime that died splits (2 to 4 half-size slimes), then Entity.remove()
             if let Loot::Slime { size } | Loot::MagmaCube { size } = l.loot {

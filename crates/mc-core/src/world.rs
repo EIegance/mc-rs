@@ -1039,6 +1039,13 @@ pub struct World {
     pub played_ticks: i64,
     /// The server sets it each tick: a player is online (in any dimension), so the world's played time runs.
     pub played_active: bool,
+    /// RAGDOLL V2 (not vanilla; empty = vanilla): living entities whose dead body stays (no removal at the 20th death tick) while a ragdoll
+    /// shows it: a player who died limp (until the respawn), a mob corpse (until it rested). The server and the client keep their own.
+    pub ragdoll_hold: std::collections::BTreeSet<u64>,
+    /// RAGDOLL V2 easter egg (server): a mob a player kills dies as a ragdoll with odds 1 in this (0 = never, vanilla).
+    pub ragdoll_mob_odds: u32,
+    /// The mobs that just died as ragdolls (the server takes them each tick).
+    pub ragdoll_corpses_new: Vec<u64>,
     /// Client: the played time the server sent (`MCRS|Day`); None on a server without the channel (F3 then counts the world age).
     pub played_net: Option<i64>,
     /// Weather (`WorldData` rain / thunder times and flags, `World.rain` / `thunder` gradients).
@@ -1447,6 +1454,9 @@ impl World {
             day_time: 0,
             played_ticks: 0,
             played_active: false,
+            ragdoll_hold: Default::default(),
+            ragdoll_mob_odds: 0,
+            ragdoll_corpses_new: Vec::new(),
             played_net: None,
             weather: Weather::default(),
             ambient_darkness: 0,

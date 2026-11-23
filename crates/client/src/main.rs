@@ -2641,6 +2641,12 @@ impl App {
                     g.use_item();
                 }
             }
+            // ragdoll: the ragdoll key (RAGDOLL; unbound by default), for the screenshots of a collapse
+            "ragdoll" => {
+                if let (Some(g), Some(ctx)) = (self.game.as_mut(), self.ctx.as_ref()) {
+                    g.toggle_ragdoll(ctx);
+                }
+            }
             // act:KEYS/YAW/PITCH/R (P8-6 harness; `|` separates the steps): for the next tick only these keys, this look, and the use button held (R = 1)
             "act" => {
                 let f: Vec<&str> = arg.split('/').collect();

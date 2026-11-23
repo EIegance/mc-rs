@@ -67,6 +67,7 @@ pub static PAGES: &[Page] = &[
     // (SP-SERVER-ROWS: the mob rules and caps of the dedicated server, also the single-player server's; the Server Manager shows them in its Mobs category)
     page(MobRules, "Mobs", None, "Mobs..."),
     page(MobCaps, "Mob Caps", Some(MobRules), "Mob Caps..."),
+    page(Ragdolls, "Ragdolls", Some(MobRules), "Ragdolls..."),
     // (the Backports pages have rows only for the launcher: the game's hub skips them, `Shown::Launcher`)
     page(Backports, "Backports", None, "Backports..."),
     page(BackportFixes, "Backport Fixes", Some(Backports), "Backport Fixes..."),
@@ -1356,6 +1357,18 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("spectator-mode")
         .hint("Adds game mode 3, Spectator (/gamemode spectator): fly through blocks unseen, touching nothing.")
         .at(U::World, "Rules"),
+    // RAGDOLL V2 (docs/extensions/ragdoll/PLAN.md section 9): the server simulates the collapse of the ragdoll key (Rapier) and streams the body
+    tog("ragdoll_physics", Ragdolls, "Ragdoll Physics", "on", NextWorld)
+        .ext()
+        .integrated("ragdoll-physics")
+        .hint("The ragdoll key drops you into a real physics ragdoll that every player sees; off keeps the simple local collapse.")
+        .at(U::World, "Rules"),
+    // RAGDOLL V2 easter egg (user 2026-11-23): a mob a player kills dies as a physics ragdoll, 1 in N (0 = never)
+    slider("ragdoll_mob_death_odds", Ragdolls, "Mob Ragdoll Odds", 0, 10000, 1, "", "10000", NextWorld)
+        .ext()
+        .integrated("ragdoll-mob-death-odds")
+        .hint("A mob you kill dies as a physics ragdoll once in this many kills; 0 never.")
+        .at(U::Gameplay, "Mobs"),
     tog("server_hardening", WorldRules, "Server Hardening", "on", NextWorld)
         .ext()
         .integrated("server-hardening")

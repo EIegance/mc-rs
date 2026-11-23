@@ -2229,7 +2229,8 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
     let pitch = l.last_pitch + (l.pitch - l.last_pitch) * t;
     // RAGDOLL (not vanilla): a player that went limp is drawn from the frames the physics published (None: every other entity, and every
     // player with nobody collapsed)
-    let limp = if matches!(k, Kind::Player) { crate::ragdoll::published(base.id) } else { None };
+    // (RAGDOLL V2: a humanoid mob's corpse too; a corpse of one box turns the whole model, below)
+    let limp = crate::ragdoll::published(base.id);
     if let Some(lp) = limp.filter(|lp| lp.limp) {
         // (the model does not turn with the player while limp)
         body_yaw = lp.yaw0;
@@ -2284,8 +2285,20 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
                 // ZombieRenderer.applyRotation: a converting zombie (`isConverting()`, any zombie) shakes its body
                 let mut rot_yaw = body_yaw;
                 rot_yaw += zombie_shake(&k, base.ticks);
+                if let Some((f, h)) = limp.and_then(|lp| lp.whole) {
+                    // RAGDOLL V2: a corpse of one box: the model as it stood, turned about the box's centre as the physics says
+                    let o = [v.cam.0 + d.0, v.cam.1 + dy, v.cam.2 + d.2];
+                    gl::Translatef((f.pos[0] - o[0]) as f32, (f.pos[1] - o[1]) as f32, (f.pos[2] - o[2]) as f32);
+                    let q = f.rot;
+                    let w = q.w.clamp(-1.0, 1.0);
+                    let s = (1.0 - w * w).sqrt();
+                    if s > 1e-6 {
+                        gl::Rotatef((2.0 * w.acos()).to_degrees() as f32, (q.x / s) as f32, (q.y / s) as f32, (q.z / s) as f32);
+                    }
+                    gl::Translatef(0.0, -h as f32, 0.0);
+                }
                 gl::Rotatef(180.0 - rot_yaw, 0.0, 1.0, 0.0);
-                if l.death_ticks > 0 {
+                if l.death_ticks > 0 && limp.is_none() {
                     let var5 = (l.death_ticks as f32 + t - 1.0) / 20.0 * 1.6;
                     let mut var6 = var5.sqrt();
                     if var6 > 1.0 {
@@ -2425,7 +2438,7 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
         invisible: base.invisible,
         ..Default::default()
     };
-    if let Some(lp) = limp {
+    if let Some(lp) = limp.filter(|lp| lp.whole.is_none() && matches!(k, Kind::Player | Kind::Zombie { .. } | Kind::ZombiePigman { .. } | Kind::Skeleton { .. })) {
         // the model's root as the lines above set it: the entity's feet, turned by `body_yaw`
         let origin = [v.cam.0 + d.0, v.cam.1 + dy, v.cam.2 + d.2];
         a.limp = Some(crate::ragdoll::pose::LimpPose { frames: lp.frames, blend: lp.blend, root: crate::ragdoll::pose::Root { origin, yaw_deg: body_yaw as f64 } });
@@ -2701,7 +2714,9 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
         gl::Disable(gl::TEXTURE_2D);
         gl::ActiveTexture(gl::TEXTURE0);
     }
-    if (overlay >> 24) & 0xFF > 0 || l.damaged_timer > 0 || l.death_ticks > 0 {
+    // (RAGDOLL V2: a ragdoll's body is not tinted red by its death)
+    let death_tint = l.death_ticks > 0 && limp.is_none();
+    if (overlay >> 24) & 0xFF > 0 || l.damaged_timer > 0 || death_tint {
         unsafe {
             gl::Disable(gl::TEXTURE_2D);
             gl::Disable(gl::ALPHA_TEST);
@@ -2709,7 +2724,7 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
             gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
             gl::DepthFunc(gl::EQUAL);
         }
-        if l.damaged_timer > 0 || l.death_ticks > 0 {
+        if l.damaged_timer > 0 || death_tint {
             unsafe { gl::Color4f(entity_bright, 0.0, 0.0, 0.4) };
             draw_main(r, &k, &a);
             unsafe { gl::Color4f(entity_bright, 0.0, 0.0, 0.4) };

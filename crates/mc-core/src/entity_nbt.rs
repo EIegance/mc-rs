@@ -383,6 +383,11 @@ pub fn write_entity_riding(world: &World, e: &Entity) -> Option<NbtCompound> {
         return None;
     }
     let mut n = write_entity_with_rider(e)?;
+    // RAGDOLL V2 (not vanilla; the set is empty otherwise): a corpse a ragdoll holds past its 20th death tick is saved at the 19th, so a reload
+    // ends it the vanilla way (the next tick removes it; `recentlyHit` is not saved: no second experience)
+    if !world.ragdoll_hold.is_empty() && world.ragdoll_hold.contains(&e.base().id) {
+        n.put("DeathTime", Nbt::Short(19));
+    }
     if let Some(v) = e.base().vehicle {
         if let Some(ve) = world.entity_map.get(&v) {
             if let Some(r) = write_entity_riding(world, ve) {

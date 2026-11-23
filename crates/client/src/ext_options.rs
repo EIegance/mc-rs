@@ -31,6 +31,8 @@ pub const VANILLA_SIMULATION_DISTANCE: u32 = 7;
 /// The single-player server's natural spawning caps per kind, 0 to 1000 (the `mob-cap-*` keys), and its monster spawn light, 0 to 15 (`monster-spawn-max-light`).
 pub const MOB_CAP_RANGE: (u32, u32) = (0, 1000);
 pub const MONSTER_SPAWN_LIGHT_RANGE: (u32, u32) = (0, 15);
+/// The odds of a mob ragdoll death (`ragdoll-mob-death-odds`): 1 in this, 0 = never.
+pub const RAGDOLL_ODDS_RANGE: (u32, u32) = (0, 10_000);
 /// The single-player server's view distance in chunks.
 pub const SERVER_VIEW_DISTANCE_RANGE: (u32, u32) = (3, 80);
 /// The single-player server's view distance when nothing is set: the cap on the chunks it loads, like a dedicated server's `view-distance`
@@ -103,6 +105,8 @@ pub const KEYS: &[&str] = &[
     "dry_nether_end",
     "announce_sleep",
     "spectator_mode",
+    "ragdoll_physics",
+    "ragdoll_mob_death_odds",
     "server_hardening",
     "network_io_threads",
     "modern_commands",
@@ -246,6 +250,11 @@ pub struct ExtOptions {
     /// The single-player server has the `announceSleep` game rule (`announce-sleep`; default on): chat lines when a player gets into a bed.
     pub announce_sleep: bool,
     pub spectator_mode: bool,
+    /// Ragdoll Physics (`ragdoll-physics`, RAGDOLL V2; default on): the single-player server simulates the ragdoll key's collapse (`MCRS|Ragdoll`).
+    pub ragdoll_physics: bool,
+    /// The single-player server's odds of a mob a player kills dying as a ragdoll, 1 in this (`ragdoll-mob-death-odds`, RAGDOLL V2; 0 = never;
+    /// default 10000).
+    pub ragdoll_mob_death_odds: u32,
     /// The single-player server limits far move jumps, far block uses and book pages for what a LAN guest sends (`server-hardening`, ROBUST-HARDEN; default
     /// on, off is vanilla).
     pub server_hardening: bool,
@@ -416,6 +425,8 @@ impl Default for ExtOptions {
             dry_nether_end: true,
             announce_sleep: true,
             spectator_mode: true,
+            ragdoll_physics: true,
+            ragdoll_mob_death_odds: 10000,
             server_hardening: true,
             network_io_threads: true,
             modern_commands: true,
@@ -536,6 +547,8 @@ impl ExtOptions {
             "dry_nether_end" => on_off(self.dry_nether_end),
             "announce_sleep" => on_off(self.announce_sleep),
             "spectator_mode" => on_off(self.spectator_mode),
+            "ragdoll_physics" => on_off(self.ragdoll_physics),
+            "ragdoll_mob_death_odds" => self.ragdoll_mob_death_odds.to_string(),
             "server_hardening" => on_off(self.server_hardening),
             "network_io_threads" => on_off(self.network_io_threads),
             "modern_commands" => on_off(self.modern_commands),
@@ -650,6 +663,8 @@ impl ExtOptions {
             "dry_nether_end" => parse_bool(value).map(|v| self.dry_nether_end = v).is_some(),
             "announce_sleep" => parse_bool(value).map(|v| self.announce_sleep = v).is_some(),
             "spectator_mode" => parse_bool(value).map(|v| self.spectator_mode = v).is_some(),
+            "ragdoll_physics" => parse_bool(value).map(|v| self.ragdoll_physics = v).is_some(),
+            "ragdoll_mob_death_odds" => parse_number(value, RAGDOLL_ODDS_RANGE).map(|v| self.ragdoll_mob_death_odds = v).is_some(),
             "server_hardening" => parse_bool(value).map(|v| self.server_hardening = v).is_some(),
             "network_io_threads" => parse_bool(value).map(|v| self.network_io_threads = v).is_some(),
             "modern_commands" => parse_bool(value).map(|v| self.modern_commands = v).is_some(),
@@ -1225,6 +1240,8 @@ mod tests {
             dry_nether_end: false,
             announce_sleep: false,
             spectator_mode: false,
+            ragdoll_physics: false,
+            ragdoll_mob_death_odds: 77,
             server_hardening: false,
             network_io_threads: false,
             modern_commands: false,
@@ -1558,6 +1575,8 @@ taau_sharpness=30");
             want.announce_sleep = true;
             want.illumination_enchant = true;
             want.spectator_mode = true;
+            want.ragdoll_physics = true;
+            want.ragdoll_mob_death_odds = 10000;
             want.server_hardening = true;
             want.network_io_threads = true;
             want.modern_commands = true;
