@@ -501,6 +501,11 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
         if live_mons.iter().any(|o| lf.iter().any(|f| flat_d(f, o) <= 6.0) && !lg.iter().any(|g| flat_d(g, o) <= 8.0)) {
             out.uncovered += 1;
         }
+        if t == 12 || t == 32 {
+            let v = w.vox.as_ref().unwrap();
+            let bs: Vec<String> = v.rt.combat.boards.iter().map(|b| format!("rec{} g{:?} a{:?} t{:?}", b.rec, b.guards.iter().map(|g| (g.id, g.target)).collect::<Vec<_>>(), b.assign, b.threats.iter().map(|x| (x.id, x.vill_d.min(999.0) as i32)).collect::<Vec<_>>())).collect();
+            trace.push(format!("t{t} boards[{}] patrol{:?}", bs.join(" "), v.rt.assign));
+        }
         if t % 100 == 0 && trace.len() < 12 {
             let gs: Vec<String> = guards
                 .iter()
