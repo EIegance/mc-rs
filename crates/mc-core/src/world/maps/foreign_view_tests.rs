@@ -27,7 +27,9 @@ fn map_item() -> ItemStack {
 }
 
 /// A world with the map, alice (here) holding it, and bob as a holder; bob is either in the world's entity map (`away` false) or only a view.
-fn tick(away: bool, bob: &PlayerEntity, alice: &PlayerEntity) -> (Vec<(u64, i32)>, Vec<(String, MapDecoration)>) {
+type Outcome = (Vec<(u64, i32)>, Vec<(String, MapDecoration)>);
+
+fn tick(away: bool, bob: &PlayerEntity, alice: &PlayerEntity) -> Outcome {
     let mut w = World::new(false);
     let mut d = MapData::new();
     d.dimension = 0;
