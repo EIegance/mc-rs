@@ -318,7 +318,7 @@ impl FrameState {
         }
         debug_assert_eq!(at, UNIFORM_OFF_CURVE);
         if self.fog.mode == FogMode::Curve {
-            out[UNIFORM_OFF_CURVE..].copy_from_slice(&crate::fog_curve::current().pack_bytes());
+            out[UNIFORM_OFF_CURVE..UNIFORM_OFF_ATMOS].copy_from_slice(&crate::fog_curve::current().pack_bytes());
         }
         out
     }
@@ -326,7 +326,9 @@ impl FrameState {
 
 /// The size of the uniform block: 2 matrices, the fog colour, the fog parameters, two view vectors, the flags, 256 lightmap texels and the fog
 /// curve's 16 points (VK-FOG; zero unless the fog mode is the curve).
-pub const UNIFORM_SIZE: usize = UNIFORM_OFF_CURVE + crate::fog_curve::PACKED_BYTES;
+pub const UNIFORM_SIZE: usize = UNIFORM_OFF_ATMOS + crate::atmos::BYTES;
+/// Where the atmosphere block is (`Frame.atm`, ATM-4; zeros = off). `uniform_bytes` leaves it zero: the pass writes the frame's block when it records (`crate::atmos::put_current`).
+pub const UNIFORM_OFF_ATMOS: usize = UNIFORM_OFF_CURVE + crate::fog_curve::PACKED_BYTES;
 /// The byte offset of `misc.z` in the uniform block: nonzero makes the vertex shader write forward depth (the World Studio's buffer: near 0, far 1,
 /// tested `LESS_OR_EQUAL`) instead of the game's reverse-Z.
 pub const UNIFORM_OFF_FORWARD: usize = 64 * 2 + 16 * 4 + 8;
@@ -583,7 +585,7 @@ mod tests {
         let b = s.uniform_bytes();
         let f = |i: usize| f32::from_le_bytes(b[i..i + 4].try_into().unwrap());
         let u = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
-        assert_eq!((UNIFORM_OFF_CURVE, UNIFORM_SIZE), (1232, 1360));
+        assert_eq!((UNIFORM_OFF_CURVE, UNIFORM_OFF_ATMOS, UNIFORM_SIZE), (1232, 1360, 1360 + 128));
         assert_eq!((f(0), f(60), f(64), f(124)), (0.0, 15.0, 100.0, 115.0));
         assert_eq!((f(128), f(140)), (0.1, 0.4));
         assert_eq!((f(144), f(148), f(152), f(156)), (3.0, 1.0, 2.0, 3.0));

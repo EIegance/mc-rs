@@ -334,7 +334,7 @@ fn the_gameplay_list_has_one_villager_switch_and_the_parts_are_in_their_own_wind
         assert!(keys.contains(&"villager_overhaul") && keys.contains(&"villager_editor"), "{env:?}");
         assert!(!keys.iter().any(|k| mc_settings::setting(k).is_some_and(|s| s.is_sub_option())), "{env:?}: {keys:?}");
         // the old villager rows are still rows of the page for the model (search, Defaults)
-        assert!(model::ui_rows(UiPage::Gameplay, env).iter().filter(|r| r.is_sub_option()).count() == 10);
+        assert!(model::ui_rows(UiPage::Gameplay, env).iter().filter(|r| r.is_sub_option()).count() == 11);
         // a search names a part
         assert!(model::search("patrol", env).iter().any(|r| r.key == "vox_patrols"));
     }

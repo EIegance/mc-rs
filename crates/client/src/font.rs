@@ -19,6 +19,8 @@ pub struct TextRenderer {
     glyph_sizes: Vec<u8>,
     colors: [i32; 32],
     valid_chars: Vec<char>,
+    /// CLI-CPU-SMALL: `valid_chars` as a lookup (`index_of` ran a linear search per glyph).
+    glyph_index: GlyphIndex,
     font: Texture,
     /// `fontLocation`: where the glyph sheet is read from (again on a reload).
     path: String,
@@ -97,6 +99,7 @@ impl TextRenderer {
             random: JavaRandom::new(seed),
             glyph_sizes,
             colors,
+            glyph_index: GlyphIndex::new(&valid_chars),
             valid_chars,
             font,
             path: path.to_string(),
@@ -172,7 +175,7 @@ impl TextRenderer {
     }
 
     fn index_of(&self, c: char) -> i32 {
-        self.valid_chars.iter().position(|&v| v == c).map_or(-1, |p| p as i32)
+        self.glyph_index.get(c)
     }
 
     fn draw_glyph(&mut self, res: &mut Resources, index: i32, c: char, italic: bool) -> f32 {
@@ -697,6 +700,64 @@ fn isolate_formatting(text: &[char]) -> String {
         }
     }
     out
+}
+
+/// CLI-CPU-SMALL: the position of a character in the valid chars (the first one if it is listed twice), -1 when it is not there: a table for the first 256
+/// code points (all of the basic sheet) and a map for the rest.
+struct GlyphIndex {
+    low: [i32; 256],
+    high: HashMap<char, i32>,
+}
+
+impl GlyphIndex {
+    fn new(chars: &[char]) -> Self {
+        let mut low = [-1; 256];
+        let mut high = HashMap::new();
+        for (i, &c) in chars.iter().enumerate() {
+            let cp = c as u32;
+            if cp < 256 {
+                if low[cp as usize] < 0 {
+                    low[cp as usize] = i as i32;
+                }
+            } else {
+                high.entry(c).or_insert(i as i32);
+            }
+        }
+        Self { low, high }
+    }
+
+    fn get(&self, c: char) -> i32 {
+        let cp = c as u32;
+        if cp < 256 {
+            self.low[cp as usize]
+        } else {
+            self.high.get(&c).copied().unwrap_or(-1)
+        }
+    }
+}
+
+/// CLI-CPU-SMALL: the lookup answers what the linear search over the valid chars did, for every character (a list with repeats and characters above 255 too).
+#[cfg(test)]
+mod glyph_index_tests {
+    use super::GlyphIndex;
+
+    #[test]
+    fn the_lookup_equals_the_linear_search_for_every_character() {
+        let lists: Vec<Vec<char>> = vec![
+            Vec::new(),
+            "ABC abc\u{c7}\u{fc}\u{e9}\u{2302}\u{3b1}\u{3b2}ab\u{3b1}~".chars().collect(),
+            (0u32..0x500).filter_map(char::from_u32).chain("hello world".chars()).collect(),
+        ];
+        for chars in lists {
+            let idx = GlyphIndex::new(&chars);
+            for cp in 0u32..0x3000 {
+                let Some(c) = char::from_u32(cp) else { continue };
+                let linear = chars.iter().position(|&v| v == c).map_or(-1, |p| p as i32);
+                assert_eq!(idx.get(c), linear, "U+{cp:04X}");
+            }
+            assert_eq!(idx.get('\u{1F600}'), -1);
+        }
+    }
 }
 
 #[cfg(test)]

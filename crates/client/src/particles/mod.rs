@@ -30,6 +30,8 @@ pub mod vk_sink;
 #[cfg(test)]
 mod amount_tests;
 #[cfg(test)]
+mod block_sprite_tests;
+#[cfg(test)]
 mod atlas_uv_tests;
 #[cfg(test)]
 mod cull_tests;
@@ -191,6 +193,12 @@ pub struct ParticleManager {
     pub content: Vec<crate::atmos_client::ContentParticle>,
     /// ATM-2: the content atlas (generation, image) the `content` particles sample.
     pub content_atlas: Option<(u64, std::sync::Arc<crate::atmos_client::ContentAtlas>)>,
+    /// CPU audit 1123 #8: what the particles of layer 1 draw from, distilled (the distinct block sprite names, and whether one has no block sprite),
+    /// rebuilt on the next frame's read after the layer changed (`l1_dirty`: an add, a tick, a clear), so the frame walks a handful of names, not
+    /// every particle.
+    l1_surfaces: Vec<Option<&'static str>>,
+    l1_foreign: bool,
+    l1_dirty: bool,
 }
 
 /// One `ClientWorld.playSound(x, y, z, name, volume, pitch, false)` a particle-side routine asked for.
@@ -214,7 +222,35 @@ impl ParticleManager {
 
     /// SOD-8: the animated sprites of the blocks atlas the particles of layer 1 draw from (`anim_lazy`'s bits); every sprite when a particle there
     /// does not say which sprite it has.
-    pub fn animated_block_sprites(&self) -> u64 {
+    pub fn animated_block_sprites(&mut self) -> u64 {
+        if self.l1_dirty {
+            self.l1_dirty = false;
+            self.l1_foreign = false;
+            self.l1_surfaces.clear();
+            for p in self.layers[1].iter() {
+                match p.surface {
+                    fx::Surface::Block(name) => {
+                        // (the particles of one break share one name; a few names at most)
+                        if !self.l1_surfaces.iter().any(|n| n.map(str::as_ptr) == name.map(str::as_ptr) && n.map(str::len) == name.map(str::len)) {
+                            self.l1_surfaces.push(name);
+                        }
+                    }
+                    _ => {
+                        self.l1_foreign = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if self.l1_foreign {
+            return crate::anim_lazy::ALL;
+        }
+        crate::anim_lazy::mask_of_names(self.l1_surfaces.iter().copied())
+    }
+
+    /// The reference of [`ParticleManager::animated_block_sprites`]: the walk over every particle.
+    #[cfg(test)]
+    fn animated_block_sprites_walk(&self) -> u64 {
         if self.layers[1].iter().any(|p| !matches!(p.surface, fx::Surface::Block(_))) {
             return crate::anim_lazy::ALL;
         }
@@ -250,6 +286,9 @@ impl ParticleManager {
             scratch: Vec::new(),
             content: Vec::new(),
             content_atlas: None,
+            l1_surfaces: Vec::new(),
+            l1_foreign: false,
+            l1_dirty: true,
         }
     }
 
@@ -258,6 +297,7 @@ impl ParticleManager {
         for l in self.layers.iter_mut() {
             l.clear();
         }
+        self.l1_dirty = true;
     }
 
     /// A `world.playSound(x, y, z, name, volume, pitch, false)` of a display tick or the rain.
@@ -307,6 +347,7 @@ impl ParticleManager {
             p.last_z = p.z;
         }
         let l = kinds::atlas_type(&p.kind);
+        self.l1_dirty |= l == 1;
         if self.layers[l].len() >= MAX_PER_LAYER {
             self.layers[l].pop_front();
         }
@@ -324,6 +365,7 @@ impl ParticleManager {
 
     /// The particle at a place returned by [`ParticleManager::add`].
     pub fn at_mut(&mut self, place: (usize, usize)) -> Option<&mut Particle> {
+        self.l1_dirty |= place.0 == 1;
         self.layers[place.0].get_mut(place.1).map(|b| &mut **b)
     }
 
@@ -342,6 +384,7 @@ impl ParticleManager {
             self.opts = crate::gfx_options::particle_options();
         }
         self.tick_starters();
+        self.l1_dirty |= !self.layers[1].is_empty();
         for l in 0..4 {
             let mut i = 0;
             while i < self.layers[l].len() {

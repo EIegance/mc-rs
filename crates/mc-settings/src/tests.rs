@@ -585,13 +585,13 @@ fn the_default_renderer_is_vulkan_and_an_explicit_gl_is_written_and_kept() {
 // ---- VOX one switch (user 2026-11-18): one Villager Overhaul switch, the nine parts are its sub-options ------------------------------------------
 
 /// The Villagers page has ONE top-level switch (plus the editor row that opens the game's Customize window) and ten sub-options that name it as their
-/// parent, need it, keep their keys and defaults (all on), and have a server key each.
+/// parent, need it, keep their keys and defaults (all on), and have a server key each; Villager Looks is the client's eleventh part (no `needs`).
 #[test]
-fn the_villager_overhaul_is_one_switch_with_nine_sub_options() {
+fn the_villager_overhaul_is_one_switch_with_ten_sub_options() {
     let top: Vec<&str> = SETTINGS.iter().filter(|s| s.page == PageId::Villagers && s.parent.is_none()).map(|s| s.key).collect();
-    // (Villager Looks is the client's own switch for the textures, not a part of the overhaul)
-    assert_eq!(top, ["vox_looks", "villager_overhaul", "villager_editor"]);
-    let subs: Vec<&str> = sub_options("villager_overhaul").map(|s| s.key).collect();
+    // (Villager Looks is a client part inside the Customize Villagers window, user 2026-11-22: it is no top-level row any more)
+    assert_eq!(top, ["villager_overhaul", "villager_editor"]);
+    let subs: Vec<&str> = sub_options("villager_overhaul").map(|s| s.key).filter(|k| *k != "vox_looks").collect();
     assert_eq!(subs, ["vox_levels", "vox_economy", "vox_happiness", "vox_guards", "vox_patrols", "vox_cleric_magic", "vox_cleric_summon", "vox_village_life", "vox_hostile", "vox_village_work"]);
     for k in &subs {
         let s = setting(k).unwrap();
@@ -602,6 +602,13 @@ fn the_villager_overhaul_is_one_switch_with_nine_sub_options() {
     // (the patrols also need the guards)
     assert_eq!(setting("vox_patrols").unwrap().needs, Some("vox_guards"));
     assert!(subs.iter().filter(|k| **k != "vox_patrols").all(|k| setting(k).unwrap().needs == Some("villager_overhaul")));
+    // Villager Looks: reachable from Customize Villagers (a part of the overhaul), same key, default on, live, no `needs`, a client row
+    let looks = setting("vox_looks").unwrap();
+    assert_eq!(looks.parent, Some("villager_overhaul"));
+    assert!(looks.is_sub_option() && looks.needs.is_none() && looks.page == PageId::Villagers && looks.ui == UiPage::Gameplay);
+    assert_eq!(looks.default_value(true, true), Some("on"));
+    assert!(matches!(looks.apply, Apply::Live) && matches!(looks.side, Side::Client));
+    assert!(sub_options("villager_overhaul").any(|s| s.key == "vox_looks"));
     // every parent is a toggle, and no sub-option has a sub-option of its own
     for s in SETTINGS.iter().filter(|s| s.parent.is_some()) {
         let p = setting(s.parent.unwrap()).unwrap();

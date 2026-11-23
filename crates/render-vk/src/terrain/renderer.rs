@@ -54,7 +54,7 @@ use crate::frame::{PassTarget, WorldPass};
 /// Passes a frame can record (more are dropped with one warning).
 const MAX_PASSES: usize = 32;
 /// Bytes between the pass uniform blocks of a slot's buffer (the largest `minUniformBufferOffsetAlignment` Vulkan allows).
-const UNIFORM_STRIDE: u64 = 2048;
+const UNIFORM_STRIDE: u64 = 2304;
 const _: () = assert!(UNIFORM_STRIDE as usize >= pass::UNIFORM_SIZE && UNIFORM_STRIDE.is_multiple_of(256));
 /// Bytes of a section table entry (`SectionEntry` of `terrain.wgsl`).
 pub const TABLE_ENTRY_SIZE: usize = 32;
@@ -135,7 +135,16 @@ impl TerrainStats {
             } else {
                 format!("VK terrain: {}/{} sections, {} culled, {}/{} regions out", f.drawn, f.listed, f.culled, f.regions_culled, f.regions)
             },
-            format!("VK draws: {} calls, {} commands, {} passes, {:.2} ms", f.calls, f.commands, self.passes, f64::from(f.record_us) / 1000.0),
+            format!(
+                "VK draws: {} calls ({} opaque, {} water, {} water depth), {} commands, {} passes, {:.2} ms",
+                f.calls,
+                f.opaque_calls,
+                f.translucent_calls,
+                f.translucent_depth_calls,
+                f.commands,
+                self.passes,
+                f64::from(f.record_us) / 1000.0
+            ),
             format!("VK quads: {} drawn, {} back-facing skipped", f.quads_drawn, f.quads_skipped),
             format!(
                 "VK vertices: {} B each, {:.0} B a section ({} sections, {:.1} MB, palettes {:.1} MB)",
@@ -171,6 +180,11 @@ pub struct DrawStats {
     /// Indirect commands (or plain draws) and draw calls (`vkCmdDrawIndexed*`).
     pub commands: u32,
     pub calls: u32,
+    /// CLI-CPU-SMALL (measure only): the draw calls of `calls` by pass kind: the opaque layer, the blended translucent (water) layer, and its depth-only twin.
+    /// The ordered translucent passes break into one call per run of one region's arena, so this is the count a shared arena would cut.
+    pub opaque_calls: u32,
+    pub translucent_calls: u32,
+    pub translucent_depth_calls: u32,
     /// Microseconds the CPU spent recording the frame's terrain passes (uniforms, binds, the draw lists, the draw commands, the culling dispatches).
     pub record_us: u32,
     /// Passes whose commands the GPU made (VK11), the sections it was given, and the region draws (`vkCmdDrawIndexedIndirectCount`) recorded for them.
@@ -194,6 +208,9 @@ impl DrawStats {
         self.quads_drawn += o.quads_drawn;
         self.commands += o.commands;
         self.calls += o.calls;
+        self.opaque_calls += o.opaque_calls;
+        self.translucent_calls += o.translucent_calls;
+        self.translucent_depth_calls += o.translucent_depth_calls;
         self.record_us += o.record_us;
         self.gpu_passes += o.gpu_passes;
         self.gpu_listed += o.gpu_listed;
@@ -3173,6 +3190,7 @@ impl Inner {
                 }
                 pass::set_glow_lanes(&mut block, self.glow, emis_levels);
                 pass::set_seam_lane(&mut block, self.seam_rect);
+                pass::set_atmos_lane(&mut block);
                 if self.seam_rect.is_some() && variant(p.params.layer, p.params.depth_only, p.solid) == 1 {
                     pass::set_water_seam(&mut block);
                 }
@@ -3245,6 +3263,7 @@ impl Inner {
                     }
                 }
                 self.passes[i].plan = Some(plan);
+                tag_calls(&mut r, layer, depth_only);
                 if layer == 1 && !depth_only {
                     self.stats.total_translucent_sections += u64::from(r.listed);
                     self.stats.total_ordered_sections += u64::from(r.listed);
@@ -3269,7 +3288,8 @@ impl Inner {
             }
             let r = draw_pass(&env, &self.passes[i].params, self.passes[i].buckets.clone(), &draws, &mut self.slots[slot].ring, &mut self.scratch);
             self.passes[i].draws = draws;
-            let r = r?;
+            let mut r = r?;
+            tag_calls(&mut r, layer, depth_only);
             if layer == 1 && !depth_only {
                 self.stats.total_translucent_sections += u64::from(r.listed);
             }
@@ -3293,6 +3313,15 @@ impl Inner {
         self.stats.passes = self.passes.len() as u32;
         self.stats.draws = self.stats.frame.calls;
         Ok(())
+    }
+}
+
+/// CLI-CPU-SMALL: files the draw calls of one pass under its kind (`DrawStats::opaque_calls`, `translucent_calls`, `translucent_depth_calls`).
+fn tag_calls(r: &mut DrawStats, layer: usize, depth_only: bool) {
+    match (layer, depth_only) {
+        (0, _) => r.opaque_calls = r.calls,
+        (_, false) => r.translucent_calls = r.calls,
+        (_, true) => r.translucent_depth_calls = r.calls,
     }
 }
 

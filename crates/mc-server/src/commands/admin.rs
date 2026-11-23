@@ -408,6 +408,7 @@ impl Net {
     /// `PlayerManager.getSavedIds()`: the players that have a file in `players/`.
     pub(crate) fn saved_player_names(&self) -> Vec<String> {
         let Some(dir) = &self.player_dir else { return Vec::new() };
+        crate::save_writer::drain_pending();
         let mut v: Vec<String> = std::fs::read_dir(dir)
             .map(|d| d.flatten().filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".dat").map(|s| s.to_string())).collect())
             .unwrap_or_default();

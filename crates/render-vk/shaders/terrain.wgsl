@@ -56,6 +56,8 @@ struct Pass {
     // LOD seam (`parts/seam.wgsl`): the outer edge of the real terrain in blocks, (min x, min z, max x, max z); max <= min (all zero) = no distant terrain beyond,
     // the shader's output is then exactly what it was without it
     seam: vec4<f32>,
+    // ATM-4 (the biome atmosphere's Full fog, `parts/atmos.wgsl`): the haze block; zeros (density 0) = the shader's output is exactly what it was without it
+    atm: Atmos,
 }
 
 // LIGHT-HELMET (render-vk/src/terrain/dynlight.rs `cone_level` is this): the cone's peak level, the tangent of its half angle (32 degrees), the margin in blocks
@@ -67,6 +69,7 @@ const CONE_RAMP: f32 = 1.5;
 const CONE_CORE: f32 = 0.25;
 
 //#include "parts/seam.wgsl"
+//#include "parts/atmos.wgsl"
 
 @group(0) @binding(0) var atlas: texture_2d<f32>;
 @group(0) @binding(1) var atlas_sampler: sampler;
@@ -112,6 +115,8 @@ struct VertexOut {
     // LOD seam: the weight of the light ramp (0 = the vertex light as it is; always 0 with no seam) and the flat light it ramps to (the provoking vertex's)
     @location(6) @interpolate(perspective, centroid) ramp: f32, //@full
     @location(7) @interpolate(flat) light_flat: vec2<f32>, //@full
+    // ATM-4: the camera-relative position in world axes (the haze's ray); zero while the haze is off (`pass_u.atm.haze.w` = 0), where nothing reads it
+    @location(8) @interpolate(perspective) atm_rel: vec3<f32>,
 }
 
 // row . t + w, summed left to right as the original's matrix product does (`s += a * b`); build.rs decorates the sums and products
@@ -220,6 +225,9 @@ fn place(section: u32, local_in: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, lig
         clip.z = reverse_z_depth(pass_u.mvp, eye4, clip);
         out.clip = clip;
         out.fog_dist = select(abs(eye4.z), length(eye4.xyz), pass_u.misc.y > 0.5);
+        if pass_u.atm.haze.w > 0.0 {
+            out.atm_rel = atmos_rel(pass_u.atm, eye4.xyz);
+        }
     } else if pass_u.cam_floor.w == 2 {
         // Watertight seams (`vk_watertight_seams`, not vanilla): the position relative to the camera depends only on the vertex's absolute place.
         // `origin - cam_floor` and the section-local integer corners are exact in f32 and so is their sum, so two sections' vertices at the same
@@ -227,6 +235,9 @@ fn place(section: u32, local_in: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, lig
         // that overlaps neighbours, are left out). The combined projection * model-view is in `mvp`.
         let rel = (vec3<f32>(origin - pass_u.cam_floor.xyz) + local) - pass_u.cam_frac.xyz;
         let p = vec4<f32>(rel, 1.0);
+        if pass_u.atm.haze.w > 0.0 {
+            out.atm_rel = rel;
+        }
         out.clip = pass_u.mvp * p;
         let eye = vec3<f32>(dot(pass_u.mv0, p), dot(pass_u.mv1, p), dot(pass_u.mv2, p));
         out.fog_dist = select(abs(eye.z), length(eye), pass_u.misc.y > 0.5);
@@ -236,6 +247,9 @@ fn place(section: u32, local_in: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, lig
         // origin - camera: an exact integer difference minus the camera's fraction
         let rel = vec3<f32>(origin - pass_u.cam_floor.xyz) - pass_u.cam_frac.xyz + scaled;
         let p = vec4<f32>(rel, 1.0);
+        if pass_u.atm.haze.w > 0.0 {
+            out.atm_rel = rel;
+        }
         out.clip = pass_u.mvp * p;
         let eye = vec3<f32>(dot(pass_u.mv0, p), dot(pass_u.mv1, p), dot(pass_u.mv2, p));
         out.fog_dist = select(abs(eye.z), length(eye), pass_u.misc.y > 0.5);
@@ -692,6 +706,11 @@ fn fs_solid_fade(f: VertexOut) -> @location(0) vec4<f32> {
 
 //@full-end
 fn shade(f: VertexOut, c: vec4<f32>) -> vec4<f32> {
+    // ATM-4: the biome atmosphere's haze first (`parts/atmos.wgsl`), then the game's own fog below; with the haze off `rgb` is `c.rgb` untouched
+    var rgb = c.rgb;
+    if pass_u.atm.haze.w > 0.0 {
+        rgb = atmos_apply(pass_u.atm, f.atm_rel, f.clip.xy, rgb);
+    }
     let mode = pass_u.fog.w;
     let dist = f.fog_dist;
     var k = 1.0;
@@ -712,8 +731,8 @@ fn shade(f: VertexOut, c: vec4<f32>) -> vec4<f32> {
     //@full-begin
     if pass_u.aa.y > 0.0 && pass_u.aa.w > 0.5 {
         // FADE-IN: the blended pass: the new section is as see-through as its fade says (the colour is untouched)
-        return vec4<f32>(mix(pass_u.fog_color.rgb, c.rgb, k), c.a * f.fade);
+        return vec4<f32>(mix(pass_u.fog_color.rgb, rgb, k), c.a * f.fade);
     }
     //@full-end
-    return vec4<f32>(mix(pass_u.fog_color.rgb, c.rgb, k), c.a);
+    return vec4<f32>(mix(pass_u.fog_color.rgb, rgb, k), c.a);
 }

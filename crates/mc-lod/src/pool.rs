@@ -4,7 +4,8 @@
 //! the queued jobs can be dropped at once when the camera moves away ([`cancel_queued`](JobPool::cancel_queued), Studio's epochs).
 
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
+use std::hash::BuildHasher;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -43,6 +44,8 @@ struct State<R> {
     running: usize,
     /// Workers `0..limit` take jobs; the others wait (V2-2: fewer workers while the player is underground).
     limit: usize,
+    /// LOD memory audit M9: while set no worker takes a job (the results are not being collected fast enough; running jobs finish).
+    paused: bool,
 }
 
 struct Shared<R> {
@@ -60,7 +63,7 @@ impl<R: Send + 'static> JobPool<R> {
     /// `threads` workers (at least 1), named `<name>-<n>`.
     pub fn new(name: &str, threads: usize) -> Self {
         let n = threads.max(1);
-        let shared = Arc::new(Shared { state: Mutex::new(State { heap: BinaryHeap::new(), seq: 0, shutdown: false, running: 0, limit: n }), cv: Condvar::new() });
+        let shared = Arc::new(Shared { state: Mutex::new(State { heap: BinaryHeap::new(), seq: 0, shutdown: false, running: 0, limit: n, paused: false }), cv: Condvar::new() });
         let (tx, rx) = channel::<R>();
         let threads = (0..n)
             .map(|i| {
@@ -90,6 +93,15 @@ impl<R: Send + 'static> JobPool<R> {
     pub fn set_limit(&self, n: usize) {
         self.shared.state.lock().unwrap_or_else(|e| e.into_inner()).limit = n.max(1);
         self.shared.cv.notify_all();
+    }
+
+    /// LOD memory audit M9: back-pressure from the result side. While `paused` the workers take no new job (a running job finishes and its result is
+    /// delivered), so the results waiting for the caller stay bounded by the caller's own limit plus the running jobs. `false` lets them go on.
+    pub fn set_paused(&self, paused: bool) {
+        self.shared.state.lock().unwrap_or_else(|e| e.into_inner()).paused = paused;
+        if !paused {
+            self.shared.cv.notify_all();
+        }
     }
 
     /// The number of worker threads.
@@ -123,6 +135,36 @@ impl<R: Send + 'static> JobPool<R> {
         (n, total - n)
     }
 
+    /// The tags of the queued jobs (a copy taken under the lock, nothing else is done there): the caller works out the new priorities outside the lock
+    /// and hands them to [`apply_priorities`](JobPool::apply_priorities) (LOD memory audit M10; [`reprioritize`](JobPool::reprioritize) ran its closure,
+    /// the priority function of the whole queue, with the lock held and the workers waiting).
+    pub fn queued_tags(&self) -> Vec<u64> {
+        let st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.heap.iter().map(|j| j.tag).collect()
+    }
+
+    /// Applies priorities worked out from [`queued_tags`](JobPool::queued_tags): a queued job whose tag maps to `Some(p)` gets priority `p`, to `None` is
+    /// dropped, and a job that is not in `new` (submitted after the snapshot) keeps its own. Only map lookups run under the lock. Returns `(kept, dropped)`.
+    pub fn apply_priorities<S: BuildHasher>(&self, new: &HashMap<u64, Option<u64>, S>) -> (usize, usize) {
+        let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let jobs = std::mem::take(&mut st.heap).into_vec();
+        let total = jobs.len();
+        let mut kept: Vec<Job<R>> = Vec::with_capacity(total);
+        for mut j in jobs {
+            match new.get(&j.tag) {
+                Some(Some(p)) => {
+                    j.prio = *p;
+                    kept.push(j);
+                }
+                Some(None) => {}
+                None => kept.push(j),
+            }
+        }
+        let n = kept.len();
+        st.heap = BinaryHeap::from(kept);
+        (n, total - n)
+    }
+
     /// Jobs queued or running.
     pub fn pending(&self) -> usize {
         let st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -149,7 +191,7 @@ fn worker<R: Send + 'static>(sh: Arc<Shared<R>>, tx: Sender<R>, idx: usize) {
                 if st.shutdown {
                     return;
                 }
-                if idx < st.limit {
+                if idx < st.limit && !st.paused {
                     if let Some(j) = st.heap.pop() {
                         st.running += 1;
                         break j;
@@ -233,6 +275,47 @@ mod tests {
         let mut got = wait_for(&p, 3);
         got.sort();
         assert_eq!(got, ["lod-limit-0", "lod-limit-1", "lod-limit-2"]);
+    }
+
+    #[test]
+    fn a_paused_pool_takes_no_new_job_and_goes_on_when_released() {
+        let p: JobPool<u32> = JobPool::new("lod-pause", 2);
+        p.set_paused(true);
+        for i in 0..4u32 {
+            p.submit(u64::from(i), move || i);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(p.poll().is_none(), "nothing runs while paused");
+        assert_eq!(p.pending(), 4);
+        p.set_paused(false);
+        let mut got = wait_for(&p, 4);
+        got.sort();
+        assert_eq!(got, [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn priorities_worked_out_outside_the_lock_reorder_drop_and_spare_newer_jobs() {
+        let p: JobPool<u64> = JobPool::new("lod-prio", 1);
+        p.set_paused(true); // (nothing starts while the queue is put in order)
+        for tag in 1..=4u64 {
+            p.submit_tagged(tag, tag, move || tag);
+        }
+        let mut tags = p.queued_tags();
+        tags.sort();
+        assert_eq!(tags, [1, 2, 3, 4]);
+        // a job submitted after the snapshot is not in the map: it keeps its priority
+        p.submit_tagged(2, 5, || 5);
+        let mut new: HashMap<u64, Option<u64>> = HashMap::new();
+        new.insert(1, Some(40)); // last
+        new.insert(2, None); // dropped
+        new.insert(3, Some(10));
+        new.insert(4, Some(30));
+        assert_eq!(p.apply_priorities(&new), (4, 1));
+        p.set_paused(false);
+        // 5 (kept 2), 3 (10), 4 (30), 1 (40)
+        let got = wait_for(&p, 4);
+        assert_eq!(got, [5, 3, 4, 1]);
+        assert!(p.queued_tags().is_empty());
     }
 
     #[test]

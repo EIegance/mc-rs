@@ -512,3 +512,63 @@ fn the_fog_end_stays_under_the_games_own_whatever_the_height() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------- ATM-4: the Full tier
+
+#[test]
+fn the_full_setting_resolves_by_renderer_and_device() {
+    assert_eq!(FogSetting::parse("Full"), Some(FogSetting::Full));
+    assert_eq!(FogSetting::Full.key(), "full");
+    assert!(FogSetting::Full.simple(), "any tier but Off reads the profiles' fog");
+    // Off and Simple are what they say, on either renderer
+    for vulkan in [false, true] {
+        assert_eq!(FogSetting::Off.tier(vulkan, "DISCRETE_GPU"), FogTier::Off);
+        assert_eq!(FogSetting::Simple.tier(vulkan, "DISCRETE_GPU"), FogTier::Simple);
+    }
+    // OpenGL: Full and Auto fall back to Simple
+    assert_eq!(FogSetting::Full.tier(false, "DISCRETE_GPU"), FogTier::Simple);
+    assert_eq!(FogSetting::Auto.tier(false, "DISCRETE_GPU"), FogTier::Simple);
+    // Vulkan: Full is Full (an explicit ask, whatever the device says); Auto is Full on a real GPU, integrated included, Simple on a CPU rasteriser / unknown
+    assert_eq!(FogSetting::Full.tier(true, ""), FogTier::Full);
+    assert_eq!(FogSetting::Auto.tier(true, "DISCRETE_GPU"), FogTier::Full);
+    assert_eq!(FogSetting::Auto.tier(true, "INTEGRATED_GPU"), FogTier::Full);
+    assert_eq!(FogSetting::Auto.tier(true, "CPU"), FogTier::Simple);
+    assert_eq!(FogSetting::Auto.tier(true, ""), FogTier::Simple);
+    // the value is written back as it was read
+    assert_eq!(entries(&AtmosOptions { on: true, particles: ParticleSetting::Auto, fog: FogSetting::Full })[2].1, "full");
+}
+
+#[test]
+fn the_full_tier_hands_the_renderer_the_haze_and_leaves_the_fog_end_to_the_game() {
+    let _g = lock();
+    let noisy = atmos::def::FogDef { noise: atmos::def::FogNoise { amount: 0.5, scale: 8.0, speed: 2.0, wind: 0.0 }, ..haze() };
+    let loaded = load_packs([&fog_pack(&["desert"], noisy)]).unwrap();
+    let (plains, desert) = (world(1), world(2));
+    let ident: [f32; 16] = std::array::from_fn(|i| if i % 5 == 0 { 1.0 } else { 0.0 });
+    let cam = [8.5, 70.0, 8.5];
+    // not running (the default): no frame, and `simple_fog` is the Simple tier
+    let mut off = AtmosClient::default();
+    off.tick_with(Quality::Off, true, Some(loaded.clone()), &input(&desert, &lit));
+    assert!(!off.full_active() && off.full_frame(1.0, cam, ident).is_none());
+    assert!(off.simple_fog(1.0, 70.0, 160.0).unwrap().far < 160.0, "Simple shortens the fog end");
+    // no profile at the camera: no frame, no tint
+    let mut at = AtmosClient { full: true, ..Default::default() };
+    at.tick_with(Quality::Off, true, Some(loaded.clone()), &input(&plains, &lit));
+    assert!(at.full_frame(1.0, cam, ident).is_none() && at.simple_fog(1.0, 70.0, 160.0).is_none());
+    // in the desert: the haze goes to the renderer as the profile has it, the fog end is the game's, the colour and the sky take the tint
+    let mut at = AtmosClient { full: true, ..Default::default() };
+    for _ in 0..10 {
+        at.tick_with(Quality::Off, true, Some(loaded.clone()), &input(&desert, &lit));
+    }
+    let f = at.full_frame(1.0, cam, ident).expect("haze in the desert");
+    assert!((f.fog.density - 0.04).abs() < 1e-6 && (f.fog.start - 10.0).abs() < 1e-4 && (f.fog.noise_amount - 0.5).abs() < 1e-5 && (f.fog.noise_scale - 8.0).abs() < 1e-4, "{f:?}");
+    assert_eq!((f.cam, f.modelview), (cam, ident));
+    let s = at.simple_fog(1.0, 70.0, 160.0).expect("the tint");
+    assert_eq!(s.far, 160.0, "the Full tier never moves the game's fog end");
+    assert!(s.mix > 0.5 && s.mix <= 1.0 && s.color == [0.2, 0.6, 0.3] && s.sky_tint == 0.5, "{s:?}");
+    // the noise drifts 2 blocks a second along +x: a tenth of a block a tick; the frame blends the two ticks
+    assert!((f.drift[0] - 1.0).abs() < 1e-9, "10 ticks: {}", f.drift[0]);
+    assert!((at.full_frame(0.0, cam, ident).unwrap().drift[0] - 0.9).abs() < 1e-9);
+    assert!((at.full_frame(0.5, cam, ident).unwrap().drift[0] - 0.95).abs() < 1e-9);
+    assert_eq!(f.drift[1], 0.0);
+}

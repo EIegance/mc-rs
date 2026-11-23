@@ -78,7 +78,9 @@ pub const SIDE_SECTION_WORDS: u32 = 1 + mc_lod::mesh::OCC_WORDS as u32;
 /// LK-5: bit 0 of a section's first side word.
 const SIDE_FLAG_OCC: u32 = 1;
 /// Bytes of the per-pass uniform block (see `lod.wgsl` `Frame`).
-pub const UNIFORM_SIZE: usize = 128 + 16 * 9 + 1024 + MASK_WORDS * 4 + crate::fog_curve::PACKED_BYTES + MORPH_BYTES + DITHER_BYTES + SEAM_BYTES;
+pub const UNIFORM_SIZE: usize = 128 + 16 * 9 + 1024 + MASK_WORDS * 4 + crate::fog_curve::PACKED_BYTES + MORPH_BYTES + DITHER_BYTES + SEAM_BYTES + ATMOS_BYTES;
+/// ATM-4: the biome atmosphere's block (`Frame.atm`, `crate::atmos`), the last lane of the uniform (after the seam lane); zeros while no haze is set.
+pub const ATMOS_BYTES: usize = crate::atmos::BYTES;
 /// V2 level morph: the two lanes after the fog curve (`Frame.morph`, `Frame.cover`; `look::MorphLanes`).
 pub const MORPH_BYTES: usize = 32;
 /// V2 thin dither: the four lanes at the end of the block (`Frame.dither`, `Frame.ray0`, `Frame.rayx`, `Frame.rayy`; `look::DitherLanes`).
@@ -86,8 +88,10 @@ pub const DITHER_BYTES: usize = 64;
 /// LOD-SEAM-WATER: the last lane of the block (`Frame.seam`): the outer edge of the real terrain in blocks `[min x, min z, max x, max z]` (the terrain pass' `seam`; zeros = none),
 /// the distance the water's complementary alpha ramp is measured from. [`set_seam_lane`] writes it; [`uniform_bytes_lanes`] leaves zeros.
 pub const SEAM_BYTES: usize = 16;
+/// Where the seam lane starts in the block (the atmosphere block, ATM-4, follows it).
+pub const SEAM_OFFSET: usize = UNIFORM_SIZE - ATMOS_BYTES - SEAM_BYTES;
 /// The distance between the pass slots in the uniform buffer (a multiple of the 256-byte `minUniformBufferOffsetAlignment` limit).
-const UNIFORM_STRIDE: u64 = 9728;
+const UNIFORM_STRIDE: u64 = 10240;
 const _: () = assert!(UNIFORM_STRIDE as usize >= UNIFORM_SIZE && UNIFORM_STRIDE.is_multiple_of(256));
 /// Frame slots the uniform buffer serves (two layers each).
 const SLOTS: usize = 4;
@@ -438,12 +442,24 @@ pub struct LodRenderer {
     inner: Mutex<Inner>,
 }
 
+/// Appends `words` as little-endian bytes: one copy on a little-endian target (the cover mask's 2048 words and every upload's quads were pushed a word
+/// at a time), the word loop elsewhere. The same bytes either way.
+fn extend_le_words(out: &mut Vec<u8>, words: &[u32]) {
+    #[cfg(target_endian = "little")]
+    {
+        // SAFETY: a `[u32]` is `len * 4` initialised bytes with an alignment of at least 1; the target stores them in little-endian order.
+        out.extend_from_slice(unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), std::mem::size_of_val(words)) });
+    }
+    #[cfg(not(target_endian = "little"))]
+    for w in words {
+        out.extend_from_slice(&w.to_le_bytes());
+    }
+}
+
 fn bytes_of(quads: &[[u32; 2]]) -> Vec<u8> {
     let mut out = Vec::with_capacity(quads.len() * QUAD_BYTES);
-    for q in quads {
-        out.extend_from_slice(&q[0].to_le_bytes());
-        out.extend_from_slice(&q[1].to_le_bytes());
-    }
+    // (a `[[u32; 2]]` is the same run of words)
+    extend_le_words(&mut out, quads.as_flattened());
     out
 }
 
@@ -539,9 +555,9 @@ pub fn uniform_bytes_lanes(
     for px in p.lightmap.iter() {
         b.extend_from_slice(&px.to_le_bytes());
     }
-    for i in 0..MASK_WORDS {
-        b.extend_from_slice(&mask.get(i).copied().unwrap_or(0).to_le_bytes());
-    }
+    let taken = mask.len().min(MASK_WORDS);
+    extend_le_words(&mut b, &mask[..taken]);
+    b.resize(b.len() + (MASK_WORDS - taken) * 4, 0);
     // the fog curve's points (the terrain's lane: only with the curve mode, else zeros that nothing reads)
     if p.fog.mode == crate::terrain::pass::FogMode::Curve {
         b.extend_from_slice(&crate::fog_curve::current().pack_bytes());
@@ -558,6 +574,8 @@ pub fn uniform_bytes_lanes(
     }
     // the seam lane: zeros here (see `set_seam_lane`)
     b.extend_from_slice(&[0u8; SEAM_BYTES]);
+    // the biome atmosphere's block (ATM-4): the frame's, or zeros
+    b.extend_from_slice(&crate::atmos::current().to_bytes());
     debug_assert_eq!(b.len(), UNIFORM_SIZE);
     b
 }
@@ -565,7 +583,7 @@ pub fn uniform_bytes_lanes(
 /// Writes the seam lane of a block made by [`uniform_bytes_lanes`] (LOD-SEAM-WATER); `None` leaves the zeros (no real terrain: the shader keeps its old rules).
 pub fn set_seam_lane(block: &mut [u8], rect: Option<[f32; 4]>) {
     let Some(r) = rect else { return };
-    let at = UNIFORM_SIZE - SEAM_BYTES;
+    let at = SEAM_OFFSET;
     for (i, v) in r.iter().enumerate() {
         block[at + i * 4..at + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
     }
@@ -2025,6 +2043,47 @@ impl Drop for Inner {
 mod tests {
     use super::*;
 
+    /// CPU audit 1123 #9: the copied mask and quads are the bytes the word-at-a-time loops wrote.
+    #[test]
+    fn the_bulk_copies_write_the_bytes_of_the_word_loops() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as u32
+        };
+        let quads: Vec<[u32; 2]> = (0..37).map(|_| [next(), next()]).collect();
+        let mut old = Vec::new();
+        for q in &quads {
+            old.extend_from_slice(&q[0].to_le_bytes());
+            old.extend_from_slice(&q[1].to_le_bytes());
+        }
+        assert_eq!(bytes_of(&quads), old);
+        assert!(bytes_of(&[]).is_empty());
+        let lm = [0u32; 256];
+        let p = DrawParams {
+            layer: 0,
+            cam: (1.5, 2.5, 3.5),
+            proj: [0.0; 16],
+            model_view: [0.0; 16],
+            fog: Fog { mode: crate::terrain::pass::FogMode::Linear, start: 1.0, end: 2.0, density: 0.0, color: [0.1, 0.2, 0.3], radial: true },
+            lightmap: &lm,
+            max_distance: 100.0,
+            mip_levels: 0,
+        };
+        for len in [0usize, 1, 700, MASK_WORDS, MASK_WORDS + 9] {
+            let mask: Vec<u32> = (0..len).map(|_| next()).collect();
+            let b = uniform_bytes(&p, [3, -4], &mask);
+            assert_eq!(b.len(), UNIFORM_SIZE);
+            let at = 128 + 16 * 9 + 1024;
+            for i in 0..MASK_WORDS {
+                let want = mask.get(i).copied().unwrap_or(0).to_le_bytes();
+                assert_eq!(&b[at + i * 4..at + i * 4 + 4], &want, "len {len} word {i}");
+            }
+        }
+    }
+
     #[test]
     fn the_spirv_has_the_magic_number_and_both_entry_points() {
         let w = lod_spirv();
@@ -2049,15 +2108,15 @@ mod tests {
         };
         let b = uniform_bytes(&p, [-5, 7], &new_mask());
         assert_eq!(b.len(), UNIFORM_SIZE);
-        assert_eq!(UNIFORM_SIZE, 9488 + 128 + 32 + 64 + 16, "the fog curve's 8 vec4 follow the cover mask (L1 playtest 1115), then the level morph's two lanes and the thin dither's four (V2)");
+        assert_eq!(UNIFORM_SIZE, 9488 + 128 + 32 + 64 + 16 + 128, "the fog curve's 8 vec4 follow the cover mask (L1 playtest 1115), then the level morph's two lanes and the thin dither's four (V2), then the seam lane (LOD-SEAM-WATER), then the atmosphere's eight (ATM-4)");
         // L1: the curve's points travel in the block with the curve mode (zeros otherwise)
-        let at = UNIFORM_SIZE - SEAM_BYTES - DITHER_BYTES - MORPH_BYTES - crate::fog_curve::PACKED_BYTES;
+        let at = UNIFORM_SIZE - ATMOS_BYTES - SEAM_BYTES - DITHER_BYTES - MORPH_BYTES - crate::fog_curve::PACKED_BYTES;
         assert!(b[at..].iter().all(|&x| x == 0));
         let curved = DrawParams { fog: Fog { mode: crate::terrain::pass::FogMode::Curve, ..p.fog }, ..p };
         let cb = uniform_bytes(&curved, [-5, 7], &new_mask());
         assert_eq!(&cb[at..at + crate::fog_curve::PACKED_BYTES], &crate::fog_curve::current().pack_bytes()[..]);
         // V2: the morph lanes follow the fog curve, the thin dither's lanes end the block; zeros unless given
-        let mat = UNIFORM_SIZE - SEAM_BYTES - DITHER_BYTES - MORPH_BYTES;
+        let mat = UNIFORM_SIZE - ATMOS_BYTES - SEAM_BYTES - DITHER_BYTES - MORPH_BYTES;
         assert!(b[mat..].iter().all(|&x| x == 0));
         let lanes = look::morph_lanes(2.0, 771.0, 5, Some([-512, -512, 512, 512]), 0.0, 0.0);
         let mb = uniform_bytes_morph(&p, [-5, 7], &new_mask(), false, false, (0.0, 0.0), 0.0, &lanes);
@@ -2074,19 +2133,19 @@ mod tests {
         assert!(dl.sel[1] > 0.0, "the lanes are on: {dl:?}");
         let db = uniform_bytes_lanes(&p, [-5, 7], &new_mask(), false, false, (0.0, 0.0), 0.0, &lanes, &dl);
         assert_eq!(db[..mat + MORPH_BYTES], mb[..mat + MORPH_BYTES]);
-        let dat = UNIFORM_SIZE - SEAM_BYTES - DITHER_BYTES;
+        let dat = UNIFORM_SIZE - ATMOS_BYTES - SEAM_BYTES - DITHER_BYTES;
         let dlane = |i: usize| f32::from_le_bytes(db[dat + 4 * i..dat + 4 * i + 4].try_into().unwrap());
         let want: Vec<f32> = dl.sel.iter().chain(dl.ray0.iter()).chain(dl.rayx.iter()).chain(dl.rayy.iter()).copied().collect();
         assert_eq!((0..16).map(dlane).collect::<Vec<f32>>(), want);
         // LOD-SEAM-WATER: the seam lane ends the block, zeros until `set_seam_lane` writes the rect
-        assert!(b[UNIFORM_SIZE - SEAM_BYTES..].iter().all(|&x| x == 0));
+        assert!(b[SEAM_OFFSET..SEAM_OFFSET + SEAM_BYTES].iter().all(|&x| x == 0));
         let mut sb = b.clone();
         set_seam_lane(&mut sb, None);
         assert_eq!(sb, b, "no rect: unchanged");
         set_seam_lane(&mut sb, Some([-32.0, -48.0, 96.0, 112.0]));
-        let sl = |i: usize| f32::from_le_bytes(sb[UNIFORM_SIZE - SEAM_BYTES + 4 * i..UNIFORM_SIZE - SEAM_BYTES + 4 * i + 4].try_into().unwrap());
+        let sl = |i: usize| f32::from_le_bytes(sb[SEAM_OFFSET + 4 * i..SEAM_OFFSET + 4 * i + 4].try_into().unwrap());
         assert_eq!([sl(0), sl(1), sl(2), sl(3)], [-32.0, -48.0, 96.0, 112.0]);
-        assert_eq!(sb[..UNIFORM_SIZE - SEAM_BYTES], b[..UNIFORM_SIZE - SEAM_BYTES]);
+        assert_eq!(sb[..SEAM_OFFSET], b[..SEAM_OFFSET]);
         // LK-5: the ambient occlusion lane follows the look lane (x = 1 with the option on; `MC_LOD_AO=0` is not set in the tests)
         let ao_at = 128 + 16 * 8;
         assert_eq!(f32::from_le_bytes(b[ao_at..ao_at + 4].try_into().unwrap()), 0.0);

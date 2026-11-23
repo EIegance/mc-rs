@@ -749,13 +749,18 @@ impl LodClient {
             }
             if r.age.is_multiple_of(4) {
                 r.session.purge(now);
-                let room = crate::lod_remote::IN_FLIGHT.saturating_sub(r.session.in_flight());
-                if room > 0 {
-                    let asks = d.asks(&|n| r.session.is_asked(n), room);
-                    if !asks.is_empty() {
-                        return r.session.wants(asks, now);
-                    }
+                // (LOD-MEM-E: the whole unanswered plan in the view's priority order (seen and near first); the session cancels the asks that fell out of the
+                // first of it and asks the first ones it has not asked)
+                let center = self.center;
+                let plan = d.asks(&|_| false, usize::MAX);
+                if plan.is_empty() && r.session.in_flight() == 0 {
+                    return Vec::new();
                 }
+                let mut nodes: Vec<(u8, i32, i32)> = plan.iter().map(|p| p.0).collect();
+                d.order_seed_asks(&mut nodes, center);
+                let have: HashMap<(u8, i32, i32), u32> = plan.into_iter().collect();
+                let ordered: Vec<((u8, i32, i32), u32)> = nodes.into_iter().map(|n| (n, have.get(&n).copied().unwrap_or(0))).collect();
+                return r.session.round(&ordered, now);
             }
         }
         #[cfg(not(feature = "vulkan"))]

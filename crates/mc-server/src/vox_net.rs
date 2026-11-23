@@ -748,6 +748,8 @@ impl Net {
             return;
         }
         let Some(dir) = self.player_dir.clone() else { return };
+        // (SRV-SAVE-THREAD: the saved player files are on disk before they are read)
+        crate::save_writer::drain_pending();
         let spawns = self.saved_spawns.read(&dir);
         world.vox_set_saved_spawns(spawns);
     }
