@@ -3817,7 +3817,7 @@ impl World {
                         }
                     } else if *attack_cooldown <= 0 && ax.kind == MobKind::Villager && self.vox.is_some() {
                         // VOX-GUARD-FIGHT-3 (P19-V1): a guard whose target is out of reach strikes a monster that is in reach on its way
-                        if let Some(o) = self.vox_guard_reach_strike(e, ax, t, (w * 2.0f32 * (w * 2.0f32)) as f64) {
+                        if let Some(o) = self.vox_guard_reach_strike(e, l, ax, t, (w * 2.0f32 * (w * 2.0f32)) as f64) {
                             *attack_cooldown = 20;
                             if !l.arm_swinging || l.arm_swinging_ticks >= l.arm_swing_duration() / 2 || l.arm_swinging_ticks < 0 {
                                 l.arm_swinging_ticks = -1;

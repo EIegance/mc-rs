@@ -90,6 +90,12 @@ pub const CONTACT_BONUS: f64 = 48.0;
 /// P19-V2 / V3 (user 2026-11-22: every guard with a bow from the fletcher shoots creepers and what only a bow can reach): such a monster with no bow on it yet is this many
 /// blocks cheaper for a guard with a bow kit, which hands its own target over for it (`vox_guard_spread_keep`).
 pub const BOW_FIRST_BONUS: f64 = 24.0;
+/// VOX-FIGHT-RB23 (review 4.3, slice 2, the `Contact` rule): a guard fights the monster at its feet (its target within `CONTACT_HOLD` blocks, level) until it is dead or
+/// further than that; a blow from a monster within [`CONTACT`] turns a guard whose target is not at its feet; a blow from further away turns nobody that has a target
+/// (the assignment's business). This one rule replaces the revenge special cases (commitment window, nearly dead, protecting, unreachable attacker, the sticky attacker).
+pub const CONTACT_HOLD: f64 = 4.0;
+/// The height difference within which a monster counts as level with the guard (in contact).
+pub const CONTACT_DY: f64 = 2.5;
 
 /// VOX-FIGHT-RB23: a test-only A/B switch of the combat rebuild's new logic, per thread (the fight bench runs each scene on its own thread: `FIGHT_AB=<mask>` on
 /// `voxfight_bench_table` prints every scene with the masked parts off beside the row with them on). Outside the tests every part is always on.
@@ -554,8 +560,13 @@ impl World {
         if (self.time + e.id as i64) % SPREAD_EVERY != 0 {
             return true;
         }
-        // (D1: what has just hit the guard is not handed over)
-        if l.attacker == Some(t) && i64::from(e.ticks - l.last_attacked_time) < HIT_STICKY {
+        if ab::on(ab::CONTACT) {
+            // (VOX-FIGHT-RB23, the `Contact` rule: the monster at the guard's feet is fought until it is dead or `CONTACT_HOLD` away; nothing hands it over)
+            if (tx - e.x).hypot(tz - e.z) <= CONTACT_HOLD && (ty - e.y).abs() < CONTACT_DY {
+                return true;
+            }
+        } else if l.attacker == Some(t) && i64::from(e.ticks - l.last_attacked_time) < HIT_STICKY {
+            // (D1: what has just hit the guard is not handed over)
             return true;
         }
         // (a patrol follower fights what its leader gave it: the leader's assignment is spread already, `patrols.rs`)
@@ -660,6 +671,9 @@ impl World {
         if o.base.removed || o.living.health <= 0.0 {
             return false;
         }
+        if ab::on(ab::CONTACT) {
+            return self.vox_contact_keeps(e, (o.base.x, o.base.y, o.base.z), attacker);
+        }
         let now = self.time;
         if self.vox.as_ref().is_some_and(|v| v.rt.combat.switched.get(&e.id).is_some_and(|t| now - *t < SWITCH_COMMIT)) {
             return true;
@@ -687,6 +701,17 @@ impl World {
         false
     }
 
+    /// VOX-FIGHT-RB23 (the `Contact` rule): whether a guard whose target stands at `cur` keeps it against a blow from `attacker`: the target at its feet (within
+    /// [`CONTACT_HOLD`], level) is fought on; else the guard turns on an attacker within [`CONTACT`] (level), and keeps its target against one further away.
+    fn vox_contact_keeps(&self, e: &EntityBase, cur: (f64, f64, f64), attacker: Option<u64>) -> bool {
+        let at_feet = |p: (f64, f64, f64), r: f64| (p.0 - e.x).hypot(p.2 - e.z) <= r && (p.1 - e.y).abs() < CONTACT_DY;
+        if at_feet(cur, CONTACT_HOLD) {
+            return true;
+        }
+        let Some((ax_, ay, az, ..)) = attacker.and_then(|a| self.target_body(a)) else { return true };
+        !at_feet((ax_, ay, az), CONTACT)
+    }
+
     /// D1: whether the path search of the pick finds no way to `a` (one search per call; a hit is rare). A mob close by (within 4 blocks) always counts as reachable.
     fn vox_attacker_unreachable(&mut self, e: &EntityBase, l: &mut LivingBase, m: &MobBase, nav: &Navigation, ax: &AnimalCtx, a: u64) -> bool {
         let Some((tx, ty, tz, ..)) = self.target_body(a) else { return false };
@@ -703,6 +728,13 @@ impl World {
         let now = self.time;
         let Some(v) = self.vox.as_mut() else { return };
         let c = &mut v.rt.combat;
+        if ab::on(ab::CONTACT) {
+            // (the `Contact` rule needs no commitment window)
+            if prev.is_some() && prev != attacker {
+                c.retargets += 1;
+            }
+            return;
+        }
         if c.switched.len() > 256 {
             c.switched.retain(|_, t| now - *t < SWITCH_COMMIT);
         }
@@ -737,10 +769,14 @@ impl World {
 
     /// P19-V1 (review R2, "strike what is in reach"): a guard whose target is out of its reach, with its blow ready, strikes the weakest monster within its reach instead
     /// (no creeper: user 2026-11-22, never the sword; no enderman). `reach2` is the melee goal's squared reach less the target's width. Looked at every 4th tick.
-    pub(in crate::world) fn vox_guard_reach_strike(&self, e: &EntityBase, ax: &AnimalCtx, target: u64, reach2: f64) -> Option<u64> {
-        if !is_guard(ax) || !self.vox_menace_on() || (self.time + e.id as i64) % 4 != 0 {
+    pub(in crate::world) fn vox_guard_reach_strike(&self, e: &EntityBase, l: &LivingBase, ax: &AnimalCtx, target: u64, reach2: f64) -> Option<u64> {
+        // (VOX-FIGHT-RB23, review 4.4: at every ready blow, what is in front of the guard; before, every 4th tick, all round)
+        let every = ab::on(ab::CONTACT);
+        if !is_guard(ax) || !self.vox_menace_on() || (!every && (self.time + e.id as i64) % 4 != 0) {
             return None;
         }
+        let yaw = f64::from(l.head_yaw).to_radians();
+        let (fx, fz) = (-yaw.sin(), yaw.cos());
         let b = e.shape.grown(2.5, 1.5, 2.5);
         let mut best: Option<(f32, u64)> = None;
         self.for_each_in_box_of(&b, section_class::MONSTER, |id, en| {
@@ -750,6 +786,10 @@ impl World {
             }
             let (dx, dy, dz) = (e.x - o.base.x, e.y - o.base.y, e.z - o.base.z);
             if dx * dx + dy * dy + dz * dz > reach2 + f64::from(o.base.width) {
+                return;
+            }
+            // (in front: within 90 degrees of the look; `d` points from the monster to the guard)
+            if every && -dx * fx - dz * fz < 0.0 {
                 return;
             }
             if best.is_none_or(|(h, i)| o.living.health < h || (o.living.health == h && id < i)) {
