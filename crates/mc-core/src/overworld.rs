@@ -2061,7 +2061,7 @@ fn carve_ellipsoid(
     true
 }
 
-/// Tests: force the old path (both limit noises everywhere) on this thread.
+// Tests: force the old path (both limit noises everywhere) on this thread.
 #[cfg(test)]
 thread_local! {
     static FULL_LIMIT_NOISE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };

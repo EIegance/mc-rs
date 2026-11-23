@@ -54,6 +54,9 @@ pub struct BandLoadConfig {
     pub max_wakes: usize,
 }
 
+/// A Deep column a worker made: its sections, its ruin tiles and the nanoseconds it took.
+type DeepReady = Option<(Vec<(i32, Section)>, Vec<crate::structure::ruins::DeepTile>, u64)>;
+
 impl Default for BandLoadConfig {
     fn default() -> Self {
         Self { deep_distance: 6, deep_sections: 2, high_distance: 8, high_sections: 4, interval: 10, grace: 100, max_wakes: 24 }
@@ -302,7 +305,7 @@ impl World {
                 #[cfg(feature = "perf-layer")]
                 let prefetched = self.deep_prefetched(&gen, cx, cz);
                 #[cfg(not(feature = "perf-layer"))]
-                let prefetched: Option<(Vec<(i32, Section)>, Vec<crate::structure::ruins::DeepTile>, u64)> = None;
+                let prefetched: DeepReady = None;
                 let (sections, tiles) = match prefetched {
                     Some((sections, tiles, nanos)) => {
                         self.band_load.deep_made.1 += nanos;
@@ -363,7 +366,7 @@ impl World {
     /// The Deep of column (cx, cz) from the workers (sections, ruin tiles, worker ns), when one made it with exactly the generator the column
     /// uses now; a job still queued is withdrawn (the caller makes the sections inline), a running one is waited for.
     #[cfg(feature = "perf-layer")]
-    fn deep_prefetched(&mut self, gen: &crate::deep_gen::DeepGenerator, cx: i32, cz: i32) -> Option<(Vec<(i32, Section)>, Vec<crate::structure::ruins::DeepTile>, u64)> {
+    fn deep_prefetched(&mut self, gen: &crate::deep_gen::DeepGenerator, cx: i32, cz: i32) -> DeepReady {
         let made = self.band_load.deep_pool.as_mut()?.take(cx, cz)?;
         // (a result of another config or seed than the column's now - a pin, a swap since the submit - is dropped)
         made.is_from(gen).then_some((made.sections, made.tiles, made.nanos))
