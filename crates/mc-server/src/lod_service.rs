@@ -776,7 +776,7 @@ mod tests {
     #[test]
     fn node_ready_by_the_index_is_what_the_scan_says() {
         let files: Vec<RegionFileInfo> =
-            (-6..6).flat_map(|rx| (-6..6).map(move |rz| (rx, rz))).filter(|&(rx, rz)| (rx * 7 + rz * 13).rem_euclid(3) != 0).map(|(rx, rz)| RegionFileInfo { rx, rz, len: 1, mtime: 1 }).collect();
+            (-6i32..6).flat_map(|rx| (-6i32..6).map(move |rz| (rx, rz))).filter(|&(rx, rz)| (rx * 7 + rz * 13).rem_euclid(3) != 0).map(|(rx, rz)| RegionFileInfo { rx, rz, len: 1, mtime: 1 }).collect();
         let set: HashSet<(i32, i32)> = files.iter().map(|f| (f.rx, f.rz)).collect();
         let ready = |rx: i32, rz: i32| (rx + rz).rem_euclid(2) == 0;
         let (mut yes, mut no) = (0, 0);
