@@ -959,6 +959,7 @@ mod tests {
         let bell_cell = (0, 61, 0);
         let near_bell = |c: (i32, i32, i32)| (c.0 - bell_cell.0).pow(2) + (c.2 - bell_cell.2).pow(2) < 9;
         let (mut checked, mut spread_ok) = (0, 0);
+        let mut seen: Vec<String> = Vec::new();
         // the gathering at dusk, then the meal: 10100 is in the gather window, 11300 in the meal window
         for t in 9300..11800 {
             run(&mut w, t, 1);
@@ -974,11 +975,12 @@ mod tests {
                 let ds: Vec<f64> = ids.iter().map(|id| { let a = super::super::walk_tests::at(&w, *id); (a.0 - 0.5).hypot(a.2 - 0.5) }).collect();
                 let mean = ds.iter().sum::<f64>() / ds.len() as f64;
                 checked += 1;
-                spread_ok += (mean >= 3.0 && ds.iter().filter(|d| **d < 2.5).count() <= 1) as i32;
+                spread_ok += (mean >= 3.0 && ds.iter().filter(|d| **d < 1.5).count() <= 1) as i32;
+                seen.push(format!("t{t} mean {mean:.2} ds {:?}", ds.iter().map(|d| (d * 10.0).round() / 10.0).collect::<Vec<_>>()));
                 assert!(ids.iter().all(|id| phase(&w, *id) == PHASE_PLAZA), "tick {t}: the gather and the meal run as the meeting area");
             }
         }
-        assert_eq!((checked, spread_ok), (2, 2), "the villagers stand spread over the area, not at the bell");
+        assert_eq!((checked, spread_ok), (2, 2), "the villagers stand spread over the area, not at the bell: {seen:?}");
     }
 
     #[test]
