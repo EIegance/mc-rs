@@ -2108,7 +2108,7 @@ mod tests {
         };
         let b = uniform_bytes(&p, [-5, 7], &new_mask());
         assert_eq!(b.len(), UNIFORM_SIZE);
-        assert_eq!(UNIFORM_SIZE, 9488 + 128 + 32 + 64 + 128, "the fog curve's 8 vec4 follow the cover mask (L1 playtest 1115), then the level morph's two lanes and the thin dither's four (V2), then the seam lane (LOD-SEAM-WATER), then the atmosphere's eight (ATM-4)");
+        assert_eq!(UNIFORM_SIZE, 9488 + 128 + 32 + 64 + 16 + 128, "the fog curve's 8 vec4 follow the cover mask (L1 playtest 1115), then the level morph's two lanes and the thin dither's four (V2), then the seam lane (LOD-SEAM-WATER), then the atmosphere's eight (ATM-4)");
         // L1: the curve's points travel in the block with the curve mode (zeros otherwise)
         let at = UNIFORM_SIZE - ATMOS_BYTES - SEAM_BYTES - DITHER_BYTES - MORPH_BYTES - crate::fog_curve::PACKED_BYTES;
         assert!(b[at..].iter().all(|&x| x == 0));
