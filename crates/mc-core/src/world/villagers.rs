@@ -109,6 +109,8 @@ impl World {
         let (fx, fy, fz) = (floor_d(e.x), floor_d(e.y), floor_d(e.z));
         match goal {
             Goal::FleeZombie { .. } if self.vox.is_some() && ax.vil.vox.as_ref().is_some_and(|v| v.prof == crate::vox_ext::Prof::Guard) => false,
+            // VOX-HOUSE-SAFETY: a villager in an infested house with the way out free goes to a safe house instead of fleeing about the room
+            Goal::FleeZombie { class, .. } if *class == crate::entity::FleeClass::Zombie && self.vox.is_some() && self.vox_menace_flee_yields(e, ax) => false,
             Goal::FleeZombie { class, range, target, path, .. } => {
                 let first = if *class == crate::entity::FleeClass::Player {
                     // a tamed pet does not flee; else the nearest player within the range (no filter)

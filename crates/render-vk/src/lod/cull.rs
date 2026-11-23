@@ -64,6 +64,23 @@ pub const CTL_BOX_COUNT: usize = CTL_STATS + 14;
 pub const CTL_WORDS: usize = CTL_STATS + 16;
 /// Bytes of a `VkDrawIndirectCommand`.
 pub const CMD_BYTES: u64 = 16;
+
+/// LOD-GPU-COST (lossless, not vanilla): `MC_CP3_OFF=<name>` (a comma list, the switch of the A/B rig) puts one of the GPU savings back.
+pub fn switch_off(name: &str) -> bool {
+    static LIST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| std::env::var("MC_CP3_OFF").unwrap_or_default()).split(',').any(|t| t.trim() == name)
+}
+
+/// LOD-GPU-COST: the entry point of the bin scan and the groups of its dispatch: one workgroup an arena (`cs_scan_par`), not one thread for all of them (`cs_scan`;
+/// `MC_CP3_OFF=lodscan` runs it as before).
+pub fn scan_entry() -> (&'static std::ffi::CStr, u32) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| !switch_off("lodscan")) {
+        (c"cs_scan_par", MAX_LAYER_ARENAS as u32)
+    } else {
+        (c"cs_scan", 1)
+    }
+}
 /// V2 thin dither: the section's parent is drawn in the fade role over it: the section keeps a fragment when its dither threshold is at least the weight of its
 /// own level's band (`lod.wgsl` `dither_keep`).
 pub const ROLE_CHILD: u32 = 1;

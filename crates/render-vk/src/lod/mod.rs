@@ -78,11 +78,14 @@ pub const SIDE_SECTION_WORDS: u32 = 1 + mc_lod::mesh::OCC_WORDS as u32;
 /// LK-5: bit 0 of a section's first side word.
 const SIDE_FLAG_OCC: u32 = 1;
 /// Bytes of the per-pass uniform block (see `lod.wgsl` `Frame`).
-pub const UNIFORM_SIZE: usize = 128 + 16 * 9 + 1024 + MASK_WORDS * 4 + crate::fog_curve::PACKED_BYTES + MORPH_BYTES + DITHER_BYTES;
+pub const UNIFORM_SIZE: usize = 128 + 16 * 9 + 1024 + MASK_WORDS * 4 + crate::fog_curve::PACKED_BYTES + MORPH_BYTES + DITHER_BYTES + SEAM_BYTES;
 /// V2 level morph: the two lanes after the fog curve (`Frame.morph`, `Frame.cover`; `look::MorphLanes`).
 pub const MORPH_BYTES: usize = 32;
 /// V2 thin dither: the four lanes at the end of the block (`Frame.dither`, `Frame.ray0`, `Frame.rayx`, `Frame.rayy`; `look::DitherLanes`).
 pub const DITHER_BYTES: usize = 64;
+/// LOD-SEAM-WATER: the last lane of the block (`Frame.seam`): the outer edge of the real terrain in blocks `[min x, min z, max x, max z]` (the terrain pass' `seam`; zeros = none),
+/// the distance the water's complementary alpha ramp is measured from. [`set_seam_lane`] writes it; [`uniform_bytes_lanes`] leaves zeros.
+pub const SEAM_BYTES: usize = 16;
 /// The distance between the pass slots in the uniform buffer (a multiple of the 256-byte `minUniformBufferOffsetAlignment` limit).
 const UNIFORM_STRIDE: u64 = 9728;
 const _: () = assert!(UNIFORM_STRIDE as usize >= UNIFORM_SIZE && UNIFORM_STRIDE.is_multiple_of(256));
@@ -153,6 +156,9 @@ pub struct LodStats {
     pub hiz_candidates: u32,
     pub hiz_hidden: u32,
 }
+
+/// LOD-GPU-COST (diagnostics for the frame log): the resident quads, the quads the GPU selection drew (a few frames ago) and the quads of the sections it passed, of the last opaque pass.
+pub static LOG_QUADS: [std::sync::atomic::AtomicU64; 3] = [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
 
 /// How a pass may break and reopen the rendering scope it records in (LOD-G1: the second phase is compute work, which cannot run inside one). `end` ends the
 /// scope on the pass' command buffer; `resume` opens it again on the same targets, keeping the colour and the depth (`LOAD`), with the multisampled
@@ -550,8 +556,19 @@ pub fn uniform_bytes_lanes(
     for v in dither.sel.iter().chain(dither.ray0.iter()).chain(dither.rayx.iter()).chain(dither.rayy.iter()) {
         b.extend_from_slice(&v.to_le_bytes());
     }
+    // the seam lane: zeros here (see `set_seam_lane`)
+    b.extend_from_slice(&[0u8; SEAM_BYTES]);
     debug_assert_eq!(b.len(), UNIFORM_SIZE);
     b
+}
+
+/// Writes the seam lane of a block made by [`uniform_bytes_lanes`] (LOD-SEAM-WATER); `None` leaves the zeros (no real terrain: the shader keeps its old rules).
+pub fn set_seam_lane(block: &mut [u8], rect: Option<[f32; 4]>) {
+    let Some(r) = rect else { return };
+    let at = UNIFORM_SIZE - SEAM_BYTES;
+    for (i, v) in r.iter().enumerate() {
+        block[at + i * 4..at + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
 }
 
 /// The level morph is off unless `MC_LOD_MORPH=1` (V2-4: the coarse tops lie at the mean ground now, the morph aimed at the mip's rounded-up top; development: the A/B of
@@ -950,7 +967,16 @@ impl LodRenderer {
         }
         let scope = Scope { end: &|| nf.end_scope(), resume: &|| nf.resume_scope() };
         match self.record(nf.cmd, nf.target.slot, nf.serial, nf.target.extent, nf.target.color_format, nf.target.samples, p, atlas, Some(&scope)) {
-            Ok(s) => s,
+            Ok(s) => {
+                // (the frame log's counters, `main.rs`: the opaque layer's pass)
+                if p.layer == 0 {
+                    use std::sync::atomic::Ordering::Relaxed;
+                    LOG_QUADS[0].store(s.resident_quads, Relaxed);
+                    LOG_QUADS[1].store(s.quads, Relaxed);
+                    LOG_QUADS[2].store(s.quads_all, Relaxed);
+                }
+                s
+            }
             Err(e) => {
                 eprintln!("[render-vk] lod: the pass could not be recorded: {e}");
                 LodStats::default()
@@ -1785,7 +1811,8 @@ impl Inner {
         let pipeline = self.pipeline(color_format, samples, layer, indirect)?;
         let offset = ((slot % SLOTS) * 2 + layer) as u64 * UNIFORM_STRIDE;
         let sel = self.walk_select(&p.proj);
-        let block = uniform_bytes_lanes(p, self.window, &self.mask, self.ring, self.ao, self.card_band(p.cam, &sel), self.point_end(p.cam), &self.morph_lanes(p.cam, &sel), &self.dither_lanes(p, extent, &sel));
+        let mut block = uniform_bytes_lanes(p, self.window, &self.mask, self.ring, self.ao, self.card_band(p.cam, &sel), self.point_end(p.cam), &self.morph_lanes(p.cam, &sel), &self.dither_lanes(p, extent, &sel));
+        set_seam_lane(&mut block, self.seam);
         self.uniform.write(offset, &block)?;
         let full = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent };
         let bind_common = |d: &ash::Device, layout: vk::PipelineLayout, set: vk::DescriptorSet| unsafe {
@@ -2022,15 +2049,15 @@ mod tests {
         };
         let b = uniform_bytes(&p, [-5, 7], &new_mask());
         assert_eq!(b.len(), UNIFORM_SIZE);
-        assert_eq!(UNIFORM_SIZE, 9488 + 128 + 32 + 64, "the fog curve's 8 vec4 follow the cover mask (L1 playtest 1115), then the level morph's two lanes and the thin dither's four (V2)");
+        assert_eq!(UNIFORM_SIZE, 9488 + 128 + 32 + 64 + 16, "the fog curve's 8 vec4 follow the cover mask (L1 playtest 1115), then the level morph's two lanes and the thin dither's four (V2)");
         // L1: the curve's points travel in the block with the curve mode (zeros otherwise)
-        let at = UNIFORM_SIZE - DITHER_BYTES - MORPH_BYTES - crate::fog_curve::PACKED_BYTES;
+        let at = UNIFORM_SIZE - SEAM_BYTES - DITHER_BYTES - MORPH_BYTES - crate::fog_curve::PACKED_BYTES;
         assert!(b[at..].iter().all(|&x| x == 0));
         let curved = DrawParams { fog: Fog { mode: crate::terrain::pass::FogMode::Curve, ..p.fog }, ..p };
         let cb = uniform_bytes(&curved, [-5, 7], &new_mask());
         assert_eq!(&cb[at..at + crate::fog_curve::PACKED_BYTES], &crate::fog_curve::current().pack_bytes()[..]);
         // V2: the morph lanes follow the fog curve, the thin dither's lanes end the block; zeros unless given
-        let mat = UNIFORM_SIZE - DITHER_BYTES - MORPH_BYTES;
+        let mat = UNIFORM_SIZE - SEAM_BYTES - DITHER_BYTES - MORPH_BYTES;
         assert!(b[mat..].iter().all(|&x| x == 0));
         let lanes = look::morph_lanes(2.0, 771.0, 5, Some([-512, -512, 512, 512]), 0.0, 0.0);
         let mb = uniform_bytes_morph(&p, [-5, 7], &new_mask(), false, false, (0.0, 0.0), 0.0, &lanes);
@@ -2047,10 +2074,19 @@ mod tests {
         assert!(dl.sel[1] > 0.0, "the lanes are on: {dl:?}");
         let db = uniform_bytes_lanes(&p, [-5, 7], &new_mask(), false, false, (0.0, 0.0), 0.0, &lanes, &dl);
         assert_eq!(db[..mat + MORPH_BYTES], mb[..mat + MORPH_BYTES]);
-        let dat = UNIFORM_SIZE - DITHER_BYTES;
+        let dat = UNIFORM_SIZE - SEAM_BYTES - DITHER_BYTES;
         let dlane = |i: usize| f32::from_le_bytes(db[dat + 4 * i..dat + 4 * i + 4].try_into().unwrap());
         let want: Vec<f32> = dl.sel.iter().chain(dl.ray0.iter()).chain(dl.rayx.iter()).chain(dl.rayy.iter()).copied().collect();
         assert_eq!((0..16).map(dlane).collect::<Vec<f32>>(), want);
+        // LOD-SEAM-WATER: the seam lane ends the block, zeros until `set_seam_lane` writes the rect
+        assert!(b[UNIFORM_SIZE - SEAM_BYTES..].iter().all(|&x| x == 0));
+        let mut sb = b.clone();
+        set_seam_lane(&mut sb, None);
+        assert_eq!(sb, b, "no rect: unchanged");
+        set_seam_lane(&mut sb, Some([-32.0, -48.0, 96.0, 112.0]));
+        let sl = |i: usize| f32::from_le_bytes(sb[UNIFORM_SIZE - SEAM_BYTES + 4 * i..UNIFORM_SIZE - SEAM_BYTES + 4 * i + 4].try_into().unwrap());
+        assert_eq!([sl(0), sl(1), sl(2), sl(3)], [-32.0, -48.0, 96.0, 112.0]);
+        assert_eq!(sb[..UNIFORM_SIZE - SEAM_BYTES], b[..UNIFORM_SIZE - SEAM_BYTES]);
         // LK-5: the ambient occlusion lane follows the look lane (x = 1 with the option on; `MC_LOD_AO=0` is not set in the tests)
         let ao_at = 128 + 16 * 8;
         assert_eq!(f32::from_le_bytes(b[ao_at..ao_at + 4].try_into().unwrap()), 0.0);

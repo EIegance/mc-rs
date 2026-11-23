@@ -6,6 +6,7 @@ use crate::install::{read_info, UNINSTALLER};
 use crate::os::Os;
 pub use portable_import::dir_size;
 use mc_update::suite::{self, SuiteManifest, DATA_DIR, INSTALLED_MANIFEST, INSTALLED_SIGNATURE, INSTALL_INFO, STAGING_DIR};
+use mc_update::swap::{APPLIED_FILE, LOG_FILE, PENDING_FILE};
 use std::path::{Path, PathBuf};
 
 /// Used when the install record is missing: the programs of the suite (nothing else is guessed).
@@ -76,19 +77,34 @@ fn prune_empty_parents(dir: &Path, mut from: Option<&Path>) {
 
 /// Removes the install. `delete_data` also deletes `<dir>\data`.
 pub fn uninstall(os: &dyn Os, dir: &Path, delete_data: bool) -> Result<Report, String> {
-    let info = read_info(dir).ok_or_else(|| format!("{} was not made by this setup ({INSTALL_INFO} is missing); nothing was removed.", dir.display()))?;
+    // (a folder that holds only a failed first install has no info file: it is the setup's all the same, installer audit 2026-11-22, finding 1)
+    let info = match read_info(dir) {
+        Some(i) => i,
+        None if crate::folders::is_failed_first_install(dir) => crate::install::InstallInfo {
+            format: 1,
+            scope: crate::install::scope_for(os, dir),
+            version: String::new(),
+            shortcuts: Vec::new(),
+            start_menu_dir: None,
+            uninstall_entry: false,
+            partial: true,
+        },
+        None => return Err(format!("{} was not made by this setup ({INSTALL_INFO} is missing); nothing was removed.", dir.display())),
+    };
     let mut r = Report::default();
     let listed = record_files(dir);
-    if listed.is_none() {
+    if listed.is_none() && !info.partial {
         r.warnings.push("The install record is missing, so only the known programs were removed.".into());
     }
     let rels: Vec<String> = listed.unwrap_or_else(|| FALLBACK_FILES.iter().map(|s| s.to_string()).collect());
     for rel in &rels {
         let p = local(dir, rel);
-        // (a leftover `.old` copy of an updated program goes with it)
-        let mut old = p.as_os_str().to_owned();
-        old.push(".old");
-        let _ = delete(Path::new(&old));
+        // (the leftover `.old` / `.oldN` copies of an updated program go with it)
+        for n in 0..=20 {
+            let mut old = p.as_os_str().to_owned();
+            old.push(if n == 0 { ".old".to_string() } else { format!(".old{n}") });
+            let _ = delete(Path::new(&old));
+        }
         match delete(&p) {
             Ok(true) => {
                 r.files_removed += 1;
@@ -98,7 +114,9 @@ pub fn uninstall(os: &dyn Os, dir: &Path, delete_data: bool) -> Result<Report, S
             Err(()) => r.failed.push(p),
         }
     }
+    // (remove_dir_all deletes a link in its place without following it)
     let _ = std::fs::remove_dir_all(dir.join(STAGING_DIR));
+    let _ = std::fs::remove_dir_all(dir.join(mc_update::bundle::STAGING_DIR));
     if !r.failed.is_empty() {
         r.warnings.push("Some files are in use. Close the game, the launcher, the Server Manager and World Studio and run the uninstall again.".into());
         r.data_kept = dir.join(DATA_DIR).exists();
@@ -133,7 +151,22 @@ pub fn uninstall(os: &dyn Os, dir: &Path, delete_data: bool) -> Result<Report, S
     if !r.failed.is_empty() {
         return Ok(r);
     }
-    for name in [INSTALLED_MANIFEST, INSTALLED_SIGNATURE, INSTALL_INFO] {
+    // (the update machinery's own files too: without them the folder could never be removed, installer audit 2026-11-22, finding 8)
+    let tmp = |n: &str| format!("{n}.tmp");
+    for name in [
+        INSTALLED_MANIFEST.to_string(),
+        INSTALLED_SIGNATURE.to_string(),
+        tmp(INSTALLED_MANIFEST),
+        tmp(INSTALLED_SIGNATURE),
+        tmp(INSTALL_INFO),
+        LOG_FILE.to_string(),
+        APPLIED_FILE.to_string(),
+        PENDING_FILE.to_string(),
+        "launcher-update.log".to_string(),
+        "elevated-update-error.txt".to_string(),
+        "uninstall.exe.part".to_string(),
+        INSTALL_INFO.to_string(),
+    ] {
         let _ = delete(&dir.join(name));
     }
     // (the uninstall.exe that started this copy may need a moment to exit)
@@ -187,6 +220,43 @@ mod tests {
         assert!(os.registry.borrow().is_empty());
         assert!(!t.path().join("user/Programs").join(crate::os::NAME).exists());
         assert!(!t.path().join("user/Desktop").join(format!("{}.lnk", crate::os::NAME)).exists());
+    }
+
+    #[test]
+    fn the_update_machinerys_files_do_not_keep_the_folder_alive() {
+        // installer audit 2026-11-22, finding 8
+        let t = tempfile::tempdir().unwrap();
+        let os = FakeOs::new(t.path());
+        let dir = installed(t.path(), &os, "A");
+        for n in [
+            "update-apply.log",
+            "launcher-update.log",
+            "bundle-applied.txt",
+            "update-pending",
+            "elevated-update-error.txt",
+            "mc-client.exe.old",
+            "mc-client.exe.old3",
+            "mc-launcher.exe.old1",
+            "suite-installed.json.tmp",
+            "uninstall.exe.part",
+        ] {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        std::fs::create_dir_all(dir.join("update-staging/files")).unwrap();
+        std::fs::write(dir.join("update-staging/files/a.exe"), b"x").unwrap();
+        std::fs::create_dir_all(dir.join(".staging/blobs")).unwrap();
+        user_data(&dir);
+        let r = uninstall(&os, &dir, true).unwrap();
+        assert!(r.complete && r.failed.is_empty(), "{r:?}");
+        assert!(!dir.exists(), "the folder goes with delete-data on");
+        // and with the data kept, only the data is left
+        let dir2 = installed(t.path(), &os, "B");
+        std::fs::write(dir2.join("update-apply.log"), b"x").unwrap();
+        std::fs::write(dir2.join("mc-client.exe.old2"), b"x").unwrap();
+        user_data(&dir2);
+        assert!(uninstall(&os, &dir2, false).unwrap().complete);
+        let left: Vec<String> = std::fs::read_dir(&dir2).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, vec!["data".to_string()]);
     }
 
     #[test]

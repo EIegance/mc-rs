@@ -368,8 +368,10 @@ fn the_lod_overlaps_the_covered_chunks_by_a_band_on_all_four_edges() {
 }
 
 /// lod-look-2: the black dashes on open water at the ring. The real water at the outer edge of the loaded chunks can sit under the LOD's surface, so the LOD water top
-/// stays over the last stretch of covered columns beside an uncovered one (as far in as the step needs at the ray's angle); beside another covered column, and
-/// further in, it is cut as before. A slab of water 2 voxels thick, the exact chunk (1, 1) = blocks 16..31 covered, a camera 2 blocks over the surface and 10 away.
+/// stays over the last stretch of covered columns beside an uncovered one; beside another covered column, and further in, it is cut as before. LOD-SEAM-WATER: at the
+/// outer edge of the covered area the water is kept over the last SEAM_WATER_BAND blocks with an alpha that ramps from the full water alpha at the edge to nothing a band
+/// in (the real water takes the rest over, `seam_real_alpha`); the old overlap rule keeps its thin band beside a hole inside the area. A slab of water 2 voxels thick, the
+/// exact chunks (1..2, 1..2) = blocks 16..47 covered, a camera 2 blocks over the surface and 10 away.
 #[test]
 fn the_water_top_stays_over_the_last_covered_columns_beside_an_uncovered_one() {
     let Some(e) = env() else { return };
@@ -394,19 +396,37 @@ fn the_water_top_stays_over_the_last_covered_columns_beside_an_uncovered_one() {
         let (f, _) = r.render(SKY, &p).unwrap();
         px(&f, W / 2, H / 2)
     };
-    // chunk (1, 1) covered, (0, 1) not: the plane x = 16 is a cover edge; the band is w = 0.25 * 10 / 2 = 1.25 blocks
+    // chunks (1..2, 1..2) covered, (0, 1) not: the plane x = 16 is the outer edge of the covered area (the seam rect is blocks 16..48)
     let mut covered = lod::new_mask();
-    lod::mask_set(&mut covered, window, 1, 1);
+    for (cx, cz) in [(1, 1), (2, 1), (1, 2), (2, 2)] {
+        lod::mask_set(&mut covered, window, cx, cz);
+    }
     r.lod.set_cover(window, &covered);
+    // (how far a pixel is from the plain sky: the water's alpha over it)
+    let away = |p: [u8; 4]| (0..3).map(|i| (p[i] as i32 - (SKY[i] * 255.0).round() as i32).abs()).sum::<i32>();
     let near = shoot(&mut r, 16.5, 24.3);
     assert!(!is_sky(near), "the water top is drawn 0.5 blocks inside the edge: {near:?}");
-    let inside = shoot(&mut r, 22.0, 24.3);
-    assert!(is_sky(inside), "and cut 6 blocks inside it: {inside:?}");
-    // the same plane between two covered chunks: cut up to the plane
+    let mid = shoot(&mut r, 20.0, 24.3);
+    assert!(!is_sky(mid), "and still 4 blocks inside it, as a part of the water: {mid:?}");
+    assert!(away(mid) < away(near) && away(mid) > 0, "the alpha ramps down: edge {near:?}, 4 blocks in {mid:?}");
+    let far = shoot(&mut r, 30.0, 30.0);
+    assert!(is_sky(far), "and is cut where the real water has all of it (14 blocks in): {far:?}");
+    // the same plane between two covered chunks (the area's edge is now x = 0): cut up to the plane
     lod::mask_set(&mut covered, window, 0, 1);
     r.lod.set_cover(window, &covered);
     let between = shoot(&mut r, 16.5, 24.3);
     assert!(is_sky(between), "the water between two covered chunks is cut: {between:?}");
+    // a hole in the covered area (chunk (1, 1) gone: its own columns are not cut, and the plane x = 16 is not the area's edge, 8 blocks and more from it): the thin overlap rule
+    // keeps the water over the last blocks of the covered chunk (0, 1) beside it, with its full alpha, as before
+    let mut holed = lod::new_mask();
+    for (cx, cz) in [(0, 0), (1, 0), (0, 1)] {
+        lod::mask_set(&mut holed, window, cx, cz);
+    }
+    r.lod.set_cover(window, &holed);
+    let beside_hole = shoot(&mut r, 15.5, 22.0);
+    assert!(!is_sky(beside_hole), "the water stays over the last blocks beside a hole: {beside_hole:?}");
+    let deep = shoot(&mut r, 8.0, 22.0);
+    assert!(is_sky(deep), "and is cut further in: {deep:?}");
     drop(r);
     e.finish();
 }

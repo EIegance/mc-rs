@@ -65,6 +65,8 @@ struct Frame {
     ray0: vec4<f32>,
     rayx: vec4<f32>,
     rayy: vec4<f32>,
+    // LOD-SEAM-WATER: the outer edge of the real terrain in world blocks (min x, min z, max x, max z; the terrain pass' `seam`), zeros = none
+    seam: vec4<f32>,
 }
 
 struct Pc {
@@ -686,8 +688,25 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     let dx = dpdx(in.uvb);
     let dy = dpdy(in.uvb);
     let edge = frame.win.z;
-    if (column_cut(in.cpos) && !(frame.misc.w >= 0.5 && in.face == 1u && water_overlap(in.cpos, in.rel))) {
-        discard;
+    // LOD-SEAM-WATER: the share of the water's alpha this fragment keeps (1 = all); under real columns it ramps 1 -> 0 over the SEAM_WATER_BAND blocks inside the real terrain's edge
+    var water_k = 1.0;
+    if (column_cut(in.cpos)) {
+        // (only a water top stays under a real column; the real water's own alpha ramps the other way, terrain.wgsl)
+        if (frame.misc.w < 0.5 || in.face != 1u) {
+            discard;
+        }
+        var kept = false;
+        if (frame.seam.z > frame.seam.x) {
+            let d = min(min(in.cpos.x - frame.seam.x, frame.seam.z - in.cpos.x), min(in.cpos.y - frame.seam.y, frame.seam.w - in.cpos.y));
+            if (d < SEAM_WATER_BAND) {
+                kept = true;
+                water_k = seam_water_weight(d);
+            }
+        }
+        // (a column beside a hole inside the covered area, not at its edge: the thin overlap that keeps the sea floor from showing through the cut)
+        if (!kept && !water_overlap(in.cpos, in.rel)) {
+            discard;
+        }
     }
     // V2 thin dither: the pixels of the level band that the other level of the pair owns
     if (!dither_keep(in.role, in.rel.xz, in.qd.z, in.clip.xy)) {
@@ -953,7 +972,7 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
             a = 1.0;
         }
     } else {
-        a = water.a;
+        a = water.a * water_k;
     }
     // (the terrain's fog function, every mode: `parts/lod_fog.wgsl`)
     let f = fog_keep(u32(frame.fog.x + 0.5), frame.fog.y, frame.fog.z, frame.fog.w, fog_dist(in.rel));

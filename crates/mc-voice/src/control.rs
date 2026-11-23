@@ -111,6 +111,8 @@ pub enum Notice {
     BadName = 5,
     TooManyTries = 6,
     TooManyGroups = 7,
+    /// A group request came within a second of the last one (`server-hardening`): ask again.
+    TooFast = 8,
 }
 
 impl Notice {
@@ -123,6 +125,7 @@ impl Notice {
             5 => Notice::BadName,
             6 => Notice::TooManyTries,
             7 => Notice::TooManyGroups,
+            8 => Notice::TooFast,
             _ => return None,
         })
     }
@@ -137,6 +140,7 @@ impl Notice {
             Notice::BadName => "Use 1 to 16 letters, digits or spaces.",
             Notice::TooManyTries => "Too many wrong tries, wait a moment.",
             Notice::TooManyGroups => "The server has too many groups.",
+            Notice::TooFast => "Wait a moment and try again.",
         }
     }
 }
@@ -363,7 +367,7 @@ mod tests {
         let g = GroupInfo { kind: GroupKind::Normal, name: "Home".into(), members: vec![1, 2, 300] };
         assert_eq!(decode(&encode_group(Some(&g))), Some(Message::Group(Some(g))));
         assert_eq!(decode(&encode_group(None)), Some(Message::Group(None)));
-        for n in 1..=7u8 {
+        for n in 1..=8u8 {
             let notice = Notice::of(n).unwrap();
             assert_eq!(decode(&encode_notice(notice)), Some(Message::Notice(notice)));
             assert!(!notice.text().is_empty());

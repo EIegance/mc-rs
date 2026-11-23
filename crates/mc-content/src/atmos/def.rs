@@ -552,7 +552,7 @@ pub struct FogDef {
     pub when: When,
     /// Seconds the volume takes to fade in or out when `when` changes.
     pub fade: f32,
-    /// The haze never gets more opaque than this.
+    /// The thickest the haze gets (0.2: always see-through, 1: can hide distant land); the density sets the distance.
     pub max_opacity: f32,
 }
 

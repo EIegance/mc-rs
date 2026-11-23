@@ -533,6 +533,39 @@ fn cs_scan() {
     }
 }
 
+// LOD-GPU-COST: the same scan with a workgroup of 64 threads for each arena (one thread per bin, a Hillis-Steele scan in workgroup memory), dispatched once with one group per arena
+// slot (`gpu.rs`; the groups beyond `u.misc.w` do nothing): `cs_scan`'s single thread walked 64 bins x the arenas one atomic load after the other, twice a frame (the second time
+// between the halves of the opaque pass, where the GPU waits for it). The offsets and totals are the same numbers.
+var<workgroup> scan_tmp: array<u32, 64>;
+
+@compute @workgroup_size(64)
+fn cs_scan_par(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let a = wg.x;
+    let live = a < u.misc.w;
+    var v = 0u;
+    if (live) {
+        v = atomicLoad(&ctl[a * BINS + li]);
+    }
+    scan_tmp[li] = v;
+    workgroupBarrier();
+    for (var off = 1u; off < BINS; off = off << 1u) {
+        var add = 0u;
+        if (li >= off) {
+            add = scan_tmp[li - off];
+        }
+        workgroupBarrier();
+        scan_tmp[li] = scan_tmp[li] + add;
+        workgroupBarrier();
+    }
+    if (live) {
+        let incl = scan_tmp[li];
+        atomicStore(&ctl[OFFSETS + a * BINS + li], u.segs[a].x + incl - v);
+        if (li == BINS - 1u) {
+            atomicStore(&ctl[TOTALS + a], incl);
+        }
+    }
+}
+
 @compute @workgroup_size(64)
 fn cs_scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;

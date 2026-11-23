@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub use mc_worldgen_config::{WorldBounds, WorldgenConfig, PRESETS};
+pub use mc_worldgen_config::stamps;
 use mc_worldgen_config::{GenConfig, GenStamp, WorldGenStore};
 
 use crate::biome_layer::WorldGeneratorType;
