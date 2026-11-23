@@ -933,8 +933,26 @@ mod ptt_tests {
         settings.mic_test = true;
         let engine = Engine::start(settings.clone(), Some(mixer.clone()));
         let presses = [300u64..700, 1200..1500, 1900..2000];
+        let st = &engine.shared.stats;
         let mut out: Vec<f32> = Vec::new();
         let mut buf = vec![0.0f32; 480 * 2];
+        // One 10 ms audio callback of the test thread (the mixer is pulled from here, like a device would).
+        let mut pump = |out: &mut Vec<f32>| {
+            mixer.fill(&mut buf);
+            out.extend(buf.iter().step_by(2));
+        };
+        // The voice thread sees the key by polling its level, so on a loaded machine (the test runs beside others) a short press can fall
+        // between two of its passes. The test therefore never changes the key before the engine has seen the last edge (and, for a release,
+        // has opened the gate for the press): each press is held for at least its nominal time, and the counts below do not depend on the load.
+        let wait_for = |out: &mut Vec<f32>, pump: &mut dyn FnMut(&mut Vec<f32>), what: &str, cond: &dyn Fn() -> bool| {
+            let w0 = Instant::now();
+            while !cond() {
+                assert!(w0.elapsed() < Duration::from_secs(10), "the voice thread never saw: {what}");
+                pump(out);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let (mut down, mut n_press) = (false, 0u64);
         let t0 = Instant::now();
         let mut next = t0;
         loop {
@@ -942,13 +960,24 @@ mod ptt_tests {
             if ms > 3000 {
                 break;
             }
-            engine.shared.set(settings.clone(), presses.iter().any(|r| r.contains(&ms)), false, 1.0);
-            mixer.fill(&mut buf);
-            out.extend(buf.iter().step_by(2));
+            let want = presses.iter().any(|r| r.contains(&ms));
+            if want != down {
+                if want {
+                    wait_for(&mut out, &mut pump, "the release", &|| st.ptt_releases.load(Relaxed) == n_press && st.gate_ends.load(Relaxed) == n_press);
+                    n_press += 1;
+                } else {
+                    wait_for(&mut out, &mut pump, "the press", &|| st.ptt_presses.load(Relaxed) == n_press && st.gate_starts.load(Relaxed) == n_press);
+                }
+                down = want;
+            }
+            engine.shared.set(settings.clone(), want, false, 1.0);
+            pump(&mut out);
             next += Duration::from_millis(10);
             std::thread::sleep(next.saturating_duration_since(Instant::now()));
         }
-        let st = &engine.shared.stats;
+        // the last release and the end of the last spurt
+        engine.shared.set(settings.clone(), false, false, 1.0);
+        wait_for(&mut out, &mut pump, "the last release", &|| st.ptt_presses.load(Relaxed) == n_press && st.ptt_releases.load(Relaxed) == n_press && st.gate_ends.load(Relaxed) == n_press);
         let (opens, presses_seen, releases) = (st.mic_opens.load(Relaxed), st.ptt_presses.load(Relaxed), st.ptt_releases.load(Relaxed));
         let (starts, ends) = (st.gate_starts.load(Relaxed), st.gate_ends.load(Relaxed));
         let ms = &mixer.stats;
