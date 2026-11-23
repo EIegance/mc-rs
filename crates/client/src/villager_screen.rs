@@ -142,10 +142,10 @@ mod tests {
     const ENV: Env = Env { vulkan_built: true, vulkan_running: true, perf_layer_build: true };
 
     #[test]
-    fn the_window_lists_the_overhaul_then_its_nine_parts() {
+    fn the_window_lists_the_overhaul_then_its_ten_parts() {
         let rows = window_rows(ENV);
         assert_eq!(rows[0].key, MASTER);
-        assert_eq!(rows.len(), 10);
+        assert_eq!(rows.len(), 11);
         assert!(rows[1..].iter().all(|s| s.parent == Some(MASTER)));
     }
 

@@ -228,14 +228,14 @@ mod tests {
     }
 
     #[test]
-    fn the_villagers_group_lists_one_switch_with_nine_sub_options() {
+    fn the_villagers_group_lists_one_switch_with_ten_sub_options() {
         let top = top_rows_of("villagers", "");
         assert_eq!(top.iter().map(|r| r.def.key).collect::<Vec<_>>(), ["villager-overhaul"]);
         let subs = sub_rows_of("villager-overhaul");
-        assert_eq!(subs.len(), 9);
+        assert_eq!(subs.len(), 10);
         assert!(subs.iter().all(|r| group_of(r.def.key) == "villagers" && r.def.default == "true"));
-        // the group still has all ten rows for Reset and the changed count
-        assert_eq!(rows_of("villagers", "").len(), 10);
+        // the group still has all eleven rows for Reset and the changed count
+        assert_eq!(rows_of("villagers", "").len(), 11);
         // a search for a part keeps its switch, and finds nothing in another group
         assert_eq!(top_rows_of("villagers", "patrol").len(), 1);
         assert!(top_rows_of("backports", "patrol").is_empty());

@@ -74,7 +74,7 @@ fn no_minions_without_a_village_fight() {
         run(&mut w, t, 1);
         assert!(minions(&w).is_empty(), "tick {t}");
     }
-    assert!(w.vox.as_ref().unwrap().rt.minions.cd.get(&c).is_none());
+    assert!(!w.vox.as_ref().unwrap().rt.minions.cd.contains_key(&c));
 }
 
 #[test]
@@ -147,8 +147,8 @@ fn a_minion_is_spectral_half_health_no_pickup_not_saved_and_leaves_nothing() {
 #[test]
 fn a_minion_fights_hostiles_and_listed_aggressors_only() {
     let (mut w, g, c) = scene();
-    let vil = Some(w.vox_minion_build(MinionKind::Brute, (0.5, 61.0, 0.5), 0.0));
-    let id = w.add_entity_id(Entity::PathMob(Box::new(vil.unwrap()))).expect("added");
+    let vil = w.vox_minion_build(MinionKind::Brute, (0.5, 61.0, 0.5), 0.0);
+    let id = w.add_entity_id(Entity::PathMob(Box::new(vil))).expect("added");
     let other = w.vox_minion_build(MinionKind::Archer, (1.5, 61.0, 0.5), 0.0);
     w.add_entity_id(Entity::PathMob(Box::new(other))).expect("added");
     let centre = (0, 61, 0);

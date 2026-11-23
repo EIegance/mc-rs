@@ -72,7 +72,8 @@ fn every_page_exists_and_the_tree_is_reachable_from_the_hub() {
 fn a_tree_page_has_at_most_twelve_controls_and_navs() {
     // (the launcher's and the Server Manager's pages; the game's big pages of SET-UI scroll and have no limit)
     for p in PAGES {
-        let n = launcher_page_settings(p.id).count() + children(p.id).count();
+        // (the parts of the villager overhaul fold out under their switch: they are no controls of the page)
+        let n = launcher_page_settings(p.id).filter(|s| !s.is_sub_option()).count() + children(p.id).count();
         assert!(n <= MAX_CONTROLS, "{:?} has {n} controls and navs (at most {MAX_CONTROLS})", p.id);
     }
 }

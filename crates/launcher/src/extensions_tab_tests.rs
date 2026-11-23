@@ -44,7 +44,9 @@ fn every_page_shows_its_rows_in_the_order_of_the_games_screen() {
         let shown: Vec<&str> = page_rows(id, &vulkan_build()).iter().map(|s| s.label).collect();
         let game: Vec<&str> = mc_settings::launcher_page_settings(id).map(|s| s.label).collect();
         assert_eq!(shown, game, "{id:?}");
-        assert!(shown.len() <= mc_settings::MAX_CONTROLS, "{id:?}");
+        // (the parts of the villager overhaul fold out under their switch)
+        let top = page_rows(id, &vulkan_build()).iter().filter(|s| !s.is_sub_option()).count();
+        assert!(top <= mc_settings::MAX_CONTROLS, "{id:?}");
     }
     // the first page, label by label
     let video: Vec<&str> = page_rows(PageId::Video, &vulkan_build()).iter().map(|s| s.label).collect();
