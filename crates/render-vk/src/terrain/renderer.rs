@@ -1142,7 +1142,7 @@ impl Terrain {
     /// The commands the ordered translucent pass made for pass `pass` of the last frame (needs [`Terrain::set_gpu_readback`] set before the frame,
     /// and the frame done): one entry per segment (a run of the list in one region), in the order the segments are drawn, each with its commands in
     /// the order they are drawn.
-    pub fn gpu_commands_ordered(&self, pass: usize) -> Vec<(RegionKey, Vec<DrawCmd>)> {
+    pub fn gpu_commands_ordered(&self, pass: usize) -> Vec<Vec<(RegionKey, DrawCmd)>> {
         let mut g = self.lock();
         let g = &mut *g;
         let slot = g.last_slot;
@@ -1153,7 +1153,8 @@ impl Terrain {
             .map(|r| Segment { first: (r.cmd_offset / draw::CMD_SIZE as u64) as u32, len: r.cap, region_slot: r.region_slot, arena: r.arena })
             .collect();
         let per_segment = order.read_back(slot, plan.made_by, &segments);
-        per_segment.into_iter().zip(&segments).filter_map(|(cmds, s)| plan.keys.get(s.region_slot as usize).copied().flatten().map(|k| (k, cmds))).collect()
+        // (a segment can hold the sections of many regions: each command's region is its section's, by the table slot in its first instance)
+        per_segment.into_iter().map(|cmds| cmds.into_iter().filter_map(|c| g.book.section(c.first_instance).map(|r| (r.region, c))).collect()).collect()
     }
 
     /// What the ordered translucent pass should make for a pass over `handles`, by the Rust twin of the shader: the commands in the list's order,
@@ -2798,7 +2799,9 @@ impl Inner {
             let Some(region) = self.book.region(rec.region) else { continue };
             let Some(entry) = self.cull_entry_of(slot, region.slot) else { continue };
             if let Some((_, cmds)) = gpucull::reference_section(&cull, slot, &entry) {
-                out.extend(cmds.into_iter().map(|c| (rec.region, c)));
+                // (the commands of the pass hold the vertex in the slab, not in the region's arena)
+                let base = self.phys.get(&(rec.region, layer)).map_or(0, |a| a.base);
+                out.extend(cmds.into_iter().map(|c| (rec.region, DrawCmd { vertex_offset: c.vertex_offset.wrapping_add(base as i32), ..c })));
             }
         }
         out

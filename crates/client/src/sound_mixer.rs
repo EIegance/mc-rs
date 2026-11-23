@@ -2004,6 +2004,8 @@ mod audit_tests {
         let l = Listener { pos: [1.5, -2.0, 3.25], at: [0.0, 0.5, -1.0], up: [0.0, 1.0, 0.0] };
         c.store(l);
         assert_eq!(c.load(), Some(l));
+        // (a uniform value first: the writer thread's first store may come after the reader's first look)
+        c.store(Listener { pos: [0.0; 3], at: [0.0; 3], up: [0.0; 3] });
         let w = c.clone();
         let writer = std::thread::spawn(move || {
             for i in 0..20_000u32 {

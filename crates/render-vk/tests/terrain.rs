@@ -1047,15 +1047,16 @@ fn the_ordered_pass_makes_the_commands_of_the_list_in_the_lists_order() {
         // pass 1 is the depth-only water, pass 2 the blended water: the same list, the same commands
         for pass in [1, 2] {
             let got_segments = t.gpu_commands_ordered(pass);
-            let got: Vec<_> = got_segments.iter().flat_map(|(k, c)| c.iter().map(move |c| (*k, *c))).collect();
+            let got: Vec<_> = got_segments.iter().flatten().copied().collect();
             assert_eq!(got.len(), want.len(), "pose {pose} ({cam:?}), pass {pass}");
             assert!(got.iter().zip(&want).all(|(a, b)| a.0 == b.0 && a.1 == b.1), "pose {pose} ({cam:?}), pass {pass}: the commands or their order differ");
             commands += got.len();
             runs += got_segments.len();
-            multi += got_segments.iter().filter(|(_, c)| c.len() > 1).count();
+            multi += got_segments.iter().filter(|c| c.len() > 1).count();
         }
     }
-    assert!(commands > 2000 && runs > 400 && multi > 100, "{commands} commands, {runs} segments, {multi} with more than one command");
+    // (the six regions' arenas are ranges of one slab: a pass is a few segments of many commands, not one per region run)
+    assert!(commands > 2000 && multi > 0 && runs < commands / 10, "{commands} commands, {runs} segments, {multi} with more than one command");
     finish(r, t, "ordered commands");
 }
 
@@ -1161,11 +1162,13 @@ fn a_list_of_more_than_two_hundred_fifty_six_groups_is_scanned_in_chunks_and_kee
     unsafe { r.device().raw().device_wait_idle() }.expect("wait idle");
     let want = t.reference_ordered(&params, &handles);
     let segments = t.gpu_commands_ordered(0);
-    let got: Vec<_> = segments.iter().flat_map(|(k, c)| c.iter().map(move |c| (*k, *c))).collect();
+    let got: Vec<_> = segments.iter().flatten().copied().collect();
     assert_eq!(want.len(), handles.len());
     assert_eq!(got.len(), want.len(), "{} segments", segments.len());
     assert!(got.iter().zip(&want).all(|(a, b)| a.0 == b.0 && a.1 == b.1), "the commands or their order differ");
-    assert!(segments.len() > 500, "{} segments", segments.len());
+    // (the 33 000 sections lie in the ranges of one slab: two segments, the second where the first filled up at 32 768 entries)
+    assert!(segments.len() >= 2 && segments.len() < 20, "{} segments", segments.len());
+    assert!(segments.iter().all(|s| s.len() <= 32_768), "a segment is over the draw's maximum");
     finish(r, t, "ordered long list");
 }
 
