@@ -46,6 +46,8 @@ VMS = {
     "azure": {"user": "azureuser", "host": "20.3.145.205", "key": "~/.ssh/mcrs-build_key.pem"},
     "civo": {"user": "ubuntu", "host": "212.2.243.132", "key": "~/.ssh/civo_build"},
     "ibm": {"user": "ubuntu", "host": "174.37.175.82", "key": "~/.ssh/ibm_build"},
+    "ovh": {"user": "ubuntu", "host": "40.160.15.198", "key": "~/.ssh/ovh_build"},
+    "akamai": {"user": "mcrs", "host": "172.232.171.164", "key": "~/.ssh/akamai_build"},
 }
 
 
