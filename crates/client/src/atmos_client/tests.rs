@@ -590,7 +590,7 @@ fn a_live_re_offer_swaps_the_registry_only_when_the_atmosphere_changed() {
     assert_eq!(key(&desert), key(&desert_plus), "an entity file is not an atmosphere change");
     assert_ne!(key(&desert), key(&forest), "another biome is");
     assert_ne!(key(&desert), key(&mixed_pack(&["desert"], true)), "so is the dust flag");
-    assert_eq!(key(&ContentPack::build(&Meta::default(), "t", None, std::collections::BTreeMap::new()).unwrap()), None, "a pack without an atmosphere has no key");
+    assert_eq!(key(&ContentPack::build(&Meta { name: "Plain".into(), ..Meta::default() }, "t", None, std::collections::BTreeMap::new()).unwrap()), None, "a pack without an atmosphere has no key");
 
     // the registry's gate: the first set loads, the same one and the entity-only change are no-ops, another one loads, none clears, none again is a no-op
     let mut last = None;
