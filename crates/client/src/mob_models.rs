@@ -1135,7 +1135,7 @@ mod tests {
                             guard: Some(crate::entity_model::GuardPose { drop: pose.drop, head_x: pose.head_x, legs_x: pose.legs_x }),
                             ..Default::default()
                         };
-                        guard.pose_guard(&a, pose, mode);
+                        let (hy, by, ay, ly) = guard.pose_guard(&a, pose, mode);
                         for m in &mut armour {
                             m.setup(&a);
                             let g = &guard;
@@ -1155,6 +1155,13 @@ mod tests {
                             assert_eq!((m.head.y, m.head.rotation_x, m.head.rotation_y), (g.head.y, g.head.rotation_x, g.head.rotation_y), "{ctx}");
                             assert_eq!((m.body.y, m.body.rotation_y), (g.body.y, g.body.rotation_y), "{ctx}");
                         }
+                        // (what `render_guard` does after drawing: the heights go back, so the next pose starts from the model's own)
+                        guard.head.y = hy;
+                        guard.body.y = by;
+                        guard.guard_right.y = ay;
+                        guard.guard_left.y = ay;
+                        guard.right_leg.y = ly;
+                        guard.left_leg.y = ly;
                     }
                 }
             }
