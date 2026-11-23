@@ -1334,6 +1334,19 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("spectator-mode")
         .hint("Adds game mode 3, Spectator (/gamemode spectator): fly through blocks unseen, touching nothing.")
         .at(U::World, "Rules"),
+    // RAGDOLL V2 (docs/extensions/ragdoll/PLAN.md section 9): the server simulates the collapse of the ragdoll key (Rapier) and streams the body
+    tog("ragdoll_physics", WorldRules, "Ragdoll Physics", "on", NextWorld)
+        .ext()
+        .integrated("ragdoll-physics")
+        .shown(Shown::FileOnly)
+        .hint("The ragdoll key drops you into a physics ragdoll the server simulates, seen by every player; off keeps the simple collapse on your own screen.")
+        .at(U::World, "Rules"),
+    // RAGDOLL V2 easter egg (user 2026-11-23): a mob a player kills dies as a physics ragdoll, 1 in N (0 = never)
+    slider("ragdoll_mob_death_odds", WorldRules, "Mob Ragdoll Odds", 0, 10000, 1, "", "10000", NextWorld)
+        .ext()
+        .integrated("ragdoll-mob-death-odds")
+        .hint("A mob you kill dies as a physics ragdoll once in this many kills; 0 never.")
+        .at(U::World, "Rules"),
     tog("server_hardening", WorldRules, "Server Hardening", "on", NextWorld)
         .ext()
         .integrated("server-hardening")

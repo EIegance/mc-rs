@@ -18,6 +18,7 @@ pub(crate) const CH_DUST: u8 = 2;
 pub(crate) const CH_HOOK: u8 = 4;
 pub(crate) const CH_BITE: u8 = 8;
 pub(crate) const CH_DAY: u8 = 16;
+pub(crate) const CH_RAGDOLL: u8 = 32;
 
 /// The bit a gated channel has in `ServerPlayer::channels` (the art channel is gated by the art registry).
 fn bit_of(channel: &str) -> Option<u8> {
@@ -27,6 +28,7 @@ fn bit_of(channel: &str) -> Option<u8> {
         hook_channel::CHANNEL => CH_HOOK,
         hook_channel::BITE_CHANNEL => CH_BITE,
         mc_net::day_channel::CHANNEL => CH_DAY,
+        mc_net::ragdoll_channel::CHANNEL => CH_RAGDOLL,
         _ => return None,
     })
 }
@@ -73,6 +75,11 @@ impl Net {
         if newly & CH_DAY != 0 {
             let tick = self.ticks;
             self.send_played(idx, tick);
+        }
+        if newly & CH_RAGDOLL != 0 {
+            for (nid, _) in self.tracked_by(idx) {
+                self.ragdoll_state_to(idx, nid);
+            }
         }
         if newly & CH_DUST != 0 {
             let eid = self.players[idx].eid;

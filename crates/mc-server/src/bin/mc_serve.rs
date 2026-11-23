@@ -285,6 +285,8 @@ fn main() {
         dry_nether_end: s.dry_nether_end,
         announce_sleep: s.announce_sleep,
         spectator_mode: s.spectator_mode,
+        ragdoll_physics: s.ragdoll_physics,
+        ragdoll_mob_death_odds: s.ragdoll_mob_death_odds,
         modern_commands: s.modern_commands,
         enchanting_rework,
         mob_difficulty,
@@ -345,6 +347,8 @@ fn main() {
         net.entity_net_smooth = s.entity_net_smooth;
         net.fix_traveller_position = s.fix_traveller_position;
         net.spectator_mode = s.spectator_mode;
+        net.ragdoll_physics = s.ragdoll_physics;
+        net.ragdoll_mob_odds = s.ragdoll_mob_death_odds;
         net.hardening = s.server_hardening;
         if s.server_hardening {
             // (audit 11-13 row 8: an item's NBT is inflated and parsed up to this size per packet)

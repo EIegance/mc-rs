@@ -90,6 +90,10 @@ pub struct HostConfig {
     /// The extension `announce-sleep`: the `announceSleep` game rule exists (chat lines when a player gets into a bed). Default false (vanilla).
     pub announce_sleep: bool,
     pub spectator_mode: bool,
+    /// The extension `ragdoll-physics` (RAGDOLL V2; default on): the server simulates the ragdolls (`ragdoll_net.rs`) and streams them.
+    pub ragdoll_physics: bool,
+    /// The extension `ragdoll-mob-death-odds` (RAGDOLL V2): a mob a player kills dies as a ragdoll, 1 in this (0 = never, vanilla).
+    pub ragdoll_mob_death_odds: u32,
     /// The extension `modern-commands` (COMMANDS): the modern command set. Default false (vanilla).
     pub modern_commands: bool,
     /// The extension `enchanting-rework` (ENCH-1): the parameters of the enchanting / anvil / repair rework, or None (off, the default: vanilla).
@@ -685,6 +689,8 @@ impl Host {
         server.net().entity_net_smooth = cfg.entity_net_smooth;
         server.net().fix_traveller_position = cfg.fix_traveller_position;
         server.net().spectator_mode = cfg.spectator_mode;
+        server.net().ragdoll_physics = cfg.ragdoll_physics;
+        server.net().ragdoll_mob_odds = cfg.ragdoll_mob_death_odds;
         server.net().modern_commands = cfg.modern_commands;
         server.net().content_packs = cfg.content_packs;
         server.net().sort_assist = cfg.sort_assist;
@@ -1384,6 +1390,8 @@ mod tests {
             dry_nether_end: false,
             announce_sleep: false,
             spectator_mode: false,
+            ragdoll_physics: false,
+            ragdoll_mob_death_odds: 0,
             modern_commands: false,
             enchanting_rework: None,
             mob_difficulty: None,

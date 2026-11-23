@@ -25,6 +25,9 @@ pub const FLAG_SONAR: u8 = 4;
 /// Bit 3: the server runs `illumination-enchant` (the Illumination books are listed in the creative tabs; the helmet cones show).
 /// An older client ignores bits it does not know.
 pub const FLAG_ILLUMINATION: u8 = 8;
+/// Bit 4: the server runs `ragdoll-physics` (RAGDOLL V2: it simulates a collapse sent on `MCRS|Ragdoll` and streams the body; without it the
+/// ragdoll key is the client's own RD-1 collapse).
+pub const FLAG_RAGDOLL: u8 = 16;
 /// The payload format of the announcement that carries the backports' bits.
 pub const VERSION_2: u8 = 2;
 /// A `REGISTER` over this is refused before it is looked at (the same limit as the other channels).
@@ -89,6 +92,11 @@ pub fn sonar(flags: u8) -> bool {
 /// Whether the flags say the server runs `illumination-enchant` (`FLAG_ILLUMINATION`).
 pub fn illumination(flags: u8) -> bool {
     flags & FLAG_ILLUMINATION != 0
+}
+
+/// Whether the flags say the server runs `ragdoll-physics` (`FLAG_RAGDOLL`).
+pub fn ragdoll(flags: u8) -> bool {
+    flags & FLAG_RAGDOLL != 0
 }
 
 #[cfg(test)]
