@@ -494,9 +494,17 @@ impl World {
             // (VOX places: the seat is held while the goal runs; one the owner took, or that ran out, is simply lost: the next pick asks again)
             if matches!(*phase, PHASE_PLAZA) {
                 let _ = self.place_refresh(e.id);
-            } else if self.place_of(e.id).is_some() {
-                // (a queued villager may now have a seat, a villager an owner sent away takes another one; the chest has its own tick)
-                let moved = match self.place_refresh(e.id) {
+            } else if let Some((held, _)) = self.place_of(e.id) {
+                // (a queued villager may now have a seat, a villager an owner sent away takes another one; the chest has its own tick. A pick that another phase's goal
+                // overrode may have claimed a seat of its own kind meanwhile, the gather's heart seat: that is not this goal's place, it claims its own again)
+                let mine = match *phase {
+                    PHASE_GATHER | PHASE_MEAL => held.kind == Kind::Ring,
+                    PHASE_BEAT => matches!(held.kind, Kind::Station | Kind::Spot | Kind::Door | Kind::BedFoot),
+                    PHASE_WORK | PHASE_CLAIM | PHASE_GEAR => held.kind == Kind::Station,
+                    _ => true,
+                };
+                let refreshed = if mine { self.place_refresh(e.id) } else { None };
+                let moved = match refreshed {
                     Some(Claim::Seat { cell, .. } | Claim::Queue { cell, .. }) => Some((cell[0], cell[1], cell[2])),
                     _ => self.vox_goto(&*e, &*ax, *phase, *target),
                 };
