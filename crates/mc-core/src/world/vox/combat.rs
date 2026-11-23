@@ -193,6 +193,8 @@ pub struct CombatRt {
     pub checks: u64,
     /// VOX-FIGHT-RB23: the village threat boards (`board.rs`), rebuilt by the menace scan.
     pub boards: Vec<super::board::Board>,
+    /// The world time the boards were last built.
+    pub boards_at: i64,
 }
 
 /// A monster in a guard's box: (id, position, kind, its own target).
@@ -366,6 +368,10 @@ impl World {
         nav_cooldown: &mut i32,
     ) -> Option<u64> {
         let kit = self.vox_menace_shoots_creepers(ax);
+        // (VOX-FIGHT-RB23: a guard on no board yet - the monsters came since the last scan - has the boards built now, once a tick at most)
+        if ab::on(ab::BOARD) && self.vox_board_of(e.id).is_none() && self.vox.as_ref().is_some_and(|v| v.rt.combat.boards_at != self.time) {
+            self.vox_board_refresh();
+        }
         let mut cands = self.vox_guard_cands(e, l, kit)?;
         let archer = is_archer(l);
         order(&mut cands, archer);
@@ -746,7 +752,8 @@ impl World {
             return false;
         }
         if ab::on(ab::CONTACT) {
-            return self.vox_contact_keeps(e, (o.base.x, o.base.y, o.base.z), attacker);
+            let hp = o.living.health;
+            return self.vox_contact_keeps(e, (o.base.x, o.base.y, o.base.z), hp, attacker);
         }
         let now = self.time;
         if self.vox.as_ref().is_some_and(|v| v.rt.combat.switched.get(&e.id).is_some_and(|t| now - *t < SWITCH_COMMIT)) {
@@ -777,13 +784,22 @@ impl World {
 
     /// VOX-FIGHT-RB23 (the `Contact` rule): whether a guard whose target stands at `cur` keeps it against a blow from `attacker`: the target at its feet (within
     /// [`CONTACT_HOLD`], level) is fought on; else the guard turns on an attacker within [`CONTACT`] (level), and keeps its target against one further away.
-    fn vox_contact_keeps(&self, e: &EntityBase, cur: (f64, f64, f64), attacker: Option<u64>) -> bool {
+    fn vox_contact_keeps(&self, e: &EntityBase, cur: (f64, f64, f64), cur_hp: f32, attacker: Option<u64>) -> bool {
         let at_feet = |p: (f64, f64, f64), r: f64| (p.0 - e.x).hypot(p.2 - e.z) <= r && (p.1 - e.y).abs() < CONTACT_DY;
-        if at_feet(cur, if ab::on(8) { CONTACT_HOLD } else { 2.5 }) {
+        let Some((ax_, ay, az, ..)) = attacker.and_then(|a| self.target_body(a)) else { return true };
+        let hit_at_feet = at_feet((ax_, ay, az), CONTACT);
+        if at_feet(cur, CONTACT_HOLD) {
+            // (test variant 8: a weaker attacker at the feet is struck first)
+            if !ab::on(8) && hit_at_feet {
+                let hp = match attacker.and_then(|a| self.entity_map.get(&a)) {
+                    Some(Entity::PathMob(a)) => a.living.health,
+                    _ => cur_hp,
+                };
+                return hp >= cur_hp;
+            }
             return true;
         }
-        let Some((ax_, ay, az, ..)) = attacker.and_then(|a| self.target_body(a)) else { return true };
-        !at_feet((ax_, ay, az), CONTACT)
+        !hit_at_feet
     }
 
     /// D1: whether the path search of the pick finds no way to `a` (one search per call; a hit is rare). A mob close by (within 4 blocks) always counts as reachable.

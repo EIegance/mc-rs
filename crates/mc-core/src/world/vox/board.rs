@@ -252,7 +252,34 @@ impl World {
         }
         if let Some(v) = self.vox.as_mut() {
             v.rt.combat.boards = boards;
+            v.rt.combat.boards_at = now;
         }
+    }
+
+    /// The boards built now, outside the menace scan (a guard's pick found itself on none): the same box per village, monsters only.
+    pub(in crate::world) fn vox_board_refresh(&mut self) {
+        let mut mons: Vec<(usize, Aabb, Vec<(u64, [f64; 3], MobKind, Option<u64>)>)> = Vec::new();
+        for &a in &self.villages.list {
+            let v = &self.villages.arena[a];
+            let (c, r) = (v.center, f64::from(v.radius.max(16)));
+            if !self.is_chunk_loaded_at(c.0 >> 4, c.2 >> 4) {
+                continue;
+            }
+            let (cx, cy, cz, rr) = (f64::from(c.0), f64::from(c.1), f64::from(c.2), r + super::combat::DETECT_MAX);
+            let b = Aabb::new(cx - rr, cy - 24.0, cz - rr, cx + rr, cy + 24.0, cz + rr);
+            let mut bm = Vec::new();
+            self.for_each_in_box_of(&b, section_class::MONSTER, |id, en| {
+                let Entity::PathMob(m) = en else { return };
+                if m.base.removed || m.living.health <= 0.0 || !super::super::targets::is_monster_kind(m.kind) || m.kind == MobKind::Enderman {
+                    return;
+                }
+                bm.push((id, [m.base.x, m.base.y, m.base.z], m.kind, m.mob.attack_target));
+            });
+            if !bm.is_empty() {
+                mons.push((a, b, bm));
+            }
+        }
+        self.vox_board_build(mons);
     }
 
     /// The board guard `id` is on.
