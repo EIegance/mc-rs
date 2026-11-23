@@ -1669,7 +1669,7 @@ mod tests {
         if std::env::var_os("PKG3_BENCH").is_none() {
             return;
         }
-        use super::super::dawn_bench::hw;
+        use crate::world::vox::eval::dawn_bench::hw;
         let (mut w, _ids) = town(40);
         let cfg = w.vox.as_ref().unwrap().cfg.clone();
         w.vox_patrols_muster(&cfg, 0);
