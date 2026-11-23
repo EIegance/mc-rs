@@ -53,6 +53,22 @@ mod tests {
         for _ in 0..3 {
             server.tick();
         }
+        // an air room over a stone floor around (8.5, 70, 8.5), the player in it (the chunks there are loaded)
+        let t = server.net().ticks + 1;
+        server.world_edit_at(t, |w| {
+            for x in 0..32 {
+                for z in 0..32 {
+                    for y in 60..80 {
+                        w.set_block_with_metadata(x, y, z, if y < 70 { 1 } else { 0 }, 0, 3);
+                    }
+                }
+            }
+        });
+        let t = server.net().ticks + 1;
+        server.teleport_player_at(idx, t, 8.5, 70.0, 8.5, 0.0, 0.0);
+        server.net().players[idx].teleported = true;
+        server.tick();
+        server.tick();
         let (boat, nid) = server.with_net(|net, w| {
             let eid = net.players[idx].eid;
             let b = BoatEntity::new(8.5, 70.0, 8.5, w.entity_randoms);

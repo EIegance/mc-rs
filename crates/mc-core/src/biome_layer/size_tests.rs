@@ -410,4 +410,4 @@ fn an_old_size_document_keeps_the_old_grow_rule_and_a_new_one_gets_the_share_dra
     assert_eq!(fnv(&g_old), OLD_GROW_FNV, "{:#x}", fnv(&g_old));
 }
 
-const OLD_GROW_FNV: u64 = 0;
+const OLD_GROW_FNV: u64 = 0x81548e895b4ae111;
