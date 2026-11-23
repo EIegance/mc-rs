@@ -58,7 +58,7 @@ fn goal_cells(w: &World, id: u64) -> Option<(Cell3, Cell3)> {
     }
 }
 
-fn chest_with_bread(w: &mut World, c: [i32; 3]) {
+pub(super) fn chest_with_bread(w: &mut World, c: [i32; 3]) {
     put(w, c[0], c[1], c[2], 54, 0);
     if let Some(BlockEntity::Chest(ch)) = w.get_block_entity(c[0], c[1], c[2]) {
         for s in 0..27 {
