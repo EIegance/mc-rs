@@ -1051,3 +1051,7 @@ mod big_tests;
 #[cfg(test)]
 #[path = "plaza_spread_tests.rs"]
 mod spread_tests;
+
+#[cfg(test)]
+#[path = "plaza_probe_tests.rs"]
+mod probe_tests;
