@@ -99,22 +99,52 @@ pub fn distance(center: (i32, i32), x: i32, z: i32) -> i32 {
     (x - center.0).abs().max((z - center.1).abs())
 }
 
-/// The chunks of the far ring round `center`: those more than `view` and at most `radius` chunks away (the square the real view and the
-/// client's window have), nearest first (squared distance, then position).
-pub fn ring_cells(center: (i32, i32), view: i32, radius: i32) -> Vec<(i32, i32)> {
+/// The offsets from the centre of the chunks of the far ring: those more than `view` and at most `radius` chunks away (the square the real
+/// view and the client's window have), nearest first (squared distance, then position). The order does not depend on the centre (adding
+/// the centre to both coordinates keeps every comparison), so it is made once per `(view, radius)` and shared: a handful of the latest are
+/// kept, since every player's ring uses one of the few radii the brake allows.
+pub fn ring_offsets(view: i32, radius: i32) -> std::sync::Arc<[(i32, i32)]> {
+    use std::sync::{Arc, Mutex};
+    /// The most `(view, radius)` pairs kept (the oldest goes first).
+    const KEPT: usize = 12;
+    type Kept = ((i32, i32), Arc<[(i32, i32)]>);
+    static CACHE: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
     if radius <= view {
-        return Vec::new();
+        return Arc::from(Vec::new());
     }
+    let key = (view, radius);
+    if let Some((_, o)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == key) {
+        return o.clone();
+    }
+    let made: Arc<[(i32, i32)]> = Arc::from(sorted_offsets(view, radius));
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if !cache.iter().any(|(k, _)| *k == key) {
+        if cache.len() >= KEPT {
+            cache.remove(0);
+        }
+        cache.push((key, made.clone()));
+    }
+    made
+}
+
+/// [`ring_offsets`] made from scratch.
+fn sorted_offsets(view: i32, radius: i32) -> Vec<(i32, i32)> {
     let mut v: Vec<(i64, i32, i32)> = Vec::with_capacity(((2 * radius + 1) * (2 * radius + 1)) as usize);
     for dz in -radius..=radius {
         for dx in -radius..=radius {
             if dx.abs().max(dz.abs()) > view {
-                v.push(((dx as i64) * (dx as i64) + (dz as i64) * (dz as i64), center.0 + dx, center.1 + dz));
+                v.push(((dx as i64) * (dx as i64) + (dz as i64) * (dz as i64), dx, dz));
             }
         }
     }
     v.sort_unstable();
     v.into_iter().map(|(_, x, z)| (x, z)).collect()
+}
+
+/// The chunks of the far ring round `center`: those more than `view` and at most `radius` chunks away (the square the real view and the
+/// client's window have), nearest first (squared distance, then position).
+pub fn ring_cells(center: (i32, i32), view: i32, radius: i32) -> Vec<(i32, i32)> {
+    ring_offsets(view, radius).iter().map(|&(dx, dz)| (center.0 + dx, center.1 + dz)).collect()
 }
 
 /// The ring is pulled in while ticks run long: `level` 0 is the full ring, [`Brake::MAX_LEVEL`] sends no far chunk at all.
@@ -230,6 +260,37 @@ mod tests {
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(sorted.len(), ring.len(), "no chunk twice");
+    }
+
+    #[test]
+    fn the_cached_offsets_give_the_ring_the_old_way_for_any_centre() {
+        // the ring as it was made before the offsets were shared: the cells sorted by (squared distance, x, z)
+        fn old(center: (i32, i32), view: i32, radius: i32) -> Vec<(i32, i32)> {
+            if radius <= view {
+                return Vec::new();
+            }
+            let mut v: Vec<(i64, i32, i32)> = Vec::new();
+            for dz in -radius..=radius {
+                for dx in -radius..=radius {
+                    if dx.abs().max(dz.abs()) > view {
+                        v.push(((dx as i64) * (dx as i64) + (dz as i64) * (dz as i64), center.0 + dx, center.1 + dz));
+                    }
+                }
+            }
+            v.sort_unstable();
+            v.into_iter().map(|(_, x, z)| (x, z)).collect()
+        }
+        let centres = [(0, 0), (100, -50), (-1, 1), (1_000_000, -1_000_000), (-37, 12_345)];
+        // (more radii than the cache keeps, and the same pair twice: a hit, then a miss after the eviction)
+        for round in 0..2 {
+            for &(view, radius) in &[(3, 5), (10, 80), (2, 2), (10, 3), (0, 1), (4, 40), (10, 24), (6, 17), (1, 9), (8, 33), (5, 11), (9, 20), (7, 14), (3, 5)] {
+                for &c in &centres {
+                    assert_eq!(ring_cells(c, view, radius), old(c, view, radius), "round {round}, view {view}, radius {radius}, centre {c:?}");
+                }
+            }
+        }
+        assert!(ring_offsets(10, 10).is_empty());
+        assert_eq!(ring_offsets(3, 5).len(), 11 * 11 - 7 * 7);
     }
 
     #[test]
