@@ -97,6 +97,8 @@ mod combat_tests;
 #[cfg(test)]
 mod defend_tests;
 #[cfg(test)]
+mod fight_bench_tests;
+#[cfg(test)]
 mod menace_tests;
 #[cfg(test)]
 mod vantage_tests;
