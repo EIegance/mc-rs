@@ -221,8 +221,14 @@ impl World {
                 }
                 return none;
             }
+            // (VOX-BELL-SPREAD, user: gatherings are attended "most, by need": a villager in the middle of a work visit with the goods of its trade is busy with urgent work and
+            // stays at it; the others come, a crowd past the seats of the area stays at its own place)
+            if phase == PHASE_GATHER && v.flags & flag::CARRY != 0 {
+                return none;
+            }
             if let Some(r) = self.vox_plaza_gather(cfg, e, v) {
-                return r;
+                // (VOX-BELL-SPREAD: the area has no free seat: the villager stays with its own schedule instead of piling up)
+                return if r.0 == PHASE_NONE { none } else { r };
             }
         }
         (phase, heart)
@@ -291,13 +297,51 @@ impl World {
         p
     }
 
+    /// The heart floor of a bell (VOX-BELL-SPREAD, audit F1): the bell itself when a villager can stand beside it (`vox_approach`), else, for a bell hung so that
+    /// villagers walk under it (a gallows, a tower, a well roof), the standable cell nearest to it, scanned 0..=6 blocks down and 0..=3 out. The gathering's ring, the meeting
+    /// area's flood and the standing places are made round it. Found once a day per bell.
+    pub(in crate::world) fn vox_bell_floor(&mut self, p: (i32, i32, i32)) -> (i32, i32, i32) {
+        let day = self.day_time / 24000;
+        if let Some(&(f, d)) = self.vox.as_ref().and_then(|v| v.rt.stand.floors.get(&p)) {
+            if d == day {
+                return f;
+            }
+        }
+        let mut found = p;
+        if self.vox_approach(p) == p {
+            'scan: for r in 0..=3i32 {
+                for dy in 0..=6i32 {
+                    for dx in -r..=r {
+                        for dz in -r..=r {
+                            if dx.abs().max(dz.abs()) != r {
+                                continue;
+                            }
+                            let c = (p.0 + dx, p.1 - dy, p.2 + dz);
+                            if (dx, dy, dz) != (0, 0, 0) && self.vox_step_cell_ok(c.0, c.1, c.2) {
+                                found = c;
+                                break 'scan;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(v) = self.vox.as_mut() {
+            v.rt.stand.floors.insert(p, (found, day));
+        }
+        found
+    }
+
     /// The cell a phase walks to for its target: the target itself for the phases that stand at it, else a standable cell beside it.
     ///
     /// AI-5 (M6, `stand.rs`): the cell is the villager's own claim: a cell of the ring around the bell for a gathering or a meal, the free side nearest the
     /// walker for a station or a beat's place, the meeting-area cell the plaza gave it. The bed keeps its plain approach (the sleeper lies down by the head).
     fn vox_goto(&mut self, e: &EntityBase, p: u8, t: (i32, i32, i32)) -> (i32, i32, i32) {
         match p {
-            PHASE_GATHER | PHASE_MEAL => self.vox_stand_ring(e, t),
+            PHASE_GATHER | PHASE_MEAL => {
+                let f = self.vox_bell_floor(t);
+                self.vox_stand_ring(e, f)
+            }
             PHASE_PLAZA => {
                 self.vox_stand_cell(e.id, t);
                 t
@@ -342,7 +386,7 @@ impl World {
             if cfg.parts.village_life {
                 let _ = self.vox_events_night_look(&cfg, ax, (self.day_time % 24000) as i32);
             }
-            if !self.vox_alarm_any() {
+            if !self.vox_alarm_of(ax) {
                 return true;
             }
         }
@@ -430,7 +474,9 @@ impl World {
             super::show::set_activity(ax, crate::vox_ext::types::act::IDLE);
             return;
         }
-        self.vox_intent_tick(e, nav, look, ax, *phase, *target);
+        // (VOX-BELL-SPREAD, audit F4: a gathering or a meal looks at its own cell's side, not at the bell block)
+        let face = if matches!(*phase, PHASE_GATHER | PHASE_MEAL) { *goto } else { *target };
+        self.vox_intent_tick(e, nav, look, ax, *phase, face);
         let (tx, ty, tz) = *target;
         match *phase {
             PHASE_PATROL => {

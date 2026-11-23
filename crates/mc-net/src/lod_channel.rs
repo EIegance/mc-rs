@@ -16,8 +16,13 @@
 //! S->C ColumnEnd [2][5][dim i8][level u8][x i32][z i32][version u32][n u8][y i16 * n]
 //! S->C Same      [2][6][dim i8][n u16][(level u8, x i32, z i32) * n]
 //! S->C Dirty     [2][7][dim i8][n u16][(level u8, x i32, z i32) * n]
+//! C->S Unwant    [2][8][dim i8][n u16][(level u8, x i32, z i32) * n]
 //! ```
 //! All big endian. Anything that does not decode is ignored.
+//!
+//! `Unwant` (LOD-MEM-E, the same payload VERSION): the client no longer needs these nodes (its view moved on); the server drops them from its queue and
+//! from what it has not sent yet. It is a new message kind, so a peer from before it ignores it (an older server just answers the asks as before; an older
+//! client never sends one): no version bump, nobody is cut off.
 
 use std::collections::HashMap;
 
@@ -45,6 +50,7 @@ const K_SECTION: u8 = 4;
 const K_END: u8 = 5;
 const K_SAME: u8 = 6;
 const K_DIRTY: u8 = 7;
+const K_UNWANT: u8 = 8;
 
 /// A column node: `(level, x, z)`.
 pub type Node = (u8, i32, i32);
@@ -55,6 +61,8 @@ pub enum ToServer {
     Hello { distance_chunks: u16 },
     /// Nodes with the version of what the client has (0: nothing).
     Want { dim: i8, nodes: Vec<(Node, u32)> },
+    /// Nodes asked for earlier that the client no longer needs (LOD-MEM-E).
+    Unwant { dim: i8, nodes: Vec<Node> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,13 +128,18 @@ impl ToServer {
                     v.extend_from_slice(&have.to_be_bytes());
                 }
             }
+            ToServer::Unwant { dim, nodes } => {
+                v.push(K_UNWANT);
+                v.push(*dim as u8);
+                put_nodes(&mut v, nodes);
+            }
         }
         v
     }
 
-    /// Whether the payload is a `Want` (by its two header bytes; it may still not decode): the server counts these before decoding one.
+    /// Whether the payload is a `Want` or an `Unwant` (by its two header bytes; it may still not decode): the server counts these before decoding one.
     pub fn is_want(d: &[u8]) -> bool {
-        d.len() >= 2 && d[0] == VERSION && d[1] == K_WANT
+        d.len() >= 2 && d[0] == VERSION && (d[1] == K_WANT || d[1] == K_UNWANT)
     }
 
     pub fn decode(d: &[u8]) -> Option<ToServer> {
@@ -151,6 +164,7 @@ impl ToServer {
                 }
                 Some(ToServer::Want { dim: d[2] as i8, nodes })
             }
+            K_UNWANT if d.len() >= 5 => Some(ToServer::Unwant { dim: d[2] as i8, nodes: get_nodes(d, 3)? }),
             _ => None,
         }
     }
@@ -295,6 +309,9 @@ mod tests {
         assert_eq!(ToServer::decode(&c.encode()), Some(c));
         let w = ToServer::Want { dim: -1, nodes: vec![((0, -5, 7), 0), ((5, 100000, -2), 0xDEAD_BEEF)] };
         assert_eq!(ToServer::decode(&w.encode()), Some(w));
+        let u = ToServer::Unwant { dim: 1, nodes: vec![(0, -5, 7), (7, 100, -100)] };
+        assert_eq!(ToServer::decode(&u.encode()), Some(u));
+        assert_eq!(ToServer::decode(&ToServer::Unwant { dim: 0, nodes: vec![] }.encode()), Some(ToServer::Unwant { dim: 0, nodes: vec![] }));
         for m in [
             ToClient::Caps { world_uid: 0x0123_4567_89AB_CDEF, max_distance_chunks: 80, top_level: 5 },
             ToClient::Section { key: u64::MAX, frag: 1, frags: 3, bytes: vec![1, 2, 3] },
@@ -318,6 +335,7 @@ mod tests {
             assert!(ToClient::decode(&ToClient::Dirty { dim: 0, nodes: vec![(1, 0, 0), (level, 0, 0)] }.encode()).is_none());
             assert!(ToClient::decode(&ToClient::Caps { world_uid: 1, max_distance_chunks: 8, top_level: level }.encode()).is_none());
             assert!(ToServer::decode(&ToServer::Want { dim: 0, nodes: vec![((level, 0, 0), 0)] }.encode()).is_none());
+            assert!(ToServer::decode(&ToServer::Unwant { dim: 0, nodes: vec![(level, 0, 0)] }.encode()).is_none());
         }
     }
 
@@ -345,6 +363,9 @@ mod tests {
         assert_eq!(ToClient::decode(&[VERSION, 4, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3]), None, "fragment past the count");
         assert_eq!(ToClient::decode(&[VERSION, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 200]), None, "too many rows");
         assert_eq!(ToClient::decode(&[VERSION, 6, 0, 0, 3]), None, "nodes missing");
+        assert_eq!(ToServer::decode(&[VERSION, 8, 0, 0, 3]), None, "unwant nodes missing");
+        assert!(ToServer::is_want(&ToServer::Unwant { dim: 0, nodes: vec![] }.encode()), "an Unwant counts like a Want");
+        assert!(!ToServer::is_want(&ToServer::Hello { distance_chunks: 1 }.encode()));
     }
 
     #[test]
