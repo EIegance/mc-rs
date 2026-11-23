@@ -96,7 +96,7 @@ def main():
     (game / "rust-graphics.txt").write_text(
         f"renderer=vulkan\nrender_distance={a.render_distance}\nclient_relight=off\nterrain_path=native\nparticle_path=native\n", encoding="utf-8")
     spec = pb.WORK / "spec-atm6.txt"
-    spec.write_text(f"x={x}\ny={y}\nz={z}\nyaw={a.yaw}\npitch={a.pitch}\nwarm={a.warm}\nspin=0\nfly=0\ntail=80\nmode=bench\n")
+    spec.write_text(f"x={x}\ny={y}\nz={z}\nyaw={a.yaw}\npitch={a.pitch}\nwarm={a.warm}\nspin=0\nfly=0\ntail={2 * GAP + 150}\nmode=bench\n")
     t0 = SETTLE + a.warm + 30
     shots = [out / "1-before.png", out / "2-after.png", out / "3-removed.png"]
     for p in shots:
@@ -110,12 +110,13 @@ def main():
     try:
         with open(out / "run.log", "w", encoding="utf-8") as lf:
             proc = bgproc.popen_background(cmd, cwd=game, env=env, stdout=lf, stderr=subprocess.STDOUT)
-            admin = Admin(world / "worldgen" / "admin.json")
+            info = world / "worldgen" / "admin.json"
             wait_for(shots[0], proc, a.timeout)
-            r = admin.call("content_publish", data=pack_b)
+            # (a connection per command: the Studio's own session lasts, but this script idles for a minute between two)
+            r = Admin(info).call("content_publish", data=pack_b)
             print("published pack B:", json.dumps({k: r.get(k) for k in ("name", "replaced", "summary", "notes")}), flush=True)
             wait_for(shots[1], proc, a.timeout)
-            r = admin.call("content_remove", file=pack_a_file)
+            r = Admin(info).call("content_remove", file=pack_a_file)
             print("removed", pack_a_file, flush=True)
             wait_for(shots[2], proc, a.timeout)
             proc.wait(timeout=a.timeout)
