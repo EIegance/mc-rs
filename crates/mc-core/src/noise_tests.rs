@@ -381,3 +381,98 @@ fn noise_modes_bench() {
         }
     }
 }
+
+/// A mask with `density` of the points needed; `rows` makes whole runs of rows drop out (the shape that exercises the y cache).
+fn random_mask(r: &JavaRandom, sx: i32, sy: i32, sz: i32, density: f64, rows: bool) -> Vec<bool> {
+    let mut m = Vec::with_capacity((sx * sy * sz) as usize);
+    for _ in 0..sx * sz {
+        let mut run_on = r.next_double() < density;
+        for _ in 0..sy {
+            if rows {
+                if r.next_double() < 0.3 {
+                    run_on = r.next_double() < density;
+                }
+                m.push(run_on);
+            } else {
+                m.push(r.next_double() < density);
+            }
+        }
+    }
+    m
+}
+
+/// The masked add (scalar, SSE2, AVX2) gives the bits of the plain `add` at every needed point, whatever the mask, so the
+/// skipped rows keep vanilla's y cache (corner gradients of a lattice run computed with the first row's `dy`).
+#[test]
+#[allow(clippy::needless_range_loop)]
+fn masked_add_matches_full_at_needed_points() {
+    let r = JavaRandom::new(0xA5C0DE);
+    let mut modes = vec![NoiseSimd::Scalar];
+    modes.extend(simd_modes());
+    let (mut checked, mut skipped) = (0usize, 0usize);
+    for case in 0..3000u32 {
+        let n = ImprovedNoise::new(&JavaRandom::new(case as i64 * 6007 + 5));
+        let (sx, sy, sz) = match case % 5 {
+            0 => (5, 33, 5),
+            1 => (5, 17, 5),
+            2 => (1, 1 + r.next_int_bounded(40), 1 + r.next_int_bounded(6)),
+            3 => (r.next_int_bounded(4), r.next_int_bounded(5), r.next_int_bounded(4)), // includes empty regions
+            _ => (1 + r.next_int_bounded(9), 2 + r.next_int_bounded(40), 1 + r.next_int_bounded(9)),
+        };
+        let (x, y, z) = (rnd(&r, -3e6, 3e6), rnd(&r, -300.0, 300.0), rnd(&r, -3e6, 3e6));
+        let (scx, scy, scz) = match case % 3 {
+            // (the first shape: many rows per y lattice cell)
+            0 => (684.412 / 2f64.powi(r.next_int_bounded(16)), 684.412 / 2f64.powi(r.next_int_bounded(16)), 684.412),
+            1 => (rnd(&r, 0.0001, 3.0), rnd(&r, 0.0001, 3.0), rnd(&r, 0.0001, 3.0)),
+            _ => (8.55, 4.275, 8.55),
+        };
+        let noise_scale = 2f64.powi(r.next_int_bounded(16) - 15);
+        let (sxp, syp, szp) = (sx.max(0), sy.max(0), sz.max(0));
+        let len = (sxp * syp * szp) as usize;
+        let region = Region { x, y, z, sx, sy, sz, scx, scy, scz, noise_scale };
+        let density = [0.1, 0.5, 0.9, 1.0, 0.0][(case / 5 % 5) as usize];
+        let need = random_mask(&r, sxp, syp, szp, density, case % 2 == 0);
+        let init: Vec<f64> = (0..len).map(|_| rnd(&r, -2.0, 2.0)).collect();
+        let mut want = init.clone();
+        n.add_scalar(&mut want, &region);
+        for &m in &modes {
+            let mut got = init.clone();
+            n.add_masked_with(m, &mut got, &region, &need);
+            for i in 0..len {
+                if !need[i] {
+                    skipped += 1;
+                    continue;
+                }
+                if got[i].is_nan() && want[i].is_nan() {
+                    continue;
+                }
+                assert_eq!(got[i].to_bits(), want[i].to_bits(), "case {case} {m:?} sample {i} of {region:?}");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 500_000 && skipped > 100_000, "{checked} {skipped}");
+}
+
+/// A whole 16-octave stack with a mask: the needed points equal `get_region`'s bits (the terrain's call shape, random masks).
+#[test]
+#[allow(clippy::needless_range_loop)]
+fn masked_get_region_matches_full_at_needed_points() {
+    let r = JavaRandom::new(777);
+    for seed in 0..40i64 {
+        let p = PerlinNoise::new(&JavaRandom::new(seed * 31 + 1), 16);
+        for case in 0..6usize {
+            let (x, z) = (r.next_int_bounded(2_000_000) - 1_000_000, r.next_int_bounded(2_000_000) - 1_000_000);
+            let (sx, sy, sz) = (5, if case % 2 == 0 { 33 } else { 2 + r.next_int_bounded(31) }, 5);
+            let (h, v) = (684.412 * 0.5, 684.412 * [0.5, 1.0, 2.0][case % 3]);
+            let need = random_mask(&r, sx, sy, sz, [0.1, 0.5, 0.9][case % 3], case % 2 == 1);
+            let want = p.get_region(None, x, 0, z, sx, sy, sz, h, v, h);
+            let got = p.get_region_masked(x, 0, z, sx, sy, sz, h, v, h, &need);
+            for i in 0..want.len() {
+                if need[i] {
+                    assert_eq!(got[i].to_bits(), want[i].to_bits(), "seed {seed} case {case} sample {i}");
+                }
+            }
+        }
+    }
+}

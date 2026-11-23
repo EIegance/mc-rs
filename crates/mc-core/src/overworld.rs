@@ -68,6 +68,8 @@ pub use surface2::{meta_get, meta_set};
 #[cfg(test)]
 mod tall_tests;
 #[cfg(test)]
+mod lazy_limit_tests;
+#[cfg(test)]
 mod id_tests;
 pub use blend_gen::BlendLink;
 use blend_gen::CarvePlan;
@@ -933,8 +935,11 @@ impl OverworldGenerator {
             vertical / t.main_y_div,
             horizontal / t.main_xz_div,
         );
-        let min = self.min_limit.get_region(None, x, y, z, sx, rows_eval, sz, horizontal, vertical, horizontal);
-        let max = self.max_limit.get_region(None, x, y, z, sx, rows_eval, sz, horizontal, vertical, horizontal);
+        // `lerp(lo, hi, mix)` below reads only `lo` when `mix < 0` and only `hi` when `mix > 1` (a NaN mix reads both): the limit
+        // noise a point does not read is skipped (`PerlinNoise::get_region_masked`, bit-identical at the points that are read).
+        let (need_lo, need_hi) = limit_need_masks(&main, t.main_div);
+        let min = self.min_limit.get_region_masked(x, y, z, sx, rows_eval, sz, horizontal, vertical, horizontal, &need_lo);
+        let max = self.max_limit.get_region_masked(x, y, z, sx, rows_eval, sz, horizontal, vertical, horizontal, &need_hi);
         let mut out = vec![if rows_eval < sy { f64::NEG_INFINITY } else { 0f64 }; (sx * sy * sz) as usize];
         let mut i3 = 0usize;
         let mut col = 0usize;
@@ -958,7 +963,7 @@ impl OverworldGenerator {
                     }
                     let lo = min[i3] / t.limit_div;
                     let hi = max[i3] / t.limit_div;
-                    let mix = (main[i3] / t.main_div + 1.0) / 2.0;
+                    let mix = limit_mix(main[i3], t.main_div);
                     let mut mixed = if mix < 0.0 {
                         lo
                     } else if mix > 1.0 {
@@ -1952,4 +1957,33 @@ fn carve_ellipsoid(
         }
     }
     true
+}
+
+/// Tests: force the old path (both limit noises everywhere) on this thread.
+#[cfg(test)]
+thread_local! {
+    static FULL_LIMIT_NOISE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The blend factor of the two limit noises at a point (vanilla: `(main / mainDiv + 1) / 2`).
+#[inline]
+fn limit_mix(main: f64, main_div: f64) -> f64 {
+    (main / main_div + 1.0) / 2.0
+}
+
+/// Which points read the low (`.0`) and the high (`.1`) limit noise: `mix < 0` reads only the low one, `mix > 1` only the high
+/// one, anything else (the lerp range, NaN) both.
+fn limit_need_masks(main: &[f64], main_div: f64) -> (Vec<bool>, Vec<bool>) {
+    #[cfg(test)]
+    if FULL_LIMIT_NOISE.with(|f| f.get()) {
+        return (vec![true; main.len()], vec![true; main.len()]);
+    }
+    let mut lo = Vec::with_capacity(main.len());
+    let mut hi = Vec::with_capacity(main.len());
+    for &m in main {
+        let mix = limit_mix(m, main_div);
+        lo.push(!(mix > 1.0));
+        hi.push(!(mix < 0.0));
+    }
+    (lo, hi)
 }
