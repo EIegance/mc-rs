@@ -397,6 +397,9 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
                 hurt_first.insert(id);
                 if let Some(by) = m.and_then(|m| m.living.attacker).filter(|b| guard_set.contains(b)) {
                     out.hits += 1;
+                    if sw_trace.len() < 24 && std::env::var("FIGHT_HIT").is_ok() {
+                        sw_trace.push(format!("hit t{t} g{by} m{id} -{:.0}", before - now));
+                    }
                     let gm = live(&w, by);
                     let near = gm.zip(m).is_some_and(|(g, o)| flat_d(g, o) <= CONTACT);
                     if near {
@@ -435,6 +438,11 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
             let h = hp.get(&g).copied().unwrap_or(m.living.health);
             if m.living.health < h {
                 out.dmg_taken += f64::from(h - m.living.health);
+                if sw_trace.len() < 24 && std::env::var("FIGHT_HIT").is_ok() {
+                    let near: Vec<String> = live_mons.iter().map(|o| format!("{:.1}", flat_d(m, o))).collect();
+                    let it = w.vox.as_ref().and_then(|v| v.rt.tactics.fights.get(&g)).map(|f| f.intent);
+                    sw_trace.push(format!("hurt t{t} g{g} -{:.0} d[{}] {it:?}", h - m.living.health, near.join(",")));
+                }
             }
             hp.insert(g, m.living.health);
             if let Some(p) = last_pos.insert(g, pos) {
@@ -472,6 +480,10 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
                         let want = (dz.atan2(dx).to_degrees() - 90.0) as f32;
                         if crate::math_helper::wrap_degrees_f(m.living.head_yaw - want).abs() > 60.0 {
                             out.facing_bad += 1;
+                            if sw_trace.len() < 24 && std::env::var("FIGHT_FAC").is_ok() {
+                                let it = w.vox.as_ref().and_then(|v| v.rt.tactics.fights.get(&g)).map(|f| f.intent);
+                                sw_trace.push(format!("fac t{t} g{g} d{:.1} hy{:.0} by{:.0} want{want:.0} {it:?}", (dx * dx + dz * dz).sqrt(), m.living.head_yaw, m.living.body_yaw));
+                            }
                         }
                     }
                 }
@@ -525,7 +537,8 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
                 })
                 .collect();
             let c = &w.vox.as_ref().unwrap().rt;
-            trace.push(format!("t{t} m{} g[{}] s{} u{} cv{}", live_mons.len(), gs.join(" "), c.combat.searches, c.combat.unreach.len(), c.vantage.cover_taken));
+            let ms: Vec<String> = live_mons.iter().map(|o| format!("{:.0},{:.0}{}", o.base.x, o.base.z, o.mob.attack_target.map_or(String::new(), |x| format!(">{x}")))).collect();
+            trace.push(format!("t{t} m{} g[{}] M[{}] s{} u{} cv{}", live_mons.len(), gs.join(" "), ms.join(" "), c.combat.searches, c.combat.unreach.len(), c.vantage.cover_taken));
         }
         if live_mons.is_empty() {
             out.clear = t;
