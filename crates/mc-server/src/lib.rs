@@ -53,6 +53,7 @@ pub mod respawn;
 pub mod singleplayer;
 pub mod skin_share;
 pub mod ench_net;
+pub mod pending_chunks;
 pub mod vox_net;
 pub mod sort_net;
 pub mod vox_patrol_net;
@@ -183,7 +184,7 @@ pub struct ServerPlayer {
     /// as for the oracle's in-process connections).
     pub ip: Option<String>,
     /// `pendingChunks` (a `LinkedList<ChunkPos>`).
-    pub pending_chunks: Vec<(i32, i32)>,
+    pub pending_chunks: pending_chunks::PendingChunks,
     /// The performance layer: packets sent whose compression is still on a worker (`deferred.rs`).
     #[cfg(feature = "perf-layer")]
     pub(crate) deferred: Vec<deferred::Deferred>,
@@ -358,7 +359,7 @@ impl ServerPlayer {
             network_id,
             name,
             ip: None,
-            pending_chunks: Vec::new(),
+            pending_chunks: Default::default(),
             far: Default::default(),
             lod: Default::default(),
             #[cfg(feature = "perf-layer")]
