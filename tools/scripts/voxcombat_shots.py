@@ -7,6 +7,8 @@ through bgproc (a background window, MC_NO_FOCUS=1, one game session at a time).
 sides:     the siege at night, the guards split over the two sides it is attacked from (east and west), each fighting its own zombie.
 sides_top: the same moment from high above.
 door:      a plank house with one door (walls two high, no roof, so the inside shows), two zombies inside, the guards going in one at a time.
+crowd, crowd_top: any scene line (`--crowd FILE`, e.g. the fight bench's `FIGHT_SCENE_AT=<tick>` SCENE line), the camera on the middle of its mobs
+           (vox-fight-rb23b).
 """
 import argparse
 import os
@@ -91,8 +93,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
     ap.add_argument("--exe", required=True)
-    ap.add_argument("--siege", required=True, help="a file with the SCENE line of the siege test")
-    ap.add_argument("--door", required=True, help="a file with the DOORSCENE line of the door test")
+    ap.add_argument("--siege", help="a file with the SCENE line of the siege test")
+    ap.add_argument("--door", help="a file with the DOORSCENE line of the door test")
+    ap.add_argument("--crowd", help="a file with any SCENE line (the scenes crowd, crowd_top)")
     ap.add_argument("--renderer", default="vulkan")
     ap.add_argument("--scenes", default="sides,sides_top,door")
     ap.add_argument("--jar", default=str(ROOT / "vendor-private" / "1.6.4" / "client.jar"))
@@ -100,9 +103,16 @@ def main():
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    siege = parse(Path(a.siege).read_text(encoding="utf-8"))
-    door = parse(Path(a.door).read_text(encoding="utf-8"))
+    siege = parse(Path(a.siege).read_text(encoding="utf-8")) if a.siege else (0, [])
+    door = parse(Path(a.door).read_text(encoding="utf-8")) if a.door else (0, [])
+    crowd = parse(Path(a.crowd).read_text(encoding="utf-8")) if a.crowd else (0, [])
+    fighters = [m for m in crowd[1] if m[0] != "villager"] or crowd[1] or [("x", 0.0, 61.0, 0.0)]
+    cx = sum(m[1] for m in fighters) / len(fighters) + DX
+    cz = sum(m[3] for m in fighters) / len(fighters) + DZ
     cams = {
+        # south-west of the middle of the fight, up, looking north-east at it (yaw 315: +x and +z)
+        "crowd": ("crowd", f"x={cx - 7:.1f}\ny=10.0\nz={cz - 7:.1f}\nyaw=315\npitch=28\n", 12900),
+        "crowd_top": ("crowd", f"x={cx:.1f}\ny=24.0\nz={cz - 2:.1f}\nyaw=0\npitch=80\n", 12900),
         # behind the west side looking east over the whole village, a little up
         "sides": ("siege", f"x={DX - 30:.1f}\ny=13.0\nz={DZ + 14:.1f}\nyaw=245\npitch=22\n", 12900),
         "sides_top": ("siege", f"x={DX:.1f}\ny=30.0\nz={DZ + 6:.1f}\nyaw=180\npitch=78\n", 12900),
@@ -111,7 +121,7 @@ def main():
     }
     for name in a.scenes.split(","):
         kind, cam, tod = cams[name]
-        mobs = siege[1] if kind == "siege" else door[1]
+        mobs = {"siege": siege[1], "door": door[1], "crowd": crowd[1]}[kind]
         game = Path(a.scratch) / f"game_{name}"
         if game.exists():
             shutil.rmtree(game)
