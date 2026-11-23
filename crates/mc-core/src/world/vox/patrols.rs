@@ -856,6 +856,12 @@ impl World {
         };
         if sq.leader_is_me {
             forget(self);
+            // VOX-FIGHT-RB1: a fighting leader goes on handing the hostiles near it to its members (the hand-out is in the patrol phase of the schedule goal,
+            // which yields to a guard with a target)
+            if m.attack_target.is_some() && ax.vil.vox.as_deref().is_some_and(|v| self.vox_out_on_patrol(&cfg, v)) {
+                let patrol = ax.vil.vox.as_ref().and_then(|v| v.guard.as_ref()).map_or(0, |g| g.patrol);
+                self.vox_leader_scan(&cfg, e.id, (e.x, e.y, e.z), patrol, f64::from(cfg.guard_hunt_radius));
+            }
             return;
         }
         let at = |w: &World, id: u64| -> Option<(f64, f64, f64)> {
