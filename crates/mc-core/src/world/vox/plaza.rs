@@ -1,9 +1,11 @@
 //! VOX meeting area (alpha 5, A5-4; ALPHA5 1.1, `docs/decisions/pending/vox-a5-4.md`). The area is the open walkable ground within `plaza.radius` of the heart block
 //! (`vox_ext::work::in_plaza_range`), flooded once a day (the village's dawn slot, or lazily at the first gather after a load) and never saved. Up to
-//! `plaza.max-spots` standing spots (spread over the area by farthest-point sampling, 4 blocks and more from the heart block, `plaza.spot-spacing` apart) are picked from it; the gatherers form groups of about
-//! `plaza.group-size` (a hash of the uuid and the day, friend pairs share a group) that stand on a small circle around one spot and move to the next spot every
-//! `plaza.mingle-ticks`. The food roles (farmer, butcher, fisherman) stand at a stall and hand food to hungry neighbours. The Social flag is "inside the area" (one
-//! distance test, no entity query). Everything is a hash: no `Random` draw; the flood is billed to the dawn read budget; with `vox-village-work` off none of it runs.
+//! `plaza.max-spots` standing spots (spread over the area by farthest-point sampling, 4 blocks and more from the heart block, `plaza.spot-spacing` apart) are picked from it; they
+//! are the stalls' places. VOX-BELL-SPREAD (playtest 0719 V7): the gatherers form groups of about `plaza.group-size`; each villager holds a seat, the free open cell
+//! nearest to its group's centre (the bell's floor; a big village has 2-3 centres), at least 2 blocks from every other seat, for the day, so a crowd stands round the
+//! bell like people round a square (along a lane on a narrow path) and what does not fit stays at its own place. The food roles (farmer, butcher, fisherman) stand at a
+//! stall and hand food to hungry neighbours. The Social flag is "inside the area" (one distance test, no entity query). Everything is a hash: no `Random` draw; the flood
+//! is billed to the dawn read budget; with `vox-village-work` off none of it runs.
 
 use super::super::ai::{LookControl, Navigation};
 use super::food::{inventory_points, points_of};
@@ -44,6 +46,10 @@ pub struct Plaza {
     pub cells: u32,
     /// The y villagers stand at round the heart block (the bell's own y, or the floor under a bell hung above head height).
     pub floor_y: i32,
+    /// The centres of the gathering (VOX-BELL-SPREAD): the heart block's floor, and for a big village (more than 24 gatherers) one or two more open places in the area a few
+    /// blocks out; each group's seats are the free cells nearest to its centre, so a crowd stands round the bell like people round a square and a big village spreads over
+    /// 2-3 open spots (user 2026-11-23).
+    pub centres: Vec<[i32; 3]>,
     /// The standing spots (at most `plaza.max-spots`), picked by distance to the heart block, then x, then z.
     pub spots: Vec<[i32; 3]>,
     /// The two spots on the edge nearest the food roles' stations (hand-outs).
@@ -89,13 +95,6 @@ fn is_food_role(p: Prof) -> bool {
 fn epoch_of(cfg: &VoxConfig, group: u32, tod: i64) -> i64 {
     let len = i64::from(cfg.plaza_mingle_ticks.max(1));
     (tod + (b::mix(u64::from(group), 0x9A7A_7101) % ((len / 3).max(1) as u64)) as i64) / len
-}
-
-/// The spot of a group at a mingle epoch: the epoch picks the round, the group the spot in it.
-fn spot_index(round: usize, nspots: usize, group: usize, epoch: i64) -> usize {
-    let round = round.clamp(1, nspots.max(1));
-    let rounds = (nspots / round).max(1);
-    ((epoch.max(0) as usize % rounds) * round + group % round) % nspots.max(1)
 }
 
 /// The standing spots out of the candidate cells `order` (sorted): rounds of `round` spots, each spot the cell farthest from the spots of its round, the round before and
@@ -293,7 +292,24 @@ impl World {
         let cells = area.len() as u32;
         let floor = self.vox_bell_floor(tup(heart));
         let floor_y = if floor == tup(heart) { heart[1] } else { floor.1 };
-        Plaza { day, heart, radius, keep, floor_y, cells, spots, stalls, gatherers, round, members: vec![0; groups], slots: HashMap::new(), area, held: HashMap::new() }
+        let mut centres = vec![[heart[0], floor_y, heart[2]]];
+        if gatherers > 24 {
+            let k = ((gatherers + 19) / 20).clamp(2, 3) as usize;
+            let out = f64::from((radius / 2).clamp(7, 14));
+            for i in 1..k {
+                let a = (i as f64) * std::f64::consts::TAU / (k as f64) + (day.rem_euclid(7) as f64) * 0.4;
+                let (px, pz) = (f64::from(heart[0]) + out * a.cos(), f64::from(heart[2]) + out * a.sin());
+                let best = area
+                    .iter()
+                    .copied()
+                    .filter(|c| d2xz(*c, heart) >= i64::from(keep * keep) && centres.iter().all(|o| d2xz(*o, *c) >= 36))
+                    .min_by_key(|c| (((f64::from(c[0]) - px).powi(2) + (f64::from(c[2]) - pz).powi(2)) as i64, c[0], c[2], c[1]));
+                if let Some(c) = best {
+                    centres.push(c);
+                }
+            }
+        }
+        Plaza { day, heart, radius, keep, floor_y, centres, cells, spots, stalls, gatherers, round, members: vec![0; groups], slots: HashMap::new(), area, held: HashMap::new() }
     }
 
     /// Today's area of a heart block is there (built now when it is not: the first gather after a load, a village the dawn did not reach).
@@ -336,7 +352,7 @@ impl World {
         let tod = self.day_time % 24000;
         let mut food_anchor: Option<[i32; 3]> = None;
         let mut food_stall: Option<[i32; 3]> = None;
-        let (nspots, cur, groups) = {
+        let (cur, groups) = {
             let p = self.vox.as_ref()?.rt.plazas.get(&key).filter(|p| p.heart == bell && !p.spots.is_empty())?;
             // (an elder farmer sits with a group, it does not keep a stall)
             if is_food_role(v.prof) && !self.vox_gather_seat(cfg, e, v) {
@@ -349,7 +365,7 @@ impl World {
                     None => food_anchor = Some(stalls[0]),
                 }
             }
-            (p.spots.len(), p.slots.get(&e.id).copied(), p.members.len())
+            (p.slots.get(&e.id).copied(), p.members.len())
         };
         if let Some(pick) = food_stall {
             // (a seat it had as a gatherer is let go)
@@ -396,14 +412,15 @@ impl World {
                 (g, idx, true)
             }
         };
+        // (VOX-BELL-SPREAD: a seat is for the day; a villager that found the area full asks again each mingle period)
         let epoch = epoch_of(cfg, group, tod);
-        if !fresh && cur.is_some_and(|s| s.epoch == epoch) {
+        if !fresh && cur.is_some_and(|s| !s.none || s.epoch == epoch) {
             return cur.map(|s| if s.none { (PHASE_NONE, (0, 0, 0)) } else { (PHASE_PLAZA, tup(s.cell)) });
         }
-        // the group's spot this epoch, and the villager's seat near it
+        // the group's centre, and the villager's seat nearest to it
         let spot = {
             let p = self.vox.as_ref()?.rt.plazas.get(&key)?;
-            p.spots[spot_index(p.round, nspots, group as usize, epoch)]
+            p.centres[group as usize % p.centres.len().max(1)]
         };
         let seat = self.plaza_seat(e.id, key, spot, bell);
         if let Some(p) = self.vox.as_mut()?.rt.plazas.get_mut(&key) {
@@ -582,11 +599,8 @@ impl World {
         let key = plaza_key(bell);
         let elder = ax.vil.vox.as_deref().is_some_and(|v| self.vox_gather_seat(cfg, e, v));
         if spot.is_none() || t % 40 == 0 {
-            *spot = if is_food_role(prof) && !elder {
-                self.plaza_nearest_villager(e)
-            } else {
-                self.vox.as_ref().and_then(|w| w.rt.plazas.get(&key)).and_then(|p| p.slots.get(&e.id)).map(|s| tup(s.spot))
-            };
+            // (VOX-BELL-SPREAD: everyone faces its nearest neighbour, the centre of its group when it stands alone)
+            *spot = self.plaza_nearest_villager(e).or_else(|| self.vox.as_ref().and_then(|w| w.rt.plazas.get(&key)).and_then(|p| p.slots.get(&e.id)).map(|s| tup(s.spot)));
         }
         if let Some((fx, fy, fz)) = *spot {
             look.look_at(f64::from(fx) + 0.5, f64::from(fy) + 1.0, f64::from(fz) + 0.5, 10.0, 30.0);
@@ -804,25 +818,6 @@ mod tests {
             }
         }
         assert!(shared >= 1, "at least one mutual pair among six");
-    }
-
-    #[test]
-    fn vox_a5_a_group_moves_to_the_next_spot_after_the_mingle_time() {
-        let mut w = flat(VoxConfig { plaza_mingle_ticks: 200, ..cfg0() });
-        bell(&mut w);
-        let id = villager(&mut w, 8.5, 8.5, Prof::Unemployed);
-        let mut seen = Vec::new();
-        for t in 9300..9900 {
-            run(&mut w, t, 1);
-            if t % 50 == 0 {
-                if let Some(s) = plaza_of(&w).slots.get(&id) {
-                    if !seen.contains(&s.spot) {
-                        seen.push(s.spot);
-                    }
-                }
-            }
-        }
-        assert!(seen.len() >= 2, "it changed its spot: {seen:?}");
     }
 
     #[test]
@@ -1044,13 +1039,6 @@ mod tests {
                 for b in &r[..i] {
                     assert!(d2xz(*a, *b) >= 49, "round {k}: {a:?} and {b:?} are 7 blocks apart at least");
                 }
-            }
-        }
-        // the group's spot is the epoch's round, the group's place in it; two groups never share a spot in one epoch
-        for epoch in 0..30 {
-            let mut seen = std::collections::HashSet::new();
-            for g in 0..4 {
-                assert!(seen.insert(spot_index(p.round, p.spots.len(), g, epoch)), "epoch {epoch} group {g}");
             }
         }
     }
