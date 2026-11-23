@@ -147,3 +147,49 @@ D1, D2, D4, D5, D6 of the first draft are settled or dropped by section 8.
   themselves." Build only the collapse key (and its relay to other players); deaths keep the vanilla tip-over. Drop D1, D2, D5.
 - Renderers / switch: "Both, it's not a feature to turn on or off" - works on both renderers, no on/off setting for the effect itself
   (the key binding is the control; D3 unbound-by-default recommendation stands unless the user says otherwise).
+
+## 9. V2: real physics, server-simulated (user decisions 2026-11-23; supersede RD-2 / RD-3)
+
+### 9.1 V2 decisions (user, 2026-11-23)
+- **Engine: Rapier** (`rapier3d`, Apache-2.0, pinned `=0.36.1`, `enhanced-determinism`), a dependency of `mc-server` only (the client
+  crate never links it directly; single player runs it inside the integrated server). Recorded in `docs/decisions/pending/ragdoll-v2.md`.
+- **Authority: the server** simulates every ragdoll and streams the limb poses to every viewer, the owner included; the owner's camera
+  follows the torso; clients interpolate between the last two poses.
+- **The body moves the player**: while limp the player entity's position is the body's (x, z of the torso, y of the body's lowest point);
+  the server ignores the owner's move packets, the owner's client puts its own entity where the stream says.
+- **Collisions**: blocks with their real collision boxes (`World::get_block_collisions`) around the body only, rebuilt when the set of
+  boxes changes (the body moved, a block changed); the limbs collide with each other except across a joint, joints have human limits;
+  hits / knock-back are impulses on the torso; walking mobs and players bump the nearest limb; water and lava give buoyancy and drag
+  (lava: heavier drag, slow sink; the burning is vanilla's, the entity stands in the lava); impact damage when the torso slams into
+  something at speed; vanilla fall damage (`ceil(fallDistance - 3)`) from the torso's fall distance.
+- **Getting up depends on momentum** (user refinement 2026-11-23): the key (or a move key) gets you up AT ONCE when the torso is
+  supported (a contact under it) and slow (speed < `GET_UP_SPEED` 0.15 blocks/tick and angular speed < `GET_UP_SPIN` 0.25 rad/tick, i.e.
+  sliding slowly, settling, a wobble); falling or tumbling (faster, or nothing under the torso) QUEUES the press, and the get-up happens as
+  soon as the body meets the rule. No automatic get-up: the player may stay limp forever.
+- **Multiplayer**: `MCRS|Ragdoll` v2 relayed through the tracker (late joiners get the state), poses rate-limited; older clients are never
+  kicked (they see a standing player sliding with the body); `mc_update::COMPAT` bumped.
+- **Setting `ragdoll_physics`**: server key `ragdoll-physics` + single-player switch, World Rules, NextWorld, **default ON**. Off (or a server
+  that does not announce it): the key keeps the RD-1 local pseudo-physics collapse. The key stays unbound by default (Controls).
+- **Server cost**: settled bodies sleep (no step, no packets); **no cap** on simultaneous ragdolls (user 2026-11-23: "there will never be
+  that many players doing it"). Fixed step: 3 substeps of 1/60 s per 20 Hz tick, deterministic.
+
+### 9.2 Rig
+Six rigid bodies, the RD-1 parts with the player model's boxes (`K` = 0.9375 scale): head 8x8x8 px, torso 8x12x4, arms 4x12x4, legs 4x12x4.
+A body's pose IS the part's frame of `pose.rs` (`Frame { pos: pivot in world, rot }`), so the stream feeds the RD-1 renderer unchanged;
+the collider is the part's box offset from the pivot. Masses: torso 3, legs 1.5, head and arms 1 (x 10 kg). Spherical joints at the
+neck / shoulders / hips (anchors = the child's pivot in both frames) with angular limits per axis: neck +-50 deg, shoulders +-150 / sideways
+-20..+150, hips forward 110 / back 40 / side 30, twist +-45. Friction 0.6 (ice 0.02), restitution 0.05, linear damping 0.05, angular 0.3.
+The simulation runs in a local frame centred where the body started (f32 near 0; world = origin + local, origin f64).
+
+### 9.3 Packet (`MCRS|Ragdoll`, VERSION 2)
+- client -> server: `[2][op]`, op 1 = collapse, 0 = get up (queued per 9.1). Max 4 per second per player.
+- server -> client pose: `[2][1][entity i32][flags u8 (1 = settled, 2 = get-up queued)][origin x,y,z f64][6 x (pos 3 x f32 local, rot 4 x i16
+  = quaternion * 32767)]` = 140 bytes; sent each tick a body moved more than 1/256 block or 0.5 degree, plus once when it falls asleep.
+- server -> client end: `[2][0][entity i32][feet x,y,z f64]` (the standing position after the get-up).
+- Only clients that registered the channel get anything; `MCRS|Ext` flag bit 16 announces `ragdoll-physics`.
+
+### 9.4 Tick integration
+`Net::ragdoll_tick(world)` once per server tick after the players' packets: per body, read the entity's velocity (knock-back) as an impulse
+and zero it, bump from nearby entities, gather block boxes (rebuild colliders when changed), 3 steps, liquids per part, fall / impact damage,
+set the entity position, queued get-up check, pose to trackers. Ends: death, dimension change, disconnect, spectator mode, a teleport
+(server-side move > 8 blocks not made by the body), the get-up. The owner's move packets are ignored while limp.
