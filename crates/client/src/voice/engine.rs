@@ -952,7 +952,7 @@ mod ptt_tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         };
-        let (mut down, mut n_press) = (false, 0u64);
+        let (mut down, mut n_press) = (false, 0u32);
         let t0 = Instant::now();
         let mut next = t0;
         loop {
