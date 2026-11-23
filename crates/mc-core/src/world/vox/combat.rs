@@ -98,6 +98,8 @@ pub const BOW_FIRST_BONUS: f64 = 24.0;
 pub const CONTACT_HOLD: f64 = 4.0;
 /// The height difference within which a monster counts as level with the guard (in contact).
 pub const CONTACT_DY: f64 = 2.5;
+/// VOX-FIGHT-RB23B: the strike in reach takes a monster within this angle (radians) of the guard's look: the one in its way, not one beside it.
+pub const STRIKE_CONE: f64 = std::f64::consts::FRAC_PI_4;
 
 /// VOX-FIGHT-RB23: a test-only A/B switch of the combat rebuild's new logic, per thread (the fight bench runs each scene on its own thread: `FIGHT_AB=<mask>` on
 /// `voxfight_bench_table` prints every scene with the masked parts off beside the row with them on). Outside the tests every part is always on.
@@ -108,17 +110,11 @@ pub mod ab {
     pub const BOARD: u32 = 2;
     /// Slice 2: the strike in reach at every ready blow, in front of the guard (before: every 4th tick, all round).
     pub const STRIKE: u32 = 4;
-    /// EXPERIMENT: the strike in reach all round.
-    pub const X_ROUND: u32 = 16;
-    /// EXPERIMENT: the strike in reach within 120 degrees of the look.
-    pub const X_WIDE: u32 = 32;
 
     #[cfg(test)]
     thread_local! {
         /// The parts switched off on this thread.
         pub static OFF: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-        /// DEBUG: the pick's tries.
-        pub static LOG: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
     /// Whether the part `bit` runs.
@@ -403,11 +399,6 @@ impl World {
             }
             let (mut flag, mut cooldown) = (0, 0);
             let ok = self.track_can_target(e, l, m, nav, ax, Some(c.id), false, Some((&mut flag, &mut cooldown)));
-            #[cfg(test)]
-            {
-                let line = format!("pick t{} g{} c{} d{:.1} far{} as{} ok{ok} f{flag}", self.time, e.id, c.id, c.dist, u8::from(far), u8::from(c.assigned));
-                ab::LOG.with(|g| g.borrow_mut().push(line));
-            }
             if ok {
                 (*nav_flag, *nav_cooldown) = (flag, cooldown);
                 return Some(c.id);
@@ -894,10 +885,9 @@ impl World {
             if dx * dx + dy * dy + dz * dz > reach2 + f64::from(o.base.width) {
                 return;
             }
-            // (in front: within 90 degrees of the look; `d` points from the monster to the guard)
-            let front = -dx * fx - dz * fz;
-            let lim = if !ab::on(ab::X_ROUND) { f64::MIN } else if !ab::on(ab::X_WIDE) { -0.5 * dx.hypot(dz) } else { 0.0 };
-            if every && front < lim {
+            // (in front: within `STRIKE_CONE` of the look; `d` points from the monster to the guard. RB23B: 45 degrees, not 90: a guard on its way struck the
+            // zombies beside it, which turned on it, and it on them - the siege's switches 0.112/s, A2 7 -> 9 kills)
+            if every && -dx * fx - dz * fz < STRIKE_CONE.cos() * dx.hypot(dz) {
                 return;
             }
             if best.is_none_or(|(h, i)| o.living.health < h || (o.living.health == h && id < i)) {

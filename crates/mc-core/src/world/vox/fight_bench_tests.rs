@@ -534,7 +534,6 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
     out.guards_dead = guards.iter().filter(|&&g| live(&w, g).is_none()).count();
     out.archers_flagged = flagged.len();
     trace.extend(sw_trace);
-    trace.extend(super::combat::ab::LOG.with(|g| std::mem::take(&mut *g.borrow_mut())).into_iter().take(12));
     out.trace = trace.join(" | ");
     out
 }
