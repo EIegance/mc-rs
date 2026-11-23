@@ -179,6 +179,9 @@ impl World {
         let mut houses: Vec<House> = Vec::new();
         let mut mobs: HashSet<u64> = HashSet::new();
         let mut alerts: Vec<Alert> = Vec::new();
+        // (VOX-FIGHT-RB23: each village's monsters, for its threat board)
+        let board = super::combat::ab::on(super::combat::ab::BOARD);
+        let mut board_mons: Vec<(usize, Aabb, Vec<(u64, [f64; 3], MobKind, Option<u64>)>)> = Vec::new();
         for &a in &self.villages.list {
             let v = &self.villages.arena[a];
             let (c, r) = (v.center, f64::from(v.radius.max(16)));
@@ -190,12 +193,16 @@ impl World {
             let doors: Vec<DoorPoint> = v.doors.iter().filter_map(|&d| self.villages.doors.get(d)).map(|d| ([d.x, d.y, d.z], inside_of(d.x, d.y, d.z, d.indoors_offset_x, d.indoors_offset_z), (f64::from(d.indoors_offset_x), f64::from(d.indoors_offset_z)))).collect();
             let b = Aabb::new(cx - rr, cy - 24.0, cz - rr, cx + rr, cy + 24.0, cz + rr);
             let em = &self.entity_map;
+            let mut bm: Vec<(u64, [f64; 3], MobKind, Option<u64>)> = Vec::new();
             self.for_each_in_box_of(&b, section_class::MONSTER, |id, en| {
                 let Entity::PathMob(m) = en else { return };
                 if m.base.removed || m.living.health <= 0.0 || !super::super::targets::is_monster_kind(m.kind) || m.kind == MobKind::Enderman {
                     return;
                 }
                 let p = [m.base.x, m.base.y, m.base.z];
+                if board {
+                    bm.push((id, p, m.kind, m.mob.attack_target));
+                }
                 if m.kind == MobKind::Creeper {
                     let hiss = m.living.creeper_fuse.is_some() && m.living.creeper_dir > 0;
                     let hunts = m.mob.attack_target.is_some_and(|t| matches!(em.get(&t), Some(Entity::PathMob(o)) if o.kind == MobKind::Villager));
@@ -216,6 +223,9 @@ impl World {
                     }
                 }
             });
+            if !bm.is_empty() {
+                board_mons.push((a, b, bm));
+            }
         }
         creepers.sort_by_key(|c| c.id);
         creepers.dedup_by_key(|c| c.id);
@@ -238,6 +248,9 @@ impl World {
         for (a, cell) in due {
             self.vox_guard_alert(a, cell);
             self.vox_menace_dispatch(a, cell);
+        }
+        if board {
+            self.vox_board_build(board_mons);
         }
     }
 

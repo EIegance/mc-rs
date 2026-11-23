@@ -189,6 +189,8 @@ pub struct CombatRt {
     pub handovers: u64,
     /// Spread checks so far (the tests read it).
     pub checks: u64,
+    /// VOX-FIGHT-RB23: the village threat boards (`board.rs`), rebuilt by the menace scan.
+    pub boards: Vec<super::board::Board>,
 }
 
 /// A monster in a guard's box: (id, position, kind, its own target).
@@ -210,11 +212,13 @@ pub struct Cand {
     pub contact: bool,
     /// For a guard with a bow kit: a creeper, or a monster a swordsman found no way to, that no bow is on yet.
     pub bow_first: bool,
+    /// VOX-FIGHT-RB23: the village board assigns this monster to the guard.
+    pub assigned: bool,
 }
 
 /// The cost of a candidate for a guard (`archer`: it fights with the bow): the distance, less the villagers' bonus, plus `FULL_COST` when the monster has its share.
 pub fn cost(c: &Cand, archer: bool) -> f64 {
-    let full = if archer || c.creeper { c.archers >= c.caps.1 } else { c.melee >= c.caps.0 };
+    let full = !c.assigned && if archer || c.creeper { c.archers >= c.caps.1 } else { c.melee >= c.caps.0 };
     let bonus = if c.near_child {
         NEAR_CHILD_BONUS
     } else if c.near_villager {
@@ -226,7 +230,8 @@ pub fn cost(c: &Cand, archer: bool) -> f64 {
     let alone = if bonus > 0.0 && c.melee + c.archers == 0 { UNGUARDED_BONUS } else { 0.0 };
     let contact = if c.contact { CONTACT_BONUS } else { 0.0 };
     let bow = if c.bow_first { BOW_FIRST_BONUS } else { 0.0 };
-    c.dist - bonus - alone - contact - bow + if full { FULL_COST } else { 0.0 }
+    let assigned = if c.assigned { super::board::ASSIGNED_BONUS } else { 0.0 };
+    c.dist - bonus - alone - contact - bow - assigned + if full { FULL_COST } else { 0.0 }
 }
 
 /// The order a guard tries its candidates in: cheapest first, ties by id.
@@ -442,6 +447,9 @@ impl World {
     /// The candidates of guard `e`: the monsters (creepers only for an archer, not endermen) in its detection box with the guards already on each and the villagers near each.
     /// One entity query. `None`: no monster at all.
     fn vox_guard_cands(&self, e: &EntityBase, l: &LivingBase, creepers: bool) -> Option<Vec<Cand>> {
+        if let Some(b) = self.vox_board_of(e.id) {
+            return self.vox_board_cands(b, e, l, creepers);
+        }
         let range = l.follow_range();
         let b = e.shape.grown(range, detect_vertical(range), range);
         let now = self.time;
@@ -526,10 +534,57 @@ impl World {
                         creeper,
                         contact: hunts == Some(e.id) && dist <= CONTACT,
                         bow_first,
+                        assigned: false,
                     }
                 })
                 .collect(),
         )
+    }
+
+    /// VOX-FIGHT-RB23: [`Self::vox_guard_cands`] from the village board `b` (no entity query): its threats in the guard's detection box (the one assigned to it at any
+    /// distance), the shares counted from the board, the places read now.
+    fn vox_board_cands(&self, b: &super::board::Board, e: &EntityBase, l: &LivingBase, creepers: bool) -> Option<Vec<Cand>> {
+        let range = l.follow_range();
+        let vr = detect_vertical(range);
+        let now = self.time;
+        let combat = &self.vox.as_ref()?.rt.combat;
+        let mine = b.assigned(e.id);
+        let d2 = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2);
+        let mut out = Vec::new();
+        for t in &b.threats {
+            let Some(Entity::PathMob(o)) = self.entity_map.get(&t.id) else { continue };
+            if o.base.removed || o.living.health <= 0.0 || (t.kind == MobKind::Creeper && !creepers) {
+                continue;
+            }
+            let p = [o.base.x, o.base.y, o.base.z];
+            let assigned = mine == Some(t.id);
+            let (dx, dy, dz) = (p[0] - e.x, p[1] - e.y, p[2] - e.z);
+            if !assigned && (dx.abs() > range || dz.abs() > range || dy.abs() > vr) {
+                continue;
+            }
+            if combat.shun.get(&(e.id, t.id)).is_some_and(|u| *u > now)
+                || combat.unreach.get(&(e.id, t.id)).is_some_and(|c| c.0 > now && d2(c.1, p) <= UNREACH_MON_MOVE * UNREACH_MON_MOVE && d2(c.2, [e.x, e.y, e.z]) <= UNREACH_GUARD_MOVE * UNREACH_GUARD_MOVE)
+            {
+                continue;
+            }
+            let (melee, archers) = b.on(t, e.id);
+            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+            let creeper = t.kind == MobKind::Creeper;
+            out.push(Cand {
+                id: t.id,
+                dist,
+                melee,
+                archers,
+                caps: caps(t.kind),
+                near_villager: t.near_villager,
+                near_child: t.near_child,
+                creeper,
+                contact: o.mob.attack_target == Some(e.id) && dist <= CONTACT,
+                bow_first: creepers && archers == 0 && (creeper || t.bow_only),
+                assigned,
+            });
+        }
+        (!out.is_empty()).then_some(out)
     }
 
     /// Item 20-22: whether a guard keeps its monster target (`targets.rs`, `ActiveMonster.shouldContinue` for a guard; the vanilla checks ran before and passed):
@@ -580,6 +635,16 @@ impl World {
                 self.vox_unreach_note(e, t, d, flag);
                 return false;
             }
+        }
+        // (VOX-FIGHT-RB23: the board assigns this guard another monster: it hands its target over; the pick takes the assigned one first)
+        if let Some(a) = self.vox_board_of(e.id).and_then(|b| b.assigned(e.id)) {
+            if a != t && self.entity_alive(a) {
+                if let Some(v) = self.vox.as_mut() {
+                    v.rt.combat.handovers += 1;
+                }
+                return false;
+            }
+            return true;
         }
         let keep = self.vox_guard_spread_keep(e, l, m, nav, ax, t, d);
         if !keep {
@@ -922,7 +987,7 @@ mod tests {
     }
 
     fn cand(id: u64, dist: f64, melee: u32, archers: u32) -> Cand {
-        Cand { id, dist, melee, archers, caps: caps(MobKind::Zombie), near_villager: false, near_child: false, creeper: false, contact: false, bow_first: false }
+        Cand { id, dist, melee, archers, caps: caps(MobKind::Zombie), near_villager: false, near_child: false, creeper: false, contact: false, bow_first: false, assigned: false }
     }
 
     #[test]

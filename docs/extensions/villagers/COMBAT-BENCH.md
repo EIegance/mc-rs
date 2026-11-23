@@ -123,6 +123,24 @@ instead of walking its round back in; its `idle` 746 -> 2356 is that hold); A8a 
 A11 clear 253 -> 273, A6 path/k 1314 -> 1443 (the hunted guard's laps, slice 5), A1 dmg/k 5.2 -> 6.5 (with the quicker kill), A7 fac% 2 -> 6.
 Bands tightened: A2 kills >= 8, dmg/k <= 18; A3 sw <= 18; A5 path/k <= 25; A8a clear <= 530; A10 clear <= 90, idle <= 60; every scene `sch` = 0.
 
+## Threat board (spec of slice 3, vox-fight-rb23; review 4.1 / 4.2)
+
+- **Data** (`combat.rs` `CombatRt.boards`, code `board.rs`): one `Board` per loaded village with a monster in its box: `threats` (id, place, kind, its own
+  target, at a villager / a child, flat distance to the nearest villager, `bow_only`), `guards` (id, place, bow kit, bow in hand, target, detection range; on duty
+  or fighting, not out on patrol, not a patrol follower), `assign` (guard, threat). `bow_only` is the reach class: some swordsman's path search found no way to
+  the monster (`combat.unreach`, valid while it stays within 2 blocks); no new per-guard map.
+- **Writer**: the menace scan (`vox_menace_tick`, every 10 ticks) collects each village's monsters in its existing query and calls `vox_board_build`, which adds
+  one MOB query of the same box (villagers and guards) only for a village with a monster, and assigns: (1) a guard keeps the target at its feet (`Contact`);
+  (2) threats at the villagers first, nearest a villager first, then the rest nearest a guard first; (3) round one gives each threat its nearest able guard
+  (its current target 8 blocks nearer: the hysteresis), round two fills the shares (2 swords + 1 bow, a witch twice); (4) a creeper or a `bow_only` threat
+  only to a guard with a bow kit, the nearest one of the village at any distance (pulled off its round; user-approved 2026-11-23).
+- **Readers**: a guard's pick and spread check (`vox_guard_cands` reads the board instead of two box queries of up to 64 blocks per call: the threats in its
+  detection box, the assigned one at any distance and 40 blocks cheaper, shares counted only from guards within 20 blocks of the threat: review R3); the spread
+  check hands the target over when the board assigns another threat and the target is not at the guard's feet.
+- **Cost**: per village with a monster, every 10 ticks one more box query and an O(guards x threats) greedy (both small); per guard pick or spread check a
+  scan of its board in place of the box queries. A village with no monster in its box costs nothing more than before.
+- Not in this slice: the patrol leader's hand-out and the alert cells through the board, deleting `unreach` / `shun` / `hit_villager` (slice 4).
+
 ## Bands (in `bands()`)
 
 Set on the baseline with room on the worse side (about 25 % on times and counts). A1 `clear` <= 110, `dmg/k` <= 7; A2 `kills` >= 5,

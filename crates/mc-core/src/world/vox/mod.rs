@@ -14,6 +14,7 @@ pub mod bell;
 pub mod clerics;
 pub mod clothing;
 pub mod combat; // VOX-COMBAT
+pub mod board; // VOX-FIGHT-RB23
 pub mod day;
 pub mod detour;
 pub mod archers;
