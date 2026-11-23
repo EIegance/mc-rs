@@ -42,13 +42,20 @@ fn side_arena_budget_at_the_settings_the_user_plays() {
     println!("side arena holds {SIDE_SECTIONS} sections");
     println!("{:>4} {:>5} {:>4} {:>6} | nodes L0..L5 | side sections low..high", "RD", "LOD", "px", "cover");
     let mut worst = 0;
+    let mut table = String::new();
     for &(rd, lod, px) in &[(12i64, 64.0, 2.0), (16, 128.0, 2.0), (32, 256.0, 2.0), (32, 256.0, 1.0), (24, 192.0, 1.0)] {
         for hold in [true, false] {
             let r = row(rd, lod, px, hold);
-            println!("{rd:>4} {lod:>5} {px:>4} {:>6} | {:?} | {}..{} ({:.0}..{:.0} % of the arena)", if hold { "hold" } else { "none" }, &r.levels[..6], r.low, r.high, r.low as f64 * 100.0 / SIDE_SECTIONS as f64, r.high as f64 * 100.0 / SIDE_SECTIONS as f64);
+            let line = format!("{rd:>4} {lod:>5} {px:>4} {:>6} | {:?} | {}..{} ({:.0}..{:.0} % of the arena)", if hold { "hold" } else { "none" }, &r.levels[..6], r.low, r.high, r.low as f64 * 100.0 / SIDE_SECTIONS as f64, r.high as f64 * 100.0 / SIDE_SECTIONS as f64);
+            println!("{line}");
+            table += &format!("{line}
+");
             worst = worst.max(r.high);
             assert!(r.levels[0] > 0 || lod < 8.0, "the plan has level 0 nodes");
         }
     }
     println!("worst case estimate {worst} sections");
+    // (a job's summary shows the output of failing tests only: `LODFB_PROBE_PRINT=1` makes this one fail with the table in its message)
+    assert!(std::env::var_os("LODFB_PROBE_PRINT").is_none(), "side arena {SIDE_SECTIONS} sections
+{table}worst case estimate {worst}");
 }
