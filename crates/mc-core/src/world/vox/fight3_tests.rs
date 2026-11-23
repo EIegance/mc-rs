@@ -149,7 +149,8 @@ fn fight3diag_pillar() {
     let mut out = vec![];
     for t in 0..900 {
         if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&s) {
-            World::set_position_and_angles(&mut m.base, &mut m.living, 0.5, 65.0, -13.5, m.base.yaw, 0.0);
+            let yaw = m.base.yaw;
+            World::set_position_and_angles(&mut m.base, &mut m.living, 0.5, 65.0, -13.5, yaw, 0.0);
             (m.base.velocity_x, m.base.velocity_z) = (0.0, 0.0);
         }
         run(&mut w, NIGHT + t, 1);
@@ -303,7 +304,8 @@ fn fight3_the_bow_guard_shoots_up_at_a_skeleton_on_a_pillar_and_the_swordsman_ta
     let mut hit_at = None;
     for t in 0..900 {
         if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&s) {
-            World::set_position_and_angles(&mut m.base, &mut m.living, 0.5, 65.0, -13.5, m.base.yaw, 0.0);
+            let yaw = m.base.yaw;
+            World::set_position_and_angles(&mut m.base, &mut m.living, 0.5, 65.0, -13.5, yaw, 0.0);
             (m.base.velocity_x, m.base.velocity_z) = (0.0, 0.0);
         }
         run(&mut w, NIGHT + t, 1);
