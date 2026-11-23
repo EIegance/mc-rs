@@ -978,6 +978,8 @@ class JobWait(unittest.TestCase):
         self.assertEqual((state, value, chunk), ("done", "0", b"xyz\n"))
 
     def test_poll_command_without_a_marker_and_without_a_process_says_run_0(self):
+        if os.name == "nt":
+            self.skipTest("the poll's /proc scan walks every msys process of the PC (> 60 s with hundreds of them); the poll runs on the Linux VMs")
         state, value, chunk = self._run_poll({"log": b"abc\n"})
         self.assertEqual((state, value, chunk), ("run", False, b"abc\n"))
 
