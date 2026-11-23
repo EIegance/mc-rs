@@ -54,12 +54,15 @@ pub(crate) fn read_saved_spawns(dir: &std::path::Path) -> Vec<(i32, i32, i32)> {
     out
 }
 
+/// A file's length, modification time and the spawn it held.
+type CachedSpawn = (u64, std::time::SystemTime, Option<(i32, i32, i32)>);
+
 /// SRV-TICK-PKG3 finding 6: the minute scan of `players/*.dat` re-reads (and inflates and parses) only the files whose length or modification time changed; the
 /// server writes its own files at each save, so after the first pass only logouts change. A file modified less than [`FRESH`] before the scan is read again
 /// (its time stamp may not have moved between two writes). The list is the same as reading every file, in directory order.
 #[derive(Default)]
 pub struct SavedSpawnCache {
-    files: std::collections::HashMap<std::ffi::OsString, (u64, std::time::SystemTime, Option<(i32, i32, i32)>)>,
+    files: std::collections::HashMap<std::ffi::OsString, CachedSpawn>,
 }
 
 /// A file younger than this (relative to the scan) is never served from the cache.
