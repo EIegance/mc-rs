@@ -90,6 +90,8 @@ mod far_ring_bench;
 #[cfg(test)]
 mod far_ring_tests;
 #[cfg(test)]
+mod tracker_moved_tests;
+#[cfg(test)]
 mod fix_traveller_tests;
 #[cfg(test)]
 mod portal_death_tests;

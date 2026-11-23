@@ -1803,14 +1803,55 @@ impl Net {
             }
         }
         for p in moved_players {
+            self.tracker_update_moved_player(world, p);
+        }
+        // (`entity-net-smooth`: this tick's exact positions follow its position packets)
+        self.prec_flush();
+    }
+
+    /// The pass of a player that moved (`EntityMap.tick()`): `tracker_update_player(k, p)` for every tracked entity `k` but `p`, in table order.
+    ///
+    /// One walk of the table with the player's index and position read once: an entity whose range test and viewer entry agree (in range and
+    /// tracked, or out of range and not tracked: nearly all of them) changes nothing in `tracker_update_player` and is passed over here without
+    /// a table lookup; the others (add or remove the viewer) go through `tracker_update_player` itself, in the same order. The entities do
+    /// not look at each other in that call (it changes the viewer entry, the packets and the entity's own entry only), so the decisions
+    /// read before the first of those calls are the ones it would have made.
+    pub(crate) fn tracker_update_moved_player(&mut self, world: &mut World, p: i32) {
+        // (spectator mode: the hidden test reads the world per entity; the walk below does not cover it)
+        let pos = match self.player_index_of(p) {
+            Some(pidx) if !self.spectator_mode => match world.entity_map.get(&self.players[pidx].eid) {
+                Some(Entity::Player(q)) => Some((q.base.x, q.base.z)),
+                _ => None,
+            },
+            Some(_) => None,
+            // (a viewer that left: `tracker_update_player` changes nothing)
+            None => return,
+        };
+        let Some((px, pz)) = pos else {
             for k in self.entity_map.entities.key_list() {
                 if k != p {
                     self.tracker_update_player(world, k, p);
                 }
             }
+            return;
+        };
+        let mut todo: Vec<i32> = Vec::new();
+        for (&k, slot) in self.entity_map.entities.iter() {
+            if k == p {
+                continue;
+            }
+            let t = slot.as_ref().expect("a tracked entity");
+            let dx = px - (t.last_x / 32) as f64;
+            let dz = pz - (t.last_z / 32) as f64;
+            let r = t.range as f64;
+            let in_range = dx >= -r && dx <= r && dz >= -r && dz <= r;
+            if in_range != t.players.contains_key(&p) {
+                todo.push(k);
+            }
         }
-        // (`entity-net-smooth`: this tick's exact positions follow its position packets)
-        self.prec_flush();
+        for k in todo {
+            self.tracker_update_player(world, k, p);
+        }
     }
 
     /// The entry of `nid` out of its slot (the slot stays, empty, so the table's structure and order do not change); see
