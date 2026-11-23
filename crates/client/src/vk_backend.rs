@@ -309,6 +309,14 @@ mod real {
         Some((u64::from(s.frame.record_us), u64::from(s.frame.calls), u64::from(s.frame.commands)))
     }
 
+    /// CLI-CPU-SMALL (measure only): the draw calls of the last frame that ended by pass kind: the opaque layer, the blended translucent (water) layer, and
+    /// its depth-only twin (the frame log's `#terrain_calls_opaque` / `#terrain_calls_water` / `#terrain_calls_water_depth`).
+    pub fn terrain_pass_calls() -> Option<(u64, u64, u64)> {
+        let t = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        let s = if render_vk::emu::active_threaded() { t.ended_frame_stats() } else { t.stats() };
+        Some((u64::from(s.frame.opaque_calls), u64::from(s.frame.translucent_calls), u64::from(s.frame.translucent_depth_calls)))
+    }
+
     /// Sections the blended translucent passes listed since the start, and those whose commands the GPU made in the game's order.
     pub fn translucent_totals() -> (u64, u64) {
         match TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {

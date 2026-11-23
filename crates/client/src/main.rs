@@ -3157,7 +3157,9 @@ impl App {
             }
         }
         // (VOICE: the push-to-talk key and the settings reach the voice engine; nothing runs with voice_enabled off)
-        voice::frame(ctx, self.game.as_ref().and_then(|g| g.voice_view(&ctx.local.name)), self.stack.is_empty());
+        // (CLI-CPU-SMALL: the view of the game is built by a closure that `voice::frame` calls only when the sync is due)
+        let (game, own) = (self.game.as_ref(), &ctx.local.name);
+        voice::frame(ctx, || game.and_then(|g| g.voice_view(own)), self.stack.is_empty());
         let (dw, dh) = (ctx.display_width, ctx.display_height);
         // (a high-res frame: the pointer is in the window's pixels)
         let (bw, bh) = hires_shot::gui_base(dw, dh);
@@ -3495,6 +3497,12 @@ impl App {
             frame_log::count("#terrain_record_us", record_us);
             frame_log::count("#terrain_calls", calls);
             frame_log::count("#terrain_cmds", cmds);
+            // (CLI-CPU-SMALL, measure only: the calls by pass kind; the ordered water pass breaks into one call per run of one region)
+            if let Some((opaque, water, water_depth)) = vk_backend::terrain_pass_calls() {
+                frame_log::count("#terrain_calls_opaque", opaque);
+                frame_log::count("#terrain_calls_water", water);
+                frame_log::count("#terrain_calls_water_depth", water_depth);
+            }
             // (running totals: the sections the blended passes listed, and those the GPU made the commands of)
             let (listed, ordered) = vk_backend::translucent_totals();
             frame_log::count("#translucent_listed", listed);

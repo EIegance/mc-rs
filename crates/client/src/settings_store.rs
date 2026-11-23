@@ -62,6 +62,19 @@ fn alias_key(name: &str) -> Option<&'static str> {
 
 // ---- the store ----------------------------------------------------------------------------------------------------------------------
 
+/// CLI-CPU-SMALL: counts every change of a store's words (an edit, the file read again, a store opened or installed). A reader that keeps a value
+/// derived from the words (`lod_cfg::params`) takes it again only when this moved; read it BEFORE reading the words.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// The edit generation (see [`GENERATION`]).
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn bump_generation() {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
 /// The settings file as the game edits it: the `key=value` map of the file (so a key this build does not know survives), whether it changed since
 /// it was written, and where it is. No path (a test, a library user): the edits last for the session only.
 #[derive(Clone)]
@@ -124,6 +137,7 @@ impl Store {
         if changed {
             self.unsaved.insert(key_copy);
         }
+        bump_generation();
         changed || first
     }
 
@@ -196,6 +210,7 @@ impl Store {
         self.edited.extend(taken.iter().cloned());
         self.carried.extend(taken);
         self.file = new;
+        bump_generation();
     }
 
     /// Takes the file over when its modification time is not the one this store wrote or read (a launcher edit during play). Returns the keys whose
@@ -218,6 +233,7 @@ impl Store {
         changed.dedup();
         self.edited.extend(changed.iter().cloned());
         self.file = new;
+        bump_generation();
         changed
     }
 }
@@ -383,6 +399,7 @@ pub fn init(game_dir: &Path, args: &[String]) {
             eprintln!("[client] settings: today's files read once and {FILE_NAME} (format 2) written; kept: {kept:?}");
         }
         *g = Some(store);
+        bump_generation();
     });
 }
 
@@ -395,6 +412,7 @@ pub fn with<R>(f: impl FnOnce(&mut Store) -> R) -> R {
             if let Some(text) = std::env::var("MC_GRAPHICS").ok().filter(|p| !p.is_empty()).and_then(|p| std::fs::read_to_string(p).ok()) {
                 file = parse_file(&text, &mut Vec::new());
             }
+            bump_generation();
             Store::new(file, None)
         });
         f(store)
@@ -405,6 +423,7 @@ pub fn with<R>(f: impl FnOnce(&mut Store) -> R) -> R {
 #[cfg(test)]
 pub fn install(store: Store) {
     slot(|g| *g = Some(store));
+    bump_generation();
 }
 
 /// Whether there is a file the edits are written to.
