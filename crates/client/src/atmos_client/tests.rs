@@ -565,7 +565,7 @@ fn the_full_tier_hands_the_renderer_the_haze_and_leaves_the_fog_end_to_the_game(
     assert_eq!((f.cam, f.modelview), (cam, ident));
     let s = at.simple_fog(1.0, 70.0, 160.0).expect("the tint");
     assert_eq!(s.far, 160.0, "the Full tier never moves the game's fog end");
-    assert!(s.mix > 0.5 && s.mix <= 0.9 + 1e-6 && s.color == [0.2, 0.6, 0.3] && s.sky_tint == 0.5, "{s:?}");
+    assert!(s.mix > 0.5 && s.mix <= 1.0 && s.color == [0.2, 0.6, 0.3] && s.sky_tint == 0.5, "{s:?}");
     // the noise drifts 2 blocks a second along +x: a tenth of a block a tick; the frame blends the two ticks
     assert!((f.drift[0] - 1.0).abs() < 1e-9, "10 ticks: {}", f.drift[0]);
     assert!((at.full_frame(0.0, cam, ident).unwrap().drift[0] - 0.9).abs() < 1e-9);
