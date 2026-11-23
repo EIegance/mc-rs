@@ -221,7 +221,8 @@ impl World {
                 return none;
             }
             if let Some(r) = self.vox_plaza_gather(cfg, e, v) {
-                return r;
+                // (VOX-BELL-SPREAD: the area has no free seat: the villager stays with its own schedule instead of piling up)
+                return if r.0 == PHASE_NONE { none } else { r };
             }
         }
         (phase, heart)
