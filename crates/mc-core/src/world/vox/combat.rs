@@ -789,9 +789,8 @@ impl World {
         let at_feet = |p: (f64, f64, f64), r: f64| (p.0 - e.x).hypot(p.2 - e.z) <= r && (p.1 - e.y).abs() < CONTACT_DY;
         let Some((ax_, ay, az, ..)) = attacker.and_then(|a| self.target_body(a)) else { return true };
         let hit_at_feet = at_feet((ax_, ay, az), CONTACT);
-        // (test variant 8: the target is held within the sword's reach only)
         let _ = cur_hp;
-        if at_feet(cur, if ab::on(8) { CONTACT_HOLD } else { 2.0 }) {
+        if at_feet(cur, CONTACT_HOLD) {
             return true;
         }
         !hit_at_feet
@@ -882,7 +881,8 @@ impl World {
                 return;
             }
             // (in front: within 90 degrees of the look; `d` points from the monster to the guard)
-            if every && -dx * fx - dz * fz < 0.0 {
+            // (test variant 8: all round)
+            if every && ab::on(8) && -dx * fx - dz * fz < 0.0 {
                 return;
             }
             if best.is_none_or(|(h, i)| o.living.health < h || (o.living.health == h && id < i)) {
