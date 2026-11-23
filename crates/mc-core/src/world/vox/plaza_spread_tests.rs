@@ -150,3 +150,57 @@ fn bellspread_the_crowd_walks_to_its_seats_and_stands_spread_out() {
         }
     }
 }
+
+/// The bell hung 2 blocks above the ground (a post beside a house: villagers walk under it).
+fn hanging_bell(w: &mut World) {
+    put(w, 0, 63, 0, mc_backports::ids::BELL as i32, 1);
+    put(w, 0, 64, 0, 1, 0);
+}
+
+#[test]
+fn bellspread_a_hanging_bell_has_its_floor_under_it_and_the_crowd_stands_round_it() {
+    let mut w = flat(cfg0());
+    hanging_bell(&mut w);
+    // the floor: the cell under the bell; a bell at feet level is its own heart
+    assert_eq!(w.vox_bell_floor((0, 63, 0)), (0, 61, 0));
+    let mut w2 = flat(cfg0());
+    bell(&mut w2);
+    assert_eq!(w2.vox_bell_floor((0, 61, 0)), (0, 61, 0));
+    // a bell on a post with a house beside it: the crowd gets an area, seats of its own, none under the bell
+    house(&mut w, 3, 9, -3, 3, false, None);
+    let ids: Vec<u64> = (0..20)
+        .map(|i| {
+            let id = villager(&mut w, -22.5 + (i % 30) as f64 * 1.5, 18.5, Prof::Unemployed);
+            if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+                if let Some(v) = m.vil.vox.as_mut() {
+                    std::sync::Arc::make_mut(v).bell = Some([0, 63, 0]);
+                }
+            }
+            id
+        })
+        .collect();
+    let r = picks(&mut w, &ids);
+    let cells: Vec<_> = r.iter().filter(|p| p.0 == PHASE_PLAZA).map(|p| p.1).collect();
+    assert_eq!(cells.len(), 20, "{r:?}");
+    spaced(&cells);
+    assert!(cells.iter().all(|c| c.1 == 61 && c.0.pow(2) + c.2.pow(2) >= 4), "{cells:?}");
+    let quads: std::collections::HashSet<_> = cells.iter().map(|c| (c.0 >= 0, c.2 >= 0)).collect();
+    assert!(quads.len() >= 2, "{quads:?}");
+}
+
+#[test]
+fn bellspread_the_ring_of_a_hanging_bell_is_round_its_floor_and_never_the_bell_block() {
+    let mut w = flat(cfg0());
+    hanging_bell(&mut w);
+    let floor = w.vox_bell_floor((0, 63, 0));
+    let mut seen = std::collections::HashSet::new();
+    for i in 0..12 {
+        let mut e = EntityBase::new();
+        e.id = 1000 + i;
+        e.x = 5.5;
+        e.z = 0.5;
+        let c = w.vox_stand_ring(&e, floor);
+        assert!(c != (0, 63, 0) && c != floor && c.1 == 61, "{c:?}");
+        assert!(seen.insert(c), "{c:?} claimed twice");
+    }
+}

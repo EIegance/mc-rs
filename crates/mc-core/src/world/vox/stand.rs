@@ -72,6 +72,8 @@ pub struct StandRt {
     pub nudge: HashMap<u64, (i64, (f64, f64))>,
     /// The standers stepping aside.
     pub aside: HashMap<u64, Aside>,
+    /// The heart floor of a bell (`vox_bell_floor`), by bell cell, with the day it was found on.
+    pub floors: HashMap<Cell, (Cell, i64)>,
     pruned: i64,
 }
 
@@ -242,7 +244,41 @@ impl World {
         if let Some(h) = self.stand_held(e.id, c) {
             return h;
         }
-        self.stand_ring_pick(e, c, None).unwrap_or(c)
+        if let Some(r) = self.stand_ring_pick(e, c, None) {
+            return r;
+        }
+        // (VOX-BELL-SPREAD, audit F2: the ring is full: the nearest free cell a little further out, never the bell block itself)
+        self.stand_far_pick(e, c).unwrap_or(c)
+    }
+
+    /// A free standable cell 5..=8 blocks from `c` (the ring is full), the cheapest for the walker; claimed.
+    fn stand_far_pick(&mut self, e: &EntityBase, c: (i32, i32, i32)) -> Option<(i32, i32, i32)> {
+        let mut cand: Vec<(f64, i32, i32)> = Vec::new();
+        for dx in -8..=8i32 {
+            for dz in -8..=8i32 {
+                let r = dx.abs().max(dz.abs());
+                if r <= RING_MAX || (dx + dz) & 1 != 0 || dx * dx + dz * dz > 64 {
+                    continue;
+                }
+                let d = ((f64::from(c.0 + dx) + 0.5 - e.x).powi(2) + (f64::from(c.2 + dz) + 0.5 - e.z).powi(2)).sqrt();
+                cand.push((d, dx, dz));
+            }
+        }
+        cand.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+        for (_, dx, dz) in cand {
+            for dy in [0, -1, 1] {
+                let cell = (c.0 + dx, c.1 + dy, c.2 + dz);
+                if !self.vox_step_cell_ok(cell.0, cell.1, cell.2) {
+                    continue;
+                }
+                if self.vox_stand_free(e.id, cell) {
+                    self.stand_take(e.id, c, cell);
+                    return Some(cell);
+                }
+                break;
+            }
+        }
+        None
     }
 
     /// A move inside the crowd: the cheapest free ring cell for where the villager stands now, other than its own (claimed). `None`: nothing free.

@@ -42,6 +42,8 @@ pub struct Plaza {
     pub keep: i32,
     /// How many walkable cells the flood found.
     pub cells: u32,
+    /// The y villagers stand at round the heart block (the bell's own y, or the floor under a bell hung above head height).
+    pub floor_y: i32,
     /// The standing spots (at most `plaza.max-spots`), picked by distance to the heart block, then x, then z.
     pub spots: Vec<[i32; 3]>,
     /// The two spots on the edge nearest the food roles' stations (hand-outs).
@@ -182,8 +184,10 @@ impl World {
     /// The flood: the walkable cells connected to the standable cell beside the heart block within the range, at most `plaza.max-cells` (about 2,000 reads at most;
     /// every column is tried once). Returns them in discovery order.
     fn plaza_flood(&mut self, cfg: &VoxConfig, heart: [i32; 3], radius: i32, max_cells: i32) -> Vec<[i32; 3]> {
-        let hc = tup(heart);
-        let start = self.vox_approach(hc);
+        // (VOX-BELL-SPREAD, audit F1: a bell hung above head height has its floor under it: the flood starts there and its vertical range is round the floor)
+        let hc0 = tup(heart);
+        let floor = self.vox_bell_floor(hc0);
+        let (hc, start) = if floor != hc0 { ((hc0.0, floor.1, hc0.2), floor) } else { (hc0, self.vox_approach(hc0)) };
         let mut cells: Vec<[i32; 3]> = Vec::new();
         if !self.plaza_cell_ok(start.0, start.1, start.2) {
             return cells;
@@ -282,7 +286,9 @@ impl World {
         let mut area = cells;
         area.sort_by_key(|c| (c[0], c[2], c[1]));
         let cells = area.len() as u32;
-        Plaza { day, heart, radius, keep, cells, spots, stalls, gatherers, round, members: vec![0; groups], slots: HashMap::new(), area, held: HashMap::new() }
+        let floor = self.vox_bell_floor(tup(heart));
+        let floor_y = if floor == tup(heart) { heart[1] } else { floor.1 };
+        Plaza { day, heart, radius, keep, floor_y, cells, spots, stalls, gatherers, round, members: vec![0; groups], slots: HashMap::new(), area, held: HashMap::new() }
     }
 
     /// Today's area of a heart block is there (built now when it is not: the first gather after a load, a village the dawn did not reach).
@@ -323,6 +329,8 @@ impl World {
         let key = plaza_key(bell);
         let uh = b::uuid_hash(e.uuid);
         let tod = self.day_time % 24000;
+        let mut food_anchor: Option<[i32; 3]> = None;
+        let mut food_stall: Option<[i32; 3]> = None;
         let (nspots, cur, groups) = {
             let p = self.vox.as_ref()?.rt.plazas.get(&key).filter(|p| p.heart == bell && !p.spots.is_empty())?;
             // (an elder farmer sits with a group, it does not keep a stall)
@@ -330,11 +338,32 @@ impl World {
                 // (AI-5: the stall the uuid says, the other one when another food role stands at it)
                 let n = p.stalls.len();
                 let stalls: Vec<[i32; 3]> = (0..n).map(|i| p.stalls[((uh % n as u64) as usize + i) % n]).collect();
-                let pick = stalls.iter().copied().find(|c| self.vox_stand_free(e.id, tup(*c))).unwrap_or(stalls[0]);
-                return Some((PHASE_PLAZA, tup(pick)));
+                match stalls.iter().copied().find(|c| self.vox_stand_free(e.id, tup(*c))) {
+                    Some(pick) => food_stall = Some(pick),
+                    // (VOX-BELL-SPREAD, audit F3: both stalls are taken: a seat of its own near the stall, never a stall's cell on top of another's)
+                    None => food_anchor = Some(stalls[0]),
+                }
             }
             (p.spots.len(), p.slots.get(&e.id).copied(), p.members.len())
         };
+        if let Some(pick) = food_stall {
+            // (a seat it had as a gatherer is let go)
+            if let Some(p) = self.vox.as_mut()?.rt.plazas.get_mut(&key) {
+                p.slots.remove(&e.id);
+            }
+            return Some((PHASE_PLAZA, tup(pick)));
+        }
+        if let Some(anchor) = food_anchor {
+            let epoch = tod / i64::from(cfg.plaza_mingle_ticks.max(1));
+            if let Some(s) = cur.filter(|s| s.epoch == epoch) {
+                return Some(if s.none { (PHASE_NONE, (0, 0, 0)) } else { (PHASE_PLAZA, tup(s.cell)) });
+            }
+            let seat = self.plaza_seat(e.id, key, anchor, bell);
+            if let Some(p) = self.vox.as_mut()?.rt.plazas.get_mut(&key) {
+                p.slots.insert(e.id, Slot { group: 0, idx: 0, epoch, spot: anchor, cell: seat.unwrap_or(anchor), none: seat.is_none() });
+            }
+            return Some(seat.map_or((PHASE_NONE, (0, 0, 0)), |c| (PHASE_PLAZA, tup(c))));
+        }
         // (the slot of today: the group is made once, at the first pick of the day)
         let (group, idx, fresh) = match cur {
             Some(s) => (s.group, s.idx, false),
@@ -435,7 +464,8 @@ impl World {
         let bell = ax.vil.vox.as_deref()?.bell?;
         self.plaza_ensure(cfg, bell, self.day_time / 24000);
         self.vox.as_ref()?.rt.plazas.get(&plaza_key(bell)).filter(|p| p.heart == bell && !p.spots.is_empty())?;
-        Some(in_plaza_radius(cfg, self.vox.as_ref()?.rt.plazas.get(&plaza_key(bell))?.radius, tup(bell), Self::vox_cell_of(e)))
+        let p = self.vox.as_ref()?.rt.plazas.get(&plaza_key(bell))?;
+        Some(in_plaza_radius(cfg, p.radius, (bell[0], p.floor_y, bell[2]), Self::vox_cell_of(e)))
     }
 
     /// The best food a food role can give now: the best item of the store at its workstation (A5-3's producers fill it), else of its own inventory; the second is
