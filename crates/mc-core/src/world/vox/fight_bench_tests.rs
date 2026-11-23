@@ -361,6 +361,7 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
     let mut flagged: HashSet<u64> = HashSet::new();
     let creepers: HashSet<u64> = mons.iter().copied().filter(|&i| raw(&w, i).is_some_and(|m| m.kind == MobKind::Creeper)).collect();
     let mut trace = vec![];
+    let mut dbg: std::collections::VecDeque<String> = Default::default();
     for &id in guards.iter().chain(folk.iter()).chain(mons.iter()) {
         if let Some(m) = live(&w, id) {
             hp.insert(id, m.living.health);
@@ -377,6 +378,25 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
             }
         }
         run(&mut w, NIGHT + t, 1);
+        // FIGHT3DBG
+        {
+            let mut line = format!("t{t}");
+            for &c in &creepers {
+                if let Some(cm) = live(&w, c) {
+                    line += &format!(" C({:.1},{:.1}) f{:?}d{} tg{:?}", cm.base.x, cm.base.z, cm.living.creeper_fuse, cm.living.creeper_dir, cm.mob.attack_target);
+                    for &g in &guards {
+                        if let Some(gm) = live(&w, g) {
+                            let goals: String = gm.goals.active.iter().map(|&i| match &gm.goals.goals[i].1 { crate::entity::Goal::VoxSchedule { phase, .. } => format!("S{phase}"), crate::entity::Goal::MeleeAttack { .. } => "M".into(), _ => "o".into() }).collect();
+                            line += &format!(" g{g}({:.1},{:.1}) d{:.1} {goals} nav{} back{:?}", gm.base.x, gm.base.z, flat_d(gm, cm), gm.nav.path.is_some(), w.vox.as_ref().unwrap().rt.menace.back.get(&g));
+                        }
+                    }
+                }
+            }
+            dbg.push_back(line);
+            if dbg.len() > 40 {
+                dbg.pop_front();
+            }
+        }
         // the monsters: deaths, blasts, hits
         for &id in &mons {
             if gone.contains(&id) {
@@ -416,6 +436,10 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
                 out.booms += 1;
                 let p = last_pos[&id];
                 out.in_blast += guards.iter().filter(|g| last_pos.get(g).is_some_and(|q| ((q.0 - p.0).powi(2) + (q.1 - p.1).powi(2) + (q.2 - p.2).powi(2)).sqrt() <= BLAST_R)).count() as u32;
+                if out.in_blast > 0 {
+                    trace.push(format!("BLAST {}", dbg.iter().cloned().collect::<Vec<_>>().join("
+")));
+                }
             } else {
                 out.kills += 1;
             }
@@ -776,4 +800,18 @@ fn voxfight_bench_table() {
         }
     }
     panic!("FIGHT BENCH\n{}", lines.join("\n"));
+}
+
+#[test]
+fn fight3dbg_a6() {
+    let mut out = vec![];
+    for seed in 1..=5 {
+        let r = bench(Scene::A6, seed);
+        if r.in_blast > 0 {
+            out.push(format!("seed {seed}: {}", r.trace));
+        }
+    }
+    panic!("A6DBG
+{}", out.join("
+"));
 }

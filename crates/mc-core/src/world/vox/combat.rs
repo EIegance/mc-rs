@@ -604,11 +604,6 @@ impl World {
         }
         let d = ((o.base.x - e.x).powi(2) + (o.base.z - e.z).powi(2)).sqrt();
         let level = (o.base.y - e.y).abs() < 2.5;
-        // (P19-V1, review R2: a guard at its target, striking it, is not turned round by a second blow: design section 10 item 22; the blow's monster is struck when in reach,
-        // `vox_guard_reach_strike`)
-        if d <= FOCUS_REACH && level {
-            return true;
-        }
         let blow = l.attack_damage.unwrap_or(2.0).max(1.0);
         if d <= DYING_REACH && level && f64::from(o.living.health) <= blow * DYING_HITS {
             return true;

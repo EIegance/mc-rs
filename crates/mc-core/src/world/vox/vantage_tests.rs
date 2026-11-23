@@ -237,8 +237,8 @@ fn voxtact_a_swordsman_under_a_skeleton_it_cannot_hit_gives_it_up_and_an_archer_
         if kit {
             assert!(w.vox_vantage_marked(g, s) || mob(&w, s).is_none_or(|m| m.living.health < 20.0), "the archer shoots it");
         } else {
-            assert!(c.shun.contains_key(&(g, s)), "the swordsman gave it up");
-        }
+            // (VOX-GUARD-FIGHT-3: the pathless chase may give it up first, recording it unreachable)
+            assert!(c.shun.contains_key(&(g, s)) || c.unreach.contains_key(&(g, s)), "the swordsman gave it up");        }
     }
 }
 
