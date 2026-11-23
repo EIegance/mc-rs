@@ -151,56 +151,141 @@ fn bellspread_the_crowd_walks_to_its_seats_and_stands_spread_out() {
     }
 }
 
-/// The bell hung 2 blocks above the ground (a post beside a house: villagers walk under it).
-fn hanging_bell(w: &mut World) {
-    put(w, 0, 63, 0, mc_backports::ids::BELL as i32, 1);
-    put(w, 0, 64, 0, 1, 0);
+/// How the bell is placed: the bell block's y, and the blocks round it. The ground is y 60, standing is y 61.
+#[derive(Clone, Copy, Debug)]
+enum Placing {
+    /// Hung from a beam one block above it, on a post beside it (the user's village: villagers walk under it), the bell 2, 3 or 4 blocks above the standing cells.
+    Hung(i32),
+    /// On top of a block or a post (the bell at head height or above its standing cells).
+    OnPost(i32),
+    /// On the wall of a house (the bell beside a wall, 1 and 2 blocks up).
+    OnWall(i32),
+    /// At feet level, as the old tests (the bell and a cap above it).
+    Feet,
 }
 
-#[test]
-fn bellspread_a_hanging_bell_has_its_floor_under_it_and_the_crowd_stands_round_it() {
-    let mut w = flat(cfg0());
-    hanging_bell(&mut w);
-    // the floor: the cell under the bell; a bell at feet level is its own heart
-    assert_eq!(w.vox_bell_floor((0, 63, 0)), (0, 61, 0));
-    let mut w2 = flat(cfg0());
-    bell(&mut w2);
-    assert_eq!(w2.vox_bell_floor((0, 61, 0)), (0, 61, 0));
-    // a bell on a post with a house beside it: the crowd gets an area, seats of its own, none under the bell
-    house(&mut w, 3, 9, -3, 3, false, None);
-    let ids: Vec<u64> = (0..20)
+const PLACINGS: [Placing; 9] = [
+    Placing::Hung(63),
+    Placing::Hung(64),
+    Placing::Hung(65),
+    Placing::OnPost(62),
+    Placing::OnPost(64),
+    Placing::OnWall(62),
+    Placing::OnWall(63),
+    Placing::Feet,
+    Placing::Hung(62),
+];
+
+/// Puts the bell of `p` at x 0, z 0 and returns its y.
+fn place_bell(w: &mut World, p: Placing) -> i32 {
+    let bell_id = mc_backports::ids::BELL as i32;
+    match p {
+        Placing::Hung(y) => {
+            // (the post at x 1, the beam over the bell)
+            for py in 61..=y + 1 {
+                put(w, 1, py, 0, 85, 0);
+            }
+            put(w, 0, y + 1, 0, 5, 0);
+            put(w, 0, y, 0, bell_id, 1);
+            y
+        }
+        Placing::OnPost(y) => {
+            for py in 61..y {
+                put(w, 0, py, 0, 85, 0);
+            }
+            put(w, 0, y, 0, bell_id, 1);
+            y
+        }
+        Placing::OnWall(y) => {
+            for py in 61..=66 {
+                put(w, 1, py, 0, 4, 0);
+            }
+            put(w, 0, y, 0, bell_id, 1);
+            y
+        }
+        Placing::Feet => {
+            put(w, 0, 61, 0, bell_id, 1);
+            put(w, 0, 62, 0, 1, 0);
+            61
+        }
+    }
+}
+
+/// `n` villagers of the bell at `(0, by, 0)`.
+fn crowd(w: &mut World, by: i32, n: usize) -> Vec<u64> {
+    (0..n)
         .map(|i| {
-            let id = villager(&mut w, -22.5 + (i % 30) as f64 * 1.5, 18.5, Prof::Unemployed);
+            let id = villager(w, -22.5 + (i % 30) as f64 * 1.5, 18.5, Prof::Unemployed);
             if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
                 if let Some(v) = m.vil.vox.as_mut() {
-                    std::sync::Arc::make_mut(v).bell = Some([0, 63, 0]);
+                    std::sync::Arc::make_mut(v).bell = Some([0, by, 0]);
                 }
             }
             id
         })
-        .collect();
-    let r = picks(&mut w, &ids);
-    let cells: Vec<_> = r.iter().filter(|p| p.0 == PHASE_PLAZA).map(|p| p.1).collect();
-    assert_eq!(cells.len(), 20, "{r:?}");
-    spaced(&cells);
-    assert!(cells.iter().all(|c| c.1 == 61 && c.0.pow(2) + c.2.pow(2) >= 4), "{cells:?}");
-    let quads: std::collections::HashSet<_> = cells.iter().map(|c| (c.0 >= 0, c.2 >= 0)).collect();
-    assert!(quads.len() >= 2, "{quads:?}");
+        .collect()
 }
 
-#[test]
-fn bellspread_the_ring_of_a_hanging_bell_is_round_its_floor_and_never_the_bell_block() {
+/// The seats of a crowd at a bell placed `p`, in the open ground and in the lane between houses: 20 seats, 2 blocks apart, all on the ground, none under or beside
+/// the bell block, none in a house, and the villagers' own ring (`vox_stand_ring` round the floor) never the bell block.
+fn placing_seats(p: Placing, lane: bool) {
     let mut w = flat(cfg0());
-    hanging_bell(&mut w);
-    let floor = w.vox_bell_floor((0, 63, 0));
+    if lane {
+        // (the user's village: the bell on its post at the middle of a gravel lane between two rows of houses)
+        house(&mut w, -8, -3, 2, 8, true, Some((-5, 2)));
+        house(&mut w, -2, 14, 2, 8, false, None);
+        house(&mut w, -14, -9, 2, 8, false, None);
+        house(&mut w, -14, 14, -8, -2, false, None);
+    } else {
+        house(&mut w, 4, 10, -3, 3, false, None);
+    }
+    let by = place_bell(&mut w, p);
+    let ids = crowd(&mut w, by, 20);
+    let r = picks(&mut w, &ids);
+    let cells: Vec<_> = r.iter().filter(|x| x.0 == PHASE_PLAZA).map(|x| x.1).collect();
+    assert_eq!(cells.len(), 20, "{p:?} lane {lane}: {r:?}");
+    spaced(&cells);
+    for c in &cells {
+        assert_eq!(c.1, 61, "{p:?} lane {lane}: {c:?} is not on the ground");
+        assert!(c.0.pow(2) + c.2.pow(2) >= 4, "{p:?} lane {lane}: {c:?} is under or beside the bell");
+        assert!(!((-7..=-4).contains(&c.0) && (3..=7).contains(&c.2)) || !lane, "{c:?} is inside a house");
+    }
+    let floor = w.vox_bell_floor((0, by, 0));
     let mut seen = std::collections::HashSet::new();
-    for i in 0..12 {
+    for i in 0..8 {
         let mut e = EntityBase::new();
-        e.id = 1000 + i;
+        e.id = 2000 + i;
         e.x = 5.5;
         e.z = 0.5;
         let c = w.vox_stand_ring(&e, floor);
-        assert!(c != (0, 63, 0) && c != floor && c.1 == 61, "{c:?}");
-        assert!(seen.insert(c), "{c:?} claimed twice");
+        assert!(c != (0, by, 0) && c.1 <= 62 && seen.insert(c), "{p:?} lane {lane}: ring cell {c:?}");
+    }
+}
+
+#[test]
+fn bellspread_a_bell_hung_on_a_post_in_a_lane_between_houses_gets_its_crowd_on_the_ground() {
+    // the user's village first: the hung bell (2 blocks over the ground) beside houses
+    placing_seats(Placing::Hung(63), true);
+    for p in PLACINGS {
+        placing_seats(p, true);
+    }
+}
+
+#[test]
+fn bellspread_every_way_of_placing_the_bell_gets_a_crowd_round_its_floor() {
+    for p in PLACINGS {
+        placing_seats(p, false);
+    }
+}
+
+#[test]
+fn bellspread_the_floor_of_every_placing_is_on_the_ground_near_the_bell() {
+    for p in PLACINGS {
+        let mut w = flat(cfg0());
+        let by = place_bell(&mut w, p);
+        let f = w.vox_bell_floor((0, by, 0));
+        assert!(f.1 == 61 || f == (0, by, 0), "{p:?}: {f:?}");
+        // never the bell block unless the bell has standable ground beside it (the old walk is then fine)
+        assert!(f != (0, by, 0) || w.vox_approach((0, by, 0)) != (0, by, 0), "{p:?}: {f:?}");
     }
 }

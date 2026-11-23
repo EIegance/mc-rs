@@ -523,7 +523,8 @@ impl World {
         let show = vox.rt.show.get(&vid).copied();
         let ringer = vox.rt.show_step.get(&key(vid, K_RINGER)).copied();
         let ringing = ringer.is_some() && ev::alarm_active(vox.rt.alarm.get(&vid).copied(), now) && ax.vil.vox.as_deref().and_then(|v| v.bed).map(bed_key) == ringer;
-        let (bx, by, bz) = target;
+        // (VOX-BELL-SPREAD: a show gathers on the floor under a hanging bell, not at the bell block up in the air)
+        let (bx, by, bz) = self.vox_bell_floor(target);
         if super::schedule::dist2(e, bx as f64 + 0.5, by as f64, bz as f64 + 0.5) > 25.0 {
             *timer -= 1;
             if *timer <= 0 || nav.is_done() {
