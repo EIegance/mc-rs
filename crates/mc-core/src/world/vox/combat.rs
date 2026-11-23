@@ -603,10 +603,16 @@ impl World {
     /// VOX-FIGHT-RB1 (review R1; after the target selector and the patrol hook, `mobs.rs`): a guard's target beyond the leash of a taken target
     /// ([`Self::vox_goal_target_kept`]) is let go, whoever set it. The attack goal of a guard runs while it has a target (no leash check of its own), so the guard
     /// never stands with a target nothing acts on, and the schedule goal (which yields to a guard with a target) takes it back at once. A patrol follower's target
-    /// from its leader is the patrol leash's (`patrols.rs`).
+    /// from its leader, and the target of a patrol out at night, are the patrol leash's (`patrols.rs`).
     pub(in crate::world) fn vox_fight_leash_hook(&mut self, e: &EntityBase, m: &mut MobBase, ax: &AnimalCtx) {
         let Some(t) = m.attack_target else { return };
-        if !is_guard(ax) || self.vox.as_ref().is_some_and(|v| v.rt.assign.get(&e.id) == Some(&t)) {
+        let Some(vox) = self.vox.as_ref() else { return };
+        if !is_guard(ax) || vox.rt.assign.get(&e.id) == Some(&t) {
+            return;
+        }
+        // (a patrol out at night fights inside its own leash, round its leader: `patrols.rs`)
+        let cfg = vox.cfg.clone();
+        if ax.vil.vox.as_deref().is_some_and(|v| self.vox_out_on_patrol(&cfg, v)) {
             return;
         }
         let Some((tx, ty, tz, ..)) = self.target_body(t) else { return };

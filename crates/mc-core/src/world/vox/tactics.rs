@@ -326,11 +326,7 @@ impl World {
             }
             _ => (false, false, false, false),
         };
-        let tod = (self.day_time % 24000) as i32;
-        let on_patrol = cfg.parts.patrols_on()
-            && v.guard.as_ref().is_some_and(|g| g.patrol != 0 && !g.garrison)
-            && tod >= cfg.guard_patrol_start
-            && tod < cfg.guard_patrol_end;
+        let on_patrol = self.vox_out_on_patrol(&cfg, v);
         // the cell beside the post block a guard stands on (found per look: 12 block reads at most)
         let post = v.job.map(|p| self.vox_approach((p[0], p[1], p[2]))).map(|p| [p.0, p.1, p.2]);
         Some(Sit {
@@ -348,6 +344,12 @@ impl World {
             target_creeper: creeper,
             target_on_other: on_other,
         })
+    }
+
+    /// A patrol member out with its patrol at night (the patrol's leader rules its place and its leash, `patrols.rs`).
+    pub(in crate::world) fn vox_out_on_patrol(&self, cfg: &VoxConfig, v: &VoxVillager) -> bool {
+        let tod = (self.day_time % 24000) as i32;
+        cfg.parts.patrols_on() && v.guard.as_ref().is_some_and(|g| g.patrol != 0 && !g.garrison) && tod >= cfg.guard_patrol_start && tod < cfg.guard_patrol_end
     }
 
     fn vox_tactics_put(&mut self, id: u64, t: Option<Fight>) {
@@ -408,8 +410,8 @@ impl World {
         }
         let Some(s) = self.vox_tactics_sit(e, l, ax, tid) else {
             if let Some(r) = rec {
-                // (a step out of a lit fuse under way is the guard's own, whatever its enemy: kept to its end)
-                let keep = r.back.filter(|b| b.1 > now).map(|b| Fight { back: Some(b), intent: Intent::Evade, seen: now, ..Default::default() });
+                // (a step out of a blast under way and an archer's walk to a line of sight are the guard's own, whatever the stance: kept to their end)
+                let keep = (r.back.is_some() || r.go.is_some()).then_some(Fight { back: r.back, go: r.go, intent: r.intent, target: r.target, seen: now, ..Default::default() });
                 self.vox_tactics_put(e.id, keep);
             }
             return;
