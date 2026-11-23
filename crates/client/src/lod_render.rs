@@ -25,7 +25,7 @@ use mc_lod::zoom::{select_planned, ZoomSel};
 use crate::lod_horizon::{HorizonCtl, HorizonStats};
 use mc_lod::horizon::Vis;
 use mc_lod::hash::{FxMap, FxSet};
-use mc_lod::{JobPool, SectionKey};
+use mc_lod::{JobPool, RegionId, SectionKey};
 
 /// Meshes taken from the workers and handed to the target in one [`LodView::update`] (V2-2; [`LEGACY_MAX_UPLOADS`] with `MC_LOD_V22=0`). LOD load-in: 128 (was 32):
 /// on a warm cache the count was the cap of the whole load-in (32 a tick = 640 sections a second with the mesh workers idle: 34 s to fill the view); the time
@@ -299,6 +299,16 @@ pub struct LodView {
     wanted_set: FxSet<Node>,
     /// The leaves of the plan (the nodes the selection draws when everything is there).
     leaves: FxSet<Node>,
+    /// The leaves of the applied plan in the plan's order (LOD memory audit M10: the next plan is compared with it before anything is rebuilt).
+    plan_leaves: Vec<Node>,
+    /// LOD memory audit M9: finished meshes taken from the workers and not handed to the target yet (the latest result of a section wins); they go nearest
+    /// first within the upload budget. A section stays in `queued` until its result leaves this map.
+    pending_meshes: FxMap<SectionKey, MeshResult>,
+    /// Whether the mesh workers are held back because `pending_meshes` is more than two updates' worth.
+    meshes_paused: bool,
+    /// LOD memory audit M2: nodes of the plan whose region file the store's budget deleted and whose plan lists no section yet: they are not "ready and
+    /// empty" (the coarser ancestor stays drawn) until a plan lists sections for them again.
+    evicted_nodes: FxSet<Node>,
     /// The nodes the target was told are ready.
     ready_nodes: FxSet<Node>,
     /// LOD keep-cache: the nodes of the plan with every section resident and none stale (`ready_nodes` also holds sticky nodes: ready with some sections missing).
@@ -362,6 +372,10 @@ impl LodView {
             wanted: Vec::new(),
             wanted_set: FxSet::default(),
             leaves: FxSet::default(),
+            plan_leaves: Vec::new(),
+            pending_meshes: FxMap::default(),
+            meshes_paused: false,
+            evicted_nodes: FxSet::default(),
             ready_nodes: FxSet::default(),
             full_nodes: FxSet::default(),
             ready_strict: FxSet::default(),
@@ -472,6 +486,28 @@ impl LodView {
         }
     }
 
+    /// LOD memory audit M2: the store's budget deleted these region files (`LodStore::take_evicted_view`): the nodes of the plan and the answered nodes whose
+    /// sections lived in them are asked for again (their answer, landing and held version are forgotten) and, while a plan lists no section for them, are not
+    /// ready (before: "ready but empty", a hole in the coarse fallback that nothing ever filled). What is resident of them stays drawn (the sticky rule).
+    pub fn note_evicted(&mut self, regions: &[RegionId], dim: i8) {
+        if regions.is_empty() {
+            return;
+        }
+        let set: FxSet<RegionId> = regions.iter().copied().collect();
+        let hit = |n: &Node| set.contains(&SectionKey::new(dim, n.level, n.x, 0, n.z).region());
+        let mut nodes: Vec<Node> = self.wanted.iter().map(|(n, _)| *n).filter(|n| hit(n)).collect();
+        nodes.extend(self.answered.iter().copied().filter(|n| hit(n)));
+        for n in nodes {
+            self.answered.remove(&n);
+            self.landed.remove(&n);
+            self.stale_nodes.remove(&n);
+            self.have.remove(&n);
+            self.evicted_nodes.insert(n);
+            self.touched.insert(n);
+        }
+        self.dirty = true;
+    }
+
     /// LOD-SERVER-CACHE: up to `max` nodes of the plan the server has not answered for and `skip` does not exclude (asked already), coarsest first as the plan
     /// lists them, each with the column version of what the cache holds.
     pub fn asks(&self, skip: &dyn Fn(Node) -> bool, max: usize) -> Vec<(Node, u32)> {
@@ -564,6 +600,12 @@ impl LodView {
         self.meshes.cancel_queued();
         self.plans.cancel_queued();
         self.queued.clear();
+        self.pending_meshes.clear();
+        self.evicted_nodes.clear();
+        self.plan_leaves.clear();
+        if std::mem::take(&mut self.meshes_paused) {
+            self.meshes.set_paused(false);
+        }
         self.stale.clear();
         self.versions.clear();
         self.wanted.clear();
@@ -649,16 +691,22 @@ impl LodView {
     /// LOD-KEEP-DETAIL: puts the queued mesh jobs in order for the camera's new place without dropping them (only the jobs of sections that are neither in the plan
     /// nor resident go: their result would be thrown away anyway).
     fn reprioritize_queue(&mut self, cam: (f64, f64)) {
+        // (LOD memory audit M10: the priorities are worked out here from a snapshot of the queued tags, outside the pool's lock; the pool only looks them up
+        // while it puts the heap in order again, so the workers are not held for `prio_of` of the whole queue)
+        let tags = self.meshes.queued_tags();
+        let mut new: FxMap<u64, Option<u64>> = FxMap::default();
+        new.reserve(tags.len());
         let mut gone: Vec<SectionKey> = Vec::new();
-        let this = &*self;
-        let (kept, _) = this.meshes.reprioritize(|tag| {
+        for tag in tags {
             let key = SectionKey::from_raw(tag);
-            if !this.wanted_set.contains(&Node::of_key(key)) && !this.layers.contains(key) {
+            if !self.wanted_set.contains(&Node::of_key(key)) && !self.layers.contains(key) {
                 gone.push(key);
-                return None;
+                new.insert(tag, None);
+            } else {
+                new.insert(tag, Some(self.prio_of(key, cam)));
             }
-            Some(this.prio_of(key, cam))
-        });
+        }
+        let (kept, _) = self.meshes.apply_priorities(&new);
         for k in gone {
             self.queued.remove(&k);
             self.redo.remove(&k);
@@ -677,6 +725,11 @@ impl LodView {
     /// One tick of work. `cam` is the camera's block x and z; `changed` the cache's notes (`LodIngest::take_changed`).
     pub fn update(&mut self, now: Instant, cam: (f64, f64), p: &ViewParams, changed: &[SectionKey], target: &mut dyn LodTarget) {
         self.max_distance = p.max_distance;
+        // 0. LOD memory audit M2: region files the store's budget deleted (a tiny lock; never waits on store I/O)
+        let evicted = self.store.take_evicted_view();
+        if !evicted.is_empty() {
+            self.note_evicted(&evicted, p.dim);
+        }
         // 1. changed sections: a resident one is meshed again (and its resident neighbours, whose boundary faces may differ); new ones wait for a plan
         for &k in changed {
             if k.dim() != p.dim {
@@ -736,53 +789,77 @@ impl LodView {
             self.horizon_tick(now, cam);
             self.prof[1] += t.elapsed().as_nanos() as u64;
         }
-        // 4. finished meshes, within the budget (V2-2: a count, bytes and a time; before: 6 meshes and 1 MiB)
+        // 4. finished meshes: all of them are taken from the workers into `pending_meshes` (LOD memory audit M9: the latest result of a section wins, results
+        // nobody wants any more are dropped at once), and handed to the target nearest first within the budget (V2-2: a count, bytes and a time; before: 6 meshes and 1 MiB)
+        for r in self.meshes.poll_many(usize::MAX) {
+            self.stats.mesh_ns += r.ns;
+            if !self.mesh_threads.contains(&r.thread) {
+                self.mesh_threads.insert(r.thread.clone());
+            }
+            if !(self.wanted_set.contains(&Node::of_key(r.key)) || self.layers.contains(r.key)) {
+                self.queued.remove(&r.key);
+                self.redo.remove(&r.key);
+                continue;
+            }
+            // (a result of a section that waits already is replaced: the later one was made from the later data. Versions are content hashes, no order)
+            self.pending_meshes.insert(r.key, r);
+        }
         let (max_uploads, max_bytes) = if v22() { (MAX_UPLOADS, MAX_UPLOAD_BYTES) } else { (LEGACY_MAX_UPLOADS, LEGACY_MAX_UPLOAD_BYTES) };
         let spent = Instant::now();
         let mut bytes = 0usize;
         let mut taken = 0usize;
-        while taken < max_uploads && bytes < max_bytes && (taken == 0 || !v22() || spent.elapsed() < UPLOAD_TIME) {
-            let Some(r) = self.meshes.poll() else { break };
-            self.queued.remove(&r.key);
-            self.stats.mesh_ns += r.ns;
-            self.mesh_threads.insert(r.thread);
-            let relevant = self.wanted_set.contains(&Node::of_key(r.key)) || self.layers.contains(r.key);
-            // (the data changed while this job ran: it is meshed again; this result is still used, it is the best picture until the new one is there)
-            if self.redo.remove(&r.key) && relevant {
-                self.request(r.key, cam);
-            }
-            if !relevant {
-                continue;
-            }
-            match r.mesh {
-                Some(m) => {
-                    bytes += m.quads() * 8;
-                    self.stale.remove(&r.key);
-                    if self.layers.contains(r.key) && self.versions.get(&r.key) == Some(&r.version) {
-                        self.touched.insert(Node::of_key(r.key));
-                        continue; // (the same content: nothing to send)
-                    }
-                    self.versions.insert(r.key, r.version);
-                    taken += 1; // (only real hand-overs spend the budget, not stale or repeated results)
-                    if m.is_empty() {
-                        target.remove(r.key);
-                    } else {
-                        target.upload(r.key, Arc::new(m));
-                        self.stats.uploads += 1;
-                    }
-                    self.layers.add(r.key);
+        if !self.pending_meshes.is_empty() {
+            let mut order: std::collections::BinaryHeap<std::cmp::Reverse<(u64, u64)>> =
+                self.pending_meshes.keys().map(|&k| std::cmp::Reverse((self.prio_of(k, cam), k.raw()))).collect();
+            while taken < max_uploads && bytes < max_bytes && (taken == 0 || !v22() || spent.elapsed() < UPLOAD_TIME) {
+                let Some(std::cmp::Reverse((_, raw))) = order.pop() else { break };
+                let Some(r) = self.pending_meshes.remove(&SectionKey::from_raw(raw)) else { continue };
+                self.queued.remove(&r.key);
+                let relevant = self.wanted_set.contains(&Node::of_key(r.key)) || self.layers.contains(r.key);
+                // (the data changed while this job ran: it is meshed again; this result is still used, it is the best picture until the new one is there)
+                if self.redo.remove(&r.key) && relevant {
+                    self.request(r.key, cam);
                 }
-                None => {
-                    if self.layers.contains(r.key) {
-                        taken += 1;
-                        target.remove(r.key);
-                        self.layers.remove(r.key);
-                        self.versions.remove(&r.key);
-                        self.ready_strict.insert(Node::of_key(r.key));
+                if !relevant {
+                    continue;
+                }
+                match r.mesh {
+                    Some(m) => {
+                        self.stale.remove(&r.key);
+                        if self.layers.contains(r.key) && self.versions.get(&r.key) == Some(&r.version) {
+                            self.touched.insert(Node::of_key(r.key));
+                            continue; // (the same content: nothing to send, and nothing spent of the byte budget: M7)
+                        }
+                        bytes += m.quads() * 8;
+                        self.versions.insert(r.key, r.version);
+                        taken += 1; // (only real hand-overs spend the budget, not stale or repeated results)
+                        if m.is_empty() {
+                            target.remove(r.key);
+                        } else {
+                            target.upload(r.key, Arc::new(m));
+                            self.stats.uploads += 1;
+                        }
+                        self.layers.add(r.key);
+                    }
+                    None => {
+                        if self.layers.contains(r.key) {
+                            taken += 1;
+                            target.remove(r.key);
+                            self.layers.remove(r.key);
+                            self.versions.remove(&r.key);
+                            self.ready_strict.insert(Node::of_key(r.key));
+                        }
                     }
                 }
+                self.touched.insert(Node::of_key(r.key));
             }
-            self.touched.insert(Node::of_key(r.key));
+        }
+        // (M9: more than two updates' worth waiting: the workers take no new job until the hand-over has caught up; a running job still delivers)
+        let waiting_bytes: usize = self.pending_meshes.values().map(|r| r.mesh.as_ref().map_or(0, |m| m.quads() * 8)).sum();
+        let hold = self.pending_meshes.len() > 2 * max_uploads || waiting_bytes > 2 * max_bytes;
+        if hold != self.meshes_paused {
+            self.meshes_paused = hold;
+            self.meshes.set_paused(hold);
         }
         // 4b. uploads the target had to drop are not resident: the node stays unready (the walk draws the coarser parent) and the next plan asks again
         for k in target.take_failed() {
@@ -844,13 +921,46 @@ impl LodView {
             }
             self.queue_cam = Some(cam);
         }
-        // (the nodes answered before this plan started are in its key lists now)
-        self.landed.retain(|_, s| *s > r.seq);
+        // (the nodes answered before this plan started are in its key lists now; their readiness may change, so they are checked)
+        let mut landed_in_plan: Vec<Node> = Vec::new();
+        self.landed.retain(|n, s| {
+            if *s > r.seq {
+                true
+            } else {
+                landed_in_plan.push(*n);
+                false
+            }
+        });
+        self.touched.extend(landed_in_plan);
         self.have = r.nodes.iter().zip(r.have.iter()).map(|((n, _), v)| (*n, *v)).collect();
-        self.wanted_set = r.nodes.iter().map(|(n, _)| *n).collect();
-        self.node_index = r.nodes.iter().enumerate().map(|(i, (n, _))| (*n, i)).collect();
-        self.leaves = r.leaves.iter().copied().collect();
-        self.wanted = r.nodes;
+        // (LOD memory audit M10: a plan is compared with the applied one before anything is rebuilt. The sets and indexes are rebuilt only when the node list
+        // changed, only the nodes whose key list is new or changed are checked for readiness again (before: every node of the plan, every plan), and the leaves are
+        // rebuilt only when they changed)
+        let same_nodes = self.wanted == r.nodes;
+        let same_leaves = self.plan_leaves == r.leaves;
+        if !same_nodes {
+            for (n, keys) in &r.nodes {
+                let same = self.node_index.get(n).is_some_and(|&i| self.wanted[i].1 == *keys);
+                if !same {
+                    self.touched.insert(*n);
+                }
+            }
+            self.wanted_set = r.nodes.iter().map(|(n, _)| *n).collect();
+            self.node_index = r.nodes.iter().enumerate().map(|(i, (n, _))| (*n, i)).collect();
+            self.wanted = r.nodes;
+        }
+        if !same_leaves {
+            self.leaves = r.leaves.iter().copied().collect();
+            self.plan_leaves = r.leaves.clone();
+        }
+        // (M2: an evicted node that has sections in the plan again is as any other; one that left the plan is forgotten: it is asked for when it comes back)
+        if !self.evicted_nodes.is_empty() {
+            let done: Vec<Node> = self.evicted_nodes.iter().copied().filter(|n| self.node_index.get(n).is_none_or(|&i| !self.wanted[i].1.is_empty())).collect();
+            for n in done {
+                self.evicted_nodes.remove(&n);
+                self.touched.insert(n);
+            }
+        }
         // (SESSION-AUDIT 1115: an answer is kept only for the nodes of the plan, or that landed after it started; the store's budget may delete the
         // files of a node that left the plan, and a node that comes back must be asked for again, not drawn empty. The server answers `Same` when it is still there)
         let (wanted_set, landed) = (&self.wanted_set, &self.landed);
@@ -865,6 +975,7 @@ impl LodView {
             self.versions.remove(&k);
             self.stale.remove(&k);
             self.ready_strict.insert(Node::of_key(k));
+            self.touched.insert(Node::of_key(k));
             self.stats.removed += 1;
         }
         // what is not resident yet (the pool's priority puts the ancestors first, then the nearest), and what changed under the old meshes
@@ -881,8 +992,9 @@ impl LodView {
             target.ready(n, false);
         }
         self.full_nodes.retain(|n| self.wanted_set.contains(n));
-        self.ready_gen += 1;
-        self.check_all = true;
+        if !(same_nodes && same_leaves) {
+            self.ready_gen += 1;
+        }
     }
 
     /// Queues a mesh job for every wanted section that is not resident or changed under its mesh (the queue was cleared before).
@@ -931,7 +1043,8 @@ impl LodView {
         let candidates: Vec<usize> = if all { (0..self.wanted.len()).collect() } else { touched.iter().filter_map(|n| self.node_index.get(n).copied()).collect() };
         for i in candidates {
             let (n, keys) = &self.wanted[i];
-            let full = keys.iter().all(|k| self.layers.contains(*k)) && self.settled(n);
+            // (M2: a node whose file the budget deleted and whose plan lists nothing is not complete: it is not "ready and empty")
+            let full = keys.iter().all(|k| self.layers.contains(*k)) && self.settled(n) && !(keys.is_empty() && self.evicted_nodes.contains(n));
             // (LOD-KEEP-DETAIL: a ready node with resident sections stays ready while new keys of it load or its data is revalidated: it keeps drawing its old
             // meshes until the replacement is there, instead of pulling its whole parent square back to a coarser ancestor. It goes when it leaves the plan,
             // or lost a resident section for good)
@@ -1426,6 +1539,217 @@ mod tests {
         assert!(rec.ready.contains(&origin));
         view.node_landed(origin);
         assert!(view.asks(&|_| false, 10).is_empty());
+    }
+
+    /// A section of voxels that mesh to a great many quads (a 3D checkerboard: nothing merges).
+    fn checker(key: SectionKey) -> Section {
+        let table = mc_core::lod_vox::class_table();
+        let mut v = vec![0u32; mc_lod::SECTION_VOLUME];
+        for y in 0..32 {
+            for z in 0..32 {
+                for x in 0..32 {
+                    if (x + y + z) % 2 == 0 {
+                        v[voxel::index(x, y, z)] = voxel::pack(STONE << 4, 1, 0xF0);
+                    }
+                }
+            }
+        }
+        Section::from_voxels(key, Source::Real, 1, v, table)
+    }
+
+    /// Hands finished results to the view's channel as if its workers made them, one every 15 ms (so they arrive in this order), and waits until all are in.
+    fn inject(view: &LodView, results: Vec<MeshResult>) {
+        for r in results {
+            view.meshes.submit(0, move || r);
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let t0 = Instant::now();
+        while view.meshes.pending() > 0 {
+            assert!(t0.elapsed() < Duration::from_secs(20), "the injected results never finished");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+
+    /// LOD memory audit M7: a result that changes nothing (a neighbour or mip re-mesh with the same content) does not spend the upload byte budget: the real
+    /// hand-over behind it still goes in the same update.
+    #[test]
+    fn results_that_change_nothing_do_not_eat_the_upload_byte_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        let all: Vec<SectionKey> = (-3..=3).flat_map(|x| (-3..=3).map(move |z| SectionKey::new(0, 0, x, 0, z))).collect();
+        for k in &all {
+            ing.store().put(&checker(*k)).unwrap();
+        }
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(300.0, None);
+        settle(&mut view, &mut rec, (0.0, 0.0), &p);
+        // (the farthest resident section gets new content; the others are made again from the same content, and all of them are nearer)
+        let mut resident: Vec<SectionKey> = all.iter().copied().filter(|k| view.is_resident(*k)).collect();
+        resident.sort_by_key(|k| LodView::priority(*k, (0.0, 0.0)));
+        assert!(resident.len() >= 6, "{} sections are resident", resident.len());
+        let last = resident.pop().unwrap();
+        let noops: Vec<SectionKey> = resident.into_iter().filter(|k| LodView::priority(*k, (0.0, 0.0)) < LodView::priority(last, (0.0, 0.0))).collect();
+        assert!(noops.len() >= 4);
+        let h = ing.store_handle();
+        ing.store().put(&ground(last, 12)).unwrap();
+        let mut results: Vec<MeshResult> = noops.iter().map(|k| mesh_job(&h, &SectionCache::default(), *k)).collect();
+        let total: usize = results.iter().map(|r| r.mesh.as_ref().map_or(0, |m| m.quads() * 8)).sum();
+        assert!(total > MAX_UPLOAD_BYTES, "the no-op results alone are over the byte budget ({total} bytes)");
+        // (the new content is the farthest of them: it comes after all the no-ops)
+        results.push(mesh_job(&h, &SectionCache::default(), last));
+        let before = rec.uploads.iter().filter(|u| **u == last).count();
+        inject(&view, results);
+        view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
+        assert_eq!(rec.uploads.iter().filter(|u| **u == last).count(), before + 1, "the new content is handed over in the same update");
+    }
+
+    /// LOD memory audit M9: the results of one update go nearest first, whatever order they finished in, and a later result of a section replaces an
+    /// earlier one that still waited.
+    #[test]
+    fn finished_meshes_go_nearest_first_and_a_later_result_of_a_section_replaces_the_waiting_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, -3, 3, -3, 3, 8);
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(200.0, None);
+        settle(&mut view, &mut rec, (0.0, 0.0), &p);
+        let (near, far) = (SectionKey::new(0, 0, 0, 0, 0), SectionKey::new(0, 0, 1, 0, 1));
+        assert!(view.is_resident(near) && view.is_resident(far));
+        let h = ing.store_handle();
+        let mut results = Vec::new();
+        ing.store().put(&ground(far, 10)).unwrap();
+        results.push(mesh_job(&h, &SectionCache::default(), far));
+        ing.store().put(&ground(near, 10)).unwrap();
+        results.push(mesh_job(&h, &SectionCache::default(), near));
+        // (the far section again, from newer data, after the near one)
+        ing.store().put(&ground(far, 14)).unwrap();
+        let newest = mesh_job(&h, &SectionCache::default(), far);
+        let newest_version = newest.version;
+        results.push(newest);
+        let seen = rec.uploads.len();
+        inject(&view, results);
+        view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
+        assert_eq!(&rec.uploads[seen..], &[near, far], "nearest first, one upload for the far section");
+        assert_eq!(view.versions[&far], newest_version, "the later result is the one shown");
+        assert!(view.pending_meshes.is_empty());
+    }
+
+    /// LOD memory audit M9: more than two updates' worth of finished meshes waiting holds the mesh workers back; they go on when the hand-over caught up.
+    #[test]
+    fn a_pile_of_finished_meshes_holds_the_workers_until_the_hand_over_caught_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        let mut view = LodView::new(ing.store_handle());
+        view.plan_in_flight = true; // (no plan comes back and replaces the made-up nodes)
+        let mut rec = Rec::default();
+        let p = params(300.0, None);
+        let max = if v22() { MAX_UPLOADS } else { LEGACY_MAX_UPLOADS };
+        for x in 0..(max as i32 * 3 + 20) {
+            let k = SectionKey::new(0, 0, 1000 + x, 0, 0);
+            view.wanted_set.insert(Node::of_key(k));
+            view.queued.insert(k);
+            view.pending_meshes.insert(k, MeshResult { key: k, version: x as u32 + 1, mesh: Some(SectionMesh::default()), thread: String::new(), ns: 0 });
+        }
+        view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
+        assert!(view.pending_meshes.len() > 2 * max, "at most {max} are handed over an update, {} wait", view.pending_meshes.len());
+        assert!(view.meshes_paused, "the workers are held back");
+        let t0 = Instant::now();
+        while !view.pending_meshes.is_empty() {
+            view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
+            assert!(t0.elapsed() < Duration::from_secs(20), "the hand-over never caught up");
+        }
+        assert!(!view.meshes_paused, "the workers go on");
+        assert!(view.queued.is_empty());
+    }
+
+    /// LOD memory audit M10: a plan that lists what the applied one did changes nothing: no node is checked or flipped again and the walk's generation stays.
+    #[test]
+    fn a_plan_equal_to_the_applied_one_changes_no_readiness() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, -2, 2, -2, 2, 8);
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(300.0, None);
+        settle(&mut view, &mut rec, (0.0, 0.0), &p);
+        let (generation, plans, flips, unready) = (view.ready_generation(), view.stats().plans, view.stats().ready_flips, rec.unready.len());
+        let ready_before = rec.ready.clone();
+        view.dirty = true;
+        let later = Instant::now() + Duration::from_secs(5);
+        let t0 = Instant::now();
+        loop {
+            view.update(later, (0.0, 0.0), &p, &[], &mut rec);
+            if view.stats().plans > plans && !view.plan_in_flight {
+                break;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(20), "no plan came back");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(view.ready_generation(), generation, "the same plan: the same generation");
+        assert_eq!((view.stats().ready_flips, rec.unready.len()), (flips, unready));
+        assert_eq!(rec.ready, ready_before);
+        assert!(view.touched.is_empty() && !view.check_all, "nothing was left to check");
+    }
+
+    /// LOD memory audit M2 (gated, a server fills the cache): the nodes of an evicted region file are asked for again, with no held version.
+    #[test]
+    fn an_evicted_region_makes_the_nodes_in_it_asked_for_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        let mut view = LodView::new(ing.store_handle());
+        view.set_gated(true);
+        let mut rec = Rec::default();
+        let p = params(150.0, None);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, _| v.stats().wanted_nodes > 0);
+        let nodes = view.plan_nodes();
+        put_ground(&ing, 0, 0, 0, 0, 0, 8);
+        for n in &nodes {
+            view.node_landed(*n);
+        }
+        let origin = Node { level: 0, x: 0, z: 0 };
+        let key = SectionKey::new(0, 0, 0, 0, 0);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |_, r| r.ready.contains(&origin) && r.uploads.contains(&key));
+        assert!(view.asks(&|_| false, 10_000).is_empty(), "everything is answered");
+        // the budget deletes the file the origin lives in
+        let region = key.region();
+        view.note_evicted(&[region], 0);
+        let asks = view.asks(&|_| false, 10_000);
+        assert!(asks.iter().any(|a| a.0 == origin && a.1 == 0), "the origin is asked for again, nothing held");
+        assert!(asks.iter().all(|a| SectionKey::new(0, a.0.level, a.0.x, 0, a.0.z).region() == region), "only the nodes of that file");
+        assert!(!view.answered.contains(&origin) && !view.landed.contains_key(&origin));
+        // another dimension's file, or none: nothing happens
+        let before = view.asks(&|_| false, 10_000).len();
+        view.note_evicted(&[RegionId { dim: 1, x: 0, z: 0 }], 0);
+        view.note_evicted(&[], 0);
+        assert_eq!(view.asks(&|_| false, 10_000).len(), before);
+        // the server answers again
+        view.node_landed(origin);
+        assert!(!view.asks(&|_| false, 10_000).iter().any(|a| a.0 == origin));
+    }
+
+    /// LOD memory audit M2: a node that was ready and empty and whose file the budget deleted is not "ready and empty" (a hole in the coarse fallback): the node
+    /// is not ready until a plan lists its sections again.
+    #[test]
+    fn an_evicted_empty_node_is_not_ready_until_its_sections_are_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(150.0, None);
+        let origin = Node { level: 0, x: 0, z: 0 };
+        let key = SectionKey::new(0, 0, 0, 0, 0);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |_, r| r.ready.contains(&origin));
+        assert!(view.evicted_nodes.is_empty());
+        view.note_evicted(&[key.region()], 0);
+        view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
+        assert!(!rec.ready.contains(&origin), "no longer ready and empty");
+        assert!(rec.unready.contains(&origin));
+        // the data is back: a plan lists it, the section is meshed and the node is ready again
+        put_ground(&ing, 0, 0, 0, 0, 0, 8);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, r| r.ready.contains(&origin) && r.uploads.contains(&key) && v.evicted_nodes.is_empty());
     }
 
     #[test]
