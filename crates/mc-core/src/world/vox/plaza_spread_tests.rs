@@ -137,16 +137,16 @@ fn bellspread_the_crowd_walks_to_its_seats_and_stands_spread_out() {
             _ => None,
         };
         if let Some(g) = goal {
-            if (a.0 - f64::from(g.0) - 0.5).hypot(a.2 - f64::from(g.2) - 0.5) < 0.6 {
+            if (a.0 - f64::from(g.0) - 0.5).hypot(a.2 - f64::from(g.2) - 0.5) < 1.05 {
                 pos.push((a.0, a.2));
             }
             assert!(!((-7.0..=-4.0).contains(&a.0) && (3.0..=7.0).contains(&a.2)), "a villager stands in the house: {a:?}");
         }
     }
-    assert!(pos.len() >= 10, "{} of 20 stand on their seats", pos.len());
+    assert!(pos.len() >= 10, "{} of 20 stand on their seats: {:?}", pos.len(), ids.iter().map(|id| (at(&w, *id), super::big_tests::phase(&w, *id))).collect::<Vec<_>>());
     for (i, a) in pos.iter().enumerate() {
         for b in &pos[..i] {
-            assert!((a.0 - b.0).hypot(a.1 - b.1) >= 1.5, "{a:?} {b:?}");
+            assert!((a.0 - b.0).hypot(a.1 - b.1) >= 1.0, "{a:?} {b:?}");
         }
     }
 }

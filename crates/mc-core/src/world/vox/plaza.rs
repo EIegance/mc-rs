@@ -161,13 +161,17 @@ fn seat_capacity(cells: &[[i32; 3]], heart: [i32; 3], keep: i32) -> usize {
 impl World {
     /// A cell of the meeting area: solid ground that is not farmland, a cactus or a fence, free feet and head room (an unloaded cell is not).
     fn plaza_cell_ok(&mut self, x: i32, y: i32, z: i32) -> bool {
+        self.plaza_cell_ok_roof(x, y, z, true)
+    }
+
+    fn plaza_cell_ok_roof(&mut self, x: i32, y: i32, z: i32, roof: bool) -> bool {
         let below = self.vox_block(x, y - 1, z);
         if below <= 0 || matches!(below, 60 | 81 | 85 | 107 | 113 | 139) || !crate::block::by_id(below).is_some_and(|b| b.is_solid) {
             return false;
         }
         let free = |id: i32| id == 0 || (super::scan::passable(id) && !matches!(id, 30 | 51 | 90));
         let feet = self.vox_block(x, y, z);
-        free(feet) && free(self.vox_block(x, y + 1, z)) && !self.plaza_roofed(x, y, z)
+        free(feet) && free(self.vox_block(x, y + 1, z)) && !(roof && self.plaza_roofed(x, y, z))
     }
 
     /// A roof over the cell within 8 blocks above the head (VOX-BELL-SPREAD: the inside of a house, an arcade, a porch is no meeting ground; leaves are not a roof).
@@ -189,7 +193,8 @@ impl World {
         let floor = self.vox_bell_floor(hc0);
         let (hc, start) = if floor != hc0 { ((hc0.0, floor.1, hc0.2), floor) } else { (hc0, self.vox_approach(hc0)) };
         let mut cells: Vec<[i32; 3]> = Vec::new();
-        if !self.plaza_cell_ok(start.0, start.1, start.2) {
+        // (the cell under a hanging bell is covered by its frame: the start is not roof-checked)
+        if !self.plaza_cell_ok_roof(start.0, start.1, start.2, false) {
             return cells;
         }
         let mut seen: HashSet<(i32, i32)> = HashSet::new();
