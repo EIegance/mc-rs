@@ -684,7 +684,7 @@ mod tests {
         let g = |at: usize| f32::from_le_bytes(c[at..at + 4].try_into().unwrap());
         assert_eq!([g(UNIFORM_OFF_DYN_CONES), g(UNIFORM_OFF_DYN_CONES + 4), g(UNIFORM_OFF_DYN_CONES + 8), g(UNIFORM_OFF_DYN_CONES + 12)], [0.0, 0.0, 1.0, 28.0]);
         assert_eq!(g(UNIFORM_OFF_DYN_CONES + 28), 0.0);
-        assert_eq!(UNIFORM_SIZE, UNIFORM_OFF_DYN_CONES + 512 + 16, "the cones, then the seam lane");
+        assert_eq!(UNIFORM_OFF_ATMOS, UNIFORM_OFF_DYN_CONES + 512 + 16, "the cones, then the seam lane, then the atmosphere block");
     }
 
     #[test]
@@ -867,10 +867,11 @@ mod tests {
         let mut b = [0u8; UNIFORM_SIZE];
         set_seam_lane(&mut b, None);
         assert!(b[UNIFORM_OFF_SEAM..].iter().all(|v| *v == 0));
+        assert_eq!(UNIFORM_OFF_ATMOS + crate::atmos::BYTES, UNIFORM_SIZE, "the atmosphere block is the last of the block (ATM-4)");
         set_seam_lane(&mut b, Some([-32.0, -48.0, 96.0, 112.0]));
         let f = |at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
         assert_eq!([f(UNIFORM_OFF_SEAM), f(UNIFORM_OFF_SEAM + 4), f(UNIFORM_OFF_SEAM + 8), f(UNIFORM_OFF_SEAM + 12)], [-32.0, -48.0, 96.0, 112.0]);
-        assert_eq!(UNIFORM_OFF_SEAM + 16, UNIFORM_SIZE, "the lane is the last of the block (`Pass.seam`)");
+        assert_eq!(UNIFORM_OFF_SEAM + 16, UNIFORM_OFF_ATMOS, "the atmosphere block (ATM-4) follows the lane (`Pass.seam`)");
         let part = include_str!("../../shaders/parts/seam.wgsl");
         assert!(part.contains(&format!("const SEAM_RAMP_BLOCKS: f32 = {SEAM_RAMP_BLOCKS:.1};")));
         assert!(part.contains("clamp(1.0 - d / SEAM_RAMP_BLOCKS, 0.0, 1.0)"));
