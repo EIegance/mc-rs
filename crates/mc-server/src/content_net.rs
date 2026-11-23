@@ -45,8 +45,14 @@ impl Net {
     }
 
     /// Set (or clear) what joining clients are offered. Clients already in the game are offered the new set on their next tick.
-    pub fn set_content_offer(&mut self, offer: Option<ServerOffer>) {
+    ///
+    /// ATM-6 (live apply): a changed set is offered again to every client that listed the channel, with no rejoin and no kick; a client that cannot
+    /// use it keeps what it has. A set that gives the same packs (the same hashes) as the one a client holds sends that client nothing. Returns how
+    /// many registered clients will be sent the new offer.
+    pub fn set_content_offer(&mut self, offer: Option<ServerOffer>) -> usize {
         self.content_offer = offer.map(Arc::new);
+        let Some(offer) = &self.content_offer else { return 0 };
+        self.players.iter().filter(|p| p.content.registered && !p.content_offer.as_ref().is_some_and(|o| o.same_as(offer))).count()
     }
 
     /// `REGISTER` from player `idx`: it listed `MCRS|Content`. Nothing is sent yet; the next player tick sends the offer.
@@ -83,7 +89,16 @@ impl Net {
         if !self.players[idx].content.registered {
             return;
         }
-        let Some(offer) = self.content_offer.clone() else { return };
+        let Some(offer) = self.content_offer.clone() else {
+            // (ATM-6: the last pack was removed from a running world: a client that holds packs is told once, with an empty offer, and drops them)
+            if self.players[idx].content_offer.take().is_some() {
+                self.content_send(idx, wire::encode(&Message::Offer(Vec::new())));
+                let p = &mut self.players[idx];
+                p.content.session = None;
+                p.content.ready = false;
+            }
+            return;
+        };
         let stale = match &self.players[idx].content.session {
             None => true,
             Some(_) => !self.players[idx].content_offer.as_ref().is_some_and(|o| o.same_as(&offer)),
@@ -191,5 +206,45 @@ mod tests {
         assert!(n.players[0].content.ready);
         assert!(n.players[0].content.sent_bytes() > 0);
         let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// ATM-6: a changed offer is sent again to a client already in the game (and counted), the same hashes send nothing, and removing the last pack sends
+    /// one empty offer; a client that did not register is never counted or sent anything.
+    #[test]
+    fn a_changed_offer_reaches_a_client_in_the_game_once_and_an_unchanged_one_not_at_all() {
+        let mut n = Net::new(3, 10, 0);
+        n.net_mode = true;
+        for name in ["Alice", "Vanilla"] {
+            n.players.push(ServerPlayer::new(1, 1, name.to_string(), 0));
+        }
+        n.content_register(0, Some(&wire::register_payload()));
+        assert_eq!(n.set_content_offer(Some(offer_of(&["One"]))), 1);
+        n.content_tick(0);
+        n.content_tick(1);
+        assert_eq!(sent(&mut n, 0).len(), 1);
+        assert!(sent(&mut n, 1).is_empty());
+        // the same packs again: nobody is counted, nothing is sent
+        assert_eq!(n.set_content_offer(Some(offer_of(&["One"]))), 0);
+        n.content_tick(0);
+        assert!(sent(&mut n, 0).is_empty());
+        // another pack: counted and offered once
+        assert_eq!(n.set_content_offer(Some(offer_of(&["One", "Two"]))), 1);
+        n.content_tick(0);
+        n.content_tick(0);
+        let again = sent(&mut n, 0);
+        assert_eq!(again.len(), 1);
+        assert!(matches!(wire::decode(&again[0]), Ok(Message::Offer(items)) if items.len() == 2));
+        // the last pack removed: one empty offer, then silence
+        assert_eq!(n.set_content_offer(None), 0);
+        n.content_tick(0);
+        n.content_tick(0);
+        n.content_tick(1);
+        let gone = sent(&mut n, 0);
+        assert_eq!(gone.len(), 1);
+        assert!(matches!(wire::decode(&gone[0]), Ok(Message::Offer(items)) if items.is_empty()));
+        assert!(sent(&mut n, 1).is_empty());
+        // (a world that never had a pack sends nothing, as before)
+        n.content_tick(0);
+        assert!(sent(&mut n, 0).is_empty());
     }
 }
