@@ -5233,7 +5233,7 @@ mod tests {
             assert!(tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0));
             r.net.entities.local_ride = Some((0.98, 10.0));
             r.net.entities.ride_turn = Some((1.0, 2.0));
-            r.net.entities.vehicle_out = Some(mc_net::vehicle_channel::VehicleMove { id: 8, x: 0.0, y: 0.0, z: 0.0, yaw: 0.0, velocity: (0.0, 0.0, 0.0), flags: 0 });
+            r.net.entities.vehicle_out = Some(mc_net::vehicle_channel::VehicleMove { id: 8, x: 0.0, y: 0.0, z: 0.0, yaw: 0.0, velocity: (0.0, 0.0, 0.0), flags: 0, seq: 1 });
             r.forget_ride();
             assert_eq!(r.vehicle, None);
             assert!(r.net.entities.local_ride.is_none() && r.net.entities.ride_turn.is_none() && r.net.entities.vehicle_out.is_none());
