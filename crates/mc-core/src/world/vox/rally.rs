@@ -17,7 +17,7 @@
 //!
 //! NOT COMPILED YET (written code-only, 2026-11-21).
 
-use super::tactics::{self, Stance, Tactic};
+use super::tactics::{self, Fight, Stance};
 use super::warden::on_duty_guard;
 use super::*;
 use crate::vox_ext::beats::mix;
@@ -129,7 +129,7 @@ impl World {
             return;
         }
         let rt = &vox.rt.rally;
-        if vox.rt.tactics.of.is_empty() && rt.joined.is_empty() && rt.pose.is_empty() && rt.won.is_empty() && rt.done.is_empty() {
+        if vox.rt.tactics.fights.is_empty() && rt.joined.is_empty() && rt.pose.is_empty() && rt.won.is_empty() && rt.done.is_empty() {
             return;
         }
         self.vox_rally_expire(now);
@@ -147,7 +147,7 @@ impl World {
             .iter()
             .filter(|(_, j)| {
                 j.until <= now
-                    || !vox.rt.tactics.of.get(&j.leader).is_some_and(|t| t.stance == Stance::StandGround && now - t.seen <= 2 * tactics::BEAT)
+                    || !vox.rt.tactics.fights.get(&j.leader).is_some_and(|t| t.stance == Stance::StandGround && now - t.seen <= 2 * tactics::BEAT)
                     || self.vox_rally_mob(j.leader).is_none()
             })
             .map(|(g, _)| *g)
@@ -158,7 +158,7 @@ impl World {
         for g in stale {
             rally.joined.remove(&g);
         }
-        rally.done.retain(|l, _| tact.of.contains_key(l));
+        rally.done.retain(|l, _| tact.fights.contains_key(l));
         rally.pose.retain(|_, until| *until > now);
     }
 
@@ -180,10 +180,10 @@ impl World {
     fn vox_rally_join(&mut self, now: i64) {
         let Some(vox) = self.vox.as_ref() else { return };
         let cfg = vox.cfg.clone();
-        let mut leaders: Vec<(u64, Tactic)> = vox
+        let mut leaders: Vec<(u64, Fight)> = vox
             .rt
             .tactics
-            .of
+            .fights
             .iter()
             .filter(|(id, t)| {
                 t.stance == Stance::StandGround

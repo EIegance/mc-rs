@@ -346,7 +346,10 @@ impl Host {
         }
         c.save()?;
         let restart = report.pending_restart;
-        self.offer_content(&c);
+        let reoffered = self.offer_content(&c);
+        if reoffered > 0 {
+            notes.push(format!("{reoffered} connected client{} the changed packs now (no rejoin; one that cannot use them keeps what it has)", if reoffered == 1 { " is sent" } else { "s are sent" }));
+        }
         notes.extend(c.warnings.iter().cloned());
         self.content = Some(c);
         // (ST-4: structure odds and new structures are live for chunks that are not generated yet)
@@ -365,7 +368,7 @@ impl Host {
         mc_content::world::remove_pack(&self.dir, file)?;
         let c = mc_content::world::open_and_sync(&self.dir)?;
         if let Some(c) = &c {
-            self.offer_content(c);
+            let _ = self.offer_content(c);
         } else {
             self.server.net().set_content_offer(None);
         }
@@ -397,7 +400,8 @@ impl Host {
         self.server.set_loot(loot);
     }
 
-    fn offer_content(&mut self, c: &mc_content::WorldContent) {
+    /// Offer the world's packs to the joining clients and (ATM-6) to the connected ones whose set differs: the count of those.
+    fn offer_content(&mut self, c: &mc_content::WorldContent) -> usize {
         let offer = match mc_content::wire::ServerOffer::from_content(c) {
             Ok(o) => o,
             Err(e) => {
@@ -405,7 +409,7 @@ impl Host {
                 None
             }
         };
-        self.server.net().set_content_offer(offer);
+        self.server.net().set_content_offer(offer)
     }
 
     /// The extension `worldgen`, admin socket: store `cfg` as a version without activating it. The number of the identical one when it exists.
@@ -711,7 +715,9 @@ impl Host {
         // (the extension `content-packs`: what joining Rust clients are offered)
         if let Some(c) = &content {
             match mc_content::wire::ServerOffer::from_content(c) {
-                Ok(offer) => server.net().set_content_offer(offer),
+                Ok(offer) => {
+                    server.net().set_content_offer(offer);
+                }
                 Err(e) => crate::slog!("(content) not offered to clients: {e}"),
             }
         }

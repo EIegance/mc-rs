@@ -15,6 +15,7 @@ pub mod bell;
 pub mod clerics;
 pub mod clothing;
 pub mod combat; // VOX-COMBAT
+pub mod board; // VOX-FIGHT-RB23
 pub mod day;
 pub mod detour;
 pub mod archers;
@@ -111,6 +112,8 @@ mod warden_tests; // VOX-DOOR-WARDEN, VOX-RALLY
 mod vantage_tests;
 #[cfg(test)]
 mod fight3_tests;
+#[cfg(test)]
+mod fight_rb1_tests;
 #[cfg(test)]
 mod menace_scene_tests;
 #[cfg(test)]

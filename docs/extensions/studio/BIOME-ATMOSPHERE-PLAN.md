@@ -179,3 +179,5 @@ Order: ATM-1 -> ATM-2 -> ATM-3 -> ATM-5 (the user can build atmospheres now) -> 
 13. (User 2026-11-21, fog) **"Most opaque" (`fog.max_opacity`) is the maximum fog thickness**: 0.2 = an always see-through haze, 1.0 = the haze can fully hide distant land. **The
     distance is set by the Density, not by this.** Done in STUDIO-ATM-FIX (`docs/decisions/pending/studio-atm-fix.md`): `simple_tier` puts the fog end where the optical depth
     reaches 3 (`start + 3 / density`) and caps the haze share at `max_opacity`; the game's linear fog hides what lies past its end, so a low cap also keeps the end near the game's own.
+14. (2026-11-23) **ATM-6 done: live apply.** The Studio's Publish re-offers the changed pack to every client in the game (no rejoin, no kick; an older client keeps its 
+    profiles); an unchanged atmosphere is a no-op on the client; the last pack removed sends an empty offer that clears the atmosphere. `docs/decisions/pending/atm-6.md`.

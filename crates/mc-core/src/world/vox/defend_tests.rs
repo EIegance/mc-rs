@@ -647,11 +647,17 @@ fn hurt(w: &mut World, id: u64, hp: f32) {
 }
 
 fn duel() -> (World, u64, u64, u64) {
+    // (the D1 special cases: the rules with the `Contact` rule off, VOX-FIGHT-RB23's A/B switch)
+    super::combat::ab::OFF.with(|o| o.set(super::combat::ab::CONTACT | super::combat::ab::BOARD | super::combat::ab::STRIKE));
+    duel_at(3.5, -3.5)
+}
+
+fn duel_at(ax: f64, bx: f64) -> (World, u64, u64, u64) {
     let mut w = village_world();
     w.ambient_darkness = 11;
     let g = armed_guard(&mut w, 0.5, 0.5);
-    let a = monster(&mut w, MobKind::Zombie, 3.5, 61.0, 0.5, true);
-    let b = monster(&mut w, MobKind::Zombie, -3.5, 61.0, 0.5, true);
+    let a = monster(&mut w, MobKind::Zombie, ax, 61.0, 0.5, true);
+    let b = monster(&mut w, MobKind::Zombie, bx, 61.0, 0.5, true);
     // (the guard has a on its mind: it is the one at its feet)
     if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&g) {
         m.mob.attack_target = Some(a);
@@ -695,6 +701,50 @@ fn voxdefend_a_nearly_dead_target_is_finished_first_and_a_blow_inside_the_commit
     blow(&mut w, g, a);
     settle(&mut w, a, b, 13080, 8);
     assert_eq!(target_of(&w, g), Some(a), "after the window the next blow turns it");
+}
+
+/// VOX-FIGHT-RB23 (the `Contact` rule): the guard holds `g` in place, the zombies stand where they are put.
+fn settle_at(w: &mut World, g: u64, at: [(u64, f64); 2], from: i64, ticks: i64) {
+    for t in from..from + ticks {
+        for (id, x) in at {
+            hold(w, id, x, 0.5);
+        }
+        hold(w, g, 0.5, 0.5);
+        run(w, t, 1);
+    }
+}
+
+#[test]
+fn voxfight_rb23_a_blow_at_the_feet_turns_a_guard_whose_target_is_not_at_its_feet() {
+    let (mut w, g, a, b) = duel_at(9.5, -1.5);
+    blow(&mut w, g, b);
+    settle_at(&mut w, g, [(a, 9.5), (b, -1.5)], 13000, 8);
+    assert_eq!(target_of(&w, g), Some(b), "the zombie at its feet hit it: the guard turns");
+    assert_eq!(w.vox.as_ref().unwrap().rt.combat.retargets, 1);
+    // (no commitment window: the far zombie's blow, inside 30 ticks, does not turn it back; neither does it after)
+    blow(&mut w, g, a);
+    settle_at(&mut w, g, [(a, 9.5), (b, -1.5)], 13008, 8);
+    assert_eq!(target_of(&w, g), Some(b), "the one at its feet is fought on");
+    assert!(w.vox.as_ref().unwrap().rt.combat.switched.is_empty(), "no commitment map");
+}
+
+#[test]
+fn voxfight_rb23_the_target_at_the_feet_is_fought_until_it_is_dead_or_four_blocks_off() {
+    // a healthy target 3 blocks off, a blow from behind 2 blocks off: the target is kept
+    let (mut w, g, a, b) = duel_at(3.5, -1.5);
+    blow(&mut w, g, b);
+    settle_at(&mut w, g, [(a, 3.5), (b, -1.5)], 13000, 8);
+    assert_eq!(target_of(&w, g), Some(a), "the one at its feet is fought on");
+    // the same blow with the target 5 blocks off (knocked back): the guard turns
+    let (mut w, g, a, b) = duel_at(5.5, -1.5);
+    blow(&mut w, g, b);
+    settle_at(&mut w, g, [(a, 5.5), (b, -1.5)], 13000, 8);
+    assert_eq!(target_of(&w, g), Some(b), "past 4 blocks the contact ends");
+    // a blow from 6 blocks off (no contact) turns nobody with a target
+    let (mut w, g, a, b) = duel_at(8.5, -5.5);
+    blow(&mut w, g, b);
+    settle_at(&mut w, g, [(a, 8.5), (b, -5.5)], 13000, 8);
+    assert_eq!(target_of(&w, g), Some(a), "a blow from out of contact: the target stays");
 }
 
 #[test]

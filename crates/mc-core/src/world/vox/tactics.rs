@@ -72,6 +72,9 @@ pub const SPEED_RUN: f64 = super::guards::COMBAT_SPEED;
 pub const SPEED_HOLD: f64 = super::guards::COMBAT_SPEED;
 /// A guard this close (horizontal) to its hold cell stands still.
 pub const ARRIVE: f64 = 1.2;
+/// VOX-FIGHT-RB1: a guard with no target that stepped out of a creeper's range stays out while the creeper is within this many blocks past the range (it does not walk
+/// back to its round into the range and out again: A5's path per kill).
+pub const EVADE_HOLD: f64 = 3.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Stance {
@@ -93,10 +96,39 @@ impl Stance {
     }
 }
 
-/// One guard's record (runtime, never saved: a reload starts every guard `Free`).
+/// What moved a fighting guard last (VOX-FIGHT-RB1, review slice 1): the record's intent, in priority order. Only the debug dump and the tests read it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Intent {
+    /// No fight move this tick (the record waits for its forget).
+    #[default]
+    Idle,
+    /// Out of a creeper's blast range (a lit fuse; with no target also 6.5 from an unlit one): [`Fight::back`].
+    Evade,
+    /// An archer's walk to a line of sight on its target: [`Fight::go`].
+    Vantage,
+    /// A pinning stance (`HoldWall`, `ManWall`, `StandGround`, `FallBack`).
+    Stance,
+    /// The attack goal's own chase.
+    Chase,
+    /// No target: the watch after a fight.
+    Watch,
+}
+
+/// One guard's fight record (VOX-FIGHT-RB1, review slice 1: the `Tactic` of `vox-tactics`, generalised). The record owns a fighting guard's movement: every mover of a
+/// fight (the creeper step-out, the archer's walk to a line of sight, the stances, the watch) keeps its state here, and the one executor [`World::vox_tactics_move`]
+/// (the pursuit hook of the attack goals) or, with no target, [`World::vox_fight_idle_tick`] (the top of the schedule goal's tick) runs them in priority order; the
+/// schedule goal never runs for a guard with a target (`schedule.rs` `vox_goal_can_start`). Runtime only, never saved: a reload starts every guard `Free`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Tactic {
+pub struct Fight {
     pub stance: Stance,
+    /// What moved the guard last.
+    pub intent: Intent,
+    /// `Evade`: the cell out of the blast and the time it is kept to (one cell for the whole fuse, straight back; was `menace.back`).
+    pub back: Option<([i32; 3], i64)>,
+    /// `Vantage`: an archer's walk to a line of sight, `(target, cell, until)`; `cell == None`: no cell found, no new search before `until` (was `vantage.go`).
+    pub go: Option<super::vantage::Go>,
+    /// `Vantage`: the searches made from a cell without a line this fight (`vantage::RESEARCH`).
+    pub vantage_tries: u8,
     /// The enemy (entity id) the stance was chosen for.
     pub target: u64,
     /// The cell the stance holds or runs to.
@@ -117,8 +149,8 @@ pub struct Tactic {
 /// `VoxRuntime.tactics`.
 #[derive(Clone, Debug, Default)]
 pub struct TacticsRt {
-    /// Guard (entity id) -> its record. Only guards that fight or just fought have one.
-    pub of: std::collections::HashMap<u64, Tactic>,
+    /// Guard (entity id) -> its fight record. Only guards that fight, just fought or step out of a blast have one.
+    pub fights: std::collections::HashMap<u64, Fight>,
     pub pruned: i64,
 }
 
@@ -174,7 +206,7 @@ fn retreat(s: &Sit) -> Option<[i32; 3]> {
 }
 
 /// The fall-back, if it is due now (any stance, once per fight).
-pub fn fall_back(s: &Sit, t: &Tactic) -> Option<[i32; 3]> {
+pub fn fall_back(s: &Sit, t: &Fight) -> Option<[i32; 3]> {
     let d = horiz(s.pos, s.target);
     let creeper = s.target_creeper && s.has_bow && d <= CREEPER_BACK;
     let hurt = s.health_frac < FALL_HEALTH && d <= FALL_NEAR;
@@ -185,7 +217,7 @@ pub fn fall_back(s: &Sit, t: &Tactic) -> Option<[i32; 3]> {
 }
 
 /// The stance a free guard takes against its enemy: `(stance, cell, latest end)`, `None` to stay free. `prev` is its record so far (the cooldown).
-pub fn choose(s: &Sit, prev: &Tactic, now: i64) -> Option<(Stance, [i32; 3], i64)> {
+pub fn choose(s: &Sit, prev: &Fight, now: i64) -> Option<(Stance, [i32; 3], i64)> {
     if let Some(c) = fall_back(s, prev) {
         return Some((Stance::FallBack, c, now + FALL_TICKS));
     }
@@ -234,7 +266,7 @@ pub enum Next {
 }
 
 /// One look of a guard in a pinning stance (`t.blind` already counts this look). The fall-back is checked by the caller first.
-pub fn step(t: &Tactic, s: &Sit, now: i64) -> Next {
+pub fn step(t: &Fight, s: &Sit, now: i64) -> Next {
     if now >= t.until {
         return Next::Free(true);
     }
@@ -296,11 +328,7 @@ impl World {
             }
             _ => (false, false, false, false),
         };
-        let tod = (self.day_time % 24000) as i32;
-        let on_patrol = cfg.parts.patrols_on()
-            && v.guard.as_ref().is_some_and(|g| g.patrol != 0 && !g.garrison)
-            && tod >= cfg.guard_patrol_start
-            && tod < cfg.guard_patrol_end;
+        let on_patrol = self.vox_out_on_patrol(&cfg, v);
         // the cell beside the post block a guard stands on (found per look: 12 block reads at most)
         let post = v.job.map(|p| self.vox_approach((p[0], p[1], p[2]))).map(|p| [p.0, p.1, p.2]);
         Some(Sit {
@@ -320,14 +348,20 @@ impl World {
         })
     }
 
-    fn vox_tactics_put(&mut self, id: u64, t: Option<Tactic>) {
+    /// A patrol member out with its patrol at night (the patrol's leader rules its place and its leash, `patrols.rs`).
+    pub(in crate::world) fn vox_out_on_patrol(&self, cfg: &VoxConfig, v: &VoxVillager) -> bool {
+        let tod = (self.day_time % 24000) as i32;
+        cfg.parts.patrols_on() && v.guard.as_ref().is_some_and(|g| g.patrol != 0 && !g.garrison) && tod >= cfg.guard_patrol_start && tod < cfg.guard_patrol_end
+    }
+
+    fn vox_tactics_put(&mut self, id: u64, t: Option<Fight>) {
         let Some(vox) = self.vox.as_mut() else { return };
         match t {
             Some(t) => {
-                vox.rt.tactics.of.insert(id, t);
+                vox.rt.tactics.fights.insert(id, t);
             }
             None => {
-                vox.rt.tactics.of.remove(&id);
+                vox.rt.tactics.fights.remove(&id);
             }
         }
     }
@@ -339,7 +373,7 @@ impl World {
             return;
         }
         let now = self.time;
-        let rec = vox.rt.tactics.of.get(&e.id).copied();
+        let rec = vox.rt.tactics.fights.get(&e.id).copied();
         let Some(tid) = ax.attack_target else {
             let Some(mut t) = rec else { return };
             // the fight is over
@@ -373,23 +407,25 @@ impl World {
             // (records of guards that died or unloaded mid-fight)
             if let Some(vox) = self.vox.as_mut() {
                 vox.rt.tactics.pruned = now;
-                vox.rt.tactics.of.retain(|_, t| now - t.seen < PRUNE);
+                vox.rt.tactics.fights.retain(|_, t| now - t.seen < PRUNE);
             }
         }
         let Some(s) = self.vox_tactics_sit(e, l, ax, tid) else {
-            if rec.is_some() {
-                self.vox_tactics_put(e.id, None);
+            if let Some(r) = rec {
+                // (a step out of a blast under way and an archer's walk to a line of sight are the guard's own, whatever the stance: kept to their end)
+                let keep = (r.back.is_some() || r.go.is_some()).then_some(Fight { back: r.back, go: r.go, intent: r.intent, target: r.target, seen: now, ..Default::default() });
+                self.vox_tactics_put(e.id, keep);
             }
             return;
         };
         // a new enemy keeps the fight's memory (the used fall-back, the cooldown) and starts free
         let mut t = match rec {
             Some(t) if same => t,
-            Some(t) => Tactic { stance: Stance::Free, target: tid, since: now, fell_back: t.fell_back, no_hold_until: t.no_hold_until, ..Default::default() },
-            None => Tactic { target: tid, since: now, ..Default::default() },
+            Some(t) => Fight { stance: Stance::Free, target: tid, since: now, fell_back: t.fell_back, no_hold_until: t.no_hold_until, back: t.back, intent: t.intent, go: t.go.filter(|g| g.0 == tid), ..Default::default() },
+            None => Fight { target: tid, since: now, ..Default::default() },
         };
         t.seen = now;
-        let free = |t: &mut Tactic, cooldown: bool| {
+        let free = |t: &mut Fight, cooldown: bool| {
             t.stance = Stance::Free;
             t.since = now;
             if cooldown {
@@ -399,11 +435,11 @@ impl World {
         if t.stance == Stance::Free {
             if !same || (now - t.since) % RECONSIDER < BEAT {
                 if let Some((st, at, until)) = choose(&s, &t, now) {
-                    t = Tactic { stance: st, at, since: now, until, blind: 0, start_dist: horiz(s.pos, s.target), fell_back: t.fell_back || st == Stance::FallBack, ..t };
+                    t = Fight { stance: st, at, since: now, until, blind: 0, start_dist: horiz(s.pos, s.target), fell_back: t.fell_back || st == Stance::FallBack, ..t };
                 }
             }
         } else if let Some(c) = fall_back(&s, &t) {
-            t = Tactic { stance: Stance::FallBack, at: c, since: now, until: now + FALL_TICKS, fell_back: true, ..t };
+            t = Fight { stance: Stance::FallBack, at: c, since: now, until: now + FALL_TICKS, fell_back: true, ..t };
         } else {
             if t.stance == Stance::HoldWall {
                 t.blind = if self.mob_can_see_cached(e, l, tid) { 0 } else { t.blind + BEAT };
@@ -413,7 +449,7 @@ impl World {
                 Next::Free(cd) => free(&mut t, cd),
                 Next::Become(st) => {
                     let c = cell(s.pos);
-                    t = Tactic { stance: st, at: c, since: now, until: i64::MAX, blind: 0, ..t };
+                    t = Fight { stance: st, at: c, since: now, until: i64::MAX, blind: 0, ..t };
                 }
             }
         }
@@ -423,19 +459,42 @@ impl World {
     /// The pursuit hook of the melee and the ranged attack goal: `true` when a stance moved (or stopped) the guard this tick, so the goal's own chase is skipped.
     /// The goal still looks at the enemy, strikes within reach and shoots.
     pub(in crate::world) fn vox_tactics_move(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, ax: &AnimalCtx) -> bool {
-        // VOX-GUARD-DEFEND-2: within blast range of a creeper a guard backs off, whatever else it is fighting
-        if self.vox_menace_backoff(e, l, nav, ax) {
-            return true;
+        if self.vox.is_none() {
+            return false;
         }
-        // VOX-DOOR-WARDEN hook: a guard holding a door does not chase a monster far from it, and no stance moves it off its door
+        // VOX-FIGHT-RB1: the record's intents in priority order; the goal looks at the target all the while (also while the guard steps back from a fuse)
+        let intent = self.vox_fight_intent(e, l, nav, ax);
+        if let Some(f) = self.vox.as_mut().and_then(|v| v.rt.tactics.fights.get_mut(&e.id)) {
+            f.intent = intent;
+        }
+        intent != Intent::Chase
+    }
+
+    /// The intent that moves fighting guard `e` this tick (it is carried out here): `Chase` leaves the walk to the attack goal.
+    fn vox_fight_intent(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, ax: &AnimalCtx) -> Intent {
+        // 1. Evade (VOX-GUARD-DEFEND-2 / FIGHT-3): out of a lit fuse's blast range, whatever else the guard is fighting
+        if self.vox_menace_backoff(e, l, nav, ax, true).is_some() {
+            return Intent::Evade;
+        }
+        // 1b. VOX-DOOR-WARDEN hook: a guard holding a door does not chase a monster far from it, and no stance moves it off its door (a lit fuse still comes first)
         if self.vox_is_warden(e.id) {
-            return self.vox_warden_leash(e, l, nav, ax);
+            return if self.vox_warden_leash(e, l, nav, ax) { Intent::Stance } else { Intent::Chase };
         }
-        // VOX-GUARD-TACTICS: an archer on a creeper (or a target only it can shoot) walks to a line of sight, or stands and shoots (`vantage.rs`)
+        // 2. Vantage (VOX-GUARD-TACTICS): an archer on a creeper (or a target only it can shoot) walks to a line of sight, or stands and shoots (`vantage.rs`)
         if self.vox_vantage_move(e, l, nav, ax) {
-            return true;
+            return Intent::Vantage;
         }
-        let Some(t) = self.vox.as_ref().and_then(|v| v.rt.tactics.of.get(&e.id)).copied() else { return false };
+        // 3. the stance
+        if self.vox_stance_move(e, l, nav, ax) {
+            Intent::Stance
+        } else {
+            Intent::Chase
+        }
+    }
+
+    /// A pinning stance walks to (or holds) its cell: `true` when it moved or stopped the guard.
+    fn vox_stance_move(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, ax: &AnimalCtx) -> bool {
+        let Some(t) = self.vox.as_ref().and_then(|v| v.rt.tactics.fights.get(&e.id)).copied() else { return false };
         if !t.stance.pins() || ax.attack_target != Some(t.target) {
             return false;
         }
@@ -448,15 +507,62 @@ impl World {
         if !self.vox_walk_to(e, l, nav, to, speed, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
             // no way there: the plain fight
             let now = self.time;
-            self.vox_tactics_put(e.id, Some(Tactic { stance: Stance::Free, since: now, seen: now, no_hold_until: now + HOLD_COOLDOWN, ..t }));
+            self.vox_tactics_put(e.id, Some(Fight { stance: Stance::Free, since: now, seen: now, no_hold_until: now + HOLD_COOLDOWN, ..t }));
             return false;
         }
         true
     }
 
-    /// The cell a guard watches from after a fight (`vox_guard_pick`), while its watch runs.
+    /// The fight record's executor for a guard with no target (VOX-FIGHT-RB1: the top of the schedule goal's tick, which runs only for a guard without one): out of a
+    /// creeper's blast range facing it (a lit fuse, or [`super::menace::KEEP`] from an unlit one), then the watch after a fight. `true`: the schedule's own walk and look
+    /// are skipped this tick. (These were picks of `vox_guard_pick`; the cover of a swordsman stays a pick until the threat board, review slice 4.)
+    pub(in crate::world) fn vox_fight_idle_tick(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, look: &mut super::super::ai::LookControl, ax: &AnimalCtx) -> bool {
+        if self.vox.is_none() || !super::combat::is_guard(ax) {
+            return false;
+        }
+        if let Some(c) = self.vox_menace_backoff(e, l, nav, ax, false) {
+            // (backing off facing the creeper)
+            look.look_at(c[0], c[1] + 1.0, c[2], 30.0, 30.0);
+            return true;
+        }
+        // stepped out: it stays out, facing the creeper, while that is near
+        if self.vox.as_ref().and_then(|v| v.rt.tactics.fights.get(&e.id)).is_some_and(|f| f.back.is_some()) {
+            let now = self.time;
+            let near = self.vox_menace_creeper_within([e.x, e.y, e.z], super::menace::KEEP + EVADE_HOLD);
+            if let Some(f) = self.vox.as_mut().and_then(|v| v.rt.tactics.fights.get_mut(&e.id)) {
+                if near.is_some() {
+                    f.seen = now;
+                    f.intent = Intent::Evade;
+                } else {
+                    f.back = None;
+                }
+            }
+            if let Some(c) = near {
+                nav.path = None;
+                look.look_at(c[0], c[1] + 1.0, c[2], 30.0, 30.0);
+                return true;
+            }
+        }
+        // the watch after a fight (D2: an alert ends it; the watch is for a quiet village)
+        let Some(c) = self.vox_tactics_watch_cell(e.id) else { return false };
+        if self.vox_guard_alerted(ax).is_some() {
+            return false;
+        }
+        if let Some(f) = self.vox.as_mut().and_then(|v| v.rt.tactics.fights.get_mut(&e.id)) {
+            f.intent = Intent::Watch;
+        }
+        let to = centre([c.0, c.1, c.2]);
+        if horiz((e.x, e.y, e.z), to) <= ARRIVE && (e.y - to.1).abs() < 1.5 {
+            nav.path = None;
+        } else {
+            let _ = self.vox_walk_to(e, l, nav, to, SPEED_HOLD, ax.safe_fall);
+        }
+        true
+    }
+
+    /// The cell a guard watches from after a fight (`vox_fight_idle_tick`), while its watch runs.
     pub(in crate::world) fn vox_tactics_watch_cell(&self, id: u64) -> Option<(i32, i32, i32)> {
-        let t = self.vox.as_ref()?.rt.tactics.of.get(&id)?;
+        let t = self.vox.as_ref()?.rt.tactics.fights.get(&id)?;
         (t.stance == Stance::Watch && self.time < t.until).then_some((t.at[0], t.at[1], t.at[2]))
     }
 }
@@ -485,7 +591,7 @@ mod tests {
     }
 
     fn stance(s: &Sit) -> Stance {
-        choose(s, &Tactic::default(), 1000).map_or(Stance::Free, |c| c.0)
+        choose(s, &Fight::default(), 1000).map_or(Stance::Free, |c| c.0)
     }
 
     #[test]
@@ -500,18 +606,18 @@ mod tests {
     #[test]
     fn the_wall_is_left_when_the_arrows_end_the_enemy_hides_or_climbs_up() {
         let s = Sit { has_bow: true, post: Some([0, 70, 0]), pos: (0.5, 70.0, 0.5), ..sit() };
-        let t = Tactic { stance: Stance::HoldWall, target: 7, at: [0, 70, 0], until: i64::MAX, ..Default::default() };
+        let t = Fight { stance: Stance::HoldWall, target: 7, at: [0, 70, 0], until: i64::MAX, ..Default::default() };
         assert_eq!(step(&t, &s, 2000), Next::Keep);
         assert_eq!(step(&t, &Sit { has_bow: false, ..s }, 2000), Next::Free(true));
-        assert_eq!(step(&Tactic { blind: WALL_BLIND, ..t }, &s, 2000), Next::Free(true));
-        assert_eq!(step(&Tactic { blind: WALL_BLIND - BEAT, ..t }, &s, 2000), Next::Keep);
+        assert_eq!(step(&Fight { blind: WALL_BLIND, ..t }, &s, 2000), Next::Free(true));
+        assert_eq!(step(&Fight { blind: WALL_BLIND - BEAT, ..t }, &s, 2000), Next::Keep);
         assert_eq!(step(&t, &Sit { target: (1.5, 69.0, 0.5), ..s }, 2000), Next::Free(true));
     }
 
     #[test]
     fn at_an_alarm_a_bow_guard_runs_to_its_near_high_post_only_when_it_gets_there_first() {
         let s = Sit { has_bow: true, alarm: true, post: Some([0, 70, 0]), pos: (12.5, 64.0, 0.5), target: (40.5, 64.0, 0.5), mood: 99, ..sit() };
-        assert_eq!(choose(&s, &Tactic::default(), 0), Some((Stance::ManWall, [0, 70, 0], MAN_WALL_TICKS)));
+        assert_eq!(choose(&s, &Fight::default(), 0), Some((Stance::ManWall, [0, 70, 0], MAN_WALL_TICKS)));
         assert_eq!(stance(&Sit { alarm: false, ..s }), Stance::Free, "no alarm: no run");
         assert_eq!(stance(&Sit { has_bow: false, ..s }), Stance::Free);
         assert_eq!(stance(&Sit { target: (20.5, 64.0, 0.5), ..s }), Stance::Free, "the enemy is too close for the run");
@@ -519,7 +625,7 @@ mod tests {
         assert_eq!(stance(&Sit { pos: (30.5, 64.0, 0.5), target: (70.5, 64.0, 0.5), ..s }), Stance::Free, "the post is too far");
         assert_eq!(stance(&Sit { post: Some([0, 65, 0]), ..s }), Stance::Free, "a low post is no wall");
         // on the way: the enemy within 5 or after somebody else ends it; the arrival becomes the hold
-        let t = Tactic { stance: Stance::ManWall, at: [0, 70, 0], until: MAN_WALL_TICKS, ..Default::default() };
+        let t = Fight { stance: Stance::ManWall, at: [0, 70, 0], until: MAN_WALL_TICKS, ..Default::default() };
         assert_eq!(step(&t, &s, 10), Next::Keep);
         assert_eq!(step(&t, &Sit { target: (15.5, 64.0, 0.5), ..s }, 10), Next::Free(true));
         assert_eq!(step(&t, &Sit { target_on_other: true, ..s }, 10), Next::Free(true));
@@ -544,15 +650,15 @@ mod tests {
         assert_eq!(stance(&Sit { target_ranged: true, has_bow: true, ..s }), Stance::StandGround, "a duel of bows");
         assert_eq!(stance(&Sit { on_patrol: true, ..s }), Stance::Free, "the patrol has its own places");
         assert_eq!(stance(&Sit { mood: 99, target_creeper: true, has_bow: true, ..s }), Stance::StandGround, "a creeper is always shot from where the guard is");
-        assert_eq!(choose(&s, &Tactic { no_hold_until: 1001, ..Default::default() }, 1000), None, "one stand per fight");
+        assert_eq!(choose(&s, &Fight { no_hold_until: 1001, ..Default::default() }, 1000), None, "one stand per fight");
     }
 
     #[test]
     fn a_stand_ends_in_the_fight_the_rescue_the_chase_or_the_advance() {
         let s = sit();
-        let (_, at, until) = choose(&s, &Tactic::default(), 1000).unwrap();
+        let (_, at, until) = choose(&s, &Fight::default(), 1000).unwrap();
         assert!((1000 + STAND_TICKS..=1000 + STAND_TICKS + STAND_EXTRA as i64).contains(&until));
-        let t = Tactic { stance: Stance::StandGround, at, until, start_dist: 10.0, ..Default::default() };
+        let t = Fight { stance: Stance::StandGround, at, until, start_dist: 10.0, ..Default::default() };
         assert_eq!(step(&t, &s, 1010), Next::Keep);
         assert_eq!(step(&t, &Sit { target: (4.5, 64.0, 0.5), ..s }, 1010), Next::Free(true), "the enemy arrived");
         assert_eq!(step(&t, &Sit { target_on_other: true, ..s }, 1010), Next::Free(true), "it turned on a villager");
@@ -563,20 +669,20 @@ mod tests {
     #[test]
     fn a_badly_hurt_guard_falls_back_once_to_its_post_or_the_bell_and_never_through_the_enemy() {
         let hurt = Sit { health_frac: 0.28, pos: (10.5, 64.0, 0.5), target: (13.5, 64.0, 0.5), ..sit() };
-        assert_eq!(choose(&hurt, &Tactic::default(), 0), Some((Stance::FallBack, [0, 64, 0], FALL_TICKS)));
-        assert_eq!(choose(&Sit { on_patrol: true, ..hurt }, &Tactic::default(), 0).map(|c| c.0), Some(Stance::FallBack), "a patrol member too");
-        assert_eq!(choose(&hurt, &Tactic { fell_back: true, ..Default::default() }, 0), None, "once per fight");
+        assert_eq!(choose(&hurt, &Fight::default(), 0), Some((Stance::FallBack, [0, 64, 0], FALL_TICKS)));
+        assert_eq!(choose(&Sit { on_patrol: true, ..hurt }, &Fight::default(), 0).map(|c| c.0), Some(Stance::FallBack), "a patrol member too");
+        assert_eq!(choose(&hurt, &Fight { fell_back: true, ..Default::default() }, 0), None, "once per fight");
         assert_eq!(stance(&Sit { health_frac: 0.5, ..hurt }), Stance::Free);
         assert_eq!(stance(&Sit { target: (20.5, 64.0, 0.5), ..hurt }), Stance::Free, "nobody is on it");
         // the post is behind the enemy: the bell
         let cut = Sit { pos: (-6.5, 64.0, 0.5), target: (-3.5, 64.0, 0.5), ..hurt };
-        assert_eq!(choose(&cut, &Tactic::default(), 0).map(|c| c.1), Some([-20, 64, 0]));
+        assert_eq!(choose(&cut, &Fight::default(), 0).map(|c| c.1), Some([-20, 64, 0]));
         // standing on its post with no bell: it fights where it is
         assert_eq!(stance(&Sit { pos: (0.5, 64.0, 0.5), target: (2.5, 64.0, 0.5), bell: None, ..hurt }), Stance::Free);
         // out of a stand as well, and the arrival frees it without the cooldown
-        let t = Tactic { stance: Stance::StandGround, until: 500, start_dist: 10.0, ..Default::default() };
+        let t = Fight { stance: Stance::StandGround, until: 500, start_dist: 10.0, ..Default::default() };
         assert_eq!(fall_back(&hurt, &t), Some([0, 64, 0]));
-        let back = Tactic { stance: Stance::FallBack, at: [0, 64, 0], until: 500, fell_back: true, ..Default::default() };
+        let back = Fight { stance: Stance::FallBack, at: [0, 64, 0], until: 500, fell_back: true, ..Default::default() };
         assert_eq!(fall_back(&hurt, &back), None);
         assert_eq!(step(&back, &Sit { pos: (1.5, 64.0, 0.5), ..hurt }, 10), Next::Free(false));
     }
@@ -584,8 +690,8 @@ mod tests {
     #[test]
     fn a_bow_guard_backs_off_from_a_creeper_that_got_close() {
         let s = Sit { has_bow: true, target_creeper: true, pos: (10.5, 64.0, 0.5), target: (14.5, 64.0, 0.5), ..sit() };
-        assert_eq!(fall_back(&s, &Tactic::default()), Some([0, 64, 0]));
-        assert_eq!(fall_back(&Sit { has_bow: false, ..s }, &Tactic::default()), None, "a sword guard goes in");
+        assert_eq!(fall_back(&s, &Fight::default()), Some([0, 64, 0]));
+        assert_eq!(fall_back(&Sit { has_bow: false, ..s }, &Fight::default()), None, "a sword guard goes in");
     }
 
     #[test]
@@ -606,7 +712,7 @@ mod tests {
         assert_eq!(w.vox_tactics_watch_cell(1), None);
     }
 
-    // TODO(first compile) a_villager_that_is_no_guard_and_a_guard_without_a_target_get_no_record: tick a farmer with a target and a guard with none: `rt.tactics.of` is empty.
+    // TODO(first compile) a_villager_that_is_no_guard_and_a_guard_without_a_target_get_no_record: tick a farmer with a target and a guard with none: `rt.tactics.fights` is empty.
     // TODO(first compile) a_guard_on_a_tower_keeps_its_cell_while_the_zombie_walks_below: post at y+6, ARCHER flag set, 100 ticks of `vox_tactics_tick` + `vox_tactics_move`:
     //   stance HoldWall, `nav.path` None, the guard's cell unchanged; clear the flag: Free within one beat.
     // TODO(first compile) the_watch_keeps_the_guard_for_3_to_6_seconds_after_the_kill: HoldWall for 40+ ticks, target None: `vox_tactics_watch_cell` is the cell for

@@ -3598,6 +3598,8 @@ impl World {
         if ax.kind == MobKind::Villager && self.vox.is_some() {
             // VOX A3-2b: a patrol follower fights what its leader gave it, inside the leash
             self.vox_patrol_target_hook(e, l, m, ax);
+            // VOX-FIGHT-RB1: a guard's target beyond the leash is let go (`combat.rs`)
+            self.vox_fight_leash_hook(e, m, ax);
         }
         if let Some(st) = ax.dmd.as_mut() {
             self.dmd_reconcile(l, st, m.attack_target);
@@ -3822,7 +3824,7 @@ impl World {
                         }
                     } else if *attack_cooldown <= 0 && ax.kind == MobKind::Villager && self.vox.is_some() {
                         // VOX-GUARD-FIGHT-3 (P19-V1): a guard whose target is out of reach strikes a monster that is in reach on its way
-                        if let Some(o) = self.vox_guard_reach_strike(e, ax, t, (w * 2.0f32 * (w * 2.0f32)) as f64) {
+                        if let Some(o) = self.vox_guard_reach_strike(e, l, ax, t, (w * 2.0f32 * (w * 2.0f32)) as f64) {
                             *attack_cooldown = 20;
                             if !l.arm_swinging || l.arm_swinging_ticks >= l.arm_swing_duration() / 2 || l.arm_swinging_ticks < 0 {
                                 l.arm_swinging_ticks = -1;
@@ -4433,7 +4435,8 @@ impl World {
                 }
                 if *pause_when_idle {
                     let (tx, ty, tz, ..) = self.target_body(t).expect("an alive target has a body");
-                    self.vox_goal_target_ok(ax, floor_d(tx), floor_d(ty), floor_d(tz))
+                    // (VOX-FIGHT-RB1: a guard's leash is `vox_fight_leash_hook`'s: its attack goal runs while it has a target)
+                    (self.vox.is_some() && super::vox::combat::is_guard(ax)) || self.vox_goal_target_ok(ax, floor_d(tx), floor_d(ty), floor_d(tz))
                 } else {
                     // (DMD-AI: a mob waiting at the approach point goes on while it has the target)
                     !nav.is_done() || (!ax.hunter && self.dmd_ai_cfg(ax.dmd.as_ref()).is_some())

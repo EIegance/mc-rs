@@ -25,6 +25,8 @@ pub const MAX_TRACES: u32 = 400;
 /// A vantage cell is kept this many ticks; a search that found none is not repeated for `RETRY` ticks.
 pub const GO_KEEP: i64 = 80;
 pub const RETRY: i64 = 40;
+/// VOX-FIGHT-RB1: searches from a vantage cell without a line, a fight (a new target starts the count again).
+pub const RESEARCH: u8 = 2;
 /// A guard this close (horizontal) to its cell is there.
 pub const ARRIVE: f64 = 1.2;
 /// A guard farther than this from a target it cannot see walks towards it first (the centre of the search moves to a point this far from the target).
@@ -56,8 +58,6 @@ pub type Go = (u64, Option<[i32; 3]>, i64);
 /// `VoxRuntime.vantage` (never saved).
 #[derive(Clone, Debug, Default)]
 pub struct VantageRt {
-    /// Archer -> its walk.
-    pub go: HashMap<u64, Go>,
     /// (archer, target): the archer took the target although no guard can walk to it: it shoots it from where it has a line.
     pub shoot_only: HashSet<(u64, u64)>,
     /// Swordsman -> (its cover cell, until).
@@ -209,12 +209,13 @@ impl World {
     /// Whether the archer `a` has a walk to a line of sight on `t` running (the target is not let go of while it walks, `vox_guard_target_keep`).
     pub(in crate::world) fn vox_vantage_walking(&self, a: u64, t: u64) -> bool {
         let now = self.time;
-        self.vox.as_ref().and_then(|v| v.rt.vantage.go.get(&a)).is_some_and(|g| g.0 == t && g.1.is_some() && g.2 > now)
+        self.vox.as_ref().and_then(|v| v.rt.tactics.fights.get(&a)).and_then(|f| f.go).is_some_and(|g| g.0 == t && g.1.is_some() && g.2 > now)
     }
 
     /// The search for archer `e`: a standable cell near it (or near the point of the approach) with a line to the target and the bow's range, out of every creeper's blast range.
     /// `None`: no such cell within the bounds.
-    fn vox_vantage_search(&mut self, e: &EntityBase, t: u64, from_creeper: bool) -> Option<[i32; 3]> {
+    /// `skip`: a cell the archer stands on and found no line from (VOX-FIGHT-RB1: the search from there looks past it).
+    fn vox_vantage_search(&mut self, e: &EntityBase, t: u64, from_creeper: bool, skip: Option<[i32; 3]>) -> Option<[i32; 3]> {
         let (tx, ty, tz, eye, min_y, _) = self.target_body(t)?;
         let target_eye = (tx, ty + f64::from(eye), tz);
         let d = horiz((e.x, e.z), (tx, tz));
@@ -233,6 +234,9 @@ impl World {
                 continue;
             }
             if creepers.iter().any(|c| horiz((px, pz), (c[0], c[2])) < super::menace::KEEP + 1.0) {
+                continue;
+            }
+            if skip.is_some_and(|s| (s[0] - x).abs() <= 1 && (s[2] - z).abs() <= 1) {
                 continue;
             }
             for dy in [0, -1, 1, -2, 2] {
@@ -255,20 +259,19 @@ impl World {
     /// The vantage walk of archer `e` on `t` (`None`: none to be had). One search per `RETRY` ticks.
     fn vox_vantage_cell(&mut self, e: &EntityBase, t: u64, from_creeper: bool) -> Option<[i32; 3]> {
         let now = self.time;
-        if let Some(&(gt, cell, until)) = self.vox.as_ref().and_then(|v| v.rt.vantage.go.get(&e.id)) {
+        if let Some((gt, cell, until)) = self.vox.as_ref().and_then(|v| v.rt.tactics.fights.get(&e.id)).and_then(|f| f.go) {
             if gt == t && until > now {
                 return cell;
             }
         }
-        let cell = self.vox_vantage_search(e, t, from_creeper);
+        let cell = self.vox_vantage_search(e, t, from_creeper, None);
         let Some(vox) = self.vox.as_mut() else { return cell };
-        let rt = &mut vox.rt.vantage;
-        if rt.go.len() > 128 {
-            rt.go.retain(|_, g| g.2 > now);
-        }
-        rt.go.insert(e.id, (t, cell, now + if cell.is_some() { GO_KEEP } else { RETRY }));
+        // (VOX-FIGHT-RB1: the walk is part of the guard's fight record)
+        let f = vox.rt.tactics.fights.entry(e.id).or_default();
+        f.go = Some((t, cell, now + if cell.is_some() { GO_KEEP } else { RETRY }));
+        f.seen = now;
         if cell.is_some() {
-            rt.vantage_found += 1;
+            vox.rt.vantage.vantage_found += 1;
         }
         cell
     }
@@ -309,18 +312,26 @@ impl World {
         let Some(cell) = self.vox_vantage_cell(e, t, creeper) else { return false };
         let to = (f64::from(cell[0]) + 0.5, f64::from(cell[1]), f64::from(cell[2]) + 0.5);
         if horiz((e.x, e.z), (to.0, to.2)) <= ARRIVE && (e.y - to.1).abs() < 1.5 {
-            // (there and still no line: it looks again after the retry pause)
+            // (there and still no line. VOX-FIGHT-RB1: the Vantage intent holds: the archer looks for another cell from here at once, up to `RESEARCH` times
+            // a fight, rather than leaving the walk to the chase, which took it under the ledge to shoot steeply; then it looks again after the retry pause)
             nav.path = None;
             let now = self.time;
-            if let Some(g) = self.vox.as_mut().and_then(|v| v.rt.vantage.go.get_mut(&e.id)) {
-                g.1 = None;
-                g.2 = now + RETRY;
+            let tries = self.vox.as_ref().and_then(|v| v.rt.tactics.fights.get(&e.id)).map_or(RESEARCH, |f| f.vantage_tries);
+            let next = if tries < RESEARCH { self.vox_vantage_search(e, t, creeper, Some(cell)) } else { None };
+            if let Some(f) = self.vox.as_mut().and_then(|v| v.rt.tactics.fights.get_mut(&e.id)) {
+                f.vantage_tries = f.vantage_tries.saturating_add(1);
+                if let Some(g) = f.go.as_mut() {
+                    (g.1, g.2) = match next {
+                        Some(c) => (Some(c), now + GO_KEEP),
+                        None => (None, now + RETRY),
+                    };
+                }
             }
             return true;
         }
         if !self.vox_walk_to(e, l, nav, to, super::guards::COMBAT_SPEED, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
             let now = self.time;
-            if let Some(g) = self.vox.as_mut().and_then(|v| v.rt.vantage.go.get_mut(&e.id)) {
+            if let Some(g) = self.vox.as_mut().and_then(|v| v.rt.tactics.fights.get_mut(&e.id)).and_then(|f| f.go.as_mut()) {
                 g.1 = None;
                 g.2 = now + RETRY;
             }

@@ -56,14 +56,21 @@ pub const MAX_PATH_CHECKS: u32 = 3;
 pub const DOOR_WAIT_MAX: i64 = 80;
 pub const DOOR_LOOKAHEAD: usize = 3;
 pub const DOOR_CLEAR: f64 = 1.6;
+/// VOX-FIGHT-RB1: a guard this many blocks nearer a door than the guard that claimed it takes the claim.
+pub const DOOR_NEARER: f64 = 1.0;
 /// Ticks a guard remembers that a monster has no path to it (M1: no new search meanwhile), while the monster has moved less than `UNREACH_MON_MOVE` and the guard less
 /// than `UNREACH_GUARD_MOVE` blocks; a monster closer than `UNREACH_MIN_DIST` (in melee reach: its path changes with every step) is searched again at each pick.
 pub const UNREACH_TICKS: i64 = 40;
 pub const UNREACH_MON_MOVE: f64 = 2.0;
 pub const UNREACH_GUARD_MOVE: f64 = 3.0;
 pub const UNREACH_MIN_DIST: f64 = 4.0;
+/// VOX-FIGHT-RB23B: how long a guard's failed search on a monster that stays put keeps the board's assignment of it from skipping the guard's sight check.
+pub const UNREACH_TRIED: i64 = 600;
 /// A guard of the overhaul takes monsters up to this many blocks (horizontal) beyond its village record's radius (H1; vanilla: 0.6 x the village radius).
 pub const HOME_MARGIN: i32 = 16;
+/// VOX-FIGHT-RB1: a target taken within the leash is kept (and chased) up to this many blocks past it, so a monster at the edge is not let go and taken again every
+/// few steps.
+pub const LEASH_SLACK: i32 = 8;
 /// A door claim not refreshed for this many ticks is free (the passer died or turned away).
 pub const DOOR_TTL: i64 = 10;
 /// D1 (vox-guard-defend): after a guard turned on an attacker it keeps that target at least this many ticks against a second blow (no ping-pong between two attackers).
@@ -85,6 +92,43 @@ pub const CONTACT_BONUS: f64 = 48.0;
 /// P19-V2 / V3 (user 2026-11-22: every guard with a bow from the fletcher shoots creepers and what only a bow can reach): such a monster with no bow on it yet is this many
 /// blocks cheaper for a guard with a bow kit, which hands its own target over for it (`vox_guard_spread_keep`).
 pub const BOW_FIRST_BONUS: f64 = 24.0;
+/// VOX-FIGHT-RB23 (review 4.3, slice 2, the `Contact` rule): a guard fights the monster at its feet (its target within `CONTACT_HOLD` blocks, level) until it is dead or
+/// further than that; a blow from a monster within [`CONTACT`] turns a guard whose target is not at its feet; a blow from further away turns nobody that has a target
+/// (the assignment's business). This one rule replaces the revenge special cases (commitment window, nearly dead, protecting, unreachable attacker, the sticky attacker).
+pub const CONTACT_HOLD: f64 = 4.0;
+/// The height difference within which a monster counts as level with the guard (in contact).
+pub const CONTACT_DY: f64 = 2.5;
+/// VOX-FIGHT-RB23B: the strike in reach takes a monster within this angle (radians) of the guard's look: the one in its way, not one beside it.
+pub const STRIKE_CONE: f64 = std::f64::consts::FRAC_PI_4;
+
+/// VOX-FIGHT-RB23: a test-only A/B switch of the combat rebuild's new logic, per thread (the fight bench runs each scene on its own thread: `FIGHT_AB=<mask>` on
+/// `voxfight_bench_table` prints every scene with the masked parts off beside the row with them on). Outside the tests every part is always on.
+pub mod ab {
+    /// Slice 2: the `Contact` rule in place of the revenge special cases.
+    pub const CONTACT: u32 = 1;
+    /// Slice 3: the village threat board (assignment by arrival time, shares counted from the board, bow-only threats to a bow guard).
+    pub const BOARD: u32 = 2;
+    /// Slice 2: the strike in reach at every ready blow, in front of the guard (before: every 4th tick, all round).
+    pub const STRIKE: u32 = 4;
+
+    #[cfg(test)]
+    thread_local! {
+        /// The parts switched off on this thread.
+        pub static OFF: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Whether the part `bit` runs.
+    #[cfg(test)]
+    pub fn on(bit: u32) -> bool {
+        OFF.with(|o| o.get() & bit == 0)
+    }
+
+    #[cfg(not(test))]
+    #[inline(always)]
+    pub fn on(_bit: u32) -> bool {
+        true
+    }
+}
 
 /// The detection range (blocks) of a guard of `level` on duty.
 pub fn detect_range(level: i32) -> f64 {
@@ -151,6 +195,10 @@ pub struct CombatRt {
     pub handovers: u64,
     /// Spread checks so far (the tests read it).
     pub checks: u64,
+    /// VOX-FIGHT-RB23: the village threat boards (`board.rs`), rebuilt by the menace scan.
+    pub boards: Vec<super::board::Board>,
+    /// The world time the boards were last built.
+    pub boards_at: i64,
 }
 
 /// A monster in a guard's box: (id, position, kind, its own target).
@@ -172,11 +220,13 @@ pub struct Cand {
     pub contact: bool,
     /// For a guard with a bow kit: a creeper, or a monster a swordsman found no way to, that no bow is on yet.
     pub bow_first: bool,
+    /// VOX-FIGHT-RB23: the village board assigns this monster to the guard.
+    pub assigned: bool,
 }
 
 /// The cost of a candidate for a guard (`archer`: it fights with the bow): the distance, less the villagers' bonus, plus `FULL_COST` when the monster has its share.
 pub fn cost(c: &Cand, archer: bool) -> f64 {
-    let full = if archer || c.creeper { c.archers >= c.caps.1 } else { c.melee >= c.caps.0 };
+    let full = !c.assigned && if archer || c.creeper { c.archers >= c.caps.1 } else { c.melee >= c.caps.0 };
     let bonus = if c.near_child {
         NEAR_CHILD_BONUS
     } else if c.near_villager {
@@ -188,7 +238,8 @@ pub fn cost(c: &Cand, archer: bool) -> f64 {
     let alone = if bonus > 0.0 && c.melee + c.archers == 0 { UNGUARDED_BONUS } else { 0.0 };
     let contact = if c.contact { CONTACT_BONUS } else { 0.0 };
     let bow = if c.bow_first { BOW_FIRST_BONUS } else { 0.0 };
-    c.dist - bonus - alone - contact - bow + if full { FULL_COST } else { 0.0 }
+    let assigned = if c.assigned { super::board::ASSIGNED_BONUS } else { 0.0 };
+    c.dist - bonus - alone - contact - bow - assigned + if full { FULL_COST } else { 0.0 }
 }
 
 /// The order a guard tries its candidates in: cheapest first, ties by id.
@@ -321,14 +372,25 @@ impl World {
         nav_cooldown: &mut i32,
     ) -> Option<u64> {
         let kit = self.vox_menace_shoots_creepers(ax);
+        // (VOX-FIGHT-RB23: a guard on no board yet - the monsters came since the last scan - has the boards built now, once a tick at most)
+        if ab::on(ab::BOARD) && self.vox_board_of(e.id).is_none() && self.vox.as_ref().is_some_and(|v| v.rt.combat.boards_at != self.time) {
+            self.vox_board_refresh((e.id, l.follow_range()));
+        }
         let mut cands = self.vox_guard_cands(e, l, kit)?;
         let archer = is_archer(l);
         order(&mut cands, archer);
+        // (VOX-FIGHT-RB23: the board's assignment is tried first, unless a monster after this guard is at its feet)
+        if let Some(i) = cands.iter().position(|c| c.assigned).filter(|_| !cands[0].contact) {
+            let a = cands.remove(i);
+            cands.insert(0, a);
+        }
         // (each candidate has its own path verdict - one unreachable monster must not turn the reachable ones down - and a pick makes at most MAX_PATH_CHECKS searches)
         let mut searches = 0;
         for c in cands {
             // (VOX-GUARD-DEFEND-2: a monster inside an infested house is known from the village's scan: no sight needed)
-            let far = c.dist > SENSE_THROUGH_WALLS && !self.vox_menace_house_mob(c.id);
+            // (VOX-FIGHT-RB23: the board's assignment needs no sight: the village's scan knows where it is. RB23B: unless this guard already found no way to it
+            // where it stands: then, as before the board, it looks again once it sees it - a swordsman in cover from a ledge skeleton searched every 40 ticks)
+            let far = c.dist > SENSE_THROUGH_WALLS && !(c.assigned && !self.vox_unreach_tried(e.id, c.id)) && !self.vox_menace_house_mob(c.id);
             if far && !self.mob_can_see_cached(e, l, c.id) {
                 // (VOX-GUARD-TACTICS: an archer takes a creeper it cannot see from here when a cell with a line of sight exists)
                 if !(kit && self.vox_vantage_pickable(e, ax, c.id, c.dist)) {
@@ -364,14 +426,32 @@ impl World {
     /// leash that kept guards from monsters at the edge; a guard takes what is within its village record's radius + `HOME_MARGIN` (horizontal). Anyone else, or a guard
     /// without a record: the vanilla check.
     pub(in crate::world) fn vox_goal_target_ok(&self, ax: &AnimalCtx, x: i32, y: i32, z: i32) -> bool {
+        self.vox_goal_target_within(ax, x, y, z, 0)
+    }
+
+    /// VOX-FIGHT-RB1: the leash of a target already taken (the attack goal's run, the target goal's keep): [`LEASH_SLACK`] blocks past the leash of the choice.
+    pub(in crate::world) fn vox_goal_target_kept(&self, ax: &AnimalCtx, x: i32, y: i32, z: i32) -> bool {
+        self.vox_goal_target_within(ax, x, y, z, LEASH_SLACK)
+    }
+
+    fn vox_goal_target_within(&self, ax: &AnimalCtx, x: i32, y: i32, z: i32, slack: i32) -> bool {
         if self.vox.is_some() && is_guard(ax) {
             if let Some(r) = self.vox_guard_rec(ax).and_then(|ri| self.vox.as_ref().and_then(|v| v.villages.get(ri))) {
                 let (dx, dz) = (i64::from(x - r.center.0), i64::from(z - r.center.2));
-                let lim = i64::from(r.radius + HOME_MARGIN);
+                let lim = i64::from(r.radius + HOME_MARGIN + slack);
                 return dx * dx + dz * dz <= lim * lim;
             }
         }
         ax.vil.is_valid_goal_target(x, y, z)
+    }
+
+    /// VOX-FIGHT-RB23B: guard `g` found no path to monster `t` within the last [`UNREACH_TRIED`] ticks, and `t` has not moved `UNREACH_MON_MOVE` since.
+    fn vox_unreach_tried(&self, g: u64, t: u64) -> bool {
+        let Some(Entity::PathMob(o)) = self.entity_map.get(&t) else { return false };
+        let now = self.time;
+        self.vox.as_ref().and_then(|v| v.rt.combat.unreach.get(&(g, t))).is_some_and(|c| {
+            c.0 > now - UNREACH_TRIED && (c.1[0] - o.base.x).powi(2) + (c.1[1] - o.base.y).powi(2) + (c.1[2] - o.base.z).powi(2) <= UNREACH_MON_MOVE * UNREACH_MON_MOVE
+        })
     }
 
     /// M1: the path verdict of a search for guard `g` on monster `t` (`flag` 2: no path): remembered `UNREACH_TICKS`.
@@ -395,6 +475,9 @@ impl World {
     /// The candidates of guard `e`: the monsters (creepers only for an archer, not endermen) in its detection box with the guards already on each and the villagers near each.
     /// One entity query. `None`: no monster at all.
     fn vox_guard_cands(&self, e: &EntityBase, l: &LivingBase, creepers: bool) -> Option<Vec<Cand>> {
+        if let Some(b) = self.vox_board_of(e.id) {
+            return self.vox_board_cands(b, e, l, creepers);
+        }
         let range = l.follow_range();
         let b = e.shape.grown(range, detect_vertical(range), range);
         let now = self.time;
@@ -479,10 +562,57 @@ impl World {
                         creeper,
                         contact: hunts == Some(e.id) && dist <= CONTACT,
                         bow_first,
+                        assigned: false,
                     }
                 })
                 .collect(),
         )
+    }
+
+    /// VOX-FIGHT-RB23: [`Self::vox_guard_cands`] from the village board `b` (no entity query): its threats in the guard's detection box (the one assigned to it at any
+    /// distance), the shares counted from the board, the places read now.
+    fn vox_board_cands(&self, b: &super::board::Board, e: &EntityBase, l: &LivingBase, creepers: bool) -> Option<Vec<Cand>> {
+        let range = l.follow_range();
+        let vr = detect_vertical(range);
+        let now = self.time;
+        let combat = &self.vox.as_ref()?.rt.combat;
+        let mine = b.assigned(e.id);
+        let d2 = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2);
+        let mut out = Vec::new();
+        for t in &b.threats {
+            let Some(Entity::PathMob(o)) = self.entity_map.get(&t.id) else { continue };
+            if o.base.removed || o.living.health <= 0.0 || (t.kind == MobKind::Creeper && !creepers) {
+                continue;
+            }
+            let p = [o.base.x, o.base.y, o.base.z];
+            let assigned = mine == Some(t.id);
+            let (dx, dy, dz) = (p[0] - e.x, p[1] - e.y, p[2] - e.z);
+            if !assigned && (dx.abs() > range || dz.abs() > range || dy.abs() > vr) {
+                continue;
+            }
+            if combat.shun.get(&(e.id, t.id)).is_some_and(|u| *u > now)
+                || combat.unreach.get(&(e.id, t.id)).is_some_and(|c| c.0 > now && d2(c.1, p) <= UNREACH_MON_MOVE * UNREACH_MON_MOVE && d2(c.2, [e.x, e.y, e.z]) <= UNREACH_GUARD_MOVE * UNREACH_GUARD_MOVE)
+            {
+                continue;
+            }
+            let (melee, archers) = b.on(t, e.id);
+            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+            let creeper = t.kind == MobKind::Creeper;
+            out.push(Cand {
+                id: t.id,
+                dist,
+                melee,
+                archers,
+                caps: caps(t.kind),
+                near_villager: t.near_villager,
+                near_child: t.near_child,
+                creeper,
+                contact: o.mob.attack_target == Some(e.id) && dist <= CONTACT,
+                bow_first: creepers && archers == 0 && (creeper || t.bow_only),
+                assigned,
+            });
+        }
+        (!out.is_empty()).then_some(out)
     }
 
     /// Item 20-22: whether a guard keeps its monster target (`targets.rs`, `ActiveMonster.shouldContinue` for a guard; the vanilla checks ran before and passed):
@@ -513,8 +643,13 @@ impl World {
         if (self.time + e.id as i64) % SPREAD_EVERY != 0 {
             return true;
         }
-        // (D1: what has just hit the guard is not handed over)
-        if l.attacker == Some(t) && i64::from(e.ticks - l.last_attacked_time) < HIT_STICKY {
+        if ab::on(ab::CONTACT) {
+            // (VOX-FIGHT-RB23, the `Contact` rule: the monster at the guard's feet is fought until it is dead or `CONTACT_HOLD` away; nothing hands it over)
+            if (tx - e.x).hypot(tz - e.z) <= CONTACT_HOLD && (ty - e.y).abs() < CONTACT_DY {
+                return true;
+            }
+        } else if l.attacker == Some(t) && i64::from(e.ticks - l.last_attacked_time) < HIT_STICKY {
+            // (D1: what has just hit the guard is not handed over)
             return true;
         }
         // (a patrol follower fights what its leader gave it: the leader's assignment is spread already, `patrols.rs`)
@@ -528,6 +663,18 @@ impl World {
                 self.vox_unreach_note(e, t, d, flag);
                 return false;
             }
+        }
+        // (VOX-FIGHT-RB23: the board assigns this guard another monster: it hands its target over; the pick takes the assigned one first. Only when the board
+        // knew this target: one taken since - a blow, the pick - waits for the next board)
+        let board = self.vox_board_of(e.id).and_then(|b| b.assigned(e.id).map(|a| (a, b.guards.iter().find(|g| g.id == e.id).and_then(|g| g.target))));
+        if let Some((a, known)) = board {
+            if a != t && known == Some(t) && self.entity_alive(a) {
+                if let Some(v) = self.vox.as_mut() {
+                    v.rt.combat.handovers += 1;
+                }
+                return false;
+            }
+            return true;
         }
         let keep = self.vox_guard_spread_keep(e, l, m, nav, ax, t, d);
         if !keep {
@@ -588,6 +735,27 @@ impl World {
         true
     }
 
+    /// VOX-FIGHT-RB1 (review R1; after the target selector and the patrol hook, `mobs.rs`): a guard's target beyond the leash of a taken target
+    /// ([`Self::vox_goal_target_kept`]) is let go, whoever set it. The attack goal of a guard runs while it has a target (no leash check of its own), so the guard
+    /// never stands with a target nothing acts on, and the schedule goal (which yields to a guard with a target) takes it back at once. A patrol follower's target
+    /// from its leader, and the target of a patrol out at night, are the patrol leash's (`patrols.rs`).
+    pub(in crate::world) fn vox_fight_leash_hook(&mut self, e: &EntityBase, m: &mut MobBase, ax: &AnimalCtx) {
+        let Some(t) = m.attack_target else { return };
+        let Some(vox) = self.vox.as_ref() else { return };
+        if !is_guard(ax) || vox.rt.assign.get(&e.id) == Some(&t) {
+            return;
+        }
+        // (a patrol out at night fights inside its own leash, round its leader: `patrols.rs`)
+        let cfg = vox.cfg.clone();
+        if ax.vil.vox.as_deref().is_some_and(|v| self.vox_out_on_patrol(&cfg, v)) {
+            return;
+        }
+        let Some((tx, ty, tz, ..)) = self.target_body(t) else { return };
+        if !self.vox_goal_target_kept(ax, floor_d(tx), floor_d(ty), floor_d(tz)) {
+            m.attack_target = None;
+        }
+    }
+
     /// D1 (vox-guard-defend, playtest 0.7.18: "villagers need to be able to change targets based on if they were just hit"): whether a guard hit by `attacker` keeps its
     /// current target instead of turning on the attacker. It turns, unless: it turned on a blow less than `SWITCH_COMMIT` ticks ago (no ping-pong); its target is
     /// nearly dead and at its feet (it finishes it: item 22); its target is striking a villager next to it, with the guard close; or the attacker cannot be reached
@@ -597,6 +765,9 @@ impl World {
         let Some(Entity::PathMob(o)) = self.entity_map.get(&cur) else { return false };
         if o.base.removed || o.living.health <= 0.0 {
             return false;
+        }
+        if ab::on(ab::CONTACT) {
+            return self.vox_contact_keeps(e, (o.base.x, o.base.y, o.base.z), attacker);
         }
         let now = self.time;
         if self.vox.as_ref().is_some_and(|v| v.rt.combat.switched.get(&e.id).is_some_and(|t| now - *t < SWITCH_COMMIT)) {
@@ -625,6 +796,19 @@ impl World {
         false
     }
 
+    /// VOX-FIGHT-RB23 (the `Contact` rule): whether a guard whose target stands at `cur` keeps it against a blow from `attacker`: a target in contact (within
+    /// [`CONTACT`], level) is fought on; else the guard turns on an attacker in contact, and keeps its target against one further away. (RB23B: kept within
+    /// `CONTACT`, not `CONTACT_HOLD`: a lone guard in a crowd held a zombie knocked out of its reach while two others struck it; A2 kills 7 -> 8.)
+    fn vox_contact_keeps(&self, e: &EntityBase, cur: (f64, f64, f64), attacker: Option<u64>) -> bool {
+        let at_feet = |p: (f64, f64, f64), r: f64| (p.0 - e.x).hypot(p.2 - e.z) <= r && (p.1 - e.y).abs() < CONTACT_DY;
+        let Some((ax_, ay, az, ..)) = attacker.and_then(|a| self.target_body(a)) else { return true };
+        let hit_at_feet = at_feet((ax_, ay, az), CONTACT);
+        if at_feet(cur, CONTACT) {
+            return true;
+        }
+        !hit_at_feet
+    }
+
     /// D1: whether the path search of the pick finds no way to `a` (one search per call; a hit is rare). A mob close by (within 4 blocks) always counts as reachable.
     fn vox_attacker_unreachable(&mut self, e: &EntityBase, l: &mut LivingBase, m: &MobBase, nav: &Navigation, ax: &AnimalCtx, a: u64) -> bool {
         let Some((tx, ty, tz, ..)) = self.target_body(a) else { return false };
@@ -641,6 +825,13 @@ impl World {
         let now = self.time;
         let Some(v) = self.vox.as_mut() else { return };
         let c = &mut v.rt.combat;
+        if ab::on(ab::CONTACT) {
+            // (the `Contact` rule needs no commitment window)
+            if prev.is_some() && prev != attacker {
+                c.retargets += 1;
+            }
+            return;
+        }
         if c.switched.len() > 256 {
             c.switched.retain(|_, t| now - *t < SWITCH_COMMIT);
         }
@@ -675,10 +866,14 @@ impl World {
 
     /// P19-V1 (review R2, "strike what is in reach"): a guard whose target is out of its reach, with its blow ready, strikes the weakest monster within its reach instead
     /// (no creeper: user 2026-11-22, never the sword; no enderman). `reach2` is the melee goal's squared reach less the target's width. Looked at every 4th tick.
-    pub(in crate::world) fn vox_guard_reach_strike(&self, e: &EntityBase, ax: &AnimalCtx, target: u64, reach2: f64) -> Option<u64> {
-        if !is_guard(ax) || !self.vox_menace_on() || (self.time + e.id as i64) % 4 != 0 {
+    pub(in crate::world) fn vox_guard_reach_strike(&self, e: &EntityBase, l: &LivingBase, ax: &AnimalCtx, target: u64, reach2: f64) -> Option<u64> {
+        // (VOX-FIGHT-RB23, review 4.4: at every ready blow, what is in front of the guard; before, every 4th tick, all round)
+        let every = ab::on(ab::STRIKE);
+        if !is_guard(ax) || !self.vox_menace_on() || (!every && (self.time + e.id as i64) % 4 != 0) {
             return None;
         }
+        let yaw = f64::from(l.head_yaw).to_radians();
+        let (fx, fz) = (-yaw.sin(), yaw.cos());
         let b = e.shape.grown(2.5, 1.5, 2.5);
         let mut best: Option<(f32, u64)> = None;
         self.for_each_in_box_of(&b, section_class::MONSTER, |id, en| {
@@ -688,6 +883,11 @@ impl World {
             }
             let (dx, dy, dz) = (e.x - o.base.x, e.y - o.base.y, e.z - o.base.z);
             if dx * dx + dy * dy + dz * dz > reach2 + f64::from(o.base.width) {
+                return;
+            }
+            // (in front: within `STRIKE_CONE` of the look; `d` points from the monster to the guard. RB23B: 45 degrees, not 90: a guard on its way struck the
+            // zombies beside it, which turned on it, and it on them - the siege's switches 0.112/s, A2 7 -> 9 kills)
+            if every && -dx * fx - dz * fz < STRIKE_CONE.cos() * dx.hypot(dz) {
                 return;
             }
             if best.is_none_or(|(h, i)| o.living.health < h || (o.living.health == h && id < i)) {
@@ -762,8 +962,10 @@ impl World {
                 if now - since >= DOOR_WAIT_MAX {
                     return false;
                 }
-                // (the higher rank - the patrol's leader - goes first: it takes the claim of a guard that has not reached the door yet)
-                if rank > self.vox_guard_rank(owner) && !self.vox_door_reached(owner, d) {
+                // (the higher rank - the patrol's leader - goes first: it takes the claim of a guard that has not reached the door yet. VOX-FIGHT-RB1: so does a
+                // guard clearly nearer the door than the claimer: the first to claim is not always the first there, and the two jammed in front of it)
+                let nearer = self.vox_door_nearer(e, owner, d);
+                if (rank > self.vox_guard_rank(owner) || nearer) && !self.vox_door_reached(owner, d) {
                     let rt = &mut self.vox.as_mut().expect("vox").rt.combat;
                     rt.doors.insert(d, (e.id, now));
                     rt.door_wait.remove(&e.id);
@@ -788,6 +990,15 @@ impl World {
     }
 
     /// Whether guard `id` is at (within a block of) the door cell `d`.
+    /// VOX-FIGHT-RB1: guard `e` stands at least `DOOR_NEARER` blocks nearer the door cell `d` than guard `owner` (horizontal).
+    fn vox_door_nearer(&self, e: &EntityBase, owner: u64, d: (i32, i32, i32)) -> bool {
+        let at = |x: f64, z: f64| ((f64::from(d.0) + 0.5 - x).powi(2) + (f64::from(d.2) + 0.5 - z).powi(2)).sqrt();
+        match self.entity_map.get(&owner) {
+            Some(Entity::PathMob(m)) => at(e.x, e.z) + DOOR_NEARER <= at(m.base.x, m.base.z),
+            _ => false,
+        }
+    }
+
     fn vox_door_reached(&self, id: u64, d: (i32, i32, i32)) -> bool {
         match self.entity_map.get(&id) {
             Some(Entity::PathMob(m)) => (f64::from(d.0) + 0.5 - m.base.x).powi(2) + (f64::from(d.2) + 0.5 - m.base.z).powi(2) <= 1.0,
@@ -809,7 +1020,7 @@ mod tests {
     }
 
     fn cand(id: u64, dist: f64, melee: u32, archers: u32) -> Cand {
-        Cand { id, dist, melee, archers, caps: caps(MobKind::Zombie), near_villager: false, near_child: false, creeper: false, contact: false, bow_first: false }
+        Cand { id, dist, melee, archers, caps: caps(MobKind::Zombie), near_villager: false, near_child: false, creeper: false, contact: false, bow_first: false, assigned: false }
     }
 
     #[test]

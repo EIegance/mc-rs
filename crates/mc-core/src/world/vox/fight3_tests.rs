@@ -38,9 +38,9 @@ fn line(w: &World, g: u64) -> String {
     let tgt = m.mob.attack_target;
     let d = tgt.and_then(|t| mob(w, t)).map_or(-1.0, |t| (t.base.x - m.base.x).hypot(t.base.z - m.base.z));
     let vx = w.vox.as_ref().unwrap();
-    let st = vx.rt.tactics.of.get(&g).map(|t| format!("{:?}", t.stance)).unwrap_or_default();
+    let st = vx.rt.tactics.fights.get(&g).map(|t| format!("{:?}", t.stance)).unwrap_or_default();
     let nav = m.nav.path.as_ref().map(|p| format!("{}/{}{:?}", p.current, p.length, p.nodes.get((p.length as usize).saturating_sub(1)))).unwrap_or_default();
-    let back = vx.rt.menace.back.get(&g).map(|b| format!("{:?}", b.0)).unwrap_or_default();
+    let back = vx.rt.tactics.fights.get(&g).and_then(|f| f.back).map(|b| format!("{:?}", b.0)).unwrap_or_default();
     let bow = m.living.equipment[0].as_ref().is_some_and(|s| s.id == BOW);
     format!(
         "({:.1},{:.1},{:.1}) h{:.0} tg{} d{d:.1} {goals} {st} nav{nav} back{back} bow{} att{}",
@@ -228,11 +228,14 @@ fn fight3_a_guard_strikes_the_monster_in_its_reach_on_the_way_but_never_a_creepe
         let far = monster(&mut w, MobKind::Zombie, 12.5, 61.0, 0.5, false);
         let Some(Entity::PathMob(m)) = w.entity_map.get(&g) else { panic!() };
         let e = m.base.clone();
+        let mut l = m.living.clone();
         let ax = AnimalCtx { kind: MobKind::Villager, age: m.age, in_love: 0, attack_target: Some(far), safe_fall: 3, tame: m.tame.clone(), vil: m.vil.clone(), witch_aggressive: false, dmd: None, hunter: false, hunt_cd: std::cell::Cell::new(0) };
-        let got = (0..4).find_map(|t| {
-            w.time = NIGHT + t;
-            w.vox_guard_reach_strike(&e, &ax, far, reach2)
-        });
-        assert_eq!(got, (kind == MobKind::Zombie).then_some(near), "{kind:?}");
+        // (VOX-FIGHT-RB23: at the first ready blow, what is in front: the guard looks east, at both)
+        l.head_yaw = -90.0;
+        w.time = NIGHT + 1;
+        assert_eq!(w.vox_guard_reach_strike(&e, &l, &ax, far, reach2), (kind == MobKind::Zombie).then_some(near), "{kind:?}");
+        // (looking west, the monster is behind it: no blow)
+        l.head_yaw = 90.0;
+        assert_eq!(w.vox_guard_reach_strike(&e, &l, &ax, far, reach2), None, "{kind:?} behind");
     }
 }
