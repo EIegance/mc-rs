@@ -18,5 +18,12 @@
 - No cap on simultaneous ragdolls (user); sleeping bodies cost a block-box comparison and nothing else (no step skipped yet: Rapier skips
   sleeping islands itself).
 - The cape stays hidden while limp (RD-1's rule); following the body is left for a later slice.
-- `MCRS|Ragdoll` VERSION 2 replaces RD-2's never-shipped v1; `MCRS|Ext` flag bit 16 = `ragdoll-physics`; COMPAT 47 -> 48.
+- `MCRS|Ragdoll` VERSION 2 replaces RD-2's never-shipped v1; `MCRS|Ext` flag bit 16 = `ragdoll-physics`; COMPAT 50 (main is at 48, integ-b31 takes 49).
 - Without the flag (older server, switch off) the key is RD-1's local collapse, unchanged.
+- Pre-land review 2026-11-23 fixes: a held corpse is saved with DeathTime 19 (a reload ends it the vanilla way); the get-up climbs at most 2
+  blocks and never past a block that starts above the feet (else a half-block step aside, else the feet); a non-finite solver value ends the
+  body where it was last good; "supported" counts the torso and the legs only; liquid forces no longer wake a body (floating bodies sleep); a
+  dead body / corpse below y -200 stops; a teleport (command, correction) ends a living body; the switch is shown in World Rules.
+- Open (review, not done): a settled body still rescans its blocks every tick and checks every entity of the dimension for bumps (cheap for a
+  few bodies); the server does not refuse dig / use / attack packets from a limp player (the client blocks them); the rate-limit map is only
+  cleared with a body.
