@@ -46,7 +46,7 @@ pub struct Poi {
 /// The POI index (plan section 3): per-chunk lists, built lazily on the first query, kept up to date by the block-change hook, never saved.
 #[derive(Clone, Debug, Default)]
 pub struct PoiIndex {
-    pub chunks: std::collections::HashMap<(i32, i32), Vec<Poi>>,
+    pub chunks: crate::pos_hash::ChunkMap<Vec<Poi>>,
 }
 
 /// The world's VOX runtime (`World.vox`): the parameters and the villages' VOX records. `None` on the world is vanilla.
