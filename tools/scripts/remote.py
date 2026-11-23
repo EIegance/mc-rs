@@ -135,18 +135,45 @@ RESERVE_TTL_S = 600  # a booking whose target dirs have not appeared lapses afte
 LOCK_STALE_S = 30  # the probe file's lock (cache_lock) is held for milliseconds (no ssh under it): one older than this, or whose holder pid is dead, is broken
 LOCK_WAIT_S = 20  # a waiting job goes on WITHOUT the lock after this long (cache_lock yields False): contention never fails a job
 LOCK_WRITE_WAIT_S = 5  # the lock wait of a probe write-back (a cache: skipped when the lock stays busy)
-PROBE_SSH_TIMEOUT_S = 45  # one probe ssh is killed after this (a hung ssh must not stall a decision)
+PROBE_SSH_TIMEOUT_S = 60  # one probe ssh is killed after this (a hung ssh must not stall a decision); the probe is cheap now (df, cat, ls), so this bounds a dead VM, not du
 PROBE_CONNECT_S = 8  # ssh ConnectTimeout of a probe: a dead VM answers "no" in seconds, not 30 s x 3 tries
-PROBE_ALL_S = 60  # probe_all waits this long for all the VMs; one that has not answered counts as None
+PROBE_ALL_S = 90  # probe_all waits this long for all the VMs; one that has not answered falls back to its last known probe (stale_probe), else None
+PROBE_STALE_S = 1800  # a probe that fails (slow disk, hung ssh) is replaced by the last known values when those are younger than this
+SIZES_REFRESH_MIN = 10  # the VM-side size cache (PROBE_SIZES) is refreshed in the background when older than this many minutes
 CACHE_READ_RETRY_S = 10  # a torn / momentarily unreadable probe file is re-read for this long
 CACHE_WRITE_RETRY_S = 10  # a refused replace of the probe file is retried for this long
 PROBE_FILE = worktree.WT / "vm-probe-cache.json"  # probes and bookings, shared by the checkouts on this PC
-PROBE_SH = ('echo "GOLDENS $(ls "$HOME/%s/oracle/golden" 2>/dev/null | wc -l)"\n' % REPO) + 'df -B1 -P "$HOME" | tail -1\n' + (
-    'cd "$HOME/%s" 2>/dev/null && for d in target-*; do [ -d "$d" ] && echo "DIR $(du -sk "$d" | cut -f1) $d"; done\n' % REMOTE_WT) + (
-    '[ -d /tmp/mcwt-sccache ] && echo "DIR $(du -sk /tmp/mcwt-sccache | cut -f1) /tmp/mcwt-sccache"\n') + (
+# The probe must stay cheap on a VM whose disk is saturated (2026-11-22: `du` over ~17 agent target dirs timed out and "civo does not
+# answer" failed most prelands): only df, a directory listing and a read of a cache file run on the job's critical path. The sizes of the
+# target dirs and the golden count come from ~/mcwt/.probe-sizes, which a nice'd, detached `du` refreshes in the background (at most one at
+# a time, when the file is older than SIZES_REFRESH_MIN minutes); a dir the cache does not know yet reads as 0 KiB.
+PROBE_SIZES = "$HOME/mcwt/.probe-sizes"
+PROBE_REFRESH_SH = r"""
+C="$HOME/mcwt/.probe-sizes"
+{
+  echo "GOLDENS $(ls "$HOME/mc-rs/oracle/golden" 2>/dev/null | wc -l)"
+  cd "$HOME/mcwt" 2>/dev/null && for d in target-*; do [ -d "$d" ] && echo "DIR $(du -sk "$d" 2>/dev/null | cut -f1) $d"; done
+  [ -d /tmp/mcwt-sccache ] && echo "DIR $(du -sk /tmp/mcwt-sccache 2>/dev/null | cut -f1) /tmp/mcwt-sccache"
+  true
+} > "$C.tmp" 2>/dev/null && mv -f "$C.tmp" "$C"
+rmdir "$C.run" 2>/dev/null
+"""
+PROBE_SH = (
+    'C="%s"\n' % PROBE_SIZES
+    # the golden count: the cached line, else one readdir
+    + 'g=$(grep -m1 "^GOLDENS " "$C" 2>/dev/null); echo "${g:-GOLDENS $(ls "$HOME/%s/oracle/golden" 2>/dev/null | wc -l)}"\n' % REPO
+    + 'df -B1 -P "$HOME" | tail -1\n'
+    # target dirs: names from a listing, sizes from the cache (0 when unknown)
+    + 'cd "$HOME/%s" 2>/dev/null && for d in target-*; do [ -d "$d" ] && echo "DIR $(awk -v n="$d" \'$1=="DIR" && $3==n {print $2}\' "$C" 2>/dev/null | head -1 | grep . || echo 0) $d"; done\n' % REMOTE_WT
+    + '[ -d /tmp/mcwt-sccache ] && echo "DIR $(awk -v n=/tmp/mcwt-sccache \'$1=="DIR" && $3==n {print $2}\' "$C" 2>/dev/null | head -1 | grep . || echo 0) /tmp/mcwt-sccache"\n'
+    # the background refresh: one at a time (mkdir lock, broken after 60 min), detached from this ssh, lowest CPU and IO priority
+    + '[ -n "$(find "$C.run" -maxdepth 0 -mmin +60 2>/dev/null)" ] && rmdir "$C.run" 2>/dev/null\n'
+    + 'if [ -z "$(find "$C" -mmin -%d 2>/dev/null)" ] && mkdir "$C.run" 2>/dev/null; then\n' % SIZES_REFRESH_MIN
+    + '  R=$(cat <<\'MCWT_REFRESH_EOF\'\n' + PROBE_REFRESH_SH + 'MCWT_REFRESH_EOF\n  )\n'
+    + '  $(command -v setsid) nohup nice -n 19 $(command -v ionice >/dev/null 2>&1 && echo ionice -c3) bash -c "$R" >/dev/null 2>&1 </dev/null &\nfi\n'
     # the load of the VM: 1-minute load average, cores, and the testpar jobs there (running + waiting for a slot; anchored,
     # so the `bash -c` wrapper of a job, which holds the same words, does not count twice)
-    'echo "LOAD $(cut -d" " -f1 /proc/loadavg) $(nproc) $(pgrep -fc "^python3 -I tools/scripts/testpar.py --root")"\ntrue\n')
+    + 'echo "LOAD $(cut -d" " -f1 /proc/loadavg) $(nproc) $(pgrep -fc "^python3 -I tools/scripts/testpar.py --root")"\ntrue\n')
 CLEAN_AGENT_SH = r"""
 cd "$HOME/mcwt" 2>/dev/null || exit 0
 for d in "target-$NAME" "target-$NAME"-*; do
@@ -1309,9 +1336,22 @@ def new_target_verdict(free_eff, present, kind="test", force=False, gb=None):
                    f"(--force-disk overrides)")
 
 
+def stale_probe(vm, now, max_age=PROBE_STALE_S):
+    """The last known probe of `vm` (any age under `max_age`), marked "stale": True, or None: what a job uses when the probe ssh is slow
+    or fails (a busy VM must not fail admission; the values only gate and rank, the job's own ssh fails loudly if the VM is gone)."""
+    cache = load_cache()
+    probes = cache.get("probes") if isinstance(cache.get("probes"), dict) else {}
+    e = probes.get(vm)
+    if not isinstance(e, dict) or not all(k in e for k in ("t", "free", "total", "goldens")) or now - e["t"] >= max_age:
+        return None
+    return {"free": e["free"], "total": e["total"], "goldens": e["goldens"], "dirs": e.get("dirs") or {}, "probe_t": e["t"], "stale": True,
+            **{k: e[k] for k in ("load", "cores", "tp") if k in e}}
+
+
 def probe_vm(vm, now):
     """{"free", "total", "goldens", "dirs" ({target dir: bytes}), "probe_t", and "load" / "cores" / "tp" when the probe has them} of a VM: the probe file's entry when under PROBE_TTL_S old (read without any lock: the file is replaced atomically), else
-    one short ssh (written back under a brief lock, skipped when that is busy). None when the VM does not answer."""
+    one short ssh (cheap commands only: PROBE_SH; written back under a brief lock, skipped when that is busy). When the ssh fails or
+    times out, the last known values (stale_probe, "stale": True) stand in; None when the VM does not answer and none is known."""
     cache = load_cache()
     probes = cache.get("probes") if isinstance(cache.get("probes"), dict) else {}
     e = probes.get(vm)
@@ -1319,12 +1359,12 @@ def probe_vm(vm, now):
         rc, out, _ = ssh(vm, "bash -s", stdin=PROBE_SH.encode(), check=False, retries=2, timeout=PROBE_SSH_TIMEOUT_S,
                          connect_timeout=PROBE_CONNECT_S)
         if rc != 0:
-            return None
+            return stale_probe(vm, now)
         text = out.decode(errors="replace")
         try:
             goldens, total, _used, free = parse_probe(text)
         except (ValueError, IndexError):
-            return None
+            return stale_probe(vm, now)
         e = {"t": now, "free": free, "total": total, "goldens": goldens, "dirs": parse_dirs(text), **parse_load(text)}
 
         def put(c, vm=vm, e=e):
@@ -1339,7 +1379,8 @@ def probe_vm(vm, now):
 
 def probe_all(vms, now, wait_s=None):
     """{vm: probe_vm(vm, now)} with the VMs probed in parallel; a VM that has not answered after `wait_s` (default PROBE_ALL_S)
-    or whose probe raised something other than SystemExit counts as None, so one dead or hung VM cannot stall the others."""
+    or whose probe raised something other than SystemExit counts as its last known probe (stale_probe) or None, so one dead or hung VM
+    cannot stall the others."""
     wait_s = PROBE_ALL_S if wait_s is None else wait_s
     vms = list(vms)
     if len(vms) == 1:
@@ -1353,7 +1394,7 @@ def probe_all(vms, now, wait_s=None):
         except SystemExit as e:  # a retired VM name etc.: as when probed inline
             errs.append(e)
         except Exception:  # noqa: BLE001
-            out[v] = None
+            out[v] = stale_probe(v, time.time())
 
     ths = [threading.Thread(target=run, args=(v,), daemon=True) for v in vms]
     for t in ths:
@@ -1361,6 +1402,12 @@ def probe_all(vms, now, wait_s=None):
     end = time.time() + wait_s
     for t in ths:
         t.join(max(0.0, end - time.time()))
+    for v, t in zip(vms, ths):
+        if t.is_alive() and out[v] is None:  # a probe still hanging at the deadline: the last known values, not a failed job
+            try:
+                out[v] = stale_probe(v, now)
+            except Exception:  # noqa: BLE001
+                pass
     if errs and all(v is None for v in out.values()):
         raise errs[0]
     return dict(out)
