@@ -41,6 +41,7 @@ pub mod moving;
 pub mod nbt;
 pub mod patrols;
 pub mod pens;
+pub mod places;
 pub mod plaza;
 pub mod poi;
 pub mod rules;

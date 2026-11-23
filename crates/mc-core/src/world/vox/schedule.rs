@@ -415,6 +415,8 @@ impl World {
             nav.path = None;
             // (AI-5: the stand cell is let go; a pick that walks on to the same cell keeps it)
             self.vox_stand_release(id);
+            // (VOX places: its seat in the meeting area is free for the next villager)
+            self.place_release(id);
         }
         // (AI-2: the errand is over: the vanilla night door rule applies again. AI-7: the walker keeps its gates until it is outside the fence: `vox_gate_pass_tick`)
         ax.vil.vox_errand = false;
@@ -453,6 +455,10 @@ impl World {
         // AI-5 (M6, `stand.rs`): the stand cell is held while the goal runs; a villager a walker nudged steps aside first (the phase waits for it)
         if *task % 20 == 0 {
             self.vox_stand_refresh(e.id);
+            // (VOX places: the seat of the meeting area is held while the goal runs; one the owner took, or that ran out, is simply lost: the next pick asks again)
+            if matches!(*phase, PHASE_PLAZA) {
+                let _ = self.place_refresh(e.id);
+            }
         }
         let holds = matches!(*phase, PHASE_SLEEP | PHASE_POST | PHASE_PATROL | PHASE_MUSTER)
             || ax.vil.vox.as_deref().is_some_and(|v| matches!(v.activity, crate::vox_ext::types::act::SLEEP | crate::vox_ext::types::act::SIT));
