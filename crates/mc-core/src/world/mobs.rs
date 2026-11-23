@@ -747,6 +747,24 @@ impl World {
         }
     }
 
+    /// RAGDOLL V2 easter egg (not vanilla; odds 0 = never): the dice for a mob a player just killed (`ragdoll_mob_odds`: 1 in N); a hit holds
+    /// its body for the server's corpse (`ragdoll_hold`, `ragdoll_corpses_new`). A hash of the entity and the time, no Random draw. True: a corpse.
+    pub fn ragdoll_death_dice(&mut self, id: u64) -> bool {
+        if self.ragdoll_mob_odds == 0 || self.is_multiplayer {
+            return false;
+        }
+        let mut h = id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (self.time as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+        h ^= h >> 29;
+        h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        h ^= h >> 32;
+        let hit = h.is_multiple_of(u64::from(self.ragdoll_mob_odds));
+        if hit {
+            self.ragdoll_hold.insert(id);
+            self.ragdoll_corpses_new.push(id);
+        }
+        hit
+    }
+
     /// `LivingEntity.die(source)`: the killer's score and stat (`takeKillScore`: score 0, mobs killed), `onKill` (a
     /// monster: the killEnemy achievement - not ported), the drops (the player attacker's Looting level) and, when a player hit it, the rare drop's
     /// roll; entity event 3.
@@ -792,15 +810,8 @@ impl World {
         l.dead = true;
         // RAGDOLL V2 easter egg (not vanilla; odds 0 = never): a mob a player killed may die as a physics ragdoll. The dice is a hash of the
         // entity and the time, no Random draw.
-        if self.ragdoll_mob_odds > 0 && !self.is_multiplayer && attacker.is_some_and(|a| a.player) && l.dragon.is_none() {
-            let mut h = e.id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (self.time as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
-            h ^= h >> 29;
-            h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            h ^= h >> 32;
-            if h.is_multiple_of(u64::from(self.ragdoll_mob_odds)) {
-                self.ragdoll_hold.insert(e.id);
-                self.ragdoll_corpses_new.push(e.id);
-            }
+        if attacker.is_some_and(|a| a.player) && l.dragon.is_none() {
+            self.ragdoll_death_dice(e.id);
         }
         // `bp_wither_rose`: a mob the wither killed leaves a wither rose
         if self.backports.is(mc_backports::Feature::WitherRose) && !self.is_multiplayer {

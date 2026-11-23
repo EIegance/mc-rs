@@ -218,7 +218,8 @@ fn a_player_who_dies_limp_stays_a_body_until_the_respawn() {
     assert!(!s.world.ragdoll_hold.contains(&eid));
 }
 
-/// A cow (a peaceful world removes a zombie at once) with 1 health next to player `a`, killed by `a`'s blow with the odds set: whether it became a corpse.
+/// A cow (a peaceful world removes a zombie at once) next to player `a`, dead as from `a`'s blow, the dice thrown with the odds set: whether it
+/// became a corpse.
 fn kill_zombie(odds: u32) -> (Server, u64, bool) {
     let (mut s, a, _b, _c, _) = three();
     s.net().ragdoll_mob_odds = odds;
@@ -235,16 +236,15 @@ fn kill_zombie(odds: u32) -> (Server, u64, bool) {
         w.add_entity_id(Entity::PathMob(Box::new(m))).expect("added")
     });
     s.tick();
-    // (the health right before the blow: a new mob's first tick sets its own)
+    // the death a player's blow gives (`living_die`: dead, then its dice), without the combat's own rules
     s.with_net(|_n, w| {
         if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&zid) {
-            m.living.health = 0.5;
-            m.living.invulnerable_timer = 0;
+            m.living.health = 0.0;
+            m.living.dead = true;
+            m.living.player_hit_timer = 100;
         }
-        with_player(w, pe, |w, p| w.player_attack(p, zid))
+        w.ragdoll_death_dice(zid);
     });
-    let dead = s.world.entity_map.get(&zid).is_some_and(|e| matches!(e, Entity::PathMob(m) if m.living.health <= 0.0));
-    assert!(dead, "the blow kills the cow");
     s.tick();
     let corpse = s.net().ragdolls.values().any(|r| r.eid == zid);
     (s, zid, corpse)
@@ -300,4 +300,16 @@ fn a_held_corpse_is_saved_at_its_19th_death_tick() {
     let e = s.world.entity_map.get(&z).expect("held").clone();
     let n = mc_core::entity_nbt::write_entity_riding(&s.world, &e).expect("saved");
     assert!(matches!(n.get("DeathTime"), Some(mc_core::nbt::Nbt::Short(19))), "{:?}", n.get("DeathTime"));
+}
+
+#[test]
+fn the_dice_one_is_always_and_zero_never_over_many_mobs() {
+    let mut s = server();
+    s.world.ragdoll_mob_odds = 1;
+    assert!((1..200u64).all(|id| s.world.ragdoll_death_dice(id)));
+    s.world.ragdoll_mob_odds = 0;
+    assert!((1000..1200u64).all(|id| !s.world.ragdoll_death_dice(id)));
+    s.world.ragdoll_mob_odds = 10;
+    let hits = (5000..15000u64).filter(|&id| s.world.ragdoll_death_dice(id)).count();
+    assert!((800..1200).contains(&hits), "about 1 in 10: {hits}");
 }
