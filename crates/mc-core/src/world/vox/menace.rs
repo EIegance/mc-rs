@@ -140,7 +140,8 @@ impl World {
             if !self.is_chunk_loaded_at(c.0 >> 4, c.2 >> 4) {
                 continue;
             }
-            let (cx, cy, cz, rr) = (f64::from(c.0), f64::from(c.1), f64::from(c.2), r + 24.0);
+            // (VOX-GUARD-FIGHT-3: as far as a guard goes after a monster or is led by a creeper hunting it: its longest detection range)
+            let (cx, cy, cz, rr) = (f64::from(c.0), f64::from(c.1), f64::from(c.2), r + super::combat::DETECT_MAX);
             let doors: Vec<DoorPoint> = v.doors.iter().filter_map(|&d| self.villages.doors.get(d)).map(|d| ([d.x, d.y, d.z], inside_of(d.x, d.y, d.z, d.indoors_offset_x, d.indoors_offset_z), (f64::from(d.indoors_offset_x), f64::from(d.indoors_offset_z)))).collect();
             let b = Aabb::new(cx - rr, cy - 24.0, cz - rr, cx + rr, cy + 24.0, cz + rr);
             let em = &self.entity_map;
