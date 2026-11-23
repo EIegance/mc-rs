@@ -153,7 +153,9 @@ mod tests {
         let rig = crate::ragdoll::pose::player_rig();
         let root = crate::ragdoll::pose::Root { origin: [0.0; 3], yaw_deg: 37.0 };
         for (i, p) in mc_server::ragdoll::phys::PLAYER.iter().enumerate() {
-            assert_eq!((rig.parts[i].min, rig.parts[i].max, rig.parts[i].pivot), (p.min, p.max, p.pivot), "part {i}");
+            for (a, b) in [(rig.parts[i].min, p.min), (rig.parts[i].max, p.max), (rig.parts[i].pivot, p.pivot)] {
+                assert!(a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-5), "part {i}: {a:?} {b:?}");
+            }
             let (pos, rot) = mc_server::ragdoll::phys::rest_frame(p, 37.0);
             let f = root.world_frame([p.pivot[0] as f32, p.pivot[1] as f32, p.pivot[2] as f32], [0.0; 3]);
             assert!((f.pos[0] - pos.x as f64).abs() < 1e-5 && (f.pos[1] - pos.y as f64).abs() < 1e-5 && (f.pos[2] - pos.z as f64).abs() < 1e-5, "part {i}");

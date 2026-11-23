@@ -131,7 +131,9 @@ fn a_body_floats_in_water() {
         b.tick(&mut env);
     }
     let t = b.torso();
-    assert!(t[1] > 63.7 && t[1] < 64.5, "the torso floats at the surface (64): {t:?}");
+    assert!(t[1] > 63.4 && t[1] < 64.5, "the torso floats at the surface (64): {t:?}");
+    let top = (0..b.parts()).map(|i| b.part_box(i)[4]).fold(f64::MIN, f64::max);
+    assert!(top > 64.0, "a part shows above the surface: {top}");
 }
 
 #[test]

@@ -166,6 +166,8 @@ fn a_get_up_while_falling_is_queued_and_at_rest_is_at_once() {
     s.tick();
     got(&mut s, a);
     up(&mut s, a, ch::Up::GetUp);
+    // (the message is handled after the bodies' tick: the flag shows in the next pose)
+    s.tick();
     let g = got(&mut s, a);
     assert_eq!(ends(&g), 0, "falling: queued");
     assert!(g.iter().any(|m| matches!(m, ch::Down::Pose { flags, .. } if flags & ch::FLAG_GET_UP_QUEUED != 0)));
@@ -216,7 +218,7 @@ fn a_player_who_dies_limp_stays_a_body_until_the_respawn() {
     assert!(!s.world.ragdoll_hold.contains(&eid));
 }
 
-/// A zombie with 1 health next to player `a`, killed by `a`'s blow with the odds set: whether it became a corpse.
+/// A cow (a peaceful world removes a zombie at once) with 1 health next to player `a`, killed by `a`'s blow with the odds set: whether it became a corpse.
 fn kill_zombie(odds: u32) -> (Server, u64, bool) {
     let (mut s, a, _b, _c, _) = three();
     s.net().ragdoll_mob_odds = odds;
@@ -227,7 +229,7 @@ fn kill_zombie(odds: u32) -> (Server, u64, bool) {
             Some(Entity::Player(p)) => (p.base.x + 1.0, p.base.y, p.base.z),
             _ => unreachable!(),
         };
-        let mut m = w.new_animal(MobKind::Zombie, x, y, z);
+        let mut m = w.new_animal(MobKind::Cow, x, y, z);
         mc_core::world::World::set_position_and_angles(&mut m.base, &mut m.living, x, y, z, 0.0, 0.0);
         m.living.health = 1.0;
         w.add_entity_id(Entity::PathMob(Box::new(m))).expect("added")

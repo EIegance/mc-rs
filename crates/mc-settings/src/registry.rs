@@ -1354,14 +1354,14 @@ pub static SETTINGS: &[Setting] = &[
     tog("ragdoll_physics", WorldRules, "Ragdoll Physics", "on", NextWorld)
         .ext()
         .integrated("ragdoll-physics")
-        .hint("The ragdoll key drops you into a physics ragdoll the server simulates, seen by every player; off keeps the simple collapse on your own screen.")
+        .hint("The ragdoll key drops you into a real physics ragdoll that every player sees; off keeps the simple local collapse.")
         .at(U::World, "Rules"),
     // RAGDOLL V2 easter egg (user 2026-11-23): a mob a player kills dies as a physics ragdoll, 1 in N (0 = never)
-    slider("ragdoll_mob_death_odds", WorldRules, "Mob Ragdoll Odds", 0, 10000, 1, "", "10000", NextWorld)
+    slider("ragdoll_mob_death_odds", MobRules, "Mob Ragdoll Odds", 0, 10000, 1, "", "10000", NextWorld)
         .ext()
         .integrated("ragdoll-mob-death-odds")
         .hint("A mob you kill dies as a physics ragdoll once in this many kills; 0 never.")
-        .at(U::World, "Rules"),
+        .at(U::Gameplay, "Mobs"),
     tog("server_hardening", WorldRules, "Server Hardening", "on", NextWorld)
         .ext()
         .integrated("server-hardening")
