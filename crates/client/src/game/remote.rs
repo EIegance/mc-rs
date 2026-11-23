@@ -1397,7 +1397,7 @@ impl Game {
         }
         {
             let dimension = r.net.dimension();
-            self.lod_tick(dimension, &mut r.net);
+            self.lod_tick(ctx, dimension, &mut r.net);
         }
         self.remote = Some(r);
     }
@@ -1407,14 +1407,15 @@ impl Game {
     /// server (LOD-SERVER-CACHE) the client says Hello on `MCRS|Lod`, and a server that answers fills the cache with sections it built (the client asks for
     /// the nodes its view needs), while one that does not leaves the client to build its own from the chunks it holds. Everything it costs this thread is a few
     /// snapshot copies and message routing; with `lod` off nothing runs.
-    fn lod_tick(&mut self, dimension: i32, net: &mut Remote) {
+    fn lod_tick(&mut self, ctx: &Ctx, dimension: i32, net: &mut Remote) {
         let t0 = std::time::Instant::now();
-        self.lod_tick_inner(dimension, net);
+        self.lod_tick_inner(ctx, dimension, net);
         self.lod_ns += t0.elapsed().as_nanos() as u64;
         self.lod_ticks += 1;
     }
 
-    fn lod_tick_inner(&mut self, dimension: i32, net: &mut Remote) {
+    fn lod_tick_inner(&mut self, ctx: &Ctx, dimension: i32, net: &mut Remote) {
+        let _ = ctx;
         let server = self.lod_server.clone();
         if self.lod_site.is_none() && server.is_none() {
             return;
@@ -1555,6 +1556,9 @@ impl Game {
             let p = crate::lod_cfg::params();
             eprintln!("[lod] age {} enabled {} ring {} n {} client {} world {}", self.lod_age, p.enabled, p.ring, p.ring_chunks, self.lod.is_some(), self.world.is_some());
         }
+        // (P19-9: the window keys the drawing side's masks and plan follow, taken before the cache is borrowed)
+        #[cfg(feature = "vulkan")]
+        let (window_key, target_key) = (self.pass_key(ctx), self.lod_target_key(ctx));
         if let (Some(l), Some(w)) = (self.lod.as_mut(), self.world.as_deref()) {
             let now = std::time::Instant::now();
             // (GP-1 R1: the full detail ring's N, for the ingest's quiet times; the drawing side below takes it from the same words)
@@ -1579,6 +1583,8 @@ impl Game {
                     quality_px: p.quality.pixels() as f64,
                     served_radius: self.served_radius,
                     window: renderer.window_chunks(),
+                    window_count: render_world::chunk_count(window_key),
+                    target_count: render_world::chunk_count(target_key),
                     ring_chunks: ring_n,
                     meshed: &|cx, cz| renderer.column_meshed(cx, cz) && w.chunk(cx, cz).is_none_or(|c| mesh.column_compiled_to(cx, cz, c.highest_section_offset() >> 4)),
                     meshed_gen: renderer.meshed_generation(),
@@ -1923,7 +1929,7 @@ impl Game {
         // LOD (the distant terrain's cache and drawing side): once a tick of a playing game too, not only of the downloading screen's network tick
         {
             let dimension = r.net.dimension();
-            self.lod_tick(dimension, &mut r.net);
+            self.lod_tick(ctx, dimension, &mut r.net);
         }
         self.remote = Some(r);
         // (the use timer ran in the body's tick, and the server's status 9 may have finished the item)
@@ -2058,6 +2064,10 @@ impl Game {
         // `MC_BENCH_SPEC` (perf tests, not vanilla): the scripted camera path pins the flying body at the start of every tick
         if r.started {
             if let Some((p, first)) = crate::bench::next_pose() {
+                // (LOD-FIX-B: the rig's render distance drop)
+                if let Some(n) = crate::bench::render_distance_due() {
+                    crate::gfx_options::set_render_distance(n);
+                }
                 if first {
                     self.walk.ability_syncs.push(true);
                 }
@@ -5234,7 +5244,7 @@ mod tests {
             assert!(tick_riding(&mut r, &mut w, &mut b, &keys, 0.0, 0.0));
             r.net.entities.local_ride = Some((0.98, 10.0));
             r.net.entities.ride_turn = Some((1.0, 2.0));
-            r.net.entities.vehicle_out = Some(mc_net::vehicle_channel::VehicleMove { id: 8, x: 0.0, y: 0.0, z: 0.0, yaw: 0.0, velocity: (0.0, 0.0, 0.0), flags: 0 });
+            r.net.entities.vehicle_out = Some(mc_net::vehicle_channel::VehicleMove { id: 8, x: 0.0, y: 0.0, z: 0.0, yaw: 0.0, velocity: (0.0, 0.0, 0.0), flags: 0, seq: 1 });
             r.forget_ride();
             assert_eq!(r.vehicle, None);
             assert!(r.net.entities.local_ride.is_none() && r.net.entities.ride_turn.is_none() && r.net.entities.vehicle_out.is_none());

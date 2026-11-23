@@ -96,10 +96,12 @@ fn a_larger_size_makes_larger_patches_with_the_same_share() {
     let (base_area, base_share) = stats(&LayerConfig::vanilla(WorldGeneratorType::Default), DESERT);
     let (a2, s2) = stats(&with_size(DESERT, 2.0), DESERT);
     let (a3, s3) = stats(&with_size(DESERT, 3.0), DESERT);
-    assert!(a2 > base_area * 1.3, "size 2: patches {base_area} -> {a2}");
-    assert!(a3 > a2 * 1.05, "size 3 above size 2: {a2} -> {a3}");
+    // (3 seeds of 1-D runs, speckle included: only the direction; `a_larger_size_is_never_rarer_over_many_seeds` measures patch areas over 24 seeds)
+    assert!(a2 > base_area * 1.1, "size 2: patches {base_area} -> {a2}");
+    assert!(a3 > base_area * 1.1, "size 3: patches {base_area} -> {a3}");
     for s in [s2, s3] {
-        assert!(s > base_share * 0.6 && s < base_share * 1.5, "the share of the land stays about the same: {base_share} -> {s}");
+        // (3 seeds: one window without the biome moves this a lot; the 24-seed test pins the share)
+        assert!(s > base_share * 0.35 && s < base_share * 1.8, "the share of the land stays about the same: {base_share} -> {s}");
     }
 }
 
@@ -163,4 +165,222 @@ fn sizes_leave_the_ocean_alone() {
         let moved = vanilla.iter().zip(&sized).filter(|(&o, &v)| o == OCEAN && v != OCEAN).count();
         assert!(moved * 100 < vanilla.len() * 3, "size {size}: {moved} ocean cells became land");
     }
+}
+
+/// 4-connected patches of the biome family in a window: (cells, patches, patches under 16 cells).
+fn patches(grid: &[i32], w: i32, h: i32, fam: &[i32]) -> (usize, usize, usize) {
+    let mut seen = vec![false; grid.len()];
+    let (mut cells, mut count, mut tiny) = (0, 0, 0);
+    let mut stack = Vec::new();
+    for s in 0..grid.len() {
+        if seen[s] || !fam.contains(&grid[s]) {
+            continue;
+        }
+        seen[s] = true;
+        stack.push(s);
+        let mut n = 0;
+        while let Some(k) = stack.pop() {
+            n += 1;
+            let (i, j) = ((k as i32) % w, (k as i32) / w);
+            for (di, dj) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (a, b) = (i + di, j + dj);
+                if a < 0 || b < 0 || a >= w || b >= h {
+                    continue;
+                }
+                let q = (a + b * w) as usize;
+                if !seen[q] && fam.contains(&grid[q]) {
+                    seen[q] = true;
+                    stack.push(q);
+                }
+            }
+        }
+        cells += n;
+        count += 1;
+        tiny += usize::from(n < 16);
+    }
+    (cells, count, tiny)
+}
+
+/// Per size over many seeds: (cells of the biome, patches, patches under 16 cells, seeds without the biome).
+fn size_numbers(id: i32, size: f64, seeds: i64) -> (usize, usize, usize, usize) {
+    let fam = family(id);
+    let cfg = if size == 1.0 { LayerConfig::vanilla(WorldGeneratorType::Default) } else { with_size(id, size) };
+    let (mut cells, mut count, mut tiny, mut empty) = (0usize, 0usize, 0usize, 0usize);
+    for seed in 0..seeds {
+        let g = area(&cfg, seed * 7919 + 1, -N / 2, -N / 2, N, N);
+        let (c, n, t) = patches(&g, N, N, &fam);
+        cells += c;
+        count += n;
+        tiny += t;
+        empty += usize::from(n == 0);
+    }
+    (cells, count, tiny, empty)
+}
+
+/// WORLDGEN-FIX-B: a larger size is larger patches, never rarer ones. The coarse cell used to be the biome only if its first cell was (a coastal or
+/// foreign first cell dropped the whole cell), so size 4 held 0.80x of the size 1 cells of the desert over these seeds (and a seed in ten none).
+/// Now the cells follow the share draw: the biome's share of the land stays (a little above, as bigger patches survive the zooms' smoothing).
+#[test]
+fn a_larger_size_is_never_rarer_over_many_seeds() {
+    for id in [DESERT, FOREST] {
+        let (base, base_patches, ..) = size_numbers(id, 1.0, 24);
+        let mut last_area = base as f64 / base_patches as f64;
+        for size in [2.0, 4.0] {
+            let (cells, patches, ..) = size_numbers(id, size, 24);
+            let ratio = cells as f64 / base as f64;
+            assert!((0.9..1.4).contains(&ratio), "biome {id} size {size}: {ratio:.2}x of the size 1 cells");
+            let mean = cells as f64 / patches as f64;
+            assert!(mean > last_area * 1.2, "biome {id} size {size}: mean patch area {last_area:.0} -> {mean:.0}");
+            last_area = mean;
+        }
+    }
+}
+
+/// A growing biome that is not in the pick table (a rare variant) keeps the representative rule: no share to draw.
+#[test]
+fn a_growing_biome_without_a_share_still_grows_by_its_representative() {
+    let cfg = with_size(MUSHROOM_ISLAND, 2.0);
+    let (grow, shrink) = Layer::size_rules(&cfg);
+    assert!(shrink.is_empty());
+    assert!(grow.iter().all(|r| r.grow && r.share == 0));
+}
+
+/// Prints the measurement table; with `WGFIXB_PANIC=1` (`remote.py test ... --env WGFIXB_PANIC=1`, where a passing test's output is not shown) it fails with it.
+fn report(lines: &[String]) {
+    let text = lines.join("\n");
+    assert!(std::env::var("WGFIXB_PANIC").is_err(), "\n{text}");
+    eprintln!("{text}");
+}
+
+/// WGFIXB measurement table: per biome and size, the cells (share of the land), the patch count and the mean patch area.
+#[test]
+fn wgfixb_size_measure() {
+    let mut lines = Vec::new();
+    for id in [DESERT, FOREST] {
+        let base = size_numbers(id, 1.0, 24).0;
+        for size in [1.0, 2.0, 4.0] {
+            let (cells, count, tiny, empty) = size_numbers(id, size, 24);
+            lines.push(format!(
+                "WGFIXB biome {id} size {size}: cells {cells} ({:.2}x of size 1), patches {count}, mean area {:.1}, tiny (<16) {tiny}, seeds without it {empty}/24",
+                cells as f64 / base.max(1) as f64,
+                cells as f64 / count.max(1) as f64
+            ));
+        }
+    }
+    report(&lines);
+}
+
+/// The window of the patch statistics (cells, 4 blocks each: 6144 blocks): a size 4 patch is 1024 cells wide.
+const BIG: i32 = 1536;
+
+/// The sizes of the patches of the family where a river up to 3 cells wide does not end one (a river cut through a desert leaves the desert on both
+/// sides: one patch, the cells a straight line of river cells apart are joined). A patch the window's edge cuts keeps its cells in the window.
+fn bridged_sizes(grid: &[i32], w: i32, h: i32, fam: &[i32]) -> Vec<usize> {
+    fn find(p: &mut [usize], mut a: usize) -> usize {
+        while p[a] != a {
+            p[a] = p[p[a]];
+            a = p[a];
+        }
+        a
+    }
+    let mut parent: Vec<usize> = (0..grid.len()).collect();
+    let is_fam = |k: usize| fam.contains(&grid[k]);
+    let river = |v: i32| v == RIVER || v == FROZEN_RIVER;
+    for j in 0..h {
+        for i in 0..w {
+            let k = (i + j * w) as usize;
+            if !is_fam(k) {
+                continue;
+            }
+            for (di, dj) in [(1, 0), (0, 1)] {
+                let (mut a, mut b) = (i + di, j + dj);
+                let mut skipped = 0;
+                while a < w && b < h && river(grid[(a + b * w) as usize]) && skipped < 3 {
+                    a += di;
+                    b += dj;
+                    skipped += 1;
+                }
+                if a < w && b < h {
+                    let q = (a + b * w) as usize;
+                    if is_fam(q) {
+                        let (x, y) = (find(&mut parent, k), find(&mut parent, q));
+                        parent[x] = y;
+                    }
+                }
+            }
+        }
+    }
+    let mut sizes = std::collections::HashMap::new();
+    for k in 0..grid.len() {
+        if is_fam(k) {
+            *sizes.entry(find(&mut parent, k)).or_insert(0usize) += 1;
+        }
+    }
+    sizes.into_values().collect()
+}
+
+/// Per size, over `seeds` windows of [`BIG`]: (cells of the biome, patches, mean patch area, the area of the patch a random cell of the biome lies in,
+/// the share of its cells that lie in patches under 16 cells).
+fn big_stats(cfg: &LayerConfig, fam: &[i32], seeds: i64) -> (usize, usize, f64, f64, f64) {
+    let (mut cells, mut count, mut sq, mut small) = (0usize, 0usize, 0f64, 0usize);
+    for seed in 0..seeds {
+        let g = area(cfg, seed * 7919 + 1, -BIG / 2, -BIG / 2, BIG, BIG);
+        for n in bridged_sizes(&g, BIG, BIG, fam) {
+            cells += n;
+            count += 1;
+            sq += (n * n) as f64;
+            if n < 16 {
+                small += n;
+            }
+        }
+    }
+    (cells, count, cells as f64 / count.max(1) as f64, sq / cells.max(1) as f64, small as f64 / cells.max(1) as f64)
+}
+
+/// WORLDGEN-FIX-B (user 2026-11-22): size 4 gives clearly large regions. The patch a cell of the biome lies in is 12 to 15 times the area of size 1
+/// (measured over 6 windows; the plain mean over all patches is held down by the small cuts of rivers and mountain rings, which vanilla has too),
+/// and almost no cell of the biome lies in a patch under 16 cells.
+#[test]
+fn a_size_of_four_gives_clearly_large_patches() {
+    for id in [DESERT, FOREST] {
+        let fam = family(id);
+        let base = big_stats(&LayerConfig::vanilla(WorldGeneratorType::Default), &fam, 3);
+        let four = big_stats(&with_size(id, 4.0), &fam, 3);
+        assert!(four.3 > base.3 * 3.0, "biome {id}: typical patch area {:.0} -> {:.0}", base.3, four.3);
+        assert!(four.4 < 0.01, "biome {id}: {:.2}% of the cells are in patches under 16 cells", four.4 * 100.0);
+        assert!(four.0 as f64 > base.0 as f64 * 0.7, "biome {id}: size 4 is not rarer ({} -> {} cells)", base.0, four.0);
+    }
+}
+
+/// WORLDGEN-FIX-B: how large the patches of a sized biome are, with the rivers bridged; `WGFIXB_PANIC=1` prints the table and the biome map of a
+/// seed at size 1 and size 4 (one character per cell: `0` + the biome id) for the shots.
+#[test]
+fn wgfixb_size_maps() {
+    let mut lines = Vec::new();
+    for id in [DESERT, FOREST] {
+        let fam = family(id);
+        let mut base = (0usize, 0f64);
+        for size in [1.0, 2.0, 4.0] {
+            let cfg = if size == 1.0 { LayerConfig::vanilla(WorldGeneratorType::Default) } else { with_size(id, size) };
+            let (cells, count, mean, weighted, small) = big_stats(&cfg, &fam, 6);
+            if size == 1.0 {
+                base = (cells, weighted);
+            }
+            lines.push(format!(
+                "WGFIXB biome {id} size {size}: cells {cells} ({:.2}x), patches {count}, mean area {mean:.0}, typical (cell-weighted) patch area {weighted:.0} ({:.2}x), cells in patches under 16: {:.2}%",
+                cells as f64 / base.0.max(1) as f64,
+                weighted / base.1.max(1.0),
+                small * 100.0
+            ));
+        }
+    }
+    for size in [1.0, 4.0] {
+        let cfg = if size == 1.0 { LayerConfig::vanilla(WorldGeneratorType::Default) } else { with_size(DESERT, size) };
+        let g = area(&cfg, 7919 + 1, -256, -256, 512, 512);
+        lines.push(format!("MAP size {size}"));
+        for row in g.chunks(512) {
+            lines.push(row.iter().map(|&v| char::from(b'0' + v.clamp(0, 70) as u8)).collect());
+        }
+    }
+    report(&lines);
 }

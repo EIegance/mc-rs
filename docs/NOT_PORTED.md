@@ -120,8 +120,8 @@ Counts: 136 game-path sites, 9 open, 127 D (kept).
 | `crates/mc-core/src/world/nether_mobs.rs:753` | the look vector of {other:?} is not ported | the attacker of a deflection is a player or a mob | np3-damage-matrix |
 | `crates/mc-core/src/world/ocelot.rs:138` | an ocelot hurting a {:?} is not ported | the ocelot's only target goal is UntamedActiveTargetGoal(Chicken) | np3-damage-matrix |
 | `crates/mc-core/src/world/ocelot.rs:149` | an ocelot hurting {other:?} is not ported | the ocelot's only target goal is UntamedActiveTargetGoal(Chicken) | np3-damage-matrix |
-| `crates/mc-core/src/world/old_ai.rs:153` | the old AI's findTarget of a {other:?} is not ported | the old AI kinds are exactly the matched ones | np3-damage-matrix |
-| `crates/mc-core/src/world/old_ai.rs:253` | a fleeing mob's speed bonus ending is not ported | fastMovementCooldown is set only by AnimalEntity.takeDamage, never in old AI | np6-mob-ai-states |
+| `crates/mc-core/src/world/old_ai.rs:161` | the old AI's findTarget of a {other:?} is not ported | the old AI kinds are exactly the matched ones | np3-damage-matrix |
+| `crates/mc-core/src/world/old_ai.rs:261` | a fleeing mob's speed bonus ending is not ported | fastMovementCooldown is set only by AnimalEntity.takeDamage, never in old AI | np6-mob-ai-states |
 | `crates/mc-core/src/world/pig_ride.rs:39` | a pig ridden by something but a player is not ported | PlayerControlGoal.canStart needs a player rider | np4-item-vehicle-rider-arms |
 | `crates/mc-core/src/world/pistons.rs:181` | Block.doEvent of block {other} not ported yet | block events are added only by blocks that have arms | np1-block-arms |
 | `crates/mc-core/src/world/pistons.rs:631` | a burning ender crystal put out while a piston moves it is not ported (its Random is not kept) | an ender crystal is removed by any damage (cactus, fire, lightning, a flame arrow), so a burning one is never in the world to be pushed; its Random is not kept | piston-entity-move-tail |
@@ -171,9 +171,9 @@ Counts: 136 game-path sites, 9 open, 127 D (kept).
 | `crates/mc-server/src/interact.rs:313` | NullPointerException: mining a block that startMining removed is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-server/src/interact.rs:495` | a command with an unpaired surrogate is not ported | NP0 rule D1: vanilla throws on malformed or unregistered data | np0-rule |
 | `crates/mc-server/src/interact.rs:694` | using item {id} is not ported | every item with a startUsing is handled above the guard | np4-item-vehicle-rider-arms |
-| `crates/mc-server/src/menu_net.rs:768` | a trader that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
-| `crates/mc-server/src/menu_net.rs:838` | a horse menu over a chest flag with a 2-slot inventory (vanilla throws) is not ported | vanilla throws AIOOBE when the menu reads slot 2 | np6-mob-ai-states |
-| `crates/mc-server/src/menu_net.rs:854` | a horse that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
-| `crates/mc-server/src/menu_net.rs:942` | a minecart that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
+| `crates/mc-server/src/menu_net.rs:779` | a trader that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
+| `crates/mc-server/src/menu_net.rs:849` | a horse menu over a chest flag with a 2-slot inventory (vanilla throws) is not ported | vanilla throws AIOOBE when the menu reads slot 2 | np6-mob-ai-states |
+| `crates/mc-server/src/menu_net.rs:865` | a horse that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
+| `crates/mc-server/src/menu_net.rs:953` | a minecart that left the world is not ported | NP0 rule D2: the object the site names is gone (defensive) | np0-rule |
 | `crates/mc-server/src/netio/mod.rs:1070` | handling packet {other} is not ported | the reader accepts only the C2S ids, each handled in the socket layer or HANDLED_IDS | f1-cmd |
 | `crates/mc-server/src/tracker.rs:1026` | an ender pearl landing for a thrower whose handler's player is not in the world is not ported | the handler's player is in the entity map of its dimension whenever an entity event is handled (it is out of the map only inside with_player, which handles no entity events) | np10-pearl-thorns |

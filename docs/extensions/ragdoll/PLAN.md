@@ -168,7 +168,7 @@ D1, D2, D4, D5, D6 of the first draft are settled or dropped by section 8.
   soon as the body meets the rule. No automatic get-up: the player may stay limp forever.
 - **Multiplayer**: `MCRS|Ragdoll` v2 relayed through the tracker (late joiners get the state), poses rate-limited; older clients are never
   kicked (they see a standing player sliding with the body); `mc_update::COMPAT` bumped.
-- **Setting `ragdoll_physics`**: server key `ragdoll-physics` + single-player switch, World Rules, NextWorld, **default ON**. Off (or a server
+- **Setting `ragdoll_physics`**: server key `ragdoll-physics` + single-player switch, page Mobs > Ragdolls (World Rules was full), NextWorld, **default ON**. Off (or a server
   that does not announce it): the key keeps the RD-1 local pseudo-physics collapse. The key stays unbound by default (Controls).
 - **Server cost**: settled bodies sleep (no step, no packets); **no cap** on simultaneous ragdolls (user 2026-11-23: "there will never be
   that many players doing it"). Fixed step: 3 substeps of 1/60 s per 20 Hz tick, deterministic.
