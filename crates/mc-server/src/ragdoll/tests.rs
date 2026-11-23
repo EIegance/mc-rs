@@ -236,6 +236,7 @@ fn kill_zombie(odds: u32) -> (Server, u64, bool) {
         w.add_entity_id(Entity::PathMob(Box::new(m))).expect("added")
     });
     s.tick();
+    assert!(matches!(s.world.entity_map.get(&zid), Some(Entity::PathMob(_))), "the cow is in the world");
     // the death a player's blow gives (`living_die`: dead, then its dice), without the combat's own rules
     s.with_net(|_n, w| {
         if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&zid) {
@@ -243,9 +244,12 @@ fn kill_zombie(odds: u32) -> (Server, u64, bool) {
             m.living.dead = true;
             m.living.player_hit_timer = 100;
         }
-        w.ragdoll_death_dice(zid);
+        let hit = w.ragdoll_death_dice(zid);
+        assert_eq!(hit, odds > 0, "the dice (odds {odds}, world odds {})", w.ragdoll_mob_odds);
     });
     s.tick();
+    assert!(s.world.ragdoll_corpses_new.is_empty(), "the server took the new corpses");
+    assert!(s.world.entity_map.contains_key(&zid), "the dead cow is still there");
     let corpse = s.net().ragdolls.values().any(|r| r.eid == zid);
     (s, zid, corpse)
 }
