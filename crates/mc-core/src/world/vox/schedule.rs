@@ -334,13 +334,6 @@ impl World {
     pub(in crate::world) fn vox_goal_continue(&mut self, e: &EntityBase, goal: &Goal, ax: &AnimalCtx) -> bool {
         let Goal::VoxSchedule { phase, target, task, .. } = goal else { return false };
         if self.vox_fighting(ax) {
-            // (the walk under way is kept, not dropped dead: the attack goal takes the guard over at the selector's next look, within 3 ticks, with its own path)
-            if let Goal::VoxSchedule { goto, .. } = goal {
-                let (now, g) = (self.time, *goto);
-                if let Some(v) = self.vox.as_mut() {
-                    v.rt.next_goto.insert(e.id, (now, g));
-                }
-            }
             return false;
         }
         let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return false };

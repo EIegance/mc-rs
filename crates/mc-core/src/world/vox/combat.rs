@@ -56,6 +56,8 @@ pub const MAX_PATH_CHECKS: u32 = 3;
 pub const DOOR_WAIT_MAX: i64 = 80;
 pub const DOOR_LOOKAHEAD: usize = 3;
 pub const DOOR_CLEAR: f64 = 1.6;
+/// VOX-FIGHT-RB1: a guard this many blocks nearer a door than the guard that claimed it takes the claim.
+pub const DOOR_NEARER: f64 = 1.0;
 /// Ticks a guard remembers that a monster has no path to it (M1: no new search meanwhile), while the monster has moved less than `UNREACH_MON_MOVE` and the guard less
 /// than `UNREACH_GUARD_MOVE` blocks; a monster closer than `UNREACH_MIN_DIST` (in melee reach: its path changes with every step) is searched again at each pick.
 pub const UNREACH_TICKS: i64 = 40;
@@ -795,8 +797,10 @@ impl World {
                 if now - since >= DOOR_WAIT_MAX {
                     return false;
                 }
-                // (the higher rank - the patrol's leader - goes first: it takes the claim of a guard that has not reached the door yet)
-                if rank > self.vox_guard_rank(owner) && !self.vox_door_reached(owner, d) {
+                // (the higher rank - the patrol's leader - goes first: it takes the claim of a guard that has not reached the door yet. VOX-FIGHT-RB1: so does a
+                // guard clearly nearer the door than the claimer: the first to claim is not always the first there, and the two jammed in front of it)
+                let nearer = self.vox_door_nearer(e, owner, d);
+                if (rank > self.vox_guard_rank(owner) || nearer) && !self.vox_door_reached(owner, d) {
                     let rt = &mut self.vox.as_mut().expect("vox").rt.combat;
                     rt.doors.insert(d, (e.id, now));
                     rt.door_wait.remove(&e.id);
@@ -821,6 +825,15 @@ impl World {
     }
 
     /// Whether guard `id` is at (within a block of) the door cell `d`.
+    /// VOX-FIGHT-RB1: guard `e` stands at least `DOOR_NEARER` blocks nearer the door cell `d` than guard `owner` (horizontal).
+    fn vox_door_nearer(&self, e: &EntityBase, owner: u64, d: (i32, i32, i32)) -> bool {
+        let at = |x: f64, z: f64| ((f64::from(d.0) + 0.5 - x).powi(2) + (f64::from(d.2) + 0.5 - z).powi(2)).sqrt();
+        match self.entity_map.get(&owner) {
+            Some(Entity::PathMob(m)) => at(e.x, e.z) + DOOR_NEARER <= at(m.base.x, m.base.z),
+            _ => false,
+        }
+    }
+
     fn vox_door_reached(&self, id: u64, d: (i32, i32, i32)) -> bool {
         match self.entity_map.get(&id) {
             Some(Entity::PathMob(m)) => (f64::from(d.0) + 0.5 - m.base.x).powi(2) + (f64::from(d.2) + 0.5 - m.base.z).powi(2) <= 1.0,
