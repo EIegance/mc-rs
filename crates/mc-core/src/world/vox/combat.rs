@@ -369,6 +369,11 @@ impl World {
         let mut cands = self.vox_guard_cands(e, l, kit)?;
         let archer = is_archer(l);
         order(&mut cands, archer);
+        // (VOX-FIGHT-RB23: the board's assignment is tried first, unless a monster after this guard is at its feet)
+        if let Some(i) = cands.iter().position(|c| c.assigned).filter(|_| !cands[0].contact) {
+            let a = cands.remove(i);
+            cands.insert(0, a);
+        }
         // (each candidate has its own path verdict - one unreachable monster must not turn the reachable ones down - and a pick makes at most MAX_PATH_CHECKS searches)
         let mut searches = 0;
         for c in cands {
@@ -638,9 +643,11 @@ impl World {
                 return false;
             }
         }
-        // (VOX-FIGHT-RB23: the board assigns this guard another monster: it hands its target over; the pick takes the assigned one first)
-        if let Some(a) = self.vox_board_of(e.id).and_then(|b| b.assigned(e.id)) {
-            if a != t && self.entity_alive(a) {
+        // (VOX-FIGHT-RB23: the board assigns this guard another monster: it hands its target over; the pick takes the assigned one first. Only when the board
+        // knew this target: one taken since - a blow, the pick - waits for the next board)
+        let board = self.vox_board_of(e.id).and_then(|b| b.assigned(e.id).map(|a| (a, b.guards.iter().find(|g| g.id == e.id).and_then(|g| g.target))));
+        if let Some((a, known)) = board {
+            if a != t && known == Some(t) && self.entity_alive(a) {
                 if let Some(v) = self.vox.as_mut() {
                     v.rt.combat.handovers += 1;
                 }
