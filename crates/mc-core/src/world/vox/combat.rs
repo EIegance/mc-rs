@@ -78,6 +78,13 @@ pub const PROTECT_REACH: f64 = 8.0;
 pub const HIT_STICKY: i64 = 100;
 /// D1: a monster that hit a villager counts as "at the villagers" for the guards' choice this many ticks (the nearest free guards take it).
 pub const PULL_TICKS: i64 = 100;
+/// VOX-GUARD-FIGHT-3 (P19-V1, review R2): a monster within `CONTACT` blocks that is after this guard is `CONTACT_BONUS` blocks cheaper: the guard fights what is on it,
+/// not one at the back of the crowd.
+pub const CONTACT: f64 = 3.0;
+pub const CONTACT_BONUS: f64 = 48.0;
+/// P19-V2 / V3 (user 2026-11-22: every guard with a bow from the fletcher shoots creepers and what only a bow can reach): such a monster with no bow on it yet is this many
+/// blocks cheaper for a guard with a bow kit, which hands its own target over for it (`vox_guard_spread_keep`).
+pub const BOW_FIRST_BONUS: f64 = 24.0;
 
 /// The detection range (blocks) of a guard of `level` on duty.
 pub fn detect_range(level: i32) -> f64 {
@@ -159,11 +166,17 @@ pub struct Cand {
     pub caps: (u32, u32),
     pub near_villager: bool,
     pub near_child: bool,
+    /// A creeper (its share is archers only, whatever the guard holds).
+    pub creeper: bool,
+    /// After this guard, within `CONTACT` blocks.
+    pub contact: bool,
+    /// For a guard with a bow kit: a creeper, or a monster a swordsman found no way to, that no bow is on yet.
+    pub bow_first: bool,
 }
 
 /// The cost of a candidate for a guard (`archer`: it fights with the bow): the distance, less the villagers' bonus, plus `FULL_COST` when the monster has its share.
 pub fn cost(c: &Cand, archer: bool) -> f64 {
-    let full = if archer { c.archers >= c.caps.1 } else { c.melee >= c.caps.0 };
+    let full = if archer || c.creeper { c.archers >= c.caps.1 } else { c.melee >= c.caps.0 };
     let bonus = if c.near_child {
         NEAR_CHILD_BONUS
     } else if c.near_villager {
@@ -173,7 +186,9 @@ pub fn cost(c: &Cand, archer: bool) -> f64 {
     };
     // (a monster at the villagers that no guard fights yet comes first: the guards spread over the sides of the village)
     let alone = if bonus > 0.0 && c.melee + c.archers == 0 { UNGUARDED_BONUS } else { 0.0 };
-    c.dist - bonus - alone + if full { FULL_COST } else { 0.0 }
+    let contact = if c.contact { CONTACT_BONUS } else { 0.0 };
+    let bow = if c.bow_first { BOW_FIRST_BONUS } else { 0.0 };
+    c.dist - bonus - alone - contact - bow + if full { FULL_COST } else { 0.0 }
 }
 
 /// The order a guard tries its candidates in: cheapest first, ties by id.
@@ -305,7 +320,8 @@ impl World {
         nav_flag: &mut i32,
         nav_cooldown: &mut i32,
     ) -> Option<u64> {
-        let mut cands = self.vox_guard_cands(e, l, self.vox_menace_shoots_creepers(ax))?;
+        let kit = self.vox_menace_shoots_creepers(ax);
+        let mut cands = self.vox_guard_cands(e, l, kit)?;
         let archer = is_archer(l);
         order(&mut cands, archer);
         // (each candidate has its own path verdict - one unreachable monster must not turn the reachable ones down - and a pick makes at most MAX_PATH_CHECKS searches)
@@ -314,12 +330,22 @@ impl World {
             // (VOX-GUARD-DEFEND-2: a monster inside an infested house is known from the village's scan: no sight needed)
             let far = c.dist > SENSE_THROUGH_WALLS && !self.vox_menace_house_mob(c.id);
             if far && !self.mob_can_see_cached(e, l, c.id) {
-                continue;
+                // (VOX-GUARD-TACTICS: an archer takes a creeper it cannot see from here when a cell with a line of sight exists)
+                if !(kit && self.vox_vantage_pickable(e, ax, c.id, c.dist)) {
+                    continue;
+                }
             }
             let (mut flag, mut cooldown) = (0, 0);
             let ok = self.track_can_target(e, l, m, nav, ax, Some(c.id), false, Some((&mut flag, &mut cooldown)));
             if ok {
                 (*nav_flag, *nav_cooldown) = (flag, cooldown);
+                return Some(c.id);
+            }
+            // (VOX-GUARD-TACTICS: no guard can walk to it, an archer shoots it: a skeleton on a hill or across water; every other check of the pick passes)
+            // (P19-V3: at any distance of its detection: a far bow guard walks to a cell with a line within the bow's reach, `vantage.rs`)
+            if flag == 2 && kit && self.vox_menace_on() && self.mob_can_see_cached(e, l, c.id) && self.track_can_target(e, l, m, nav, ax, Some(c.id), false, None) {
+                self.vox_vantage_mark(e.id, c.id);
+                (*nav_flag, *nav_cooldown) = (1, cooldown);
                 return Some(c.id);
             }
             // (a fresh state that ends with a cooldown set means the candidate got as far as the path search)
@@ -375,6 +401,8 @@ impl World {
         let shun = self.vox.as_ref().map(|v| &v.rt.combat.shun);
         let pulled = self.vox.as_ref().map(|v| &v.rt.combat.hit_villager);
         let unreach = self.vox.as_ref().map(|v| &v.rt.combat.unreach);
+        // (P19-V3: the monsters some guard found no way to: a guard with a bow takes them first)
+        let no_way: Vec<u64> = if creepers { unreach.map_or_else(Vec::new, |u| u.iter().filter(|(_, c)| c.0 > now).map(|((_, m), _)| *m).collect()) } else { Vec::new() };
         let d2 = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2);
         let mut mons: Vec<Mon> = Vec::new();
         // (SRV-PERF-4: the monsters first, by the monster bit of the section lists alone: a box without one - most of the time - ends here, without a walk of the villagers in it.
@@ -437,7 +465,21 @@ impl World {
                     // (near a villager, or after one: its target)
                     let near = |child: bool| folk.iter().any(|(f, q, c)| (!child || *c) && (Some(*f) == hunts || ((q.0 - p.0).powi(2) + (q.2 - p.2).powi(2) <= r2 && (q.1 - p.1).abs() < 3.0)));
                     let (melee, archers) = on.iter().find(|(k, _)| *k == id).map(|(_, c)| *c).unwrap_or_default();
-                    Cand { id, dist: (dx * dx + dy * dy + dz * dz).sqrt(), melee, archers, caps: caps(kind), near_villager: near(false) || pulled.is_some_and(|h| h.get(&id).is_some_and(|u| *u > now)), near_child: near(true) || self.vox_menace_house_mob(id) }
+                    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                    let creeper = kind == MobKind::Creeper;
+                    let bow_first = creepers && archers == 0 && (creeper || no_way.contains(&id));
+                    Cand {
+                        id,
+                        dist,
+                        melee,
+                        archers,
+                        caps: caps(kind),
+                        near_villager: near(false) || pulled.is_some_and(|h| h.get(&id).is_some_and(|u| *u > now)),
+                        near_child: near(true) || self.vox_menace_house_mob(id),
+                        creeper,
+                        contact: hunts == Some(e.id) && dist <= CONTACT,
+                        bow_first,
+                    }
                 })
                 .collect(),
         )
@@ -452,8 +494,12 @@ impl World {
         let Some(t) = m.attack_target else { return false };
         let Some((tx, ty, tz, ..)) = self.target_body(t) else { return false };
         let d = ((e.x - tx).powi(2) + (e.y - ty).powi(2) + (e.z - tz).powi(2)).sqrt();
+        // VOX-GUARD-TACTICS: a swordsman under a target 3 blocks above it for 60 ticks gives it up; an archer shoots it from further away
+        if self.vox_vantage_above_stall(e, ax, t) == Some(true) {
+            return false;
+        }
         if d > SENSE_THROUGH_WALLS && !self.vox_menace_house_mob(t) {
-            if self.mob_can_see_cached(e, l, t) {
+            if self.mob_can_see_cached(e, l, t) || self.vox_vantage_walking(e.id, t) {
                 *blind = 0;
             } else {
                 *blind += 1;
@@ -474,6 +520,14 @@ impl World {
         // (a patrol follower fights what its leader gave it: the leader's assignment is spread already, `patrols.rs`)
         if self.vox.as_ref().is_some_and(|v| v.rt.assign.contains_key(&e.id)) {
             return true;
+        }
+        // (P19-V1, review R1: a swordsman whose chase found no path to a target it cannot strike lets it go; the pick then takes one it can reach)
+        if !is_archer(l) && nav.path.is_none() && d > CONTACT && !self.vox_vantage_marked(e.id, t) {
+            let (mut flag, mut cooldown) = (0, 0);
+            if !self.track_can_target(e, l, m, nav, ax, Some(t), false, Some((&mut flag, &mut cooldown))) && flag == 2 {
+                self.vox_unreach_note(e, t, d, flag);
+                return false;
+            }
         }
         let keep = self.vox_guard_spread_keep(e, l, m, nav, ax, t, d);
         if !keep {
@@ -517,6 +571,10 @@ impl World {
                     }
                 }
             }
+        }
+        // (P19-V2 / V3: a guard with a bow kit, not striking, leaves its target for a creeper or a monster only a bow reaches that no bow is on)
+        if d > FOCUS_REACH && !mine.bow_first && cands.iter().any(|c| c.id != t && c.bow_first && c.dist <= super::archers::RANGE_MAX && seen(self, l, c)) {
+            return false;
         }
         // (striking its own target, a guard does not hand it over for a free one elsewhere)
         if !over || d <= FOCUS_REACH {
@@ -613,6 +671,30 @@ impl World {
             }
             s.insert((id, t), now + SHUN_TICKS);
         }
+    }
+
+    /// P19-V1 (review R2, "strike what is in reach"): a guard whose target is out of its reach, with its blow ready, strikes the weakest monster within its reach instead
+    /// (no creeper: user 2026-11-22, never the sword; no enderman). `reach2` is the melee goal's squared reach less the target's width. Looked at every 4th tick.
+    pub(in crate::world) fn vox_guard_reach_strike(&self, e: &EntityBase, ax: &AnimalCtx, target: u64, reach2: f64) -> Option<u64> {
+        if !is_guard(ax) || !self.vox_menace_on() || (self.time + e.id as i64) % 4 != 0 {
+            return None;
+        }
+        let b = e.shape.grown(2.5, 1.5, 2.5);
+        let mut best: Option<(f32, u64)> = None;
+        self.for_each_in_box_of(&b, section_class::MONSTER, |id, en| {
+            let Entity::PathMob(o) = en else { return };
+            if id == target || o.base.removed || o.living.health <= 0.0 || !super::super::targets::is_monster_kind(o.kind) || matches!(o.kind, MobKind::Creeper | MobKind::Enderman) {
+                return;
+            }
+            let (dx, dy, dz) = (e.x - o.base.x, e.y - o.base.y, e.z - o.base.z);
+            if dx * dx + dy * dy + dz * dz > reach2 + f64::from(o.base.width) {
+                return;
+            }
+            if best.is_none_or(|(h, i)| o.living.health < h || (o.living.health == h && id < i)) {
+                best = Some((o.living.health, id));
+            }
+        });
+        best.map(|b| b.1)
     }
 
     /// Item 19: the door queue of a guard, before its navigation tick (`mobs.rs`). `true`: it waits this tick (the navigation does not move it). A guard whose path
@@ -727,7 +809,7 @@ mod tests {
     }
 
     fn cand(id: u64, dist: f64, melee: u32, archers: u32) -> Cand {
-        Cand { id, dist, melee, archers, caps: caps(MobKind::Zombie), near_villager: false, near_child: false }
+        Cand { id, dist, melee, archers, caps: caps(MobKind::Zombie), near_villager: false, near_child: false, creeper: false, contact: false, bow_first: false }
     }
 
     #[test]

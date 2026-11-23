@@ -8,7 +8,7 @@ use crate::chunk::{Chunk, Section};
 use crate::vox_ext::{VoxVillage, VoxWorld};
 
 #[cfg(target_os = "linux")]
-pub(super) mod hw {
+pub(in crate::world::vox) mod hw {
     use std::cell::Cell;
     extern "C" {
         fn syscall(num: i64, ...) -> i64;
@@ -61,7 +61,7 @@ pub(super) mod hw {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(super) mod hw {
+pub(in crate::world::vox) mod hw {
     pub fn instructions() -> Option<u64> {
         None
     }

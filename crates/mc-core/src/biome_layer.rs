@@ -1145,6 +1145,61 @@ fn voronoi_area(r: &mut Rng, p: &mut Layer, x: i32, z: i32, sx: i32, sz: i32) ->
     out
 }
 
+/// `voronoi_area(r, p, x, z, 1, 1)` for one block, with the four parent cells read through `cell` instead of asked from the parent layer: the cells
+/// `(px .. px + 1, pz .. pz + 1)` with `px = (x - 2) >> 2`, `pz = (z - 2) >> 2` are the only ones a block's value depends on (the block lies in the first
+/// of the 4 x 4 blocks the area makes, whatever the window). `None` when `cell` has none of them.
+fn voronoi_block_at(r: &mut Rng, x: i32, z: i32, cell: &dyn Fn(i32, i32) -> Option<i32>) -> Option<i32> {
+    let bits = 2;
+    let cell_size = 1 << bits; // 4
+    let x0 = x.wrapping_sub(2);
+    let z0 = z.wrapping_sub(2);
+    let px = x0 >> bits;
+    let pz = z0 >> bits;
+    let v00 = cell(px, pz)?;
+    let v10 = cell(px.wrapping_add(1), pz)?;
+    let v01 = cell(px, pz.wrapping_add(1))?;
+    let v11 = cell(px.wrapping_add(1), pz.wrapping_add(1))?;
+    let jitter = |l: &mut Rng| (l.next_int(1024) as f64 / 1024.0 - 0.5) * (cell_size as f64 * 0.9);
+    r.set_chunk_seed((px << bits) as i64, (pz << bits) as i64);
+    let ax = jitter(r);
+    let az = jitter(r);
+    r.set_chunk_seed((px.wrapping_add(1) << bits) as i64, (pz << bits) as i64);
+    let bx = jitter(r) + cell_size as f64;
+    let bz = jitter(r);
+    r.set_chunk_seed((px << bits) as i64, (pz.wrapping_add(1) << bits) as i64);
+    let cx = jitter(r);
+    let cz = jitter(r) + cell_size as f64;
+    r.set_chunk_seed((px.wrapping_add(1) << bits) as i64, (pz.wrapping_add(1) << bits) as i64);
+    let dx = jitter(r) + cell_size as f64;
+    let dz = jitter(r) + cell_size as f64;
+    let (fz, fx) = ((z0 & (cell_size - 1)) as f64, (x0 & (cell_size - 1)) as f64);
+    let da = (fz - az) * (fz - az) + (fx - ax) * (fx - ax);
+    let db = (fz - bz) * (fz - bz) + (fx - bx) * (fx - bx);
+    let dc = (fz - cz) * (fz - cz) + (fx - cx) * (fx - cx);
+    let dd = (fz - dz) * (fz - dz) + (fx - dx) * (fx - dx);
+    Some(if da < db && da < dc && da < dd {
+        v00
+    } else if db < da && db < dc && db < dd {
+        v10
+    } else if dc < da && dc < db && dc < dd {
+        v01
+    } else {
+        v11
+    })
+}
+
+impl Layer {
+    /// The block-resolution biome of block `(x, z)` when this layer is the Voronoi zoom itself, from the noise-biome cells `cell(cx, cz)` of its parent (the
+    /// noise-biome layer: the same ids whatever window they come from), without asking the layer stack again. `None` for any other layer (the Beta-block wrapper
+    /// of a config with a Beta region reads more than the cells) and when `cell` lacks one of the four cells.
+    pub fn voronoi_block(&mut self, x: i32, z: i32, cell: &dyn Fn(i32, i32) -> Option<i32>) -> Option<i32> {
+        match &self.kind {
+            Kind::VoronoiZoom(_) => voronoi_block_at(&mut self.rng, x, z, cell),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod f1_tests;
 #[cfg(test)]

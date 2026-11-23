@@ -193,7 +193,9 @@ impl World {
             return;
         }
         // G2: a guard that just swapped keeps its weapon for `WEAPON_HOLD` ticks (only a lost kit forces the sword at once): no draw restarts in a crowd
-        if carries {
+        // (P19-V2: a swap made without a target - the tick between two targets of a hand-over - holds nothing: the bow guard that left its zombie for a creeper had the sword
+        // for the next 60 ticks while the creeper walked in)
+        if carries && ax.attack_target.is_some() {
             let Some(vox) = self.vox.as_mut() else { return };
             if vox.rt.weapon_swap.get(&e.id).is_some_and(|t| (0..super::archers::WEAPON_HOLD).contains(&(self.time - *t))) {
                 return;

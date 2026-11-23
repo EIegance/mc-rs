@@ -37,6 +37,10 @@ fn worldgen_bench_smoke_is_deterministic_and_counts_every_chunk() {
 #[test]
 fn worldgen_bench_full_on_request() {
     let Ok(v) = std::env::var("WORLDGEN_BENCH") else { return };
-    let argv: Vec<String> = if v == "full" || v.is_empty() { Vec::new() } else { v.split_whitespace().map(String::from).collect() };
-    bench::run_on_big_stack(argv);
+    // (`;` separates several runs: `WORLDGEN_BENCH="--preset a --radius 6;--preset b --radius 6"`)
+    for run in v.split(';') {
+        let argv: Vec<String> = if run == "full" || run.trim().is_empty() { Vec::new() } else { run.split_whitespace().map(String::from).collect() };
+        println!("WGB run: {run}");
+        bench::run_on_big_stack(argv);
+    }
 }

@@ -112,6 +112,21 @@ impl BiomeSource {
         self.noise_biomes.as_mut().expect("layers").get_area(x, z, sx, sz)
     }
 
+    /// `get_biomes(x, z, 1, 1)[0]` for the block `(x, z)`, from a window of noise-biome cells already fetched (`window`: `stride` cells per row, the first one
+    /// the cell `(win_x, win_z)`; a `get_noise_biomes` result). The block's value is the Voronoi step over the four cells round it, which the window must hold
+    /// (the cells `(x - 2) >> 2 ..= ((x - 2) >> 2) + 1`, likewise in z). `None` when it does not, and for the sources that are not the plain Voronoi
+    /// over the noise-biome layer (a fixed source, a config with a Beta region): ask [`get_biomes`](Self::get_biomes) then.
+    pub fn block_biome_in(&mut self, window: &[i32], win_x: i32, win_z: i32, stride: i32, x: i32, z: i32) -> Option<i32> {
+        let layer = self.biomes.as_mut()?;
+        layer.voronoi_block(x, z, &|cx, cz| {
+            let (dx, dz) = (cx.wrapping_sub(win_x), cz.wrapping_sub(win_z));
+            if dx < 0 || dz < 0 || dx >= stride {
+                return None;
+            }
+            window.get((dx as i64 + dz as i64 * stride as i64) as usize).copied()
+        })
+    }
+
     /// `getBiomes(x, z, sx, sz[, useCache])` (block coordinates); the cache gives the same ids.
     pub fn get_biomes(&mut self, x: i32, z: i32, sx: i32, sz: i32) -> Vec<i32> {
         let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Biomes);

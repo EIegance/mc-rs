@@ -75,3 +75,13 @@ record for non-guards, a tower guard keeps its cell, the watch length, pruning, 
 - Guard arrows may hit a stranger player (the arrows still never hit villagers, golems or guards; Ledger members are passed). No pass-through change for players.
 - A guard forgives a player about 15 s (300 ticks, like a vanilla golem) after that player's last hit on a villager or guard; each hit renews the grudge; death still ends it (`archers::AGGRESSOR_FORGIVE`).
 - The grace period for new villages (no siege in the first days) stays as it is (the user likes it).
+
+## User decisions 2026-11-22 (playtest 0.7.19 P19-V1..V5, branch vox-guard-fight-3)
+1. **Creepers: never the sword.** A guard without a bow never strikes a creeper and never takes one as its target; it keeps out of the blast range and keeps fighting the
+   other monsters. Only guards with a bow shoot creepers (D1 of 2026-11-21 stays; the combat review's "bait and stab" is declined).
+2. **A lit fuse:** every guard steps out of the blast radius (9 blocks, straight back, one retreat cell for the whole fuse) and comes back once the fuse is out. An unlit
+   creeper is a constraint on where a fighting guard stands, never a reason to stop fighting (`menace.rs`: only a lit fuse pulls a fighting guard away; a guard with no
+   target still keeps 6.5 blocks from an unlit one).
+3. **Every guard can use a bow** once the fletcher supplied one (a bow and arrows in its post store: `flag::ARCHER`). For a creeper, or a monster no swordsman can reach
+   (high up, across water), the guards with a bow switch to it and shoot: such a monster with no bow on it yet is 24 blocks cheaper in their choice, and a bow guard that is
+   not striking its own target hands it over for it (`combat.rs` `BOW_FIRST_BONUS`, `vox_guard_spread_keep`).

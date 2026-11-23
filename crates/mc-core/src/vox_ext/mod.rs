@@ -46,7 +46,7 @@ pub struct Poi {
 /// The POI index (plan section 3): per-chunk lists, built lazily on the first query, kept up to date by the block-change hook, never saved.
 #[derive(Clone, Debug, Default)]
 pub struct PoiIndex {
-    pub chunks: std::collections::HashMap<(i32, i32), Vec<Poi>>,
+    pub chunks: crate::pos_hash::ChunkMap<Vec<Poi>>,
 }
 
 /// The world's VOX runtime (`World.vox`): the parameters and the villages' VOX records. `None` on the world is vanilla.
@@ -58,7 +58,7 @@ pub struct VoxWorld {
     /// The POI index (runtime).
     pub poi: PoiIndex,
     /// Alpha 5 (A5-0): the villager-only stores of the workstations, by position (`mcrs_villages.dat` `Stores`; `world/vox/stores.rs`).
-    pub stores: std::collections::HashMap<[i32; 3], work::Store>,
+    pub stores: crate::pos_hash::PosMap<[i32; 3], work::Store>,
     /// The last `Vox` of each villager the AI ran (by network id), so a death can hand it to the zombie villager it becomes (runtime).
     pub snap: std::collections::HashMap<i32, Arc<VoxVillager>>,
     /// The `Vox` of a villager that just died (network id, state, village record index): the zombie that replaces it takes it.
@@ -233,6 +233,8 @@ pub struct VoxRuntime {
     pub warden: crate::world::vox::warden::WardenRt,
     /// VOX-RALLY: the guards that joined a standing guard, the victory poses and the kills waiting for one (`world/vox/rally.rs`; never saved).
     pub rally: crate::world::vox::rally::RallyRt,
+    /// VOX-GUARD-TACTICS: the archers' walks to a line of sight, the swordsmen's cover (`world/vox/vantage.rs`; never saved).
+    pub vantage: crate::world::vox::vantage::VantageRt,
 }
 
 impl VoxRuntime {
