@@ -173,11 +173,13 @@ impl Game {
         let Some((id, yaw, half)) = found else { return };
         match m {
             Down::Pose { flags, feet, parts, .. } => {
-                if let Some(s) = self.ragdoll.streamed.get_mut(&id) {
-                    if own && !s.is_limp() {
+                if let Some(limp) = self.ragdoll.streamed.get(&id).map(|s| s.is_limp()) {
+                    if own && !limp {
                         self.take_limp_camera();
                     }
-                    s.pose(feet, flags, &parts);
+                    if let Some(s) = self.ragdoll.streamed.get_mut(&id) {
+                        s.pose(feet, flags, &parts);
+                    }
                 } else {
                     if own {
                         self.take_limp_camera();
