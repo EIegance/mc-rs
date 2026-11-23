@@ -64,6 +64,9 @@ pub const UNREACH_GUARD_MOVE: f64 = 3.0;
 pub const UNREACH_MIN_DIST: f64 = 4.0;
 /// A guard of the overhaul takes monsters up to this many blocks (horizontal) beyond its village record's radius (H1; vanilla: 0.6 x the village radius).
 pub const HOME_MARGIN: i32 = 16;
+/// VOX-FIGHT-RB1: a target taken within the leash is kept (and chased) up to this many blocks past it, so a monster at the edge is not let go and taken again every
+/// few steps.
+pub const LEASH_SLACK: i32 = 8;
 /// A door claim not refreshed for this many ticks is free (the passer died or turned away).
 pub const DOOR_TTL: i64 = 10;
 /// D1 (vox-guard-defend): after a guard turned on an attacker it keeps that target at least this many ticks against a second blow (no ping-pong between two attackers).
@@ -364,10 +367,19 @@ impl World {
     /// leash that kept guards from monsters at the edge; a guard takes what is within its village record's radius + `HOME_MARGIN` (horizontal). Anyone else, or a guard
     /// without a record: the vanilla check.
     pub(in crate::world) fn vox_goal_target_ok(&self, ax: &AnimalCtx, x: i32, y: i32, z: i32) -> bool {
+        self.vox_goal_target_within(ax, x, y, z, 0)
+    }
+
+    /// VOX-FIGHT-RB1: the leash of a target already taken (the attack goal's run, the target goal's keep): [`LEASH_SLACK`] blocks past the leash of the choice.
+    pub(in crate::world) fn vox_goal_target_kept(&self, ax: &AnimalCtx, x: i32, y: i32, z: i32) -> bool {
+        self.vox_goal_target_within(ax, x, y, z, LEASH_SLACK)
+    }
+
+    fn vox_goal_target_within(&self, ax: &AnimalCtx, x: i32, y: i32, z: i32, slack: i32) -> bool {
         if self.vox.is_some() && is_guard(ax) {
             if let Some(r) = self.vox_guard_rec(ax).and_then(|ri| self.vox.as_ref().and_then(|v| v.villages.get(ri))) {
                 let (dx, dz) = (i64::from(x - r.center.0), i64::from(z - r.center.2));
-                let lim = i64::from(r.radius + HOME_MARGIN);
+                let lim = i64::from(r.radius + HOME_MARGIN + slack);
                 return dx * dx + dz * dz <= lim * lim;
             }
         }
@@ -493,11 +505,6 @@ impl World {
     pub(in crate::world) fn vox_guard_target_keep(&mut self, e: &EntityBase, l: &mut LivingBase, m: &MobBase, nav: &Navigation, ax: &AnimalCtx, blind: &mut i32) -> bool {
         let Some(t) = m.attack_target else { return false };
         let Some((tx, ty, tz, ..)) = self.target_body(t) else { return false };
-        // VOX-FIGHT-RB1 (review R1): a target beyond the leash is let go at once (the attack goal stops there; a guard keeps no target it does not act on, so the
-        // schedule goal never runs with one)
-        if !self.vox_goal_target_ok(ax, floor_d(tx), floor_d(ty), floor_d(tz)) {
-            return false;
-        }
         let d = ((e.x - tx).powi(2) + (e.y - ty).powi(2) + (e.z - tz).powi(2)).sqrt();
         // VOX-GUARD-TACTICS: a swordsman under a target 3 blocks above it for 60 ticks gives it up; an archer shoots it from further away
         if self.vox_vantage_above_stall(e, ax, t) == Some(true) {
@@ -591,6 +598,21 @@ impl World {
             }
         }
         true
+    }
+
+    /// VOX-FIGHT-RB1 (review R1; after the target selector and the patrol hook, `mobs.rs`): a guard's target beyond the leash of a taken target
+    /// ([`Self::vox_goal_target_kept`]) is let go, whoever set it. The attack goal of a guard runs while it has a target (no leash check of its own), so the guard
+    /// never stands with a target nothing acts on, and the schedule goal (which yields to a guard with a target) takes it back at once. A patrol follower's target
+    /// from its leader is the patrol leash's (`patrols.rs`).
+    pub(in crate::world) fn vox_fight_leash_hook(&mut self, e: &EntityBase, m: &mut MobBase, ax: &AnimalCtx) {
+        let Some(t) = m.attack_target else { return };
+        if !is_guard(ax) || self.vox.as_ref().is_some_and(|v| v.rt.assign.get(&e.id) == Some(&t)) {
+            return;
+        }
+        let Some((tx, ty, tz, ..)) = self.target_body(t) else { return };
+        if !self.vox_goal_target_kept(ax, floor_d(tx), floor_d(ty), floor_d(tz)) {
+            m.attack_target = None;
+        }
     }
 
     /// D1 (vox-guard-defend, playtest 0.7.18: "villagers need to be able to change targets based on if they were just hit"): whether a guard hit by `attacker` keeps its

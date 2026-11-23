@@ -72,6 +72,9 @@ pub const SPEED_RUN: f64 = super::guards::COMBAT_SPEED;
 pub const SPEED_HOLD: f64 = super::guards::COMBAT_SPEED;
 /// A guard this close (horizontal) to its hold cell stands still.
 pub const ARRIVE: f64 = 1.2;
+/// VOX-FIGHT-RB1: a guard with no target that stepped out of a creeper's range stays out while the creeper is within this many blocks past the range (it does not walk
+/// back to its round into the range and out again: A5's path per kill).
+pub const EVADE_HOLD: f64 = 3.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Stance {
@@ -513,6 +516,24 @@ impl World {
             // (backing off facing the creeper)
             look.look_at(c[0], c[1] + 1.0, c[2], 30.0, 30.0);
             return true;
+        }
+        // stepped out: it stays out, facing the creeper, while that is near
+        if self.vox.as_ref().and_then(|v| v.rt.tactics.fights.get(&e.id)).is_some_and(|f| f.back.is_some()) {
+            let now = self.time;
+            let near = self.vox_menace_creeper_within([e.x, e.y, e.z], super::menace::KEEP + EVADE_HOLD);
+            if let Some(f) = self.vox.as_mut().and_then(|v| v.rt.tactics.fights.get_mut(&e.id)) {
+                if near.is_some() {
+                    f.seen = now;
+                    f.intent = Intent::Evade;
+                } else {
+                    f.back = None;
+                }
+            }
+            if let Some(c) = near {
+                nav.path = None;
+                look.look_at(c[0], c[1] + 1.0, c[2], 30.0, 30.0);
+                return true;
+            }
         }
         // the watch after a fight (D2: an alert ends it; the watch is for a quiet village)
         let Some(c) = self.vox_tactics_watch_cell(e.id) else { return false };

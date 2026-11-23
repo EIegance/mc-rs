@@ -69,7 +69,7 @@ fn rb1_a_guard_with_a_target_never_runs_the_schedule_goal() {
     assert!(zs.iter().all(|&z| !alive(&w, z)), "the crowd is dead");
 }
 
-/// Review R1: a target beyond the leash (the village radius + 16) is let go at once: the guard does not stand with a target its attack goal will not chase, and goes back
+/// Review R1: a target beyond the leash (the village radius + 16, + 8 for a target already taken) is let go at once: the guard does not stand with a target its attack goal will not chase, and goes back
 /// to its schedule.
 #[test]
 fn rb1_a_target_beyond_the_leash_is_let_go() {
@@ -77,13 +77,13 @@ fn rb1_a_target_beyond_the_leash_is_let_go() {
     w.ambient_darkness = 11;
     let g = armed_at(&mut w, [2, 61, -4], 0.5, -2.5);
     run(&mut w, NIGHT - 20, 20);
-    let z = monster(&mut w, MobKind::Zombie, 56.5, 61.0, 0.5, true);
+    let z = monster(&mut w, MobKind::Zombie, 60.5, 61.0, 0.5, true);
     if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&g) {
         m.mob.attack_target = Some(z);
     }
     let mut let_go = None;
     for t in 0..60 {
-        hold(&mut w, z, 56.5, 61.0, 0.5);
+        hold(&mut w, z, 60.5, 61.0, 0.5);
         run(&mut w, NIGHT + t, 1);
         if target_of(&w, g).is_none() {
             let_go = Some(t);
@@ -91,9 +91,9 @@ fn rb1_a_target_beyond_the_leash_is_let_go() {
         }
         assert!(!schedule_runs(&w, g), "t{t}: the schedule ran with the target set");
     }
-    assert!(let_go.is_some_and(|t| t <= 5), "the target 56 blocks off (leash 48) is let go at once: {let_go:?}");
+    assert!(let_go.is_some_and(|t| t <= 5), "the target 60 blocks off (leash 48 + slack 8) is let go at once: {let_go:?}");
     for t in 60..80 {
-        hold(&mut w, z, 56.5, 61.0, 0.5);
+        hold(&mut w, z, 60.5, 61.0, 0.5);
         run(&mut w, NIGHT + t, 1);
     }
     assert!(target_of(&w, g).is_none_or(|t| t != z), "it is not taken again");

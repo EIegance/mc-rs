@@ -3561,6 +3561,8 @@ impl World {
         if ax.kind == MobKind::Villager && self.vox.is_some() {
             // VOX A3-2b: a patrol follower fights what its leader gave it, inside the leash
             self.vox_patrol_target_hook(e, l, m, ax);
+            // VOX-FIGHT-RB1: a guard's target beyond the leash is let go (`combat.rs`)
+            self.vox_fight_leash_hook(e, m, ax);
         }
         if let Some(st) = ax.dmd.as_mut() {
             self.dmd_reconcile(l, st, m.attack_target);
@@ -4396,7 +4398,8 @@ impl World {
                 }
                 if *pause_when_idle {
                     let (tx, ty, tz, ..) = self.target_body(t).expect("an alive target has a body");
-                    self.vox_goal_target_ok(ax, floor_d(tx), floor_d(ty), floor_d(tz))
+                    // (VOX-FIGHT-RB1: a guard's leash is `vox_fight_leash_hook`'s: its attack goal runs while it has a target)
+                    (self.vox.is_some() && super::vox::combat::is_guard(ax)) || self.vox_goal_target_ok(ax, floor_d(tx), floor_d(ty), floor_d(tz))
                 } else {
                     // (DMD-AI: a mob waiting at the approach point goes on while it has the target)
                     !nav.is_done() || (!ax.hunter && self.dmd_ai_cfg(ax.dmd.as_ref()).is_some())

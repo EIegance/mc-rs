@@ -330,6 +330,19 @@ impl World {
         Some(c.pos)
     }
 
+    /// The nearest live creeper within `r` blocks (horizontal; 5 up or down) of `p`: its feet (VOX-FIGHT-RB1: the hold of a guard that stepped out of its range).
+    pub(in crate::world) fn vox_menace_creeper_within(&self, p: [f64; 3], r: f64) -> Option<[f64; 3]> {
+        let m = &self.vox.as_ref()?.rt.menace;
+        m.creepers
+            .iter()
+            .filter_map(|c| match self.entity_map.get(&c.id) {
+                Some(Entity::PathMob(o)) if !o.base.removed && o.living.health > 0.0 => Some([o.base.x, o.base.y, o.base.z]),
+                _ => None,
+            })
+            .filter(|c| (c[1] - p[1]).abs() <= 5.0 && horiz(*c, p) < r)
+            .min_by(|a, b| horiz(*a, p).total_cmp(&horiz(*b, p)))
+    }
+
     /// The creepers a villager flees (`villagers.rs`, the `FleeZombie` of the zombie class): a hissing one, or one that hunts a villager, within `range` of the villager.
     pub(in crate::world) fn vox_menace_flee_creepers(&self, e: &EntityBase, range: f64) -> Vec<u64> {
         if !self.vox_menace_on() {
