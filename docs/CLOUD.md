@@ -301,6 +301,24 @@ Caution: the root disk is small; keep nothing big outside `/data`. Never rebuild
 
 Set-up, as done: the Civo steps 1, 3, 4, 5 (no step 2: the root disk is big): the apt list incl. clang lld, `git init ~/mc-rs`, `remote.py sync HEAD --vm aws`, `cloud_setup.sh -j 8`, `mkdir -p ~/mcwt/reports`; goldens streamed civo -> PC -> aws (`ssh civo 'nice tar ... -cf - .' | ssh aws 'tar ... -xf -'`, no key copied anywhere). The 1165-entry set is identical to Civo's. The cross build uses the same llvm-mingw that `cross_build.py` downloads on first use.
 
+## Akamai build VM `akamai` (2026-11-23): last-resort auto overflow
+
+| | |
+|---|---|
+| Machine | Akamai/Linode, 4 vCPU, 15 GB RAM + 8 GB swapfile (`vm.swappiness=10`), 161 GB root disk (no data volume), Ubuntu 24.04 |
+| Login | `ssh -i ~/.ssh/akamai_build mcrs@172.232.171.164` (user `mcrs`, passwordless sudo; root login and password SSH off; ufw allows ssh only); `remote.py` name `akamai`: 1 heavy slot x 3 jobs, floor 10 GB (151 GB free minus 52 GB goldens leaves room for ONE 75 GB target dir only), weight 4, `small` class, in `AUTO_VMS` and `GOLDENS_VMS` |
+| Auto order | `AUTO_TIER`: civo (0), oracle (1), akamai (2). A higher tier is picked only when every qualifying VM of the lower tiers has its heavy slot taken; with all taken the queues are ranked by jobs per slot x `weight` (akamai is about 4x slower than civo). An overflow VM that holds a checkout's target dir yields to a free civo |
+
+Set-up, as done: the Civo steps 1, 3, 4, 5 (no bind mounts: one disk), plus the user (`adduser mcrs`, the akamai_build PUBLIC key in `authorized_keys`, `/etc/ssh/sshd_config.d/00-mcrs.conf`), the 8 GB swapfile, the apt list incl. clang lld, `git init ~/mc-rs`, `remote.py sync HEAD --vm akamai`, `cloud_setup.sh -j 4` (80 s). . Goldens: VM-to-VM rsync pulled on akamai from `oracle` (idle; civo was too loaded: 3.5 MB/s under `ionice`, oracle gave 77 MB/s) with a temporary key pair, removed from both VMs afterwards. The cross build self-installs llvm-mingw on its first use.
+
+## OVH build VM `ovh` (2026-11-23): big overflow, set-up unfinished
+
+`ubuntu@135.148.170.55`, key `~/.ssh/ovh_build`, Ubuntu 24.04, 16 vCPU (may become 32), 61 GB RAM, 400 GB root + 500 GB second disk. `remote.py` row `ovh`: 1 heavy slot (`OVH_SLOTS`; 2 at 32 vCPU) x 8 jobs, floor 40 GB, in `AUTO_VMS` (tier 1, after civo) and `GOLDENS_VMS`. Done: sdb formatted ext4 (label `mcrsdata`), `/data` in fstab by LABEL, `/home` and `/tmp` bind-mounted onto it (the civo layout), ufw ssh-only, root login off. NOT done: the host key then changed and the key was rejected (probably a resize / reinstall), so apt, `cloud_setup.sh` and the goldens copy are still to do on the VM (docs/decisions/pending/vm-akamai.md). Until then auto sees it as "does not answer".
+
+## Oracle as overflow (2026-11-23)
+
+`oracle` (20 vCPU / 47 GB, 193 GB disk, floor 25 GB) is auto tier 1 again: 1 heavy slot x 10 jobs (was 2 x 10 and out of auto since 2026-11-12). Its disk is the limit (goldens 52 GB + sccache 14 GB); `remote.py gc --vm oracle` is lease-aware and found nothing idle to remove on 2026-11-23. The perf PMU jobs stay on it.
+
 ## Rust version (one pin, 2026-11-20)
 The project compiles with ONE Rust version: `channel` in the repo's `rust-toolchain.toml` (now 1.99.1, minimal profile +
 clippy). rustup honours that file for every cargo / rustc run in the repo, so `testpar`, `remote.py clippy` / `test`, the
