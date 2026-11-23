@@ -17,6 +17,7 @@ fn server() -> Server {
     let mut server = Server::new(world, 3, 20, 16);
     server.net().keep_bytes_up_to = 1 << 20;
     server.net().ragdoll_physics = true;
+    server.net().arbitrary_attr_hashes = true;
     server
 }
 
