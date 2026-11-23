@@ -520,6 +520,7 @@ impl LodView {
     /// GP-1 R1: whether the distant terrain certainly draws chunk column (cx, cz): the plan's leaf node over it and every ancestor up to the top level
     /// are ready (resident) and the leaf has data. The GPU walk then draws a ready node over the column whatever the camera does (`lod_cull.wgsl` `keeps_node`: a node that
     /// does not split is drawn, and one splits only into children that are ready or not needed), so the real chunk meshes there may go.
+    #[cfg(test)]
     pub fn column_ready(&self, cx: i32, cz: i32) -> bool {
         let top = mc_lod::DEFAULT_TOP_LEVEL.min(mc_lod::MAX_LEVEL);
         for level in 0..=top {
