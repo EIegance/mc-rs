@@ -375,6 +375,23 @@ impl World {
         }
     }
 
+    /// [`World::refresh_ghost_player`] for several players at once, `(network id, entity)` each in the order they are given (a network id
+    /// given twice ends with the later entity, as the calls one after the other would): one walk of the ghosts instead of one per player.
+    pub fn refresh_ghost_players(&mut self, players: &[(i32, &Entity)]) {
+        for g in self.ghosts.values_mut() {
+            let (nid, removed) = match g {
+                Entity::Player(p) => (p.base.network_id, p.base.removed),
+                _ => continue,
+            };
+            if removed {
+                continue;
+            }
+            if let Some((_, e)) = players.iter().rev().find(|(n, _)| *n == nid) {
+                *g = Entity::clone(e);
+            }
+        }
+    }
+
     /// Remember the last state of a player or mob that is leaving the map.
     pub(super) fn bury(&mut self, id: u64, e: &Entity) {
         if !matches!(e, Entity::Player(_) | Entity::PathMob(_) | Entity::Bat(_)) {
