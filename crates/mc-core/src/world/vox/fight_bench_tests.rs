@@ -657,7 +657,7 @@ fn bands(scene: Scene) -> Vec<B> {
         Scene::A8c => vec![B::Hi(M::GuardsDead, 0.0), B::Hi(M::Idle, 4800.0)],
         Scene::A9 => vec![B::Lo(M::Kills, 10.0), B::Hi(M::Clear, 165.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 8.0), B::Hi(M::Switches, 8.0), B::Hi(M::FacingPct, 16.0)],
         Scene::A10 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 110.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DoorJam, 0.0), B::Hi(M::Idle, 100.0)],
-        Scene::A11 => vec![B::Lo(M::Kills, 28.0), B::Lo(M::Cleared, 5.0), B::Hi(M::Clear, 320.0), B::Hi(M::FolkDead, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Passive, 15.0)],
+        Scene::A11 => vec![B::Lo(M::Kills, 28.0), B::Lo(M::Cleared, 5.0), B::Hi(M::Clear, 320.0), B::Hi(M::FolkDead, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Passive, 2.0)],
     };
     b.extend(extra);
     b

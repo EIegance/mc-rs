@@ -62,6 +62,35 @@ A11  siege: spiders+witch         30/30 5/5   256   256  0  0   2.5   77   27.2 
 
 A4: 437 ticks (over 5 seeds) with a zombie at the villagers and no guard near: the arrival-time assignment (slice 3) aims at under 100.
 
+## After vox-guard-fight-3 (2026-11-23; `docs/decisions/pending/vox-guard-fight-3.md`)
+
+The `pas` column now also counts a spider (old AI) aiming through its walk target (it only read the attack target: every siege spider
+counted as passive whatever it did).
+
+```
+scn  what                         kills clr clear  kill vd gd dmg/k up% path/k sw  idle fac% blast  swC swCt uncov pas jam
+A1   1 guard, 1 zombie             5/5  5/5    88    88  0  0   5.2  151    9.9   0     0    4  0/0    0    0     0  0    0
+A2   1 guard, crowd of 5           8/25 0/5  1200  1200  0  5  16.2   87   21.0   7     0    7  0/0    0    0     0  0    0
+A3   4 guards, 8 zombies one side 40/40 5/5   213   213  0  0   5.6   81   17.5  17    23    4  0/0    0    0     0  0    0
+A4   3+3 zombies, folk far side   30/30 5/5   276   276  0  0   4.8   73   33.9  11     3    3  0/0    0    0   437  0    0
+A5   zombie + idle creeper 5 off   5/10 0/5   600    69  0  0   5.6  107   92.6   0   746    0  0/0    0    0     0  0    0
+A6   creeper hunts, no archer      0/5  0/5  1200     0  0  0   0.0    0 1313.6   0   327    0  0/0    0    0     0  0    0
+A7   creeper hunts, 1 archer       5/5  5/5   192     0  0  0   0.0  444   51.6   0    30    2  0/0    0    0     0  0    0
+A8a  ledge skeleton, archer near   5/5  5/5   501   501  0  0   0.0    0   20.7   0  1389    0  0/0    0    0     0  0    0
+A8b  ledge skeleton, archer away   5/5  5/5   602   602  0  0   0.0    0   44.6   0  1517    0  0/0    0    0     0  0    0
+A8c  ledge skeleton, no archer     0/5  0/5  1200  1200  0  0   0.0    0  125.7   0  4286    0  0/0    0    0     0  0    0
+A9   hit from behind              10/10 5/5   131   131  0  0   5.6  121    9.5   5     0    5  0/0    0    0     0  0    0
+A10  6 guards, door, zombie in     5/5  5/5    88    88  0  0   4.3   56   33.1   0    71    2  0/0    0    0     0  0    0
+A11  siege: spiders+witch         30/30 5/5   253   253  0  0   4.3   77   24.5  14     7    3  0/0    0    0     0  1    0
+```
+
+Better: A2 dmg/k 18.5 -> 16.2, up% 54 -> 87, path/k 28 -> 21; A3 clear 252 -> 213, no guard dead (1), sw 20 -> 17; A5 kill 112 -> 69, facing
+35 -> 0 %; A6 no creeper blows (2 blew); A8b clear 1128 -> 602 (the bow guard takes a target no swordsman reaches at any distance it sees); A9
+clear 142 -> 131; A11 pas 14 -> 1. Not better: A2 the lone guard still dies (8 of 25 kills); A4 uncov (board, slice 3); A5 path/k 89 -> 93 and
+A6 1201 -> 1314 (with no bow nobody may fight the creeper: a guard keeps 6.5 blocks from it, and one it hunts walks laps); A8c (no bow).
+Bands tightened: A2 kills >= 6; A3 clear <= 270, gd = 0, sw <= 22; A5 kill <= 90, fac% <= 10; A6 booms = 0; A7 clear <= 240; A8b kills = 5,
+clear <= 760; A9 clear <= 165; A11 pas <= 2.
+
 ## Bands (in `bands()`)
 
 Set on the baseline with room on the worse side (about 25 % on times and counts). A1 `clear` <= 110, `dmg/k` <= 7; A2 `kills` >= 5,
