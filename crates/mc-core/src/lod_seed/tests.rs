@@ -954,6 +954,9 @@ fn far_heights_equal_the_grid_on_every_preset() {
                     let (ground, surface) = g.corner_tops(wx >> 4, wz >> 4);
                     let at = (((wx & 15) / 4) | ((wz & 15) / 4) << 2) as usize;
                     assert_eq!((got[n].0, got[n].1), (ground[at], surface[at]), "{id} seed {seed} L{level} ({x},{z}) voxel {n}");
+                    // (the block biome read from the density column's window is the layers' own)
+                    let want = g.biome_source.get_biomes(wx, wz, 1, 1)[0];
+                    assert_eq!(got[n].2.unwrap_or(want), want, "{id} seed {seed} L{level} ({x},{z}) voxel {n}: biome");
                 }
             }
         }
@@ -985,5 +988,36 @@ fn a_level_one_node_hands_over_its_children_and_makes_each_chunk_once() {
         // (the other levels have no children)
         assert!(s.node_with_children(2, 0, 0).1.is_empty());
         assert!(s.node_with_children(0, 0, 0).1.is_empty());
+    });
+}
+
+/// WG-PERF-A: the block biome read from a noise-biome window (the Voronoi step over its four cells) is what the layer stack gives for the block, negative
+/// coordinates included; a window without the cells gives nothing.
+#[test]
+fn the_block_biome_read_from_a_noise_window_is_the_layers() {
+    let mut src = crate::biome_source::BiomeSource::new(77, WorldGeneratorType::Default);
+    for k in 0..600i32 {
+        let (x, z) = (k * 37 - 11000 + (k % 7) * 3, (k * 53) % 9000 - 4500 + (k % 5));
+        let (ox, oz) = (x >> 2, z >> 2);
+        let win = src.get_noise_biomes(ox - 2, oz - 2, 6, 6);
+        let got = src.block_biome_in(&win, ox - 2, oz - 2, 6, x, z).expect("the vanilla layers end in the Voronoi step");
+        assert_eq!(got, src.get_biomes(x, z, 1, 1)[0], "block ({x}, {z})");
+    }
+    assert!(src.block_biome_in(&[1, 2, 3], 0, 0, 3, 0, 0).is_none());
+}
+
+/// WG-PERF-A: a vanilla world reads every far column's biome from the density column's window (none is left for the layers), and a node's biomes are the layers'.
+#[test]
+fn far_nodes_take_their_biomes_from_the_density_windows() {
+    big(|| {
+        let i = vanilla(63);
+        let mut s = Sampler::new(&i).unwrap();
+        let cols = s.sample_cols(4, 2, -3);
+        assert!(cols.iter().all(|c| c.2.is_some()));
+        let mut g = OverworldGenerator::with_config(63, i.config.clone());
+        for n in (0..1024usize).step_by(7) {
+            let (wx, wz) = sample_block(4, 2, (n % 32) as i32, -3, (n / 32) as i32);
+            assert_eq!(cols[n].2, Some(g.biome_source.get_biomes(wx, wz, 1, 1)[0]), "voxel {n}");
+        }
     });
 }

@@ -19,7 +19,7 @@
 //! The sampler holds a generator (`!Send`): make one per worker thread from the [`SeedInfo`], which is `Send`.
 
 use crate::block;
-use crate::overworld::OverworldGenerator;
+use crate::overworld::{LodJob, OverworldGenerator};
 use crate::lod_vox::{class_table, ChunkColumn, SLAB_HEIGHT, SLAB_VOLUME};
 use mc_lod::mesh::{water_fill_meta, WATER_DROP};
 use mc_lod::mip::{downsample, leaf_fill_code};
@@ -722,9 +722,10 @@ impl Sampler {
         mc_lod::horizon::Tile::from_heights(&h, self.info.config.terrain.sea_level)
     }
 
-    /// [`Sampler::heights`] with the column's biome where it is not the 1.6.4 layers' (a Beta world, the Beta chunks of a region world: those chunks are made
-    /// whole, a few ms each, and read at the column; every other chunk reads its density column as before).
-    fn sample_cols(&mut self, level: u8, x: i32, z: i32) -> Vec<(u16, u16, Option<u8>)> {
+    /// [`Sampler::heights`] with the column's biome: the 1.6.4 layers' block biome (read from the noise-biome window of the density column when the generator
+    /// can, else `None` and the caller asks the layers), or, for a Beta world and the Beta chunks of a region world, the column's own (those chunks are
+    /// made whole, a few ms each, and read at the column; every other chunk reads its density column).
+    fn sample_cols(&mut self, level: u8, x: i32, z: i32) -> Vec<(u16, u16, Option<i32>)> {
         debug_assert!(level >= 2);
         let mut out = vec![(0u16, 0u16, None); 32 * 32];
         type Cols = Vec<(i32, i32, usize)>;
@@ -740,6 +741,8 @@ impl Sampler {
                 by_chunk.entry((cz >> 5, cx >> 5, cz >> 2, cx >> 2, cz, cx)).or_default().push(((wx & 15) / 4, (wz & 15) / 4, vz * 32 + vx));
             }
         }
+        // (the chunks the density columns answer, in order: they are evaluated together, four to a SIMD lane group)
+        let mut pending: Vec<(i32, i32, Cols)> = Vec::new();
         for ((_, _, _, _, cz, cx), cols) in by_chunk {
             self.stats.samples += cols.len() as u64;
             if self.beta.is_some() || self.gen.beta_touches(cx, cz) {
@@ -760,20 +763,33 @@ impl Sampler {
                         }
                     }
                     let surface = surface.unwrap_or(0).max(ground);
-                    out[n] = (ground as u16, surface as u16, Some(ids[bz << 4 | bx]));
+                    out[n] = (ground as u16, surface as u16, Some(i32::from(ids[bz << 4 | bx])));
                 }
                 continue;
             }
-            let ij: Vec<(i32, i32)> = cols.iter().map(|&(i, j, _)| (i, j)).collect();
-            match self.gen.corner_tops_cols(cx, cz, &ij) {
-                Some(v) => {
-                    for (&(_, _, n), r) in cols.iter().zip(v) {
-                        out[n] = (r.0, r.1, None);
-                    }
+            pending.push((cx, cz, cols));
+        }
+        let jobs: Vec<LodJob> = pending
+            .iter()
+            .flat_map(|(cx, cz, cols)| {
+                cols.iter().map(move |&(i, j, n)| {
+                    let (wx, wz) = sample_block(level, x, (n % 32) as i32, z, (n / 32) as i32);
+                    LodJob { chunk_x: *cx, chunk_z: *cz, i, j, x: wx, z: wz }
+                })
+            })
+            .collect();
+        match self.gen.lod_columns(&jobs, true) {
+            Some(v) => {
+                let slots = pending.iter().flat_map(|(_, _, cols)| cols.iter().map(|&(_, _, n)| n));
+                for (n, c) in slots.zip(v) {
+                    out[n] = (c.ground, c.surface, c.biome);
                 }
-                None => {
-                    let (ground, surface) = self.gen.corner_tops(cx, cz);
-                    for &(i, j, n) in &cols {
+            }
+            // (chunk blending or a Beta region: the whole density grid of each chunk)
+            None => {
+                for (cx, cz, cols) in &pending {
+                    let (ground, surface) = self.gen.corner_tops(*cx, *cz);
+                    for &(i, j, n) in cols {
                         out[n] = (ground[(i | j << 2) as usize], surface[(i | j << 2) as usize], None);
                     }
                 }
@@ -793,7 +809,7 @@ impl Sampler {
                 let (wx, wz) = sample_block(level, x, vx as i32, z, vz as i32);
                 let (ground, surface, made) = hs[vz * 32 + vx];
                 let b = match made {
-                    Some(b) => i32::from(b),
+                    Some(b) => b,
                     None => self.gen.biome_source.get_biomes(wx, wz, 1, 1).first().copied().unwrap_or(1),
                 };
                 let biome = self.gen.biome_source.biome(b);
