@@ -2469,7 +2469,7 @@ fn render_living_with(ctx: &mut Ec, r: &mut Renderers, k: Kind, base: &EntityBas
         a.aiming_bow = vox.guard && vox.gear.aim;
         // P19-V6: the armour layers follow the guard's legs and pose (the villager's half leg swing, the sitting / hopping drop)
         if vox.guard {
-            let p = crate::vox_show::pose_of(vox);
+            let p = crate::vox_show::pose_of(&vox);
             a.guard = Some(crate::entity_model::GuardPose { drop: p.drop, head_x: p.head_x, legs_x: p.legs_x });
         }
     }
