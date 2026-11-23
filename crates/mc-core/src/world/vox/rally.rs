@@ -158,7 +158,7 @@ impl World {
         for g in stale {
             rally.joined.remove(&g);
         }
-        rally.done.retain(|l, _| tact.of.contains_key(l));
+        rally.done.retain(|l, _| tact.fights.contains_key(l));
         rally.pose.retain(|_, until| *until > now);
     }
 
@@ -183,7 +183,7 @@ impl World {
         let mut leaders: Vec<(u64, Fight)> = vox
             .rt
             .tactics
-            .of
+            .fights
             .iter()
             .filter(|(id, t)| {
                 t.stance == Stance::StandGround
