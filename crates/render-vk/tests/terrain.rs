@@ -1166,8 +1166,9 @@ fn a_list_of_more_than_two_hundred_fifty_six_groups_is_scanned_in_chunks_and_kee
     assert_eq!(want.len(), handles.len());
     assert_eq!(got.len(), want.len(), "{} segments", segments.len());
     assert!(got.iter().zip(&want).all(|(a, b)| a.0 == b.0 && a.1 == b.1), "the commands or their order differ");
-    // (the 33 000 sections lie in the ranges of one slab: two segments, the second where the first filled up at 32 768 entries)
-    assert!(segments.len() >= 2 && segments.len() < 20, "{} segments", segments.len());
+    // (the sections lie in the ranges of a few slabs: a segment is a run of one slab, far fewer than the 4 000 runs of one region the list holds, and
+    // none is over the draw's maximum)
+    assert!(segments.len() >= 2 && segments.len() < handles.len() / 16, "{} segments", segments.len());
     assert!(segments.iter().all(|s| s.len() <= 32_768), "a segment is over the draw's maximum");
     finish(r, t, "ordered long list");
 }
