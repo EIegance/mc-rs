@@ -181,7 +181,7 @@ impl World {
         let mut alerts: Vec<Alert> = Vec::new();
         // (VOX-FIGHT-RB23: each village's monsters, for its threat board)
         let board = super::combat::ab::on(super::combat::ab::BOARD);
-        let mut board_mons: Vec<(usize, Aabb, Vec<(u64, [f64; 3], MobKind, Option<u64>)>)> = Vec::new();
+        let mut board_mons: Vec<super::board::VillageMons> = Vec::new();
         for &a in &self.villages.list {
             let v = &self.villages.arena[a];
             let (c, r) = (v.center, f64::from(v.radius.max(16)));
@@ -193,7 +193,7 @@ impl World {
             let doors: Vec<DoorPoint> = v.doors.iter().filter_map(|&d| self.villages.doors.get(d)).map(|d| ([d.x, d.y, d.z], inside_of(d.x, d.y, d.z, d.indoors_offset_x, d.indoors_offset_z), (f64::from(d.indoors_offset_x), f64::from(d.indoors_offset_z)))).collect();
             let b = Aabb::new(cx - rr, cy - 24.0, cz - rr, cx + rr, cy + 24.0, cz + rr);
             let em = &self.entity_map;
-            let mut bm: Vec<(u64, [f64; 3], MobKind, Option<u64>)> = Vec::new();
+            let mut bm: Vec<super::board::Mon> = Vec::new();
             self.for_each_in_box_of(&b, section_class::MONSTER, |id, en| {
                 let Entity::PathMob(m) = en else { return };
                 if m.base.removed || m.living.health <= 0.0 || !super::super::targets::is_monster_kind(m.kind) || m.kind == MobKind::Enderman {

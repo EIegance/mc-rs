@@ -777,6 +777,9 @@ fn voxfight_bench_is_deterministic() {
     assert_eq!(format!("{a:?}"), format!("{b:?}"));
 }
 
+/// A scene's row and its rows with parts off (mask, numbers).
+type AbRow = (Scene, Agg, Vec<(u32, Agg)>);
+
 /// The whole table (`FIGHT_BENCH=1`; `=2` adds a trace per scene): every scene on its own thread.
 #[test]
 fn voxfight_bench_table() {
@@ -785,7 +788,7 @@ fn voxfight_bench_table() {
     // (VOX-FIGHT-RB23: `FIGHT_AB=<mask>` adds each scene again with the parts of `combat::ab` in the mask off, on the same thread)
     // (a comma list: one more row per mask)
     let masks: Vec<u32> = std::env::var("FIGHT_AB").map(|v| v.split(',').filter_map(|m| m.trim().parse().ok()).collect()).unwrap_or_default();
-    let rows: Vec<(Scene, Agg, Vec<(u32, Agg)>)> = std::thread::scope(|s| {
+    let rows: Vec<AbRow> = std::thread::scope(|s| {
         // (`FIGHT_SCENES=A2,A4`: only those)
         let only: Option<Vec<String>> = std::env::var("FIGHT_SCENES").ok().map(|v| v.split(',').map(|x| x.trim().to_string()).collect());
         let hs: Vec<_> = Scene::ALL

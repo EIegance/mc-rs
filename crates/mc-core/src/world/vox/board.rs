@@ -28,6 +28,13 @@ pub const ASSIGNED_BONUS: f64 = 40.0;
 /// A guard fills a threat's share only within this many blocks of it (a far guard is no help yet: review R3).
 pub const ARRIVE_COUNT: f64 = 20.0;
 
+/// One monster of the scan: (id, feet, kind, its own target).
+pub type Mon = (u64, [f64; 3], MobKind, Option<u64>);
+/// One village's monsters from the scan: (arena index, box, monsters).
+pub type VillageMons = (usize, Aabb, Vec<Mon>);
+/// A guard found in a board's box: (id, feet, kit, bow in hand, target, range, out on patrol).
+type GuardRow = (u64, [f64; 3], bool, bool, Option<u64>, f64, bool);
+
 /// One monster of a village's box.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Threat {
@@ -183,7 +190,7 @@ impl World {
     }
 
     /// The boards (the menace scan, every `SCAN_EVERY` ticks): `mons` holds each village's monsters from the scan's query (arena index, box, monsters).
-    pub(in crate::world) fn vox_board_build(&mut self, mons: Vec<(usize, Aabb, Vec<(u64, [f64; 3], MobKind, Option<u64>)>)>) {
+    pub(in crate::world) fn vox_board_build(&mut self, mons: Vec<VillageMons>) {
         let now = self.time;
         let mut boards: Vec<Board> = Vec::new();
         for (a, b, ms) in mons {
@@ -195,7 +202,7 @@ impl World {
             let cfg = vox.cfg.clone();
             let mut guards: Vec<BGuard> = Vec::new();
             let mut folk: Vec<(u64, [f64; 3], bool)> = Vec::new();
-            let mut cands: Vec<(u64, [f64; 3], bool, bool, Option<u64>, f64, bool)> = Vec::new();
+            let mut cands: Vec<GuardRow> = Vec::new();
             self.for_each_in_box_of(&b, section_class::MOB, |id, en| {
                 let Entity::PathMob(o) = en else { return };
                 if o.base.removed || o.living.health <= 0.0 || o.kind != MobKind::Villager {
@@ -262,7 +269,7 @@ impl World {
 
     /// The boards built now, outside the menace scan (a guard's pick found itself on none): the same box per village, monsters only.
     pub(in crate::world) fn vox_board_refresh(&mut self) {
-        let mut mons: Vec<(usize, Aabb, Vec<(u64, [f64; 3], MobKind, Option<u64>)>)> = Vec::new();
+        let mut mons: Vec<VillageMons> = Vec::new();
         for &a in &self.villages.list {
             let v = &self.villages.arena[a];
             let (c, r) = (v.center, f64::from(v.radius.max(16)));
@@ -271,7 +278,7 @@ impl World {
             }
             let (cx, cy, cz, rr) = (f64::from(c.0), f64::from(c.1), f64::from(c.2), r + super::combat::DETECT_MAX);
             let b = Aabb::new(cx - rr, cy - 24.0, cz - rr, cx + rr, cy + 24.0, cz + rr);
-            let mut bm = Vec::new();
+            let mut bm: Vec<Mon> = Vec::new();
             self.for_each_in_box_of(&b, section_class::MONSTER, |id, en| {
                 let Entity::PathMob(m) = en else { return };
                 if m.base.removed || m.living.health <= 0.0 || !super::super::targets::is_monster_kind(m.kind) || m.kind == MobKind::Enderman {
