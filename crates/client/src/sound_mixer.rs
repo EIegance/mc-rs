@@ -1473,7 +1473,7 @@ mod tests {
         MixerOutput { mixer: Mixer::new(48000), root: PathBuf::new(), packs: Vec::new(), backport_root: None, cache: HashMap::new() }
     }
 
-    fn sine(amplitude: i16) -> Arc<Decoded> {
+    pub(super) fn sine(amplitude: i16) -> Arc<Decoded> {
         let data = (0..48000).map(|i| ((i as f32 * 2.0 * std::f32::consts::PI * 440.0 / 48000.0).sin() * amplitude as f32) as i16).collect();
         Arc::new(Decoded { rate: 48000, channels: 1, data })
     }
@@ -1983,6 +1983,7 @@ mod stream_tests {
 
 #[cfg(test)]
 mod audit_tests {
+    use super::tests::sine;
     use super::*;
 
     #[test]
