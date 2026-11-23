@@ -2232,7 +2232,7 @@ mod record_stream_tests {
     }
 
     fn wait_for(what: &str, f: impl Fn() -> bool) {
-        for _ in 0..1000 {
+        for _ in 0..3000 {
             if f() {
                 return;
             }

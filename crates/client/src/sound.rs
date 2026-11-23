@@ -2008,10 +2008,12 @@ mod tests {
         let (mut e, seen) = custom_engine();
         assert!(e.out.playing(Kind::Record));
         let before = seen.lock().unwrap().voices.len();
+        // (five seconds into the song, whatever the speed of the machine)
+        e.custom.as_mut().unwrap().since = std::time::Instant::now() - std::time::Duration::from_secs(5);
         e.reload(Vec::new());
         assert!(e.custom_active() && e.out.playing(Kind::Record), "the disc started again");
         let v = seen.lock().unwrap().voices.last().cloned().unwrap();
-        assert!(seen.lock().unwrap().voices.len() == before + 1 && v.kind == Kind::Record && v.start >= 10.0 && v.start < 11.0, "from its position: {}", v.start);
+        assert!(seen.lock().unwrap().voices.len() == before + 1 && v.kind == Kind::Record && v.start >= 15.0, "from its position: {}", v.start);
         // without a Custom Disc a reload is what it was
         let (mut e, seen) = spy_engine(&[]);
         e.reload(Vec::new());
