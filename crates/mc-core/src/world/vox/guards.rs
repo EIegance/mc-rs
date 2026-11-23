@@ -201,6 +201,12 @@ impl World {
         if let Some(c) = self.vox_menace_guard_cell(e) {
             return Some((super::schedule::PHASE_POST, c));
         }
+        // VOX-HOUSE-SAFETY: one of the two nearest free guards answers a house with a monster in it (or at a door being broken) first, at combat speed
+        if !v.bandit {
+            if let Some(c) = self.vox_menace_answer_cell(e) {
+                return Some((super::schedule::PHASE_ALERT, c));
+            }
+        }
         // VOX-GUARD-TACTICS: a swordsman with a skeleton it cannot walk to stands where the skeleton cannot see it
         if let Some(c) = self.vox_cover_cell(e, ax) {
             return Some((super::schedule::PHASE_POST, c));

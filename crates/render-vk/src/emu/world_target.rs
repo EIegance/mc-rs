@@ -510,15 +510,65 @@ fn image_barrier(image: vk::Image, aspect: vk::ImageAspectFlags, from: vk::Image
     (b, src.0, dst.0)
 }
 
+/// One frame of the idle count of a target set: `wanted` resets it, a present target that stays unwanted for [`crate::emu::TAAU_IDLE_FRAMES`]
+/// frames in a row (and is not used by the frame being recorded) is to be released; `true` then (the counter starts over).
+fn idle_tick(idle: &mut u32, wanted: bool, present: bool, in_use: bool) -> bool {
+    if wanted || !present {
+        *idle = 0;
+        return false;
+    }
+    if in_use {
+        return false;
+    }
+    *idle += 1;
+    if *idle >= crate::emu::TAAU_IDLE_FRAMES {
+        *idle = 0;
+        return true;
+    }
+    false
+}
+
+/// Frees the render-scale and multisampled targets that were not wanted for a while (the setting is off: the memory goes back), once the frames
+/// that may still read them are done (`Device::retire`). Switching the feature on again just makes them again.
+#[allow(clippy::too_many_arguments)]
+fn release_idle_targets(
+    device: &Arc<Device>,
+    world: &mut Option<Box<WorldTargets>>,
+    msaa: &mut Option<crate::post::MsaaTargets>,
+    world_idle: &mut u32,
+    msaa_idle: &mut u32,
+    world_wanted: bool,
+    msaa_wanted: bool,
+    in_use: bool,
+) {
+    if idle_tick(world_idle, world_wanted, world.is_some(), in_use) {
+        if let Some(t) = world.take() {
+            device.retire(move |_| drop(t));
+        }
+    }
+    if idle_tick(msaa_idle, msaa_wanted, msaa.is_some(), in_use) {
+        if let Some(m) = msaa.take() {
+            device.retire(move |_| drop(m));
+        }
+    }
+}
+
 impl Inner {
     /// [`world_begin`] on the state at hand.
     pub fn world_begin(&mut self, percent: u32, aa: AaMode) {
         if percent >= 100 && aa == AaMode::Off {
+            if self.world.is_some() || self.msaa.is_some() {
+                let Inner { gpu, frame, world, msaa, world_idle, msaa_idle, .. } = self;
+                if let Some(gpu) = gpu.as_ref() {
+                    let in_use = frame.as_ref().is_some_and(|f| f.world_used);
+                    release_idle_targets(&gpu.device, world, msaa, world_idle, msaa_idle, false, false, in_use);
+                }
+            }
             return;
         }
         // (the entity parts and merged draws drawn so far belong to the frame's own scope)
         self.flush_batches();
-        let Inner { gpu, frame, world, msaa, unsup, .. } = self;
+        let Inner { gpu, frame, world, msaa, world_idle, msaa_idle, unsup, .. } = self;
         let (Some(gpu), Some(frame)) = (gpu.as_ref(), frame.as_mut()) else { return };
         if frame.world.is_some() || frame.msaa.is_some() {
             return;
@@ -529,6 +579,8 @@ impl Inner {
         let temporal = aa.is_temporal();
         let samples = if let AaMode::Msaa(n) = aa { n } else { 0 };
         let swap = percent < 100 || post || temporal;
+        // (only the one that is switched off goes: MSAA on at 100 % scale frees the scale targets and the other way round)
+        release_idle_targets(&device, world, msaa, world_idle, msaa_idle, swap, samples > 0, frame.world_used);
         if !swap && samples == 0 {
             return;
         }
@@ -1011,6 +1063,34 @@ pub fn world_end(upscaler: Upscaler) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unwanted_targets_are_released_after_the_idle_frames_and_wanted_ones_never() {
+        let mut idle = 0;
+        // wanted or absent: never released, the count stays at 0
+        for _ in 0..1000 {
+            assert!(!idle_tick(&mut idle, true, true, false));
+            assert!(!idle_tick(&mut idle, false, false, false));
+        }
+        assert_eq!(idle, 0);
+        // unwanted and present: released on the TAAU_IDLE_FRAMES-th frame, then absent
+        for i in 1..crate::emu::TAAU_IDLE_FRAMES {
+            assert!(!idle_tick(&mut idle, false, true, false), "frame {i}");
+        }
+        assert!(idle_tick(&mut idle, false, true, false));
+        assert_eq!(idle, 0);
+        // switching on again in between starts the count over
+        for _ in 0..crate::emu::TAAU_IDLE_FRAMES - 1 {
+            idle_tick(&mut idle, false, true, false);
+        }
+        assert!(!idle_tick(&mut idle, true, true, false));
+        assert!(!idle_tick(&mut idle, false, true, false));
+        assert_eq!(idle, 1);
+        // never while the frame being recorded uses them
+        let mut idle = crate::emu::TAAU_IDLE_FRAMES - 1;
+        assert!(!idle_tick(&mut idle, false, true, true));
+        assert!(idle_tick(&mut idle, false, true, false));
+    }
 
     #[test]
     fn the_world_size_is_the_rounded_share_and_never_zero() {

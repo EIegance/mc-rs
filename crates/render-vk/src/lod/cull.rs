@@ -64,6 +64,23 @@ pub const CTL_BOX_COUNT: usize = CTL_STATS + 14;
 pub const CTL_WORDS: usize = CTL_STATS + 16;
 /// Bytes of a `VkDrawIndirectCommand`.
 pub const CMD_BYTES: u64 = 16;
+
+/// LOD-GPU-COST (lossless, not vanilla): `MC_CP3_OFF=<name>` (a comma list, the switch of the A/B rig) puts one of the GPU savings back.
+pub fn switch_off(name: &str) -> bool {
+    static LIST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| std::env::var("MC_CP3_OFF").unwrap_or_default()).split(',').any(|t| t.trim() == name)
+}
+
+/// LOD-GPU-COST: the entry point of the bin scan and the groups of its dispatch: one workgroup an arena (`cs_scan_par`), not one thread for all of them (`cs_scan`;
+/// `MC_CP3_OFF=lodscan` runs it as before).
+pub fn scan_entry() -> (&'static std::ffi::CStr, u32) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| !switch_off("lodscan")) {
+        (c"cs_scan_par", MAX_LAYER_ARENAS as u32)
+    } else {
+        (c"cs_scan", 1)
+    }
+}
 /// V2 thin dither: the section's parent is drawn in the fade role over it: the section keeps a fragment when its dither threshold is at least the weight of its
 /// own level's band (`lod.wgsl` `dither_keep`).
 pub const ROLE_CHILD: u32 = 1;
@@ -269,6 +286,32 @@ pub struct CullPass {
     pub hiz: HizPass,
     /// Slice 5: the plant cards of a section are drawn when its Chebyshev distance (the nearest point of its box, x and z) is within this many blocks; 0 = no cards.
     pub card_range: f32,
+    /// Level hysteresis (LOD-FIX-C): the walk's camera is this far (blocks, x then z) from the real one ([`leash_step`]): the quality rule, the seam rule and the
+    /// dither band measure the distance from the leashed camera, so a camera that wobbles across a switch distance does not flip the level every frame. The frustum,
+    /// the range and the occlusion test keep the real camera. Zero = no hysteresis. Travels in the padding words of `cam_floor` / `cam_frac` (`lod_cull.wgsl` `walk_off`).
+    pub walk_off: [f32; 2],
+}
+
+/// Level hysteresis: how far (blocks) the walk's camera may trail the real one before it is dragged along. A node at its switch distance flips only after the camera
+/// has moved this far, in either direction, instead of at every frame's wobble (walking bob, jitter, a strafing step).
+pub const WALK_LEASH: f64 = 3.0;
+/// A camera that jumped farther than this (a teleport, a dimension change, a respawn) takes the walk's camera with it at once.
+pub const WALK_SNAP: f64 = 64.0;
+
+/// One frame of the leash: the walk camera `prev` (x, z; None the first time) follows `cam` only as far as it must to stay within [`WALK_LEASH`] of it; a jump over
+/// [`WALK_SNAP`] snaps. Idempotent for one `cam` (the opaque and the water pass of a frame get the same answer).
+pub fn leash_step(prev: Option<[f64; 2]>, cam: [f64; 2]) -> [f64; 2] {
+    let Some(p) = prev else { return cam };
+    let (dx, dz) = (p[0] - cam[0], p[1] - cam[1]);
+    let d = (dx * dx + dz * dz).sqrt();
+    if !d.is_finite() || d >= WALK_SNAP {
+        cam
+    } else if d <= WALK_LEASH {
+        p
+    } else {
+        let k = WALK_LEASH / d;
+        [cam[0] + dx * k, cam[1] + dz * k]
+    }
 }
 
 /// LOD-G1: what `cs_cull` and the box raster need for the two-phase occlusion test. Phase 1 draws the sections seen last time (and those whose box the raster
@@ -320,11 +363,10 @@ pub struct Selection {
     pub max_distance: f32,
     /// V2 thin dither: the level hand-over cross-fades over [`DITHER_START`]..1 of the switch distance (opaque layer). The renderer clears it for `MC_LOD_DITHER=0`.
     pub dither: bool,
-    /// LOD cache fix H1: the zoom factor the applied plan was selected with (1: no view cone). The frame's own factor is in `focal_px`; the load-in `too_coarse`
-    /// test judges by the smaller of the two ([`Selection::too_coarse_focal_px`]), so a zoom press (or a plan whose cone was cut to its budget) never hides a leaf
-    /// the plan keeps.
+    /// The zoom factor the applied plan was selected with (1: no view cone). Informational since LOD-FIX-C: the load-in `too_coarse` test no longer reads it (it
+    /// judges with the base plan's focal, see [`Selection::zoomed`]).
     pub plan_factor: f32,
-    /// LOD cache fix H1: the focal length the `too_coarse` test runs with (0 = `focal_px`). Set by the renderer's frame selection.
+    /// The focal length the `too_coarse` test runs with (0 = `focal_px`). Set by [`Selection::zoomed`] to the base plan's focal (LOD-FIX-C / P19-8).
     pub too_coarse_focal_px: f32,
 }
 
@@ -336,6 +378,20 @@ impl Selection {
         } else {
             self.focal_px
         }
+    }
+}
+
+impl Selection {
+    /// LOD-FIX-C / P19-8: this (base plan) selection for a frame zoomed by `f` (> 1, a narrowed field of view): the frame's focal grows by `f` (the quality rule, the
+    /// morph and the dither follow the zoom), but the load-in `too_coarse` test keeps judging with the base plan's focal. A zoom only ever refines where the finer
+    /// children are ready ([`CullPass::refines`]); it never hides a node of the base plan. Before, the test judged by the plan's own zoom factor: a zoomed plan hid every
+    /// base leaf of its view cone that was 2 or more levels too coarse for the zoom (levels 1 and 2 never stand in, level 3 and up only one level coarser), and the far
+    /// land vanished until the cone's finer nodes arrived (2 000+ blocks away: slowly, or never when the node or server budget cut them).
+    pub fn zoomed(mut self, f: f64) -> Selection {
+        let base = f64::from(self.focal_px);
+        self.focal_px = (base * f) as f32;
+        self.too_coarse_focal_px = base as f32;
+        self
     }
 }
 
@@ -366,11 +422,12 @@ impl CullPass {
         for v in self.cam_floor {
             put(v as u32);
         }
-        put(0);
+        // (the pad words carry the walk's camera offset: `lod_cull.wgsl` `walk_off`)
+        put(self.walk_off[0].to_bits());
         for v in self.cam_frac {
             put(v.to_bits());
         }
-        put(0);
+        put(self.walk_off[1].to_bits());
         for v in [self.slots, self.layer, BINS, self.arenas] {
             put(v);
         }
@@ -602,12 +659,17 @@ impl CullPass {
         dx.max(dz) as f32
     }
 
+    /// The fraction lanes of the camera the walk measures distances from: the real camera plus the leash's offset ([`CullPass::walk_off`]).
+    fn walk_frac(&self) -> [f32; 3] {
+        [self.cam_frac[0] + self.walk_off[0], self.cam_frac[1], self.cam_frac[2] + self.walk_off[1]]
+    }
+
     /// Whether the node's level is fine for its distance (the quality rule) and for its distance to the cover (the seam rule).
     pub fn accepted(&self, level: u32, nx: i32, nz: i32) -> bool {
         if level == 0 {
             return true;
         }
-        let d = node_dist(level, nx, nz, self.cam_floor, self.cam_frac);
+        let d = node_dist(level, nx, nz, self.cam_floor, self.walk_frac());
         (1u32 << level) as f32 <= self.select.quality_px / self.select.focal_px.max(1.0) * d && self.cover_gap(level, nx, nz) > SEAM_L0 * (1u32 << (level - 1)) as f32
     }
 
@@ -620,7 +682,7 @@ impl CullPass {
                 return true;
             }
         }
-        node_dist(level, nx, nz, self.cam_floor, self.cam_frac) > self.select.max_distance
+        node_dist(level, nx, nz, self.cam_floor, self.walk_frac()) > self.select.max_distance
     }
 
     /// The node splits into its children: a voxel is bigger than the quality allows at its nearest point, and every child is ready or not needed.
@@ -655,7 +717,7 @@ impl CullPass {
         }
         // (the plan's own zoom factor and a slack for the plan's age: LOD cache fix H1 / M1; a node the frame accepts is accepted here too, the focal is smaller)
         let ratio = self.select.quality_px / self.select.coarse_focal().max(1.0);
-        let d = node_dist(level, nx, nz, self.cam_floor, self.cam_frac) + COARSE_SLACK;
+        let d = node_dist(level, nx, nz, self.cam_floor, self.walk_frac()) + COARSE_SLACK;
         let gap = self.cover_gap(level, nx, nz) + COARSE_SLACK;
         let fine = |l: u32| (1u32 << l) as f32 <= ratio * d && gap > SEAM_L0 * (1u32 << (l - 1)) as f32;
         if fine(level) {
@@ -692,7 +754,7 @@ impl CullPass {
             return false;
         }
         let sel = self.select.quality_px / self.select.focal_px.max(1.0);
-        node_far(level, nx, nz, self.cam_floor, self.cam_frac) > DITHER_START * (1u32 << level) as f32 / sel
+        node_far(level, nx, nz, self.cam_floor, self.walk_frac()) > DITHER_START * (1u32 << level) as f32 / sel
             && self.cover_gap(level, nx, nz) > SEAM_L0 * (1u32 << (level - 1)) as f32
     }
 
@@ -879,7 +941,7 @@ mod tests {
     fn pass(layer: u32) -> CullPass {
         let s = std::f32::consts::FRAC_1_SQRT_2;
         let planes = [[s, 0.0, s, 0.0], [-s, 0.0, s, 0.0], [0.0, s, s, 0.0], [0.0, -s, s, 0.0], [0.0, 0.0, 1.0, -0.05], [0.0, 0.0, -1.0, 4000.0]];
-        CullPass { planes, cam_floor: [0, 0, 0], cam_frac: [0.0; 3], slots: 0, layer, arenas: 2, max_distance: 1000.0, select: Selection::default(), segs: [[0; 2]; MAX_LAYER_ARENAS], face_cull: true, hiz: HizPass::default(), card_range: 0.0 }
+        CullPass { planes, cam_floor: [0, 0, 0], cam_frac: [0.0; 3], slots: 0, layer, arenas: 2, max_distance: 1000.0, select: Selection::default(), segs: [[0; 2]; MAX_LAYER_ARENAS], face_cull: true, hiz: HizPass::default(), card_range: 0.0, walk_off: [0.0; 2] }
     }
 
     fn entry(x: i64, y: i64, z: i64, level: u8, solid: Part, water: Part) -> [u32; ENTRY_WORDS] {
@@ -1109,6 +1171,7 @@ mod tests {
             face_cull: true,
             hiz: HizPass::default(),
             card_range: 0.0,
+            walk_off: [0.0; 2],
         }
     }
 
@@ -1245,10 +1308,14 @@ mod tests {
         assert!(q.too_coarse(2, 4, 0) && q.too_coarse(1, 8, 0) && !q.too_coarse(1, 9, 0));
     }
 
+    fn word(p: &CullPass, i: usize) -> f32 {
+        f32::from_bits(u32::from_le_bytes(p.to_bytes()[4 * i..4 * (i + 1)].try_into().unwrap()))
+    }
+
     #[test]
     fn a_zoomed_frame_keeps_the_leaves_of_the_plan_it_applies() {
-        // LOD cache fix H1: zoom 4 on the frame; the plan was made without a cone (or its cone was cut to the node budget): factor 1. A level-2 leaf of the base
-        // plan (accepted from 1542 blocks) is not accepted by the frame's focal, but it is the plan's leaf: it must stay drawn, not hide for the whole zoom.
+        // LOD cache fix H1 (LOD-FIX-C: whatever the plan's zoom factor): zoom 4 on the frame. A level-2 leaf of the base plan (accepted from 1542 blocks) is not
+        // accepted by the frame's focal, but it is the plan's leaf: it must stay drawn, not hide for the whole zoom.
         let mut p = walk_pass([5.5, 5.5], 2.0, 8000.0, None);
         let nodes = all_nodes(1, 0, 3);
         let mut set = NodeSet::default();
@@ -1256,23 +1323,128 @@ mod tests {
             set.insert(l, x, z);
         }
         assert!(p.accepted(2, 13, 0) && !p.too_coarse(2, 13, 0), "not zoomed: accepted");
-        p.select.focal_px = 771.0 * 4.0;
-        assert!(!p.accepted(2, 13, 0), "the frame's focal does not accept it");
-        // (the frame selection before the fix judged by the frame's own focal)
-        assert!(p.too_coarse(2, 13, 0), "without the plan's factor the leaf is hidden");
-        p.select.too_coarse_focal_px = 771.0 * 4.0f32.min(p.select.plan_factor);
-        assert!(!p.too_coarse(2, 13, 0), "with the plan's factor 1 it is not");
-        assert!(kept(&p, &set, &nodes).iter().any(|&(l, x, z)| (l, x, z) == (2, 13, 0)), "the plan's leaf stays drawn under the zoom");
-        // a plan that did refine to factor 4 there: the coarse node is hidden again (its children are the plan's leaves)
-        p.select.plan_factor = 4.0;
-        p.select.too_coarse_focal_px = 771.0 * 4.0f32.min(p.select.plan_factor);
-        assert!(p.too_coarse(2, 13, 0));
-        // the lanes the shader reads: sel.x the frame's ratio, sel.w the plan's
-        let w = |p: &CullPass, i: usize| f32::from_bits(u32::from_le_bytes(p.to_bytes()[4 * i..4 * (i + 1)].try_into().unwrap()));
-        assert!((w(&p, 40) - 2.0 / (771.0 * 4.0)).abs() < 1e-9 && (w(&p, 43) - 2.0 / (771.0 * 4.0)).abs() < 1e-9);
-        p.select.plan_factor = 1.0;
-        p.select.too_coarse_focal_px = 771.0;
-        assert!((w(&p, 40) - 2.0 / (771.0 * 4.0)).abs() < 1e-9 && (w(&p, 43) - 2.0 / 771.0).abs() < 1e-9, "sel.w = quality / the plan's focal");
+        for plan_factor in [1.0, 4.0] {
+            p.select = Selection { plan_factor, ..Selection { focal_px: 771.0, too_coarse_focal_px: 0.0, ..p.select } }.zoomed(4.0);
+            assert!(!p.accepted(2, 13, 0), "the frame's focal does not accept it");
+            assert!(!p.too_coarse(2, 13, 0), "the hide rule judges with the base plan, even for a plan zoomed to {plan_factor}");
+            assert!(kept(&p, &set, &nodes).iter().any(|&(l, x, z)| (l, x, z) == (2, 13, 0)), "the plan's leaf stays drawn under the zoom (plan factor {plan_factor})");
+        }
+        // the lanes the shader reads: sel.x the frame's ratio, sel.w the base plan's
+        assert!((word(&p, 40) - 2.0 / (771.0 * 4.0)).abs() < 1e-9 && (word(&p, 43) - 2.0 / 771.0).abs() < 1e-9, "sel.w = quality / the base plan's focal");
+        // not zoomed: both lanes agree
+        p.select = Selection { focal_px: 771.0, too_coarse_focal_px: 0.0, ..p.select };
+        assert!((word(&p, 40) - word(&p, 43)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_zoomed_plan_whose_cone_leaves_are_absent_keeps_its_base_leaves_drawn() {
+        // LOD-FIX-C / P19-8: the base plan's nodes are resident (levels 5..2 of one top node), the zoomed plan's finer cone nodes are not (absent: the server or the
+        // seed sampler has not delivered them). Every ground point the unzoomed frame draws once, the zoomed frame draws once too: the far land does not vanish.
+        let nodes = all_nodes(1, 0, 3);
+        let mut set = NodeSet::default();
+        for &(l, x, z) in &nodes {
+            set.insert(l, x, z);
+        }
+        let base = walk_pass([5.5, 5.5], 2.0, 8000.0, None);
+        let mut zoomed = walk_pass([5.5, 5.5], 2.0, 8000.0, None);
+        zoomed.select = Selection { plan_factor: 4.0, ..zoomed.select }.zoomed(4.0);
+        let (kb, kz) = (kept(&base, &set, &nodes), kept(&zoomed, &set, &nodes));
+        let over = |k: &[(u32, i32, i32)], x: i32, z: i32| k.iter().filter(|&&(l, nx, nz)| ((x >> (5 + l)) == nx) && ((z >> (5 + l)) == nz)).count();
+        let mut far_drawn = 0;
+        for z in (0..1024).step_by(37) {
+            for x in (1024..2048).step_by(41) {
+                let b = over(&kb, x, z);
+                assert!(b <= 1 && over(&kz, x, z) <= 1, "no overlap at ({x}, {z})");
+                if b == 1 {
+                    assert_eq!(over(&kz, x, z), 1, "the zoom hid what the base plan draws at ({x}, {z})");
+                    if x >= 1700 {
+                        far_drawn += 1;
+                    }
+                }
+            }
+        }
+        assert!(far_drawn > 50, "the far part of the tile is drawn at all ({far_drawn} samples)");
+    }
+
+    #[test]
+    fn the_leash_drags_the_walk_camera_only_when_the_camera_leaves_it() {
+        assert_eq!(leash_step(None, [10.0, 20.0]), [10.0, 20.0], "the first frame: the camera");
+        // inside the leash: unchanged (any direction), and the same answer again
+        let p = [100.0, 100.0];
+        for cam in [[101.0, 100.0], [100.0, 98.0], [102.0, 102.0], [100.0, 100.0]] {
+            assert_eq!(leash_step(Some(p), cam), p);
+        }
+        // beyond it: dragged to exactly the leash length from the camera, on the line to the old walk camera
+        let w = leash_step(Some(p), [110.0, 100.0]);
+        assert!((w[0] - (110.0 - WALK_LEASH)).abs() < 1e-9 && (w[1] - 100.0).abs() < 1e-9, "{w:?}");
+        assert_eq!(leash_step(Some(w), [110.0, 100.0]), w, "idempotent for one camera (both layers of a frame)");
+        let w = leash_step(Some(p), [100.0, 90.0]);
+        assert!((w[0] - 100.0).abs() < 1e-9 && (w[1] - (90.0 + WALK_LEASH)).abs() < 1e-9, "{w:?}");
+        // a steady walk: the walk camera trails by the leash, never farther
+        let mut w = Some([0.0, 0.0]);
+        for i in 1..200 {
+            let cam = [i as f64 * 0.2, 0.0];
+            let n = leash_step(w, cam);
+            assert!(((n[0] - cam[0]).powi(2) + (n[1] - cam[1]).powi(2)).sqrt() <= WALK_LEASH + 1e-9);
+            w = Some(n);
+        }
+        // a jump (teleport, dimension change): the camera at once; a bad number too
+        assert_eq!(leash_step(Some(p), [5000.0, -300.0]), [5000.0, -300.0]);
+        assert_eq!(leash_step(Some(p), [100.0 + WALK_SNAP, 100.0]), [100.0 + WALK_SNAP, 100.0]);
+        assert_eq!(leash_step(Some([f64::NAN, 0.0]), [1.0, 2.0]), [1.0, 2.0]);
+    }
+
+    #[test]
+    fn a_camera_wobbling_across_a_switch_distance_does_not_flip_the_level_with_the_leash() {
+        // LOD-FIX-C (P19-7 (1)): the level-1 node at x 832 is accepted from 771 blocks (quality 2, focal 771): the camera at x 61 is exactly there. A camera that
+        // wobbles between 60 and 62 blocks flips the level every frame without the leash, and never with it.
+        let flips = |leash: bool, first: f64| {
+            let (mut prev, mut last, mut n) = (None, None, 0);
+            for i in 0..40 {
+                let cam_x = if (i % 2 == 0) == (first == 60.0) { 60.0 } else { 62.0 };
+                let w = if leash { leash_step(prev, [cam_x, 5.5]) } else { [cam_x, 5.5] };
+                prev = Some(w);
+                let mut p = walk_pass([cam_x as f32, 5.5], 2.0, 8000.0, None);
+                p.walk_off = [(w[0] - cam_x) as f32, (w[1] - 5.5) as f32];
+                let a = p.accepted(1, 13, 0);
+                if last.is_some_and(|l| l != a) {
+                    n += 1;
+                }
+                last = Some(a);
+            }
+            n
+        };
+        assert_eq!(flips(false, 60.0), 39, "without the leash: a flip every frame");
+        assert_eq!(flips(true, 60.0), 0, "with it, starting accepted: never");
+        assert_eq!(flips(true, 62.0), 0, "with it, starting not accepted: never");
+        // and a real walk across the distance still switches, once, a few blocks late (the walk camera trails by the leash): the camera crosses x 61 (771 blocks)
+        // at x 61.5 and the level changes at 64.5
+        let (mut prev, mut last, mut flips) = (None, None, Vec::new());
+        for i in 0..60 {
+            let cam_x = 40.5 + i as f64;
+            let w = leash_step(prev, [cam_x, 5.5]);
+            prev = Some(w);
+            let mut p = walk_pass([cam_x as f32, 5.5], 2.0, 8000.0, None);
+            p.walk_off = [(w[0] - cam_x) as f32, 0.0];
+            let a = p.accepted(1, 13, 0);
+            if last.is_some_and(|l| l != a) {
+                flips.push(cam_x);
+            }
+            last = Some(a);
+        }
+        assert_eq!(flips, vec![64.5], "one switch, {} blocks after the real distance", WALK_LEASH);
+    }
+
+    #[test]
+    fn the_walk_offset_travels_in_the_pad_words_and_nothing_else_moves() {
+        let mut p = walk_pass([5.5, 5.5], 2.0, 8000.0, None);
+        let plain = p.to_bytes();
+        assert_eq!((word(&p, 27), word(&p, 31)), (0.0, 0.0));
+        p.walk_off = [1.5, -2.0];
+        assert_eq!((word(&p, 27), word(&p, 31)), (1.5, -2.0));
+        let moved = p.to_bytes();
+        let diff: Vec<usize> = (0..moved.len() / 4).filter(|&i| moved[4 * i..4 * i + 4] != plain[4 * i..4 * i + 4]).collect();
+        assert_eq!(diff, vec![27, 31], "only the two pad words differ");
     }
 
     #[test]

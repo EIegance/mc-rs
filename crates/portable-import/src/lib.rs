@@ -11,6 +11,25 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// The setup writes it; an import lets the old install's `launcher.json` replace exactly this text.
 pub const INITIAL_LAUNCHER_JSON: &str = "{\"build\": \"Rust\", \"perf_layer\": true}\n";
 
+/// [`INITIAL_LAUNCHER_JSON`] with the update host the setup was run from (a web install from a host other than the default). `update_source` must be a
+/// plain `host:port` (letters, digits, `.-:[]`: nothing to escape).
+pub fn initial_launcher_json(update_source: Option<&str>) -> String {
+    match update_source.filter(|s| plain_host(s)) {
+        Some(src) => format!("{{\"build\": \"Rust\", \"perf_layer\": true, \"update_source\": \"{src}\"}}\n"),
+        None => INITIAL_LAUNCHER_JSON.to_string(),
+    }
+}
+
+fn plain_host(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b':' | b'[' | b']'))
+}
+
+/// Whether `text` is a `launcher.json` the setup wrote and nobody changed (with or without an update host): an import may replace it.
+pub fn is_initial_launcher_json(text: &str) -> bool {
+    const HEAD: &str = "{\"build\": \"Rust\", \"perf_layer\": true, \"update_source\": \"";
+    text == INITIAL_LAUNCHER_JSON || text.strip_prefix(HEAD).and_then(|r| r.strip_suffix("\"}\n")).is_some_and(plain_host)
+}
+
 /// Size in bytes of a file or a folder tree (links count 0).
 pub fn dir_size(p: &Path) -> u64 {
     let Ok(md) = std::fs::symlink_metadata(p) else { return 0 };
@@ -227,7 +246,7 @@ fn copy_tree(src: &Path, dst: &Path, rel: &Path, cancel: &AtomicBool, rep: &mut 
     } else if md.is_file() {
         if dst.exists() {
             // (the setup's own first-start settings give way to the user's old ones; nothing else is overwritten)
-            let first_start = rel == Path::new("launcher.json") && std::fs::read_to_string(dst).map(|t| t == INITIAL_LAUNCHER_JSON).unwrap_or(false);
+            let first_start = rel == Path::new("launcher.json") && std::fs::read_to_string(dst).map(|t| is_initial_launcher_json(&t)).unwrap_or(false);
             if !first_start {
                 rep.skipped_existing += 1;
                 *done += md.len();
@@ -404,5 +423,16 @@ mod tests {
         let rep = copy(&[it], &t.path().join("data"), &AtomicBool::new(false), &mut |_, _| {});
         assert_eq!(rep.failed.len(), 1);
         assert!(!t.path().join("escaped").exists());
+    }
+
+    #[test]
+    fn the_setups_own_launcher_json_is_recognised_with_or_without_an_update_host() {
+        assert!(is_initial_launcher_json(INITIAL_LAUNCHER_JSON));
+        let with = initial_launcher_json(Some("192.168.1.5:25580"));
+        assert!(is_initial_launcher_json(&with), "{with}");
+        assert_eq!(initial_launcher_json(None), INITIAL_LAUNCHER_JSON);
+        assert_eq!(initial_launcher_json(Some("bad\"host")), INITIAL_LAUNCHER_JSON, "nothing that needs escaping is written");
+        assert!(!is_initial_launcher_json("{\"build\": \"Rust\", \"perf_layer\": true, \"fov\": 90}\n"));
+        assert!(!is_initial_launcher_json("{\"build\": \"Rust\", \"perf_layer\": true, \"update_source\": \"\"}\n"));
     }
 }

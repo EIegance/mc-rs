@@ -48,6 +48,11 @@ pub struct Ranges {
 }
 
 impl Ranges {
+    /// [`Ranges::new`] with every range capped at `cap` blocks ([`RangeParams::capped`]).
+    pub fn capped(range: f32, shout_range: f32, cap: f32) -> Ranges {
+        Ranges { talk: RangeParams::capped(range, shout_range, cap), ..Ranges::new(range, shout_range) }
+    }
+
     /// Server `voice-range` / `voice-shout-range` (clamped to the allowed bounds) and the fixed whisper range.
     pub fn new(range: f32, shout_range: f32) -> Ranges {
         Ranges { talk: RangeParams::new(range, shout_range), whisper: RangeParams::whisper(WHISPER_RANGE), group_cross_dimension: false }

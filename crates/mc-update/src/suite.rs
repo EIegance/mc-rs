@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+/// The newest manifest layout this build reads. A layout change that only ADDS fields keeps `min_reader` at 1 (older readers ignore what they do not
+/// know); only a change an older reader would misread raises `min_reader` above their [`FORMAT`] (installer audit 2026-11-22, finding 9).
 pub const FORMAT: u32 = 1;
 pub const NAME: &str = "Minecraft 1.6.4 RS";
 pub const MANIFEST_FILE: &str = "manifest.json";
@@ -64,6 +66,17 @@ pub struct SuiteManifest {
     /// "What's new" (plain text).
     #[serde(default)]
     pub notes: String,
+    /// The lowest reader ([`FORMAT`]) that may read this manifest; a build reading less refuses it. Absent = 1 (not written when 1).
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub min_reader: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+fn is_one(n: &u32) -> bool {
+    *n == 1
 }
 
 /// How a manifest compares with the one installed.
@@ -131,8 +144,8 @@ pub fn valid_path(p: &str) -> bool {
 
 fn check_manifest(m: &SuiteManifest) -> Result<(), UpdateError> {
     let bad = |s: String| Err(UpdateError::BadManifest(s));
-    if m.format != FORMAT {
-        return bad(format!("format {} (this build reads {FORMAT})", m.format));
+    if m.format == 0 || m.min_reader > FORMAT {
+        return bad(format!("format {} needs a reader of format {} (this build reads {FORMAT}): update with the setup", m.format, m.min_reader));
     }
     if m.files.is_empty() || m.files.len() > MAX_FILES {
         return bad(format!("{} files", m.files.len()));
@@ -237,6 +250,7 @@ pub mod testing {
             setup_sha256: String::new(),
             files: files.iter().map(|(p, d)| SuiteFile { path: (*p).into(), size: d.len() as u64, sha256: hex(&sha256(d)) }).collect(),
             notes: "test build".into(),
+            min_reader: 1,
         }
     }
 
@@ -351,7 +365,20 @@ mod tests {
         let mut m = sample();
         m.format = 2;
         let (b, s) = sign(&SEED, &m);
-        assert!(verify(&b, &s, Some(&key(&SEED))).is_err(), "another format");
+        assert!(verify(&b, &s, Some(&key(&SEED))).is_ok(), "a newer layout that only adds fields is read (installer audit 2026-11-22, finding 9)");
+        m.min_reader = 2;
+        let (b, s) = sign(&SEED, &m);
+        assert!(verify(&b, &s, Some(&key(&SEED))).is_err(), "a layout this build cannot read");
+        m.format = 0;
+        m.min_reader = 1;
+        let (b, s) = sign(&SEED, &m);
+        assert!(verify(&b, &s, Some(&key(&SEED))).is_err(), "format 0");
+        // unknown fields are ignored
+        let mut j: serde_json::Value = serde_json::from_slice(&sign(&SEED, &sample()).0).unwrap();
+        j["future_field"] = serde_json::json!({"x": 1});
+        let bytes = serde_json::to_vec(&j).unwrap();
+        let sig = ed25519::sign(&SEED, &bytes);
+        assert!(verify(&bytes, &sig, Some(&key(&SEED))).is_ok(), "an unknown field");
     }
 
     fn at(version: &str, sequence: u64, created: &str) -> SuiteManifest {
