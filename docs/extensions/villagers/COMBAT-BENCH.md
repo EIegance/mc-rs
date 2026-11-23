@@ -91,6 +91,38 @@ A6 1201 -> 1314 (with no bow nobody may fight the creeper: a guard keeps 6.5 blo
 Bands tightened: A2 kills >= 6; A3 clear <= 270, gd = 0, sw <= 22; A5 kill <= 90, fac% <= 10; A6 booms = 0; A7 clear <= 240; A8b kills = 5,
 clear <= 760; A9 clear <= 165; A11 pas <= 2.
 
+## After vox-fight-rb1 (2026-11-23; combat rebuild slice 1, `docs/decisions/pending/vox-fight-rb1.md`)
+
+New column `sch`: guard-ticks with a monster as target while the schedule goal ran (the fight record owns a fighting guard: band 0 in every scene). Before
+(the vox-guard-fight-3 tip 9af4a857d, the table above) it was 25 / 41 / 251 / 248 / 15 / 0 / 25 / - / 40 / - / 38 / 150 / - in A1..A11: the schedule's walk
+(alert cell, house answer, rounds) ran beside the attack goal for a few ticks at each start of it.
+
+```
+scn  what                         kills clr clear  kill vd gd dmg/k up% path/k sw  idle fac% blast  swC swCt uncov pas jam sch
+A1   1 guard, 1 zombie             5/5  5/5    83    83  0  0   6.5  149   10.3   0     0    4  0/0    0    0     0  0    0   0
+A2   1 guard, crowd of 5           9/25 0/5  1200  1200  0  5  14.4   81   21.5   6     0    9  0/0    0    0     0  0    0   0
+A3   4 guards, 8 zombies one side 40/40 5/5   219   219  0  0   5.5   78   18.7  15    15    3  0/0    0    0     0  0    0   0
+A4   3+3 zombies, folk far side   30/30 5/5   270   270  0  0   4.8   82   34.9  12     9    3  0/0    0    0   525  0    0   0
+A5   zombie + idle creeper 5 off   5/10 0/5   600    69  0  0   5.6  112   15.6   0  2356    0  0/0    0    0     0  0    0   0
+A6   creeper hunts, no archer      0/5  0/5  1200     0  0  0   0.0    0 1443.2   0    66    0  0/0    0    0     0  0    0   0
+A7   creeper hunts, 1 archer       5/5  5/5   188     0  0  0   0.0  714   63.0   0    30    6  0/0    0    0     0  0    0   0
+A8a  ledge skeleton, archer near   5/5  5/5   428   428  0  0   0.0    0   20.4   0  1024    0  0/0    0    0     0  0    0   0
+A8b  ledge skeleton, archer away   5/5  5/5   761   761  0  0   0.0    0   46.1   0  2223    0  0/0    0    0     0  0    0   0
+A8c  ledge skeleton, no archer     0/5  0/5  1200  1200  0  0   0.0    0  125.7   0  4286    0  0/0    0    0     0  0    0   0
+A9   hit from behind              10/10 5/5   137   137  0  0   6.5  108    9.9   5     0    5  0/0    0    0     0  0    0   0
+A10  6 guards, door, zombie in     5/5  5/5   106   106  0  0   3.9   38   33.9   0   186    0  0/0    0    0     0  0    0   0
+A11  siege: spiders+witch         30/30 5/5   273   273  0  0   4.3   80   28.0  11    18    4  0/0    0    0     0  1    0   0
+```
+
+Better: A5 path/k 92.6 -> 15.6 (a guard with no target that stepped out of an idle creeper's range stays out, facing it, instead of walking its round back in;
+its `idle` 746 -> 2356 is that hold), A2 kills 8 -> 9 and dmg/k 16.2 -> 14.4, A3 sw 17 -> 15, A8a clear 501 -> 428 and idle 1389 -> 1024, A6 idle 327 -> 66, `sch`
+0 everywhere. Worse (explained, the bands moved with the reason in `bands()`): A8b clear 602 -> 761 and A10 idle 71 -> 186 / clear 88 -> 106: a guard with a target
+is moved by its attack goal alone now; before, the schedule's alert walk or house answer ran beside it for a few ticks at each start and did part of the approach.
+An A/B with the schedule allowed beside the attack goal again gave back exactly the old numbers, so this is the yield, not the record. The approach belongs to
+the board's assignment (review slices 3-4). Also moved: A4 uncov 437 -> 525 (band 550), A1 dmg/k 5.2 -> 6.5 (band 7), A6 path/k 1314 -> 1443 (band 1500: the
+hunted guard's laps, slice 5), A11 clear 253 -> 273 (band 320); `voxcombat_siege...` switches/s 0.076 -> 0.125 at 13490 (bound 0.1 -> 0.15).
+Bands tightened: A2 kills >= 8, dmg/k <= 18; A3 sw <= 18; A5 path/k <= 25; A8a clear <= 530; every scene `sch` = 0.
+
 ## Bands (in `bands()`)
 
 Set on the baseline with room on the worse side (about 25 % on times and counts). A1 `clear` <= 110, `dmg/k` <= 7; A2 `kills` >= 5,
