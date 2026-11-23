@@ -3189,7 +3189,8 @@ impl App {
             }
         }
         // (VOICE: the push-to-talk key and the settings reach the voice engine; nothing runs with voice_enabled off)
-        voice::frame(ctx, self.game.as_ref().and_then(|g| g.voice_view(&ctx.local.name)), self.stack.is_empty());
+        let game = self.game.as_ref();
+        voice::frame(ctx, || game.and_then(|g| g.voice_view(&ctx.local.name)), self.stack.is_empty());
         let (dw, dh) = (ctx.display_width, ctx.display_height);
         // (a high-res frame: the pointer is in the window's pixels)
         let (bw, bh) = hires_shot::gui_base(dw, dh);
@@ -3477,6 +3478,10 @@ impl App {
                 // (P-1: the terrain's transfer block, beside the passes)
                 frame_log::count(LOG[6], g[6]);
                 frame_log::count("#gp_stamps", render_vk::emu::gpass::take_written());
+                // (LOD-GPU-COST: the distant terrain's quads, resident / drawn / of the passed sections)
+                for (name, v) in ["#lod_res_quads", "#lod_drawn_quads", "#lod_all_quads"].into_iter().zip(&render_vk::lod::LOG_QUADS) {
+                    frame_log::count(name, v.load(std::sync::atomic::Ordering::Relaxed));
+                }
             }
         }
         let limiter_at = std::time::Instant::now();

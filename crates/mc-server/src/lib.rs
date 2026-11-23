@@ -229,6 +229,8 @@ pub struct ServerPlayer {
     /// ROBUST-NET: the outbox of a socket connection reached [`MAX_TICK_OUTBOX`] inside one tick; what came after was dropped and the socket layer
     /// closes the connection at its next write (`disconnect.overflow`).
     pub send_overflow: bool,
+    /// ROBUST-NET (audit 1122 #7): the bytes of packets that are not chunk data in the outbox since it was last emptied (counted against [`MAX_TICK_ANSWER_OUTBOX`]).
+    pub answer_bytes: usize,
     /// The bytes handed to the socket and not yet written at the end of the last flush (set by the transport; the far ring keeps it small so a real
     /// chunk is not queued behind far data).
     pub write_backlog: usize,
@@ -280,11 +282,22 @@ pub struct ServerPlayer {
     /// [`hardening::VOX_EDIT_GAP`] / [`hardening::VOICE_GAP`] ticks).
     pub vox_edit_tick: i32,
     pub voice_change_tick: i32,
+    /// VOICE: the player's REGISTER listed `MCRS|Voice` (kept with voice off, so an Open to LAN that starts the relay later can register it), and a State
+    /// change that the one-per-second gate held back from the broadcast (flushed by `voice_publish`).
+    pub voice_listed: bool,
+    pub voice_state_pending: bool,
     pub art_action_tick: i32,
+    /// `server-hardening` (audit 1122 #1): the tick of the player's last Guards-tab patrol edit (at most one per [`hardening::VOX_EDIT_GAP`] ticks).
+    pub vox_patrol_tick: i32,
+    /// `server-hardening` (audit 1122 #3): the ticks of the player's last art upload start and My Art listing.
+    pub art_begin_tick: i32,
+    pub art_list_tick: i32,
     /// `server-hardening`: the tick of the last accepted Proto2 deep-view toggle, and the tab completions answered in the tick `tab_tick`.
     pub deep_toggle_tick: i32,
     pub tab_tick: i32,
     pub tab_count: u8,
+    /// `server-hardening` (audit 1122 #6): the REGISTER messages of the connection taken so far.
+    pub register_count: u8,
     /// `MCRS|Vox.Enter` (A3-4): the client listed it, so it is sent Title kind 2 (the village entered); the throttle of those titles.
     pub vox_enter: Option<crate::vox_net::EnterTracker>,
     /// The client lists `MCRS|Vox.Setup`: it draws the Ledger setup screen (2026-11-15).
@@ -393,6 +406,7 @@ impl ServerPlayer {
             disconnected: false,
             closed_at: None,
             send_overflow: false,
+            answer_bytes: 0,
             write_backlog: 0,
             interaction: Default::default(),
             menu_tracked: vec![None; 45],
@@ -414,10 +428,16 @@ impl ServerPlayer {
             vox_registered: false,
             vox_edit_tick: i32::MIN / 2,
             voice_change_tick: i32::MIN / 2,
+            voice_listed: false,
+            voice_state_pending: false,
             art_action_tick: i32::MIN / 2,
+            vox_patrol_tick: i32::MIN / 2,
+            art_begin_tick: i32::MIN / 2,
+            art_list_tick: i32::MIN / 2,
             deep_toggle_tick: i32::MIN / 2,
             tab_tick: i32::MIN / 2,
             tab_count: 0,
+            register_count: 0,
             vox_enter: None,
             vox_setup: false,
             vox_station: false,
@@ -462,6 +482,9 @@ pub const MAX_PLUGIN_PAYLOAD: usize = 32766;
 /// ROBUST-NET: the most bytes a socket player's outbox may gather inside one tick (a login chunk burst is some MB; 1001 queued big answers are
 /// hundreds). Past it the connection is closed with "disconnect.overflow" and nothing more is kept for it.
 pub const MAX_TICK_OUTBOX: usize = 64 * 1024 * 1024;
+/// ROBUST-NET (audit 1122 #7): the most bytes of one tick's packets other than chunk data (51, 56): answers, plugin messages, chat. A request that is answered with far
+/// more than it cost (a listing, a tab completion) forced 64 MB of allocation a tick per connection before the overflow kick; a real tick sends well under 1 MB of these.
+pub const MAX_TICK_ANSWER_OUTBOX: usize = 8 * 1024 * 1024;
 
 /// A dimension waiting out of the server's world slot (see [`Net::other`]).
 pub struct OtherDimension {
@@ -1105,9 +1128,19 @@ impl Net {
         let p = &mut self.players[player];
         if self.net_mode {
             // ROBUST-NET: the 2 MB limit of the socket layer is measured after a write, so within one tick the outbox of a socket player had no bound
-            if !p.memory && p.outbox.len() + bytes.len() > MAX_TICK_OUTBOX {
-                p.send_overflow = true;
-                return;
+            if !p.memory {
+                if p.outbox.is_empty() {
+                    // (emptied since the last packet: by the end-of-tick write or a mid-tick flush)
+                    p.answer_bytes = 0;
+                }
+                let chunk = id == 51 || id == 56;
+                if p.outbox.len() + bytes.len() > MAX_TICK_OUTBOX || (!chunk && p.answer_bytes + bytes.len() > MAX_TICK_ANSWER_OUTBOX) {
+                    p.send_overflow = true;
+                    return;
+                }
+                if !chunk {
+                    p.answer_bytes += bytes.len() + 1;
+                }
             }
             p.outbox.push(id);
             p.outbox.extend_from_slice(bytes);

@@ -26,6 +26,10 @@ pub struct InstallInfo {
     /// The Start menu folder of the product (removed when empty).
     pub start_menu_dir: Option<PathBuf>,
     pub uninstall_entry: bool,
+    /// Written before the first file of an install: the folder is the setup's even if the install never finished (cancelled, a dropped connection, a
+    /// full disk, a crash), so setup can run again into it and the uninstaller can clean it. The final record replaces it (installer audit 2026-11-22, finding 1).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 pub fn read_info(install: &Path) -> Option<InstallInfo> {
@@ -127,6 +131,11 @@ pub fn install(
         return Err(format!("Close {} (it is running from this install), then run setup again.", running.join(", ")));
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // (the folder is marked before anything else is written: an install that stops half way is resumable and removable)
+    if !dir.join(INSTALL_INFO).is_file() {
+        let first = InstallInfo { format: 1, scope, version: v.manifest.version.clone(), shortcuts: Vec::new(), start_menu_dir: None, uninstall_entry: false, partial: true };
+        write_info(dir, &first).map_err(|e| format!("could not write {INSTALL_INFO}: {e}"))?;
+    }
     let report = match source {
         Source::Offline(p) => {
             seed_staging(p, dir, v, pubkey, cancel, progress)?;
@@ -146,7 +155,11 @@ pub fn install(
     }
     let launcher_json = data.join("launcher.json");
     if !launcher_json.exists() {
-        if let Err(e) = std::fs::write(&launcher_json, INITIAL_LAUNCHER_JSON) {
+        let first_settings = match source {
+            Source::Web(addr) => portable_import::initial_launcher_json(update_source_for(addr).as_deref()),
+            Source::Offline(_) => INITIAL_LAUNCHER_JSON.to_string(),
+        };
+        if let Err(e) = std::fs::write(&launcher_json, first_settings) {
             warnings.push(format!("launcher.json: {e}"));
         }
     }
@@ -170,10 +183,42 @@ pub fn install(
             false
         }
     };
-    let info = InstallInfo { format: 1, scope, version, shortcuts, start_menu_dir, uninstall_entry };
-    let text = serde_json::to_vec_pretty(&info).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join(INSTALL_INFO), text).map_err(|e| format!("could not write {INSTALL_INFO}: {e}"))?;
+    let info = InstallInfo { format: 1, scope, version, shortcuts, start_menu_dir, uninstall_entry, partial: false };
+    if let Err(e) = write_info(dir, &info) {
+        // (the app-list entry and the shortcuts would be orphans: the uninstaller knows them only from this file; the folder stays marked as partial)
+        if uninstall_entry {
+            let _ = os.remove_uninstall_entry(scope);
+        }
+        for lnk in &info.shortcuts {
+            let _ = std::fs::remove_file(lnk);
+        }
+        return Err(format!("could not write {INSTALL_INFO}: {e}"));
+    }
     Ok(Outcome { report, info, warnings })
+}
+
+/// The record of what the setup did, replaced as a whole (a temp file renamed over it).
+fn write_info(dir: &Path, info: &InstallInfo) -> std::io::Result<()> {
+    let text = serde_json::to_vec_pretty(info).map_err(std::io::Error::other)?;
+    let tmp = dir.join(format!("{INSTALL_INFO}.tmp"));
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, dir.join(INSTALL_INFO)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// The `update_source` a launcher installed from the web host `addr` starts with: the address it came from, as `host:port` (a missing port is the build
+/// host's 25580, the same rule as the engine and the launcher), or None when that is the default host or cannot be a launcher setting. Without it a
+/// launcher installed from a LAN host would look for updates at the default host (installer audit 2026-11-22, finding 5).
+pub fn update_source_for(addr: &str) -> Option<String> {
+    let a = addr.trim();
+    let a = a.strip_prefix("http://").unwrap_or(a).trim_end_matches('/');
+    if a.is_empty() || !a.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b':' | b'[' | b']')) {
+        return None;
+    }
+    let has_port = if a.starts_with('[') { a.contains("]:") } else { a.matches(':').count() == 1 };
+    let full = if has_port { a.to_string() } else { format!("{a}:{}", suite_update::DEFAULT_PORT) };
+    (!full.eq_ignore_ascii_case(crate::cli::DEFAULT_ADDR)).then_some(full)
 }
 
 /// Unpacks every blob the engine would download into `<dir>/.staging/blobs/<sha256>`, verified.
@@ -511,7 +556,7 @@ mod tests {
         // (a port nothing listens on)
         let err = install(&os, &Options { dir: dir.clone(), desktop_shortcut: false, allow_older: false }, &v, &Source::Web("127.0.0.1:9".into()), &exe, Some(&k), &AtomicBool::new(false), &mut |_| {}).unwrap_err();
         assert!(!err.is_empty());
-        assert!(!dir.join("mc-launcher.exe").exists() && read_info(&dir).is_none() && os.registry.borrow().is_empty());
+        assert!(!dir.join("mc-launcher.exe").exists() && read_info(&dir).is_none_or(|i| i.partial) && os.registry.borrow().is_empty());
     }
 
     #[test]
@@ -524,8 +569,100 @@ mod tests {
         let k = key();
         let err = install(&os, &Options { dir: dir.clone(), desktop_shortcut: false, allow_older: false }, &v, &Source::Offline(p), &exe, Some(&k), &cancel, &mut |_| {}).unwrap_err();
         assert!(err.contains("cancel"), "{err}");
-        assert!(!dir.join("mc-launcher.exe").exists() && read_info(&dir).is_none());
+        assert!(!dir.join("mc-launcher.exe").exists() && read_info(&dir).is_none_or(|i| i.partial));
         assert!(os.registry.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_cancelled_first_install_can_be_run_again_into_the_same_folder_and_removed() {
+        // installer audit 2026-11-22, finding 1
+        let t = tempfile::tempdir().unwrap();
+        let files = suite_files();
+        let (v, p, exe) = offline(t.path(), &files);
+        let os = FakeOs::new(t.path());
+        let dir = t.path().join("A");
+        let k = key();
+        let opts = Options { dir: dir.clone(), desktop_shortcut: false, allow_older: false };
+        let err = install(&os, &opts, &v, &Source::Offline(p.clone()), &exe, Some(&k), &AtomicBool::new(true), &mut |_| {}).unwrap_err();
+        assert!(err.contains("cancel"), "{err}");
+        // what is left: the staging folder and the marker, nothing else
+        assert!(read_info(&dir).unwrap().partial);
+        assert!(crate::folders::check_folder(&dir, 1, &[]).is_ok(), "the same folder is accepted for the next try");
+        // the uninstaller cleans it: the folder goes
+        let r = crate::uninstall::uninstall(&os, &dir, false).unwrap();
+        assert!(r.complete && r.warnings.is_empty(), "{r:?}");
+        assert!(!dir.exists());
+        // ... and so does a second setup run (this time to the end)
+        let _ = install(&os, &opts, &v, &Source::Offline(p.clone()), &exe, Some(&k), &AtomicBool::new(true), &mut |_| {}).unwrap_err();
+        let out = install(&os, &opts, &v, &Source::Offline(p), &exe, Some(&k), &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert!(!out.info.partial && !read_info(&dir).unwrap().partial);
+        for (name, data) in &files {
+            assert_eq!(&std::fs::read(dir.join(name)).unwrap(), data, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_failed_first_install_from_an_old_setup_has_no_marker_and_is_still_accepted_and_removable() {
+        // (what a setup before the marker left: only .staging, or the program files and the record but no install-info.json)
+        let t = tempfile::tempdir().unwrap();
+        let (v, p, exe) = offline(t.path(), &suite_files());
+        let os = FakeOs::new(t.path());
+        let dir = t.path().join("A");
+        let k = key();
+        let opts = Options { dir: dir.clone(), desktop_shortcut: false, allow_older: false };
+        install(&os, &opts, &v, &Source::Offline(p.clone()), &exe, Some(&k), &AtomicBool::new(false), &mut |_| {}).unwrap();
+        std::fs::remove_file(dir.join(INSTALL_INFO)).unwrap();
+        std::fs::create_dir_all(dir.join(STAGING_DIR).join("blobs")).unwrap();
+        assert!(crate::folders::check_folder(&dir, 1, &[]).is_ok());
+        let r = crate::uninstall::uninstall(&os, &dir, false).unwrap();
+        assert!(r.complete, "{r:?}");
+        let left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, vec!["data".to_string()], "only the user's data folder is left");
+        // a foreign folder is still refused by the uninstaller
+        let foreign = t.path().join("F");
+        std::fs::create_dir_all(&foreign).unwrap();
+        std::fs::write(foreign.join("notes.txt"), b"mine").unwrap();
+        assert!(crate::uninstall::uninstall(&os, &foreign, true).is_err());
+        assert!(foreign.join("notes.txt").is_file());
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_written_removes_the_entry_and_shortcuts_it_made() {
+        let t = tempfile::tempdir().unwrap();
+        let (v, p, exe) = offline(t.path(), &suite_files());
+        let os = FakeOs::new(t.path());
+        let dir = t.path().join("A");
+        std::fs::create_dir_all(dir.join(format!("{INSTALL_INFO}.tmp"))).unwrap();
+        let k = key();
+        let err = install(&os, &Options { dir: dir.clone(), desktop_shortcut: true, allow_older: false }, &v, &Source::Offline(p), &exe, Some(&k), &AtomicBool::new(false), &mut |_| {}).unwrap_err();
+        assert!(!err.is_empty());
+        assert!(os.registry.borrow().is_empty(), "no app-list entry without a record that lists it");
+        assert!(!t.path().join("user/Desktop").join(format!("{NAME}.lnk")).exists());
+    }
+
+    #[test]
+    fn a_web_install_from_another_host_remembers_it_for_the_launcher() {
+        // installer audit 2026-11-22, finding 5
+        assert_eq!(update_source_for("minecraft.boak.website:25580"), None, "the default needs no setting");
+        assert_eq!(update_source_for("minecraft.boak.website"), None, "a missing port is 25580, as in the launcher");
+        assert_eq!(update_source_for("MINECRAFT.boak.website:25580/"), None);
+        assert_eq!(update_source_for("192.168.1.5:25580").as_deref(), Some("192.168.1.5:25580"));
+        assert_eq!(update_source_for("http://localhost").as_deref(), Some("localhost:25580"), "no port: the build host's 25580, not 80");
+        assert_eq!(update_source_for("[::1]:9000").as_deref(), Some("[::1]:9000"));
+        assert_eq!(update_source_for("host/with/path"), None);
+        assert_eq!(update_source_for(""), None);
+        let t = tempfile::tempdir().unwrap();
+        let files = suite_files();
+        let (v, _p, exe) = offline(t.path(), &files);
+        let addr = serve_blobs(t.path().join("suite-host"));
+        let os = FakeOs::new(t.path());
+        let dir = t.path().join("W");
+        let k = key();
+        // (the test host listens on 127.0.0.1:<port>: not the default host)
+        install(&os, &Options { dir: dir.clone(), desktop_shortcut: false, allow_older: false }, &v, &Source::Web(addr.clone()), &exe, Some(&k), &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let json = std::fs::read_to_string(dir.join("data/launcher.json")).unwrap();
+        assert!(json.contains(&format!("\"update_source\": \"{addr}\"")), "{json}");
+        assert!(portable_import::is_initial_launcher_json(&json), "an import may still replace it");
     }
 
     #[test]

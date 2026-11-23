@@ -124,3 +124,49 @@ fn a_world_without_a_seed_generator_sends_nothing() {
     ticks(&mut s, 6);
     assert!(gen_payloads(&mut s, idx).is_empty(), "a superflat world");
 }
+
+/// WORLDGEN-FIX-A #1: a stamp published to the server (it is in the server's library) travels with the generator message, so a client that never saw the pack can
+/// make the same terrain: after reading the message every stamp the config refers to is in its library.
+#[test]
+fn a_published_stamp_rides_the_generator_message() {
+    use mc_worldgen_config::stamps::{self, Shape, Stamp, StampRef, StampScatter};
+    use mc_worldgen_config::{BandBiome, BiomeColors, BiomeKind, BiomePlacement, Climate};
+    let side = 16usize;
+    let samples = vec![37i16; side * side];
+    let bytes = Stamp::new(Shape::Height { w: side, h: side, cell: 4, unit: 8, samples }).encode();
+    let sha = stamps::register(&bytes).unwrap();
+    let (mut s, idx) = stage(31);
+    let mut cfg = (*s.world.source.as_ref().unwrap().config).clone();
+    let mut b = BandBiome::frozen_peaks();
+    b.id = 41;
+    b.name = "hills_fixa".into();
+    b.title = "hills fixa".into();
+    b.kind = BiomeKind::ExtremeHills;
+    b.temperature = 0.4;
+    b.rainfall = 0.5;
+    b.snowy = false;
+    b.rainy = true;
+    b.top_block = 2;
+    b.filler_block = 3;
+    b.colors = BiomeColors::new(0x66AA66, 0x449944, 0x3F76E4, 0x78A7FF);
+    b.decorator.biome = 41;
+    b.decorator.kind = BiomeKind::ExtremeHills;
+    b.base_height = Some(0.2);
+    b.height_variation = Some(0.2);
+    b.stamps = vec![StampScatter { spacing: 64, chance: 1.0, ..StampScatter::new(StampRef { name: "flat".into(), sha: sha.clone() }) }];
+    cfg.band_biomes.push(b);
+    cfg.layers.placements.push(BiomePlacement { biome: 41, climate: Climate::Any, weight: 1.0 });
+    let cfg = Arc::new(cfg);
+    s.world.source.as_mut().unwrap().config = cfg.clone();
+    register(&mut s, idx, &[gc::CHANNEL]);
+    ticks(&mut s, 12);
+    let msgs = messages(&gen_payloads(&mut s, idx));
+    assert_eq!(msgs.len(), 1);
+    // the client has no stamp library of its own
+    stamps::forget(&sha);
+    assert!(stamps::lookup(&sha).is_none());
+    let info = SeedInfo::from_wire(&msgs[0]).expect("a client can read it");
+    assert_eq!(*info.config, *cfg);
+    assert!(info.missing_stamps().is_empty(), "the stamp came with the message");
+    assert_eq!(stamps::raw(&sha).map(|r| r.to_vec()), Some(bytes), "byte for byte");
+}

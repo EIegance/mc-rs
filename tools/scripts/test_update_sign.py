@@ -206,9 +206,9 @@ class SuiteTests(unittest.TestCase):
             self.assertIn("WRONG PUBLIC KEY", problem)
 
     def test_paths_mirror_the_rust_rules(self):
-        for bad in ["data/x", "Data", "../x", "a/../x", "/abs", "C:/x", "a\b", "", "a//b", ".staging/x", "x.", "suite-installed.json"]:
+        for bad in ["data/x", "Data", "../x", "a/../x", "/abs", "C:/x", "a\b", "", "a//b", ".staging/x", "x.", "suite-installed.json", "install-info.json", "Install-Info.json", "uninstall.exe", "UNINSTALL.EXE"]:
             self.assertFalse(u.suite_valid_path(bad), bad)
-        for ok in ["mc-client.exe", "vendor-private/1.6.4/client.jar", "database/x"]:
+        for ok in ["mc-client.exe", "vendor-private/1.6.4/client.jar", "database/x", "tools/uninstall.exe", "sub/install-info.json"]:
             self.assertTrue(u.suite_valid_path(ok), ok)
         with tempfile.TemporaryDirectory() as d:
             z = Path(d) / "bad.zip"

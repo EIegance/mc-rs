@@ -191,7 +191,7 @@ pub fn villager_levels() -> villager_sound::Levels {
     crate::settings_store::with(|st| {
         let mut l = villager_sound::DEFAULTS;
         for (k, slot) in villager_sound::ALL.into_iter().zip(l.iter_mut()) {
-            if let Some(p) = st.get(k.key()).and_then(|w| w.trim().parse::<u8>().ok()).filter(|p| *p <= 100) {
+            if let Some(p) = st.effective(k.key(), &|n| std::env::var(n).ok()).and_then(|w| w.trim().parse::<u8>().ok()).filter(|p| *p <= 100) {
                 *slot = p;
             }
         }

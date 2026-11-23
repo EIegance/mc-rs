@@ -143,6 +143,8 @@ impl World {
                 super::show::tick_held(l, ax);
             }
         }
+        // VOX-HOUSE-SAFETY: cornered by a monster of an infested house, an adult strikes it (after the show of the work: the item stays in the hand)
+        self.vox_menace_cornered_tick(e, l, ax);
         // alpha 5 (A5-6): 40 ticks after a trade screen closes (the 1.14 delay; `villager_trade` set the countdown, the vanilla tick below runs it down) the trades' XP
         // may lift the villager a level
         if ax.vil.level_up_countdown == 1 && ax.vil.customer.is_none() {
