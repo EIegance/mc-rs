@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 import time
+import subprocess
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -491,7 +492,7 @@ class LoadAware(unittest.TestCase):
     def test_slot_and_job_constants_per_vm(self):
         self.assertEqual((remote.vm_slots("gcp"), remote.vm_jobs("gcp")), (2, 8))
         self.assertEqual((remote.vm_slots("oracle"), remote.vm_jobs("oracle")), (2, 10))
-        self.assertEqual((remote.vm_slots("aws"), remote.vm_jobs("aws")), (remote.DEFAULT_SLOTS, remote.DEFAULT_JOBS))
+        self.assertEqual((remote.vm_slots("azure"), remote.vm_jobs("azure")), (remote.DEFAULT_SLOTS, remote.DEFAULT_JOBS))
         body = remote.clippy_body("s-agent-x", remote.clippy_passes(["mc-core"], True), remote.vm_jobs("oracle"))
         self.assertIn("CARGO_BUILD_JOBS=10;", body)
         self.assertIn("CARGO_BUILD_JOBS=8;", remote.clippy_body("s-agent-x", remote.clippy_passes(["mc-core"], True)))
@@ -502,7 +503,8 @@ class LoadAware(unittest.TestCase):
         now = time.time()
         table = {"gcp": {"free": 400 * GB, "total": 0, "goldens": 544, "dirs": {}, "tp": 0, "load": 0.5, "cores": 16, "probe_t": now},
                  "oracle": {"free": 400 * GB, "total": 0, "goldens": 544, "dirs": {}, "tp": 1, "load": 0.5, "cores": 20, "probe_t": now}}
-        with mock.patch.object(remote, "AUTO_VMS", ("gcp", "oracle")), mock.patch.object(remote, "PROBE_FILE", Path(td.name) / "probe.json"), \
+        with mock.patch.object(remote, "AUTO_VMS", ("gcp", "oracle")), mock.patch.object(remote, "GOLDENS_VMS", ("gcp", "oracle")), \
+                mock.patch.object(remote, "PROBE_FILE", Path(td.name) / "probe.json"), \
                 mock.patch.object(remote, "gc_agent_dirs", lambda vm, free, root=None: free), \
                 mock.patch.object(remote, "probe_vm", side_effect=lambda vm, n: table[vm]):
             picks = [remote.resolve_vm("auto", f"s-agent-{i}", "test", 10, True) for i in range(4)]
@@ -519,8 +521,8 @@ class VmAuto(unittest.TestCase):
         # the logic under test takes two candidates: named here, not the Oracle-only production lists (see OracleOnly)
         for p in (mock.patch.object(remote, "PROBE_FILE", Path(td.name) / "probe.json"),
         mock.patch.object(remote, "gc_agent_dirs", lambda vm, free, root=None: free),  # no VM touched: the GC is tested apart
-                  mock.patch.object(remote, "AUTO_VMS", ("aws", "oracle")),
-                  mock.patch.object(remote, "GOLDENS_VMS", ("aws",))):
+                  mock.patch.object(remote, "AUTO_VMS", ("azure", "oracle")),
+                  mock.patch.object(remote, "GOLDENS_VMS", ("azure",))):
             p.start()
             self.addCleanup(p.stop)
         self.probe_file = remote.PROBE_FILE
@@ -530,49 +532,49 @@ class VmAuto(unittest.TestCase):
 
     def probes_for(self, aws_free, oracle_free, aws_dirs=None):
         """probe_vm stand-in: df free per VM (GB), the dirs of aws, no golden check."""
-        table = {"aws": {"free": aws_free * GB, "total": 0, "goldens": 666, "dirs": aws_dirs or {}},
+        table = {"azure": {"free": aws_free * GB, "total": 0, "goldens": 666, "dirs": aws_dirs or {}},
                  "oracle": {"free": oracle_free * GB, "total": 0, "goldens": 544, "dirs": {}}}
         return mock.patch.object(remote, "probe_vm", side_effect=lambda vm, now: table[vm])
 
     def test_golden_job_goes_to_a_vm_with_every_golden(self):
-        probes = {"aws": self.pr(100), "oracle": self.pr(150, goldens=544)}
+        probes = {"azure": self.pr(100), "oracle": self.pr(150, goldens=544)}
         vm, reason, notes = remote.choose_vm(probes, 10, True)
-        self.assertEqual(vm, "aws")
+        self.assertEqual(vm, "azure")
         self.assertTrue(any(n.startswith("oracle:") and "out" in n and "goldens" in n for n in notes), notes)
 
     def test_golden_free_job_prefers_oracle(self):
-        probes = {"aws": self.pr(300), "oracle": self.pr(100, goldens=544)}
+        probes = {"azure": self.pr(300), "oracle": self.pr(100, goldens=544)}
         self.assertEqual(remote.choose_vm(probes, 10, False)[0], "oracle")
 
     def test_checkout_stays_where_its_target_dir_is(self):
-        probes = {"aws": self.pr(40, target=True), "oracle": self.pr(150, goldens=544)}
-        self.assertEqual(remote.choose_vm(probes, 10, False)[:2], ("aws", "holds this checkout's target dir"))
-        probes = {"aws": self.pr(300), "oracle": self.pr(60, goldens=544, target=True)}
-        self.assertEqual(remote.choose_vm(probes, 10, True)[0], "aws")  # oracle has no golden set: aws, its target does not count
+        probes = {"azure": self.pr(40, target=True), "oracle": self.pr(150, goldens=544)}
+        self.assertEqual(remote.choose_vm(probes, 10, False)[:2], ("azure", "holds this checkout's target dir"))
+        probes = {"azure": self.pr(300), "oracle": self.pr(60, goldens=544, target=True)}
+        self.assertEqual(remote.choose_vm(probes, 10, True)[0], "azure")  # oracle has no golden set: aws, its target does not count
 
     def test_new_target_needs_the_floor_but_an_existing_one_does_not(self):
-        probes = {"aws": self.pr(100), "oracle": self.pr(20)}  # oracle: 20 GB free, no target there yet
-        self.assertEqual(remote.choose_vm(probes, 10, False)[0], "aws")
+        probes = {"azure": self.pr(100), "oracle": self.pr(20)}  # oracle: 20 GB free, no target there yet
+        self.assertEqual(remote.choose_vm(probes, 10, False)[0], "azure")
         probes["oracle"] = self.pr(20, target=True)  # its target dir exists: the floor does not apply
         self.assertEqual(remote.choose_vm(probes, 10, False)[0], "oracle")
 
     def test_job_needs_its_estimate_free(self):
-        self.assertIsNone(remote.choose_vm({"aws": self.pr(5), "oracle": None}, 10, False)[0])
+        self.assertIsNone(remote.choose_vm({"azure": self.pr(5), "oracle": None}, 10, False)[0])
 
     def test_unreachable_vm_is_skipped_and_noted(self):
-        vm, _, notes = remote.choose_vm({"aws": None, "oracle": self.pr(100, goldens=544)}, 10, False)
+        vm, _, notes = remote.choose_vm({"azure": None, "oracle": self.pr(100, goldens=544)}, 10, False)
         self.assertEqual(vm, "oracle")
-        self.assertIn("aws: does not answer", notes)
+        self.assertIn("azure: does not answer", notes)
 
     def test_nothing_qualifies_and_force_skips_only_the_floors(self):
-        probes = {"aws": self.pr(5), "oracle": self.pr(12, goldens=20)}
+        probes = {"azure": self.pr(5), "oracle": self.pr(12, goldens=20)}
         self.assertIsNone(remote.choose_vm(probes, 10, False)[0])
         self.assertEqual(remote.choose_vm(probes, 10, False, force=True)[0], "oracle")  # the floors are off: no-golden job, oracle first
-        self.assertIsNone(remote.choose_vm({"aws": None, "oracle": self.pr(60, goldens=544)}, 10, True, force=True)[0])  # goldens still required
+        self.assertIsNone(remote.choose_vm({"azure": None, "oracle": self.pr(60, goldens=544)}, 10, True, force=True)[0])  # goldens still required
 
     def test_clippy_target_needs_only_its_own_room(self):
-        probes = {"aws": self.pr(12), "oracle": None}  # 12 GB: a clippy target (7 GB + 5 GB headroom) fits, a test one does not
-        self.assertEqual(remote.choose_vm(probes, 10, False, kind="clippy")[0], "aws")
+        probes = {"azure": self.pr(12), "oracle": None}  # 12 GB: a clippy target (7 GB + 5 GB headroom) fits, a test one does not
+        self.assertEqual(remote.choose_vm(probes, 10, False, kind="clippy")[0], "azure")
         self.assertIsNone(remote.choose_vm(probes, 10, False, kind="test")[0])
 
     def test_new_target_verdict(self):
@@ -586,19 +588,19 @@ class VmAuto(unittest.TestCase):
     def test_probe_is_cached_for_the_ttl(self):
         out = f"GOLDENS 666\nFilesystem 1-blocks Used Available Use% Mounted on\n/dev/root {290 * GB} {252 * GB} {38 * GB} 87% /\n".encode()
         with mock.patch.object(remote, "ssh", return_value=(0, out, b"")) as ssh:
-            p = remote.probe_vm("aws", 1000)
+            p = remote.probe_vm("azure", 1000)
             self.assertEqual(p["goldens"], 666)
             self.assertEqual(p["free"], 38 * GB)
-            remote.probe_vm("aws", 1030)
+            remote.probe_vm("azure", 1030)
             self.assertEqual(ssh.call_count, 1)
-            remote.probe_vm("aws", 1061)
+            remote.probe_vm("azure", 1061)
             self.assertEqual(ssh.call_count, 2)
 
     def test_probe_reads_the_target_dir_sizes(self):
         out = (f"GOLDENS 1\n/dev/root {290 * GB} {252 * GB} {38 * GB} 87% /\nDIR {31 * 1024 * 1024} target-s-x\n"
                f"DIR 4 target-s-x-clippy\n").encode()
         with mock.patch.object(remote, "ssh", return_value=(0, out, b"")):
-            p = remote.probe_vm("aws", 1000)
+            p = remote.probe_vm("azure", 1000)
         self.assertEqual(p["dirs"], {"target-s-x": 31 * GB, "target-s-x-clippy": 4 * 1024})
         self.assertEqual(p["free"], 38 * GB)
 
@@ -616,7 +618,7 @@ class VmAuto(unittest.TestCase):
 
     def test_auto_books_a_new_target_and_the_booking_is_seen_by_the_next_choice(self):
         with self.probes_for(90, 20):
-            self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True), "aws")
+            self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True), "azure")
             self.assertTrue(self.probe_file.exists())
             # aws: 90 - 70 booked = 20 GB free after bookings, under the 75 GB a new test target needs: no VM qualifies
             with self.assertRaises(SystemExit) as cm:
@@ -625,19 +627,19 @@ class VmAuto(unittest.TestCase):
 
     def test_one_checkout_books_once_per_kind_and_VM(self):
         with self.probes_for(90, 20):
-            self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True), "aws")
+            self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True), "azure")
             # tests-plain of the same preland run: its checkout's booking is on aws, so aws is held for it and nothing stacks
-            self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, False), "aws")
+            self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, False), "azure")
             self.assertEqual(len(json.loads(self.probe_file.read_text(encoding="utf-8"))["reserve"]), 1)
 
     def test_booking_shrinks_as_the_dir_fills_and_unseen_ones_lapse(self):
         now = time.time()
-        booked = {"vm": "aws", "t": now - 100, "key": "s-agent-x:test", "gb": 70, "dirs": ["target-s-agent-x"]}
+        booked = {"vm": "azure", "t": now - 100, "key": "s-agent-x:test", "gb": 70, "dirs": ["target-s-agent-x"]}
         self.probe_file.write_text(json.dumps({"reserve": [booked]}), encoding="utf-8")
         # 20 GB already written by the build: 50 GB still to come; the new target books 1.3 x the biggest agent dir there (26 GB),
         # so it needs 31 GB: 130 - 50 = 80 free is enough, 80 - 50 = 30 is not
         with self.probes_for(130, 20, aws_dirs={"target-s-agent-x": 20 * GB}):
-            self.assertEqual(remote.resolve_vm("auto", "s-agent-y", "test", 10, True), "aws")
+            self.assertEqual(remote.resolve_vm("auto", "s-agent-y", "test", 10, True), "azure")
         self.probe_file.write_text(json.dumps({"reserve": [booked]}), encoding="utf-8")
         with self.probes_for(80, 20, aws_dirs={"target-s-agent-x": 20 * GB}):  # 80 - 50 = 30 < 31: refused
             with self.assertRaises(SystemExit):
@@ -646,11 +648,11 @@ class VmAuto(unittest.TestCase):
         stale = dict(booked, t=now - remote.RESERVE_TTL_S - 100)
         self.probe_file.write_text(json.dumps({"reserve": [stale]}), encoding="utf-8")
         with self.probes_for(90, 20):
-            self.assertEqual(remote.resolve_vm("auto", "s-agent-y", "test", 10, True), "aws")
+            self.assertEqual(remote.resolve_vm("auto", "s-agent-y", "test", 10, True), "azure")
 
     def test_booking_is_measured_from_the_vm_target_dirs(self):
         with self.probes_for(300, 20, aws_dirs={"target-s-agent-big": 40 * GB, "target-s-agent-big-clippy": 90 * GB}):
-            self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True), "aws")
+            self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True), "azure")
         b = json.loads(self.probe_file.read_text(encoding="utf-8"))["reserve"][0]
         self.assertEqual(b["gb"], 52)  # 1.3 x 40 GB: the clippy dir does not count
         self.assertEqual(remote.new_target_gb("test", {}), 70)  # nothing to measure: the cold constant
@@ -659,10 +661,10 @@ class VmAuto(unittest.TestCase):
 
     def test_a_small_measured_booking_lets_a_small_vm_take_a_test_target(self):
         # oracle 40 GB free: refused at the constant 70 GB, fine once the agent dirs there are small (debug 0 era)
-        probes = {"aws": None, "oracle": dict(self.pr(40, goldens=666), new_gb=15)}
-        self.assertEqual(remote.choose_vm(probes, 10, True, goldens_vms=("aws", "oracle"))[0], "oracle")
+        probes = {"azure": None, "oracle": dict(self.pr(40, goldens=666), new_gb=15)}
+        self.assertEqual(remote.choose_vm(probes, 10, True, goldens_vms=("azure", "oracle"))[0], "oracle")
         probes["oracle"]["new_gb"] = 70
-        self.assertIsNone(remote.choose_vm(probes, 10, True, goldens_vms=("aws", "oracle"))[0])
+        self.assertIsNone(remote.choose_vm(probes, 10, True, goldens_vms=("azure", "oracle"))[0])
 
     def test_dry_run_books_nothing(self):
         with mock.patch.object(remote, "probe_vm", return_value={"free": 60 * GB, "total": 0, "goldens": 544, "dirs": {}}):
@@ -708,13 +710,15 @@ class OracleOnly(unittest.TestCase):
         g.start()
         self.addCleanup(g.stop)
 
-    def test_defaults_name_gcp(self):
-        self.assertEqual(remote.DEFAULT_VM, "gcp")
-        self.assertEqual(remote.AUTO_VMS, ("gcp", "civo"))
-        self.assertEqual(remote.GOLDENS_VMS, ("gcp", "oracle", "civo"))
+    def test_defaults_name_civo_gcp_retired(self):
+        self.assertEqual(remote.DEFAULT_VM, "civo")
+        self.assertEqual(remote.AUTO_VMS, ("civo",))
+        self.assertEqual(remote.GOLDENS_VMS, ("oracle", "civo"))
+        self.assertIn("gcp", remote.VMS)  # still named: its draining jobs attach and status
+        self.assertNotIn("gcp", remote.RETIRED_VMS)  # a retired name refuses every ssh from its day, which would stop the draining jobs
         self.assertEqual((remote.vm_slots("civo"), remote.vm_jobs("civo"), remote.vm_floor_gb("civo")), (1, 14, 40))
+        self.assertEqual((remote.vm_slots("aws"), remote.vm_jobs("aws"), remote.vm_floor_gb("aws")), (1, 6, 40))
         self.assertEqual(remote.VMS["gcp"]["user"], "mc-rs-gcp")
-        self.assertIn("aws", remote.VMS)  # still an explicit --vm name
 
     def test_ibm_is_retired_from_auto_and_refuses_from_its_deletion_day(self):
         self.assertNotIn("ibm", remote.AUTO_VMS)
@@ -729,7 +733,8 @@ class OracleOnly(unittest.TestCase):
         def probe(vm, now):
             seen.append(vm)
             return {"free": 500 * GB if vm == "ibm" else 300 * GB, "total": 0, "goldens": 544, "dirs": {}}
-        with mock.patch.object(remote, "probe_vm", side_effect=probe), mock.patch.object(remote, "AUTO_VMS", ("gcp",)):
+        with mock.patch.object(remote, "probe_vm", side_effect=probe), mock.patch.object(remote, "AUTO_VMS", ("gcp",)), \
+                mock.patch.object(remote, "GOLDENS_VMS", ("gcp",)):
             self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True, False, True), "gcp")
         self.assertEqual(seen, ["gcp"])
 
@@ -739,9 +744,10 @@ class OracleOnly(unittest.TestCase):
         def probe(vm, now):
             seen.append(vm)
             return {"free": 400 * GB if vm == "gcp" else 60 * GB, "total": 0, "goldens": 544, "dirs": {}}
-        with mock.patch.object(remote, "probe_vm", side_effect=probe):
+        with mock.patch.object(remote, "probe_vm", side_effect=probe), mock.patch.object(remote, "AUTO_VMS", ("gcp", "civo")), \
+                mock.patch.object(remote, "GOLDENS_VMS", ("gcp", "civo")):  # two candidates named here (production: civo only)
             self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True, False, True), "gcp")
-        self.assertEqual(seen, list(remote.AUTO_VMS))
+        self.assertEqual(seen, ["gcp", "civo"])
 
     def test_auto_refuses_when_no_vm_has_room(self):
         with mock.patch.object(remote, "probe_vm", return_value={"free": 5 * GB, "total": 0, "goldens": 544, "dirs": {}}):
@@ -972,6 +978,8 @@ class JobWait(unittest.TestCase):
         self.assertEqual((state, value, chunk), ("done", "0", b"xyz\n"))
 
     def test_poll_command_without_a_marker_and_without_a_process_says_run_0(self):
+        if os.name == "nt":
+            self.skipTest("the poll's /proc scan walks every msys process of the PC (> 60 s with hundreds of them); the poll runs on the Linux VMs")
         state, value, chunk = self._run_poll({"log": b"abc\n"})
         self.assertEqual((state, value, chunk), ("run", False, b"abc\n"))
 
@@ -994,38 +1002,101 @@ class CacheLockContention(unittest.TestCase):
             self.addCleanup(p.stop)
         self.lock = remote.PROBE_FILE.with_name(remote.PROBE_FILE.name + ".lock")
 
-    def test_held_lock_is_waited_for_past_the_old_120_s_limit(self):
+    def test_held_lock_is_waited_for_then_taken(self):
         self.lock.write_text("x", encoding="utf-8")
         sleeps = []
         clock = [1000.0]
 
         def fake_sleep(s):
             sleeps.append(s)
-            clock[0] += 30  # a 30 s step per poll: 5 polls pass the old 120 s limit
-            if len(sleeps) == 6:
+            clock[0] += 3
+            if len(sleeps) == 4:
                 self.lock.unlink()
 
         with mock.patch.object(remote.time, "time", lambda: clock[0]), mock.patch.object(remote.time, "sleep", fake_sleep), \
                 mock.patch.object(remote, "_lock_stale", lambda p: False):
-            with remote.cache_lock():
+            with remote.cache_lock() as got:
+                self.assertTrue(got)
                 self.assertTrue(self.lock.exists())
-        self.assertEqual(len(sleeps), 6)
+        self.assertEqual(len(sleeps), 4)
         self.assertFalse(self.lock.exists())
 
-    def test_gives_up_only_after_the_long_timeout_with_a_clear_message(self):
+    def test_timeout_goes_on_without_the_lock_and_leaves_the_holders_lock_alone(self):
         self.lock.write_text("x", encoding="utf-8")
         clock = [0.0]
 
         def fake_sleep(s):
-            clock[0] += 100
+            clock[0] += 5
 
         with mock.patch.object(remote.time, "time", lambda: clock[0]), mock.patch.object(remote.time, "sleep", fake_sleep), \
                 mock.patch.object(remote, "_lock_stale", lambda p: False):
-            with self.assertRaises(SystemExit) as cm:
-                with remote.cache_lock():
-                    self.fail("must not get the lock")
-        self.assertIn("probe-cache lock", str(cm.exception))
+            with remote.cache_lock() as got:
+                self.assertFalse(got)  # no SystemExit: the caller proceeds with what it has
         self.assertGreaterEqual(clock[0], remote.LOCK_WAIT_S)
+        self.assertLess(clock[0], remote.LOCK_WAIT_S + 10)
+        self.assertEqual(self.lock.read_text(encoding="utf-8"), "x")  # not removed by the one that gave up
+
+    def test_lock_of_a_dead_holder_is_broken_at_once(self):
+        self.lock.write_text(f"999999 {time.time():.0f} tok", encoding="utf-8")  # fresh, but its pid is gone
+        with mock.patch.object(remote.worktree, "pid_alive", lambda pid: False), \
+                mock.patch.object(remote.time, "sleep", lambda s: self.fail("a dead holder's lock must not be waited for")):
+            with remote.cache_lock() as got:
+                self.assertTrue(got)
+        self.assertFalse(self.lock.exists())
+
+    def test_lock_of_a_live_holder_is_kept_until_it_is_old(self):
+        self.lock.write_text(f"4242 {time.time():.0f} tok", encoding="utf-8")
+        with mock.patch.object(remote.worktree, "pid_alive", lambda pid: True):
+            self.assertFalse(remote._lock_stale(self.lock))
+            old = time.time() - remote.LOCK_STALE_S - 5  # a hung holder (a lock is held for milliseconds) is robbed by age
+            os.utime(self.lock, (old, old))
+            self.assertTrue(remote._lock_stale(self.lock))
+
+    def test_a_broken_lock_is_not_removed_by_its_old_holder(self):
+        with remote.cache_lock() as got:
+            self.assertTrue(got)
+            self.lock.write_text("1 2 someone-elses-token", encoding="utf-8")  # a waiter broke ours; another job holds now
+        self.assertEqual(self.lock.read_text(encoding="utf-8"), "1 2 someone-elses-token")
+
+    def test_unusable_lock_dir_is_not_an_error(self):
+        blocker = self.dir / "file"
+        blocker.write_text("x", encoding="utf-8")
+        with mock.patch.object(remote, "PROBE_FILE", blocker / "sub" / "probe.json"):
+            with remote.cache_lock() as got:
+                self.assertFalse(got)
+
+    def test_update_cache_is_skipped_not_failed_when_the_lock_stays_busy(self):
+        self.lock.write_text("x", encoding="utf-8")
+        clock = [0.0]
+        with mock.patch.object(remote.time, "time", lambda: clock[0]), \
+                mock.patch.object(remote.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + 2)), \
+                mock.patch.object(remote, "_lock_stale", lambda p: False):
+            self.assertFalse(remote.update_cache(lambda c: c.update(n=1)))
+        self.assertFalse(remote.PROBE_FILE.exists())
+
+    def test_readers_never_take_the_lock_and_see_whole_files_during_writes(self):
+        import threading
+        self.lock.write_text("held-by-a-hung-job", encoding="utf-8")  # a held lock does not block load_cache
+        remote.save_cache({"n": 0})
+        stop = threading.Event()
+        seen = []
+
+        def reader():
+            while not stop.is_set():
+                seen.append(remote.load_cache())
+
+        def writer():
+            for i in range(1, 40):
+                remote.save_cache({"n": i, "pad": "x" * 2000})
+
+        rt = threading.Thread(target=reader)
+        rt.start()
+        wt = threading.Thread(target=writer)
+        wt.start()
+        wt.join()
+        stop.set()
+        rt.join()
+        self.assertTrue(seen and all("n" in c for c in seen))  # never a {} from a torn read, never blocked
 
     def test_backoff_grows_has_jitter_and_is_capped(self):
         vals = [remote._backoff(n) for n in range(30)]
@@ -1043,14 +1114,6 @@ class CacheLockContention(unittest.TestCase):
         remote._take_over_stale(self.lock)
         self.assertFalse(self.lock.exists())
         remote._take_over_stale(self.lock)  # already gone: no error
-
-    def test_heartbeat_keeps_a_slow_holder_from_looking_stale(self):
-        with mock.patch.object(remote, "LOCK_HEARTBEAT_S", 0.05):
-            with remote.cache_lock():
-                old = time.time() - 1000
-                os.utime(self.lock, (old, old))
-                time.sleep(0.4)
-                self.assertFalse(remote._lock_stale(self.lock))
 
     def test_torn_file_is_reread_until_whole(self):
         remote.PROBE_FILE.write_text('{"probes": {"a": ', encoding="utf-8")
@@ -1122,6 +1185,175 @@ class CacheLockContention(unittest.TestCase):
         procs = [subprocess.Popen([sys.executable, "-I", "-c", code, scripts, str(remote.PROBE_FILE)]) for _ in range(4)]
         self.assertEqual([p.wait(timeout=120) for p in procs], [0, 0, 0, 0])
         self.assertEqual(remote.load_cache()["n"], 16)
+
+
+class ProbeAllDeadVm(unittest.TestCase):
+    """probe_all / probe_vm: a dead or hung VM cannot stall the others or the lock."""
+
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        p = mock.patch.object(remote, "PROBE_FILE", Path(td.name) / "probe.json")
+        p.start()
+        self.addCleanup(p.stop)
+
+    GOOD = {"free": 300 * GB, "total": 0, "goldens": 544, "dirs": {}}
+
+    def test_vms_are_probed_in_parallel(self):
+        def slow(vm, now):
+            time.sleep(0.4)
+            return dict(self.GOOD)
+
+        with mock.patch.object(remote, "probe_vm", slow):
+            t0 = time.time()
+            out = remote.probe_all(("a", "b", "c"), 1000)
+        self.assertLess(time.time() - t0, 0.9)  # serial would be 1.2 s
+        self.assertEqual(set(out), {"a", "b", "c"})
+        self.assertTrue(all(out.values()))
+
+    def test_a_hung_vm_counts_as_none_after_the_deadline_and_the_rest_answers(self):
+        import threading
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def probe(vm, now):
+            if vm == "dead":
+                release.wait(10)
+                return dict(self.GOOD)
+            return dict(self.GOOD)
+
+        with mock.patch.object(remote, "probe_vm", probe):
+            t0 = time.time()
+            out = remote.probe_all(("civo", "dead"), 1000, wait_s=0.3)
+        self.assertLess(time.time() - t0, 2)
+        self.assertIsNotNone(out["civo"])
+        self.assertIsNone(out["dead"])
+
+    def test_a_raising_probe_is_none_not_an_error(self):
+        def probe(vm, now):
+            if vm == "bad":
+                raise ValueError("boom")
+            return dict(self.GOOD)
+
+        with mock.patch.object(remote, "probe_vm", probe):
+            out = remote.probe_all(("civo", "bad"), 1000)
+        self.assertEqual((out["bad"], out["civo"] is not None), (None, True))
+
+    def test_probe_ssh_is_short_and_single_shot_for_the_dead(self):
+        with mock.patch.object(remote, "ssh", return_value=(255, b"", b"")) as ssh:
+            self.assertIsNone(remote.probe_vm("aws", 1000))
+        kw = ssh.call_args.kwargs
+        self.assertEqual((kw["connect_timeout"], kw["timeout"]), (remote.PROBE_CONNECT_S, remote.PROBE_SSH_TIMEOUT_S))
+        self.assertLessEqual(kw["retries"], 2)
+
+    def test_ssh_does_not_sleep_after_its_last_attempt(self):
+        with mock.patch.object(remote.subprocess, "run", return_value=subprocess.CompletedProcess([], 255, b"", b"x")), \
+                mock.patch.object(remote.time, "sleep") as sleep:
+            self.assertEqual(remote.ssh("civo", "true", check=False, retries=2)[0], 255)
+        self.assertEqual(sleep.call_count, 1)
+
+    def test_probe_is_returned_when_the_cache_write_lock_is_busy(self):
+        out = f"GOLDENS 5\n/dev/root {290 * GB} {252 * GB} {38 * GB} 87% /\n".encode()
+        lock = remote.PROBE_FILE.with_name(remote.PROBE_FILE.name + ".lock")
+        lock.write_text("x", encoding="utf-8")
+        clock = [1000.0]
+        with mock.patch.object(remote, "ssh", return_value=(0, out, b"")), \
+                mock.patch.object(remote.time, "time", lambda: clock[0]), \
+                mock.patch.object(remote.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + 2)), \
+                mock.patch.object(remote, "_lock_stale", lambda p: False):
+            p = remote.probe_vm("civo", 1000)
+        self.assertEqual(p["goldens"], 5)  # no failure: the answer is used, only the write-back is skipped
+        self.assertFalse(remote.PROBE_FILE.exists())
+
+    def test_resolve_once_survives_a_busy_lock_and_a_dead_vm(self):
+        lock = remote.PROBE_FILE.with_name(remote.PROBE_FILE.name + ".lock")
+        lock.write_text("x", encoding="utf-8")  # a hung holder, live pid unknown, not yet old
+        table = {"civo": dict(self.GOOD, probe_t=1000), "aws": None}
+        clock = [1000.0]
+        with mock.patch.object(remote, "AUTO_VMS", ("civo", "aws")), mock.patch.object(remote, "GOLDENS_VMS", ("civo", "aws")), \
+                mock.patch.object(remote, "probe_vm", side_effect=lambda vm, now: table[vm]), \
+                mock.patch.object(remote, "gc_agent_dirs", lambda vm, free, root=None: free), \
+                mock.patch.object(remote.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + 5)), \
+                mock.patch.object(remote.time, "time", lambda: clock[0]), \
+                mock.patch.object(remote, "_lock_stale", lambda p: False):
+            self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True), "civo")
+
+    def _seed(self, vm, t, **extra):
+        e = {"t": t, "free": 40 * GB, "total": 290 * GB, "goldens": 544, "dirs": {"target-s-agent-x": 30 * GB}, **extra}
+        remote.PROBE_FILE.write_text(json.dumps({"probes": {vm: e}}), encoding="utf-8")
+
+    def test_probe_script_runs_no_du_on_the_critical_path(self):
+        pre = remote.PROBE_SH.split("MCWT_REFRESH_EOF")[0]  # what runs before the detached refresh script (the heredoc)
+        self.assertNotIn("du ", pre)
+        self.assertIn("MCWT_REFRESH_EOF", remote.PROBE_SH)
+        self.assertIn("du -sk", remote.PROBE_REFRESH_SH)  # the sizes come from the background refresh
+        self.assertIn("nice -n 19", remote.PROBE_SH)
+        self.assertIn("</dev/null &", remote.PROBE_SH)  # detached: the ssh does not wait for it
+
+    def test_probe_parses_with_df_only(self):
+        out = f"GOLDENS 544\n/dev/root {290 * GB} {252 * GB} {38 * GB} 87% /\nLOAD 3.0 16 1\n".encode()
+        with mock.patch.object(remote, "ssh", return_value=(0, out, b"")):
+            p = remote.probe_vm("civo", 1000)
+        self.assertEqual((p["free"], p["goldens"], p["dirs"], p["cores"], p["tp"]), (38 * GB, 544, {}, 16, 1))
+        self.assertNotIn("stale", p)
+
+    def test_failed_probe_falls_back_to_the_last_known_values(self):
+        self._seed("civo", 1000, load=2.0, cores=16, tp=3)
+        with mock.patch.object(remote, "ssh", return_value=(255, b"", b"ssh timed out")):
+            p = remote.probe_vm("civo", 1000 + remote.PROBE_TTL_S + 5)
+        self.assertTrue(p["stale"])
+        self.assertEqual((p["free"], p["goldens"], p["dirs"], p["probe_t"], p["tp"]), (40 * GB, 544, {"target-s-agent-x": 30 * GB}, 1000, 3))
+
+    def test_garbled_probe_output_also_falls_back(self):
+        self._seed("civo", 1000)
+        with mock.patch.object(remote, "ssh", return_value=(0, b"nonsense\n", b"")):
+            p = remote.probe_vm("civo", 1000 + remote.PROBE_TTL_S + 5)
+        self.assertTrue(p and p["stale"])
+
+    def test_too_old_or_missing_values_are_not_used(self):
+        self._seed("civo", 1000)
+        with mock.patch.object(remote, "ssh", return_value=(255, b"", b"")):
+            self.assertIsNone(remote.probe_vm("civo", 1000 + remote.PROBE_STALE_S + 1))
+            self.assertIsNone(remote.probe_vm("aws", 1010))  # never probed
+        remote.PROBE_FILE.unlink()
+        with mock.patch.object(remote, "ssh", return_value=(255, b"", b"")):
+            self.assertIsNone(remote.probe_vm("civo", 1010))  # no cache file at all
+
+    def test_a_slow_probe_does_not_fail_job_admission(self):
+        import threading
+        self._seed("civo", 1000)
+        release = threading.Event()
+        self.addCleanup(release.set)
+        # the real probe_vm hangs in ssh (a saturated disk); probe_all gives up after wait_s and uses the last known values
+        def hang(vm, cmd, **kw):
+            release.wait(10)
+            return 255, b"", b""
+
+        with mock.patch.object(remote, "ssh", hang):
+            t0 = time.time()
+            out = remote.probe_all(("civo", "aws"), 1000 + remote.PROBE_TTL_S + 5, wait_s=0.3)
+        self.assertLess(time.time() - t0, 3)
+        self.assertTrue(out["civo"]["stale"])
+        self.assertEqual(out["civo"]["free"], 40 * GB)
+        self.assertIsNone(out["aws"])  # nothing known about aws
+
+    def test_resolve_admits_on_a_stale_probe(self):
+        self._seed("civo", 1000, free=300 * GB)
+        clock = [1000.0 + remote.PROBE_TTL_S + 5]
+        with mock.patch.object(remote, "AUTO_VMS", ("civo",)), mock.patch.object(remote, "GOLDENS_VMS", ("civo",)),                 mock.patch.object(remote, "ssh", return_value=(255, b"", b"ssh timed out after 60s")),                 mock.patch.object(remote, "gc_agent_dirs", lambda vm, free, root=None: free),                 mock.patch.object(remote.time, "time", lambda: clock[0]), mock.patch.object(remote.time, "sleep", lambda s: None):
+            self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True), "civo")
+
+    def test_no_ssh_runs_under_the_lock(self):
+        held = []
+
+        def fake_ssh(vm, cmd, **kw):
+            held.append(remote.PROBE_FILE.with_name(remote.PROBE_FILE.name + ".lock").exists())
+            return 255, b"", b""
+
+        with mock.patch.object(remote, "AUTO_VMS", ("civo", "aws")), mock.patch.object(remote, "ssh", fake_ssh):
+            with self.assertRaises(SystemExit):  # no VM answers: NoRoom, not a lock failure
+                remote.resolve_vm("auto", "s-agent-x", "test", 10, True)
+        self.assertEqual(held, [False, False])
 
 
 class SweepStaleArtifacts(unittest.TestCase):

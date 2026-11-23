@@ -23,7 +23,7 @@ to target/cross/<profile>/; this script runs it first (or, with --no-build, pack
 packing itself (zip, signing, installers) stays on the PC: it bundles the user's own files and keys. --local-build is the old
 path (cargo on this machine, MSVC, target/<profile>): for machines that are not the user's PC.
 
-Usage: python -I tools/scripts/package_personal.py [--no-build] [--no-bump] [--highlights "one line"] [--fast] [--vm gcp]
+Usage: python -I tools/scripts/package_personal.py [--no-build] [--no-bump] [--highlights "one line"] [--fast] [--vm civo]
                                                     [--local-build]
                                                     [--no-smoke] [--smoke-validation]
 

@@ -36,6 +36,6 @@ grep them.
 Commit after each logical unit, conventional messages (`feat:`, `fix:`, `docs:` ...).
 
 ## Working
-Keep going item after item; work around blockers (bind test servers to 127.0.0.1). Heavy jobs run on the GCP VM `gcp` (mcrs-build, the `remote.py` default since 2026-11-06), never on the user's PC (the user
-uses it): `preland.py --quick` / `land.py` pick the VM; agents use `--vm gcp` (or `auto`), never `--local`. Commands: `docs/ref/COMMANDS.md`. Python is always
+Keep going item after item; work around blockers (bind test servers to 127.0.0.1). Heavy jobs run on the Civo VM `civo` (the `remote.py` default since 2026-11-22; GCP `gcp` retired 2026-11-22, credit limit), never on the user's PC (the user
+uses it): `preland.py --quick` / `land.py` pick the VM; agents use `--vm civo` (or `auto`), never `--local`. Commands: `docs/ref/COMMANDS.md`. Python is always
 `python -I`; the game runs on `tools/jdk/zulu8`.
