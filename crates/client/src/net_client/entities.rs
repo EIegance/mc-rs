@@ -222,6 +222,10 @@ fn kv_of(kind: &str, d: &BTreeMap<i32, SyncedValue>) -> BTreeMap<String, String>
     if let Some(SyncedValue::Str(k)) = d.get(&crate::content_entities::VARIANT_DATA) {
         put("variant", k.to_string());
     }
+    // VOX-CLERIC-SUMMON: a spectral minion (byte 29, only from a server with the overhaul on)
+    if byte(d, 29) == Some(1) {
+        put("minion", "1".into());
+    }
     let age = int(d, 12).unwrap_or(0);
     match kind {
         "pig" => {
@@ -1889,16 +1893,18 @@ impl Entities {
                 }
                 *steps -= 1;
             }
-            let (x, y, z, width, height) = {
+            let (x, y, z, width, height, eid) = {
                 let b = e.base();
-                (b.x, b.y, b.z, b.width, b.height)
+                (b.x, b.y, b.z, b.width, b.height, b.id)
             };
+            // (RAGDOLL V2, not vanilla: a body the server streams stays at its 19th death tick until the stream ends; the set is empty otherwise)
+            let held = !world.ragdoll_hold.is_empty() && world.ragdoll_hold.contains(&eid);
             let mut gone = false;
             if let Some(l) = living_of(e) {
                 if l.damaged_timer > 0 {
                     l.damaged_timer -= 1;
                 }
-                if l.health <= 0.0 && l.death_ticks < 20 {
+                if l.health <= 0.0 && l.death_ticks < 20 && !(held && l.death_ticks >= 19) {
                     l.death_ticks += 1;
                     // LivingEntity.tickPostDeath (a dragon's is its own): on the 20th tick the body is removed and 20 `explode` puffs go up
                     // (a client's `isMultiplayer` skips the experience)

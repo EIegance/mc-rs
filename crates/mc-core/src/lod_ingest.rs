@@ -14,7 +14,7 @@
 
 use crate::far_read::{FarRead, FarReader};
 use crate::lod_vox::{self, ChunkColumn, ChunkSnapshot};
-use mc_lod::mip::update_pyramid;
+use mc_lod::mip::update_pyramid_reach;
 use mc_lod::{voxel, JobPool, LodStore, Section, SectionKey, Source};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -256,12 +256,16 @@ impl Core {
         }
         let _g = lock(&self.commit);
         let t0 = Instant::now();
-        let r = update_pyramid(&self.store, &keys, lod_vox::class_table(), self.top_level);
+        let r = update_pyramid_reach(&self.store, &keys, lod_vox::class_table(), self.top_level);
         self.stats.mips_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
         match r {
             Ok(touched) => {
                 self.stats.pyramid_flushes.fetch_add(1, Ordering::Relaxed);
-                self.note_all(touched);
+                // (LOD-MEM-D: each mip names the neighbours its rewrite can reach, as the level-0 commit does)
+                let mut ch = lock(&self.changed);
+                for (k, faces) in touched {
+                    *ch.entry(k).or_insert(0) |= faces;
+                }
             }
             Err(e) => {
                 self.fail("mips", &e);
@@ -1291,7 +1295,8 @@ mod tests {
         let deep = ing.take_changed_reach();
         let l0: Vec<_> = deep.iter().filter(|e| e.0.level() == 0).collect();
         assert!(l0.len() == 1 && l0[0].1 == 0, "{deep:?}");
-        assert!(deep.iter().filter(|e| e.0.level() > 0).all(|e| e.1 == ALL_FACES));
+        // (LOD-MEM-D: a mip rewrite names only the neighbours it can reach: a voxel this deep reaches fewer than all six at every level)
+        assert!(deep.iter().filter(|e| e.0.level() > 0).all(|e| e.1 != ALL_FACES), "{deep:?}");
         // the east half of the section (chunk 1) edited at the section's east border
         e.set_block(15, 20, 8, 20, 0, true);
         ing.submit_chunks(0, true, 3, vec![snap(&e)]);
@@ -1299,6 +1304,31 @@ mod tests {
         let edge = ing.take_changed_reach();
         let l0: Vec<_> = edge.iter().filter(|e| e.0.level() == 0).collect();
         assert!(l0.len() == 1 && l0[0].1 == 1 << FACE_EAST, "{edge:?}");
+    }
+
+    /// LOD-MEM-D: the mesh jobs a flush's notes queue (the renderer meshes each key and each reached neighbour): before, every mip note was `ALL_FACES` (7 jobs).
+    #[test]
+    fn a_deep_edit_queues_fewer_mesh_jobs_than_the_seven_per_mip_of_before() {
+        use mc_lod::mesh::ALL_FACES;
+        let jobs = |notes: &[(SectionKey, u8)]| notes.iter().map(|e| 1 + e.1.count_ones() as usize).sum::<usize>();
+        let d = tempfile::tempdir().unwrap();
+        let ing = open(d.path());
+        let mut c = floor(0, 0);
+        ing.submit_chunks(0, true, 1, vec![snap(&c)]);
+        assert!(ing.finish(Duration::from_secs(20)));
+        let first = ing.take_changed_reach();
+        let mips = first.iter().filter(|e| e.0.level() > 0).count();
+        assert!(mips >= 5, "the pyramid reaches the top: {first:?}");
+        assert_eq!(jobs(&first), 7 * first.len(), "a fresh world reaches everything, as before");
+        // a block deep inside the section
+        c.set_block(8, 20, 8, 20, 0, true);
+        ing.submit_chunks(0, true, 2, vec![snap(&c)]);
+        assert!(ing.finish(Duration::from_secs(20)));
+        let deep = ing.take_changed_reach();
+        let old_path = deep.iter().map(|e| if e.0.level() == 0 { 1 + e.1.count_ones() as usize } else { 1 + ALL_FACES.count_ones() as usize }).sum::<usize>();
+        assert!(deep.iter().any(|e| e.0.level() > 0));
+        eprintln!("[lod-mem-d] mesh jobs for one deep edit flush: {} now, {old_path} before", jobs(&deep));
+        assert!(jobs(&deep) < old_path, "mesh jobs per flush: {} now, {old_path} before: {deep:?}", jobs(&deep));
     }
 
     #[test]

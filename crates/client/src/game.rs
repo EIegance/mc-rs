@@ -545,6 +545,8 @@ pub struct Game {
     /// RAGDOLL (not vanilla): the bodies that went limp (the own player's, `game/limp.rs`) and the perspective the collapse replaced.
     ragdoll: crate::ragdoll::Bodies,
     ragdoll_perspective: Option<i32>,
+    /// RAGDOLL V2: a movement key was held last tick (a new press while limp asks for the get-up).
+    ragdoll_moves_down: bool,
     /// `Camera.x / y / z` of a third person view (the camera's offset from the eye), as the last frame's setup left it.
     camera_offset: Cell<(f64, f64, f64)>,
     /// A viewed scene's chunks as a world, for the third person camera's rays (made when first needed).
@@ -1012,6 +1014,7 @@ impl Game {
             orbit_clock: None,
             ragdoll: Default::default(),
             ragdoll_perspective: None,
+            ragdoll_moves_down: false,
             screen_request: false,
             book_request: false,
             sign_request: None,

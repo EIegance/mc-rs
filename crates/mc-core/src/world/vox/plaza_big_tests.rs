@@ -8,17 +8,17 @@ use crate::entity::Goal;
 use crate::vox_ext::work::{in_plaza_range, plaza_keep_out};
 use mc_backports::ids;
 
-fn cfg0() -> VoxConfig {
+pub(super) fn cfg0() -> VoxConfig {
     VoxConfig { schedule_offset: 0, beats_friend_chance: 0, ..Default::default() }
 }
 
-fn bell(w: &mut World) {
+pub(super) fn bell(w: &mut World) {
     put(w, 0, 61, 0, ids::BELL as i32, 1);
     put(w, 0, 62, 0, 1, 0);
 }
 
 /// (the test world gives every villager the same uuid: each one gets its own, as the game does)
-fn villager(w: &mut World, x: f64, z: f64, prof: Prof) -> u64 {
+pub(super) fn villager(w: &mut World, x: f64, z: f64, prof: Prof) -> u64 {
     let mut v = with_bed(24, 10);
     v.bell = Some([0, 61, 0]);
     v.prof = prof;
@@ -58,7 +58,7 @@ fn goal_cells(w: &World, id: u64) -> Option<(Cell3, Cell3)> {
     }
 }
 
-fn chest_with_bread(w: &mut World, c: [i32; 3]) {
+pub(super) fn chest_with_bread(w: &mut World, c: [i32; 3]) {
     put(w, c[0], c[1], c[2], 54, 0);
     if let Some(BlockEntity::Chest(ch)) = w.get_block_entity(c[0], c[1], c[2]) {
         for s in 0..27 {

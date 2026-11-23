@@ -7,14 +7,15 @@
 //               per entry and the group's total.
 //   cs_scan     one workgroup: the exclusive scan of the group totals, in place.
 //   cs_scatter  one invocation per entry: its place in the whole list's compaction is the group's offset plus its rank. The list is cut into
-//               *segments* (runs of entries in one region, so one vertex buffer): the CPU gives each entry the list index its segment starts at. A
+//               *segments* (runs of entries in one vertex buffer: a region's arena, or the slab several regions' arenas share): the CPU gives each entry the list index its segment starts at. A
 //               segment's commands are packed from that index on (so the CPU draws a segment with a fixed offset), and its last entry writes the
 //               segment's count at the same index.
 //
 // A translucent layer makes at most one command per section (no facing buckets are left out: the pass does not cull faces), so the compaction
 // counts sections, not runs. Nothing sorts quads: the section's own quad order is what the mesher made.
 //
-// The list holds two words per entry: the section's table slot and the list index its segment starts at.
+// The list holds three words per entry: the section's table slot, the list index its segment starts at, and the vertex its region's arena
+// starts at in the segment's buffer (0 for an arena of its own): the command's first vertex is that plus the section's place in the arena.
 
 struct CullPass {
     // inward, normalised, camera-relative: inside when dot(n, p) + d >= 0
@@ -56,7 +57,7 @@ fn hi16(w: u32) -> f32 {
 }
 
 // The quads of the section's translucent layer when the section is drawn (its first vertex in `first`), else 0.
-fn section_quads(slot: u32, first: ptr<function, u32>) -> u32 {
+fn section_quads(slot: u32, base: u32, first: ptr<function, u32>) -> u32 {
     let head = slot * ENTRY_WORDS;
     if (slot >= 0x1000000u || head + ENTRY_WORDS > arrayLength(&cull_table)) {
         return 0u;
@@ -87,7 +88,7 @@ fn section_quads(slot: u32, first: ptr<function, u32>) -> u32 {
             return 0u;
         }
     }
-    *first = cull_table[l];
+    *first = cull_table[l] + base;
     return total;
 }
 
@@ -98,7 +99,7 @@ fn cs_flag(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocat
     var quads = 0u;
     var first = 0u;
     if (i < n) {
-        quads = section_quads(list[i * 2u], &first);
+        quads = section_quads(list[i * 3u], list[i * 3u + 2u], &first);
     }
     let draws = select(0u, 1u, quads != 0u);
     flags[li] = draws;
@@ -162,7 +163,7 @@ fn cs_scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= n) {
         return;
     }
-    let seg = list[i * 2u + 1u];
+    let seg = list[i * 3u + 1u];
     let count = scratch[i * 4u];
     // the entry's place among the drawing entries of the whole list, and its segment's first
     let at = sums[i / GROUP] + scratch[i * 4u + 1u];
@@ -175,10 +176,10 @@ fn cs_scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
         cmds[w + 1u] = 1u;
         cmds[w + 2u] = 0u;
         cmds[w + 3u] = scratch[i * 4u + 2u];
-        cmds[w + 4u] = list[i * 2u];
+        cmds[w + 4u] = list[i * 3u];
     }
     // the segment's last entry writes its count
-    if (i + 1u == n || list[(i + 1u) * 2u + 1u] != seg) {
+    if (i + 1u == n || list[(i + 1u) * 3u + 1u] != seg) {
         counts[seg] = at + draws - seg_at;
     }
 }

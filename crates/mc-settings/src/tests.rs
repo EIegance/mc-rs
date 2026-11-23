@@ -72,7 +72,8 @@ fn every_page_exists_and_the_tree_is_reachable_from_the_hub() {
 fn a_tree_page_has_at_most_twelve_controls_and_navs() {
     // (the launcher's and the Server Manager's pages; the game's big pages of SET-UI scroll and have no limit)
     for p in PAGES {
-        let n = launcher_page_settings(p.id).count() + children(p.id).count();
+        // (the parts of the villager overhaul fold out under their switch: they are no controls of the page)
+        let n = launcher_page_settings(p.id).filter(|s| !s.is_sub_option()).count() + children(p.id).count();
         assert!(n <= MAX_CONTROLS, "{:?} has {n} controls and navs (at most {MAX_CONTROLS})", p.id);
     }
 }
@@ -583,15 +584,15 @@ fn the_default_renderer_is_vulkan_and_an_explicit_gl_is_written_and_kept() {
 
 // ---- VOX one switch (user 2026-11-18): one Villager Overhaul switch, the nine parts are its sub-options ------------------------------------------
 
-/// The Villagers page has ONE top-level switch (plus the editor row that opens the game's Customize window) and nine sub-options that name it as their
-/// parent, need it, keep their keys and defaults (all on), and have a server key each; Villager Looks is the client's tenth part (no `needs`).
+/// The Villagers page has ONE top-level switch (plus the editor row that opens the game's Customize window) and ten sub-options that name it as their
+/// parent, need it, keep their keys and defaults (all on), and have a server key each; Villager Looks is the client's eleventh part (no `needs`).
 #[test]
-fn the_villager_overhaul_is_one_switch_with_nine_sub_options() {
+fn the_villager_overhaul_is_one_switch_with_ten_sub_options() {
     let top: Vec<&str> = SETTINGS.iter().filter(|s| s.page == PageId::Villagers && s.parent.is_none()).map(|s| s.key).collect();
     // (Villager Looks is a client part inside the Customize Villagers window, user 2026-11-22: it is no top-level row any more)
     assert_eq!(top, ["villager_overhaul", "villager_editor"]);
     let subs: Vec<&str> = sub_options("villager_overhaul").map(|s| s.key).filter(|k| *k != "vox_looks").collect();
-    assert_eq!(subs, ["vox_levels", "vox_economy", "vox_happiness", "vox_guards", "vox_patrols", "vox_cleric_magic", "vox_village_life", "vox_hostile", "vox_village_work"]);
+    assert_eq!(subs, ["vox_levels", "vox_economy", "vox_happiness", "vox_guards", "vox_patrols", "vox_cleric_magic", "vox_cleric_summon", "vox_village_life", "vox_hostile", "vox_village_work"]);
     for k in &subs {
         let s = setting(k).unwrap();
         assert!(s.is_sub_option() && s.needs.is_some() && s.page == PageId::Villagers && s.ui == UiPage::Gameplay);

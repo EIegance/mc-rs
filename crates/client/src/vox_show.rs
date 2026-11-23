@@ -32,6 +32,8 @@ pub struct VoxLook {
     pub guard: bool,
     /// A guard with an attack target (metadata 17 bit 17): drawn with the attacking arms whatever it holds (playtest 0.7.16 item 9).
     pub fighting: bool,
+    /// A master cleric casting its summon (metadata 17 bit 18): the arms raised.
+    pub casting: bool,
     /// What a guard holds and wears now (set by the renderer from the mob's equipment, [`guard_gear`]); the default for everybody else.
     pub gear: GuardGear,
     /// The villager's level 1..=5 (`vox_looks`: picks its badge).
@@ -56,6 +58,7 @@ impl VoxLook {
             prof: Some(v.prof),
             guard: is_guard(v),
             fighting: v.flags & mc_core::vox_ext::types::flag::FIGHTING_NOW != 0,
+            casting: v.flags & mc_core::vox_ext::types::flag::CASTING_NOW != 0,
             gear: GuardGear::default(),
             level: v.level.clamp(1, 5) as u8,
             hook: mc_core::vox_ext::fishing::unpack(v.hook),
@@ -330,7 +333,9 @@ pub fn is_stirring(prof: Prof) -> bool {
 
 /// The pose a renderer draws for a look: the burst pose at work (the fishing stance for a fisherman at its spot), else [`pose`].
 pub fn pose_of(look: &VoxLook) -> VoxPose {
-    let mut p = if look.activity == act::WORK && look.hook.fishing {
+    let mut p = if look.casting {
+        cast_pose(look.time)
+    } else if look.activity == act::WORK && look.hook.fishing {
         fish_pose(look.hook.state, look.hook_age, look.time)
     } else if look.activity == act::WORK {
         work_pose(look.time, look.salt, look.stir)
@@ -368,9 +373,14 @@ pub fn fish_pose(state: u8, age: f32, time: f32) -> VoxPose {
     }
 }
 
+/// VOX-CLERIC-SUMMON: the cleric conjuring its minions: both arms raised high with a slow sway and the head tipped back.
+pub fn cast_pose(time: f32) -> VoxPose {
+    VoxPose { arms_x: Some(-2.9 + 0.12 * (time * 0.6).sin()), head_x: -0.3, ..VoxPose::default() }
+}
+
 /// Whether a look needs the posed model (an activity, the alarm run, the walk to bed, the arrival nod).
 pub fn has_pose(look: &VoxLook) -> bool {
-    look.activity != 0 || look.nod || matches!(look.intent, intent::ALARM | intent::TO_BED)
+    look.casting || look.activity != 0 || look.nod || matches!(look.intent, intent::ALARM | intent::TO_BED)
 }
 
 /// How far the head dips in the arrival nod (radians), and how deep it hangs on the way to bed.

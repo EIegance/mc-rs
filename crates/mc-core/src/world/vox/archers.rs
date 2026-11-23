@@ -252,6 +252,14 @@ impl World {
     /// its village's Ledger (user 2026-11-18: a stranger player may be hit). Any other shooter: never (one map lookup per candidate, only with the overhaul on).
     pub(in crate::world) fn vox_arrow_passes(&self, shooter: Option<u64>, hit: u64) -> bool {
         let Some(Entity::PathMob(s)) = shooter.and_then(|s| self.entity_map.get(&s)) else { return false };
+        if s.living.minion {
+            // VOX-CLERIC-SUMMON: a minion's arrow flies through villagers, golems, other minions and every player but the one it is shooting at
+            return match self.entity_map.get(&hit) {
+                Some(Entity::PathMob(o)) => o.living.minion || matches!(o.kind, MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem),
+                Some(Entity::Player(_)) => s.mob.attack_target != Some(hit),
+                _ => false,
+            };
+        }
         if s.kind != MobKind::Villager {
             return false;
         }

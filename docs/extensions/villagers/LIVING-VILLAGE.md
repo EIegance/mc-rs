@@ -88,6 +88,8 @@ stock"), the **armoury supply** (iron, diamonds; PLAN 1.8) and the **loot shelf*
 ## 3. Events (an event director per village picks at most ONE major event per day at dawn; small ones are free-running beats)
 Effects stay inside existing levers (stock, rare chance, morale, mourning days, the capped Leisure part). Most events are outputs.
 
+**Gatherings (bell, festival, feast, funeral) - user decision 2026-11-23: attendance "most, by need".** Most villagers attend; those busy with urgent work (the harvest, guard duty, sickness, a crafting job) stay away; a big village spreads over 2-3 open spots (the meeting area grows along the open ground until every attendee has a seat of its own, 2 blocks from the next, and a crowd past the seats stays at its own place). The bell may hang anywhere (under a beam, on a post, on a wall): the gathering is made on the floor cells under and round it, never at the bell block. First slice (VOX-BELL-SPREAD): a villager with the goods of a work visit (`flag::CARRY`) skips the gather and the seat limit decides the rest; the urgent-work, sickness and show attendance rules for the shows (`events.rs`) are still to do with the shared places service.
+
 | event | trigger | what happens | effect / tie | cost |
 |---|---|---|---|---|
 | **Morning bell + announcement** | daily, gather time, a Consul exists | the Consul rings the bell and shows the top project's icon; villagers face it | tells the player what to build | none |

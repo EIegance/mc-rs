@@ -2,6 +2,8 @@
 //! workstation, gather at the bell, the evening meal, sleep at the claimed bed) and runs what it does there: the flags the dawn job reads, the farmer's
 //! harvest, sharing, breeding. Priority 2 of the villager's goals (in front of the vanilla stay-indoors, which a bedless villager still runs).
 
+use super::places::{AnchorKey, Ask, Claim, Kind, Prio};
+use super::plaza::plaza_key;
 use super::rules::{self, Activity};
 use super::walk::unreach;
 use super::*;
@@ -221,11 +223,21 @@ impl World {
                 }
                 return none;
             }
+            // (VOX-BELL-SPREAD, user: gatherings are attended "most, by need": a villager in the middle of a work visit with the goods of its trade is busy with urgent work and
+            // stays at it; the others come, a crowd past the seats of the area stays at its own place)
+            if phase == PHASE_GATHER && v.flags & flag::CARRY != 0 {
+                return none;
+            }
             if let Some(r) = self.vox_plaza_gather(cfg, e, v) {
-                return r;
+                // (VOX-BELL-SPREAD: the area has no free seat: the villager stays with its own schedule instead of piling up)
+                return if r.0 == PHASE_NONE { none } else { r };
             }
         }
-        (phase, heart)
+        // (no area: the alpha-4 walk to a cell of the ring round the heart block; a full ring is the villager's own day, never the bell itself)
+        match self.vox_ring_claim(e, heart) {
+            Claim::Seat { .. } | Claim::Queue { .. } => (phase, heart),
+            _ => none,
+        }
     }
 
     /// The overrides of the day's schedule that the alpha-2 packages add, first match wins: an event (alarm, funeral), a night cleric with its patrol, the walk
@@ -267,7 +279,12 @@ impl World {
             // (a running goal re-picks every 10 ticks)
             if running != PHASE_NONE || (self.time + e.id as i64) % 20 == 0 {
                 if let Some(r) = self.vox_chest_pick(cfg, v, ax, tod) {
-                    return Some(r);
+                    // (VOX places P2: two seats at the chest and three waiting cells; with them all taken, or after a wait that gave up, the villager keeps its own day)
+                    if self.vox_unreach_mask(e.id) & unreach::bit(unreach::OTHER) == 0 {
+                        if let Claim::Seat { .. } | Claim::Queue { .. } = self.vox_chest_claim(e, v.bell, [r.1 .0, r.1 .1, r.1 .2], Prio::Need) {
+                            return Some(r);
+                        }
+                    }
                 }
             }
             if let Some(r) = self.vox_pens_pick(cfg, v, ax, tod) {
@@ -291,23 +308,80 @@ impl World {
         p
     }
 
-    /// The cell a phase walks to for its target: the target itself for the phases that stand at it, else a standable cell beside it.
-    ///
-    /// AI-5 (M6, `stand.rs`): the cell is the villager's own claim: a cell of the ring around the bell for a gathering or a meal, the free side nearest the
-    /// walker for a station or a beat's place, the meeting-area cell the plaza gave it. The bed keeps its plain approach (the sleeper lies down by the head).
-    fn vox_goto(&mut self, e: &EntityBase, p: u8, t: (i32, i32, i32)) -> (i32, i32, i32) {
-        match p {
-            PHASE_GATHER | PHASE_MEAL => self.vox_stand_ring(e, t),
-            PHASE_PLAZA => {
-                self.vox_stand_cell(e.id, t);
-                t
+    /// The heart floor of a bell (VOX-BELL-SPREAD, audit F1): the bell itself when a villager can stand beside it (`vox_approach`), else, for a bell hung so that
+    /// villagers walk under it (a gallows, a tower, a well roof), the standable cell nearest to it, scanned 0..=6 blocks down and 0..=3 out. The gathering's ring, the meeting
+    /// area's flood and the standing places are made round it. Found once a day per bell.
+    pub(in crate::world) fn vox_bell_floor(&mut self, p: (i32, i32, i32)) -> (i32, i32, i32) {
+        let day = self.day_time / 24000;
+        if let Some(&(f, d)) = self.vox.as_ref().and_then(|v| v.rt.stand.floors.get(&p)) {
+            if d == day {
+                return f;
             }
-            PHASE_PATROL | PHASE_SUPPORT | PHASE_MUSTER | PHASE_EVENT | PHASE_PEN | PHASE_CHEST | PHASE_POST | PHASE_DELIVER | PHASE_FARM | PHASE_FISH | PHASE_REPAIR | PHASE_ALERT => t,
-            PHASE_SLEEP => self.vox_approach(t),
-            // (a beat's place that is itself a cell to stand on - the cell inside the own door, a seat by the bell, a friend's doorstep - is stood on, its own)
-            PHASE_BEAT if self.vox_step_cell_ok(t.0, t.1, t.2) && self.vox_stand_cell(e.id, t) => t,
-            _ => self.vox_stand_beside(e, t),
         }
+        let mut found = p;
+        if self.vox_approach(p) == p {
+            'scan: for r in 0..=3i32 {
+                for dy in 0..=6i32 {
+                    for dx in -r..=r {
+                        for dz in -r..=r {
+                            if dx.abs().max(dz.abs()) != r {
+                                continue;
+                            }
+                            let c = (p.0 + dx, p.1 - dy, p.2 + dz);
+                            if (dx, dy, dz) != (0, 0, 0) && self.vox_step_cell_ok(c.0, c.1, c.2) {
+                                found = c;
+                                break 'scan;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(v) = self.vox.as_mut() {
+            v.rt.stand.floors.insert(p, (found, day));
+        }
+        found
+    }
+
+    /// The cell a phase walks to for its target: the target itself for the phases that stand at it, else a seat of the place the target belongs to (VOX places P2,
+    /// `places.rs`): a cell of the ring round the bell for a gathering or a meal, a cell beside the station of a work or a claim, the cell its pick claimed at the chest, the
+    /// beat's own place (`beats.rs` `vox_beat_goto`). `None`: the place is full (or not built yet this tick): the goal does not start, the villager keeps its own day. The bed
+    /// keeps its plain approach (the sleeper lies down by the head); nobody is ever sent to the anchor block itself.
+    pub(in crate::world) fn vox_goto(&mut self, e: &EntityBase, ax: &AnimalCtx, p: u8, t: (i32, i32, i32)) -> Option<(i32, i32, i32)> {
+        let at = |c: [i32; 3]| Some((c[0], c[1], c[2]));
+        match p {
+            PHASE_GATHER | PHASE_MEAL => match self.vox_ring_claim(e, t) {
+                Claim::Seat { cell, .. } | Claim::Queue { cell, .. } => at(cell),
+                _ => None,
+            },
+            PHASE_PLAZA => Some(t),
+            PHASE_CHEST => match self.place_of(e.id) {
+                Some((k, Claim::Seat { cell, .. } | Claim::Queue { cell, .. })) if k.kind == Kind::Chest => at(cell),
+                _ => match self.vox_chest_claim(e, ax.vil.vox.as_deref().and_then(|v| v.bell), [t.0, t.1, t.2], Prio::Need) {
+                    Claim::Seat { cell, .. } | Claim::Queue { cell, .. } => at(cell),
+                    _ => None,
+                },
+            },
+            PHASE_PATROL | PHASE_SUPPORT | PHASE_MUSTER | PHASE_EVENT | PHASE_PEN | PHASE_POST | PHASE_DELIVER | PHASE_FARM | PHASE_FISH | PHASE_REPAIR | PHASE_ALERT => Some(t),
+            PHASE_SLEEP => Some(self.vox_approach(t)),
+            PHASE_BEAT => self.vox_beat_goto(e, ax, t),
+            // (a work, a claim or a gear visit: the owner's cell beside the station, nearest to the walker)
+            _ => {
+                let bell = ax.vil.vox.as_deref().and_then(|v| v.bell);
+                let vk = bell.map_or(i32::MIN, plaza_key);
+                let ask = Ask { near: Some((e.x, e.z)), heart: bell, ..Ask::default() };
+                match self.place_ask(vk, e.id, AnchorKey { kind: Kind::Station, at: [t.0, t.1, t.2] }, Prio::Owner, 0, 0, ask) {
+                    Claim::Seat { cell, .. } => at(cell),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// The ring round a bell for a gathering or a meal of a village with no meeting area (`places.rs` `Kind::Ring`): a seat or `Full`.
+    pub(in crate::world) fn vox_ring_claim(&mut self, e: &EntityBase, heart: (i32, i32, i32)) -> Claim {
+        let at = [heart.0, heart.1, heart.2];
+        self.place_ask(plaza_key(at), e.id, AnchorKey { kind: Kind::Ring, at }, Prio::Social, 0, 0, Ask { near: Some((e.x, e.z)), ..Ask::default() })
     }
 
     pub(in crate::world) fn vox_goal_can_start(&mut self, e: &EntityBase, goal: &mut Goal, ax: &AnimalCtx) -> bool {
@@ -318,7 +392,7 @@ impl World {
         if p == PHASE_NONE {
             return false;
         }
-        let goto = self.vox_goto(e, p, t);
+        let Some(goto) = self.vox_goto(e, ax, p, t) else { return false };
         if let Goal::VoxSchedule { phase, target, goto: g, repath, crop, task } = goal {
             (*phase, *target, *g, *repath, *crop, *task) = (p, t, goto, 0, None, 0);
         }
@@ -333,7 +407,7 @@ impl World {
             if cfg.parts.village_life {
                 let _ = self.vox_events_night_look(&cfg, ax, (self.day_time % 24000) as i32);
             }
-            if !self.vox_alarm_any() {
+            if !self.vox_alarm_of(ax) {
                 return true;
             }
         }
@@ -347,10 +421,12 @@ impl World {
             return true;
         }
         // (the next goal that walks to the same cell keeps the path: see `vox_goal_stop`)
-        let next = self.vox_goto(e, p, t);
-        let now = self.time;
-        if let Some(v) = self.vox.as_mut() {
-            v.rt.next_goto.insert(e.id, (now, next));
+        // (no place for it: the goal ends and the villager keeps its own day)
+        if let Some(next) = self.vox_goto(e, ax, p, t) {
+            let now = self.time;
+            if let Some(v) = self.vox.as_mut() {
+                v.rt.next_goto.insert(e.id, (now, next));
+            }
         }
         false
     }
@@ -369,8 +445,10 @@ impl World {
         }
         if !keep {
             nav.path = None;
-            // (AI-5: the stand cell is let go; a pick that walks on to the same cell keeps it)
-            self.vox_stand_release(id);
+            // (AI-5: the step aside ends)
+            self.vox_aside_end(id);
+            // (VOX places: its seat is free for the next villager; a pick that walks on to the same cell keeps it)
+            self.place_release(id);
         }
         // (AI-2: the errand is over: the vanilla night door rule applies again. AI-7: the walker keeps its gates until it is outside the fence: `vox_gate_pass_tick`)
         ax.vil.vox_errand = false;
@@ -413,7 +491,29 @@ impl World {
         self.vox_gate_walk(e, nav);
         // AI-5 (M6, `stand.rs`): the stand cell is held while the goal runs; a villager a walker nudged steps aside first (the phase waits for it)
         if *task % 20 == 0 {
-            self.vox_stand_refresh(e.id);
+            // (VOX places: the seat is held while the goal runs; one the owner took, or that ran out, is simply lost: the next pick asks again)
+            if matches!(*phase, PHASE_PLAZA) {
+                let _ = self.place_refresh(e.id);
+            } else if let Some((held, _)) = self.place_of(e.id) {
+                // (a queued villager may now have a seat, a villager an owner sent away takes another one; the chest has its own tick. A pick that another phase's goal
+                // overrode may have claimed a seat of its own kind meanwhile, the gather's heart seat: that is not this goal's place, it claims its own again)
+                let mine = match *phase {
+                    PHASE_GATHER | PHASE_MEAL => held.kind == Kind::Ring,
+                    PHASE_BEAT => matches!(held.kind, Kind::Station | Kind::Spot | Kind::Door | Kind::BedFoot),
+                    PHASE_WORK | PHASE_CLAIM | PHASE_GEAR => held.kind == Kind::Station,
+                    _ => true,
+                };
+                let refreshed = if mine { self.place_refresh(e.id) } else { None };
+                let moved = match refreshed {
+                    Some(Claim::Seat { cell, .. } | Claim::Queue { cell, .. }) => Some((cell[0], cell[1], cell[2])),
+                    _ => self.vox_goto(&*e, &*ax, *phase, *target),
+                };
+                // (only the phases whose `goto` is the seat: the chest and the delivery keep their own state in the goal's fields)
+                if let Some(c) = moved.filter(|c| c != goto && matches!(*phase, PHASE_WORK | PHASE_CLAIM | PHASE_GEAR | PHASE_BEAT | PHASE_GATHER | PHASE_MEAL)) {
+                    *goto = c;
+                    *repath = 0;
+                }
+            }
         }
         let holds = matches!(*phase, PHASE_SLEEP | PHASE_POST | PHASE_PATROL | PHASE_MUSTER)
             || ax.vil.vox.as_deref().is_some_and(|v| matches!(v.activity, crate::vox_ext::types::act::SLEEP | crate::vox_ext::types::act::SIT));
@@ -421,7 +521,9 @@ impl World {
             super::show::set_activity(ax, crate::vox_ext::types::act::IDLE);
             return;
         }
-        self.vox_intent_tick(e, nav, look, ax, *phase, *target);
+        // (VOX-BELL-SPREAD, audit F4: a gathering or a meal looks at its own cell's side, not at the bell block)
+        let face = if matches!(*phase, PHASE_GATHER | PHASE_MEAL) { *goto } else { *target };
+        self.vox_intent_tick(e, nav, look, ax, *phase, face);
         let (tx, ty, tz) = *target;
         match *phase {
             PHASE_PATROL => {
@@ -613,13 +715,13 @@ impl World {
                         // cell of the ring, instead of the random loiter that piled the gatherers onto each other
                         let away = dist2(e, cx_of(*goto), goto.1 as f64, cz_of(*goto)) > 0.5;
                         if away || l.random.next_int_bounded(SHUFFLE) == 0 {
-                            let to = if away { Some(*goto) } else { self.vox_stand_shuffle(e, *target) };
+                            let to = if away { Some(*goto) } else { self.place_shuffle(e).map(|c| (c[0], c[1], c[2])) };
                             if let Some(c) = to {
                                 *goto = c;
                                 if !self.nav_move_to(e, l, nav, cx_of(c), c.1 as f64, cz_of(c), 0.5, ax.safe_fall) {
                                     // (a cell it cannot reach: the next free one, walked to at a later loiter)
-                                    if let Some(n) = self.vox_stand_shuffle(e, *target) {
-                                        *goto = n;
+                                    if let Some(n) = self.place_shuffle(e) {
+                                        *goto = (n[0], n[1], n[2]);
                                     }
                                 }
                             }

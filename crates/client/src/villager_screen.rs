@@ -145,8 +145,8 @@ mod tests {
     fn the_window_lists_the_overhaul_then_its_ten_parts() {
         let rows = window_rows(ENV);
         assert_eq!(rows[0].key, MASTER);
-        // (the nine server parts and Villager Looks, the client's part)
-        assert_eq!(rows.len(), 11);
+        // (the ten server parts and Villager Looks, the client's part)
+        assert_eq!(rows.len(), 12);
         assert!(rows.iter().any(|s| s.key == "vox_looks"));
         assert!(rows[1..].iter().all(|s| s.parent == Some(MASTER)));
     }

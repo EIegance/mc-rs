@@ -152,6 +152,8 @@ fn host_config(
         dry_nether_end: ext.dry_nether_end,
         announce_sleep: ext.announce_sleep,
         spectator_mode: ext.spectator_mode,
+        ragdoll_physics: ext.ragdoll_physics,
+        ragdoll_mob_death_odds: ext.ragdoll_mob_death_odds,
         modern_commands: ext.modern_commands,
         modern_trapdoors: ext.modern_trapdoors,
         // (Shift-Click to Grid is the player's own choice: the single-player server always serves the button, the client asks or not)
@@ -299,7 +301,7 @@ impl App {
                     }
                     let o = crate::ext_options::current();
                     let mut config = loaded.config;
-                    config.parts = mc_core::vox_ext::VoxParts { levels: o.vox_levels, economy: o.vox_economy, happiness: o.vox_happiness, guards: o.vox_guards, patrols: o.vox_patrols, cleric_magic: o.vox_cleric_magic, village_life: o.vox_village_life, hostile: o.vox_hostile, work: o.vox_village_work };
+                    config.parts = mc_core::vox_ext::VoxParts { levels: o.vox_levels, economy: o.vox_economy, happiness: o.vox_happiness, guards: o.vox_guards, patrols: o.vox_patrols, cleric_magic: o.vox_cleric_magic, summon: o.vox_cleric_summon, village_life: o.vox_village_life, hostile: o.vox_hostile, work: o.vox_village_work };
                     Some(std::sync::Arc::new(config))
                 }
                 Err(errs) => {

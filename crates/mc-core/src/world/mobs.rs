@@ -747,10 +747,35 @@ impl World {
         }
     }
 
+    /// RAGDOLL V2 easter egg (not vanilla; odds 0 = never): the dice for a mob a player just killed (`ragdoll_mob_odds`: 1 in N); a hit holds
+    /// its body for the server's corpse (`ragdoll_hold`, `ragdoll_corpses_new`). A hash of the entity and the time, no Random draw. True: a corpse.
+    pub fn ragdoll_death_dice(&mut self, id: u64) -> bool {
+        if self.ragdoll_mob_odds == 0 || self.is_multiplayer {
+            return false;
+        }
+        let mut h = id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (self.time as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+        h ^= h >> 29;
+        h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        h ^= h >> 32;
+        let hit = h.is_multiple_of(u64::from(self.ragdoll_mob_odds));
+        if hit {
+            self.ragdoll_hold.insert(id);
+            self.ragdoll_corpses_new.push(id);
+        }
+        hit
+    }
+
     /// `LivingEntity.die(source)`: the killer's score and stat (`takeKillScore`: score 0, mobs killed), `onKill` (a
     /// monster: the killEnemy achievement - not ported), the drops (the player attacker's Looting level) and, when a player hit it, the rare drop's
     /// roll; entity event 3.
     fn living_die(&mut self, e: &mut EntityBase, l: &mut LivingBase, attacker: Option<Attacker>, by_arrow: bool) {
+        if l.minion {
+            // VOX-CLERIC-SUMMON: a spectral minion falls without drops, experience, statistics or kill credit
+            l.dead = true;
+            l.player_hit_timer = 0;
+            self.entity_notify(EntityEvent::Status { entity: e.network_id, status: 3 });
+            return;
+        }
         if l.is_villager {
             self.villager_die_hook(e, l, attacker);
         }
@@ -790,6 +815,11 @@ impl World {
             }
         }
         l.dead = true;
+        // RAGDOLL V2 easter egg (not vanilla; odds 0 = never): a mob a player killed may die as a physics ragdoll. The dice is a hash of the
+        // entity and the time, no Random draw.
+        if attacker.is_some_and(|a| a.player) && l.dragon.is_none() {
+            self.ragdoll_death_dice(e.id);
+        }
         // `bp_wither_rose`: a mob the wither killed leaves a wither rose
         if self.backports.is(mc_backports::Feature::WitherRose) && !self.is_multiplayer {
             self.wither_rose_on_kill(e, l, attacker);
@@ -1045,10 +1075,14 @@ impl World {
             // EnderDragonEntity.tickPostDeath
             return self.dragon_tick_post_death(e, l);
         }
+        // RAGDOLL V2 (not vanilla; the set is empty unless a ragdoll shows this body): the body stays after its experience, until released
+        if l.death_ticks >= 20 && self.ragdoll_hold.contains(&e.id) {
+            return;
+        }
         l.death_ticks += 1;
         if l.death_ticks == 20 {
             // (`bp_baby_zombies`: a zombie-type baby gives experience as an adult; the child's factor is on the base, before the equipment bonus)
-            if mob_xp && l.player_hit_timer > 0 && (!l.baby || crate::bp_ext::baby::drops_as_adult(self.backports, l)) && self.game_rules.get_bool("doMobLoot") {
+            if mob_xp && !l.minion && l.player_hit_timer > 0 && (!l.baby || crate::bp_ext::baby::drops_as_adult(self.backports, l)) && self.game_rules.get_bool("doMobLoot") {
                 // (ST-6) the table's experience, else the mob's own
                 let table_xp = self.mob_table_xp(e, l);
                 let base = table_xp.unwrap_or(l.xp_drop);
@@ -1074,6 +1108,9 @@ impl World {
                     let o = crate::entity::XpOrbEntity::new(e.x, e.y, e.z, r, self.entity_randoms);
                     self.add_entity(Entity::XpOrb(o));
                 }
+            }
+            if self.ragdoll_hold.contains(&e.id) {
+                return;
             }
             // SlimeEntity.remove(): a big slime that died splits (2 to 4 half-size slimes), then Entity.remove()
             if let Loot::Slime { size } | Loot::MagmaCube { size } = l.loot {
@@ -1282,7 +1319,7 @@ impl World {
                 continue;
             }
             // IronGolemEntity.pushAway(entity): a monster in the way is attacked now and then
-            if l.is_iron_golem && matches!(other, Entity::PathMob(o) if super::targets::is_monster_kind(o.kind)) && l.random.next_int_bounded(20) == 0 {
+            if l.is_iron_golem && matches!(other, Entity::PathMob(o) if super::targets::is_monster_kind(o.kind) && !o.living.minion) && l.random.next_int_bounded(20) == 0 {
                 l.push_attack_target = Some(id);
             }
             let o = other.base_mut();
@@ -1395,7 +1432,7 @@ impl World {
                             if !o.base.shape.intersects(&b) || o.base.removed || (o.living.horse.is_some() && o.base.rider.is_some()) || o.vox_asleep() {
                                 continue;
                             }
-                            if l.is_iron_golem && super::targets::is_monster_kind(o.kind) && l.random.next_int_bounded(20) == 0 {
+                            if l.is_iron_golem && super::targets::is_monster_kind(o.kind) && !o.living.minion && l.random.next_int_bounded(20) == 0 {
                                 l.push_attack_target = Some(id);
                             }
                             if e.rider == Some(id) || e.vehicle == Some(id) {
@@ -1411,7 +1448,7 @@ impl World {
                         // (no minecart exists here: `has_vehicles`)
                         debug_assert!(!matches!(other, Entity::Minecart(_)), "a minecart with has_vehicles false");
                         // IronGolemEntity.pushAway(entity): a monster in the way is attacked now and then
-                        if l.is_iron_golem && matches!(other, Entity::PathMob(o) if super::targets::is_monster_kind(o.kind)) && l.random.next_int_bounded(20) == 0 {
+                        if l.is_iron_golem && matches!(other, Entity::PathMob(o) if super::targets::is_monster_kind(o.kind) && !o.living.minion) && l.random.next_int_bounded(20) == 0 {
                             l.push_attack_target = Some(id);
                         }
                         let o = other.base_mut();
@@ -4637,6 +4674,8 @@ impl World {
             Some(mc_content::entities::Daylight::Safe) => false,
             _ => burns,
         };
+        // (VOX-CLERIC-SUMMON: a spectral minion never burns in daylight)
+        let burns = burns && !l.minion;
         if burns && !l.baby && self.ambient_darkness < 4 {
             let b = self.entity_brightness(e);
             if b > 0.5f32

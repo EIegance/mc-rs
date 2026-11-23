@@ -23,6 +23,8 @@ pub struct VoxParts {
     pub patrols: bool,
     /// `vox-cleric-magic`: day defence and night patrol support.
     pub cleric_magic: bool,
+    /// `vox-cleric-summon` (VOX-CLERIC-SUMMON): a master cleric conjures spectral minions in a village fight. Not a Hello bit (the byte is full): the server alone decides.
+    pub summon: bool,
     /// `vox-village-life`: shows, events, tiers, bell chest, pens, moving, clothing, nitwit leisure.
     pub village_life: bool,
     /// `vox-hostile-villages`: bandit villages in new chunks, conquest.
@@ -34,7 +36,7 @@ pub struct VoxParts {
 
 impl Default for VoxParts {
     fn default() -> Self {
-        VoxParts { levels: true, economy: true, happiness: true, guards: true, patrols: true, cleric_magic: true, village_life: true, hostile: true, work: true }
+        VoxParts { levels: true, economy: true, happiness: true, guards: true, patrols: true, cleric_magic: true, summon: true, village_life: true, hostile: true, work: true }
     }
 }
 
@@ -64,6 +66,7 @@ impl VoxParts {
             guards: b & 8 != 0,
             patrols: b & 16 != 0,
             cleric_magic: b & 32 != 0,
+            summon: true,
             village_life: b & 64 != 0,
             hostile: b & 128 != 0,
             work: true,

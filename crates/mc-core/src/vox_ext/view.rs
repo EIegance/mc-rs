@@ -22,6 +22,7 @@ const ANGRY: i32 = 1 << 13;
 const RANK_SHIFT: i32 = 14;
 const BANDIT: i32 = 1 << 16;
 const FIGHT: i32 = 1 << 17;
+const CAST: i32 = 1 << 18;
 
 /// The value of metadata index 17 without rank and bandit.
 pub fn pack_meta(prof: Prof, level: i32, sleeping: bool, angry: bool) -> i32 {
@@ -48,6 +49,7 @@ pub fn pack_meta_full(prof: Prof, level: i32, sleeping: bool, angry: bool, rank:
 pub fn villager_meta(v: &VoxVillager) -> i32 {
     let rank = v.guard.as_ref().map_or(0, |g| g.rank);
     pack_meta_full(v.prof, v.level, v.flags & flag::SLEEPING_NOW != 0, v.flags & flag::ANGRY_NOW != 0, rank, v.bandit, v.flags & flag::FIGHTING_NOW != 0)
+        | if v.flags & flag::CASTING_NOW != 0 { CAST } else { 0 }
 }
 
 /// The value of metadata index 19: a byte of the hash of the villager's uuid.
@@ -81,10 +83,12 @@ pub struct Meta {
     pub bandit: bool,
     /// A guard with an attack target (bit 17).
     pub fighting: bool,
+    /// A master cleric casting its summon (bit 18).
+    pub casting: bool,
 }
 
 pub fn unpack_meta_ex(v: i32) -> Meta {
-    Meta { prof: (v & 0xFF) as u8, level: ((v >> 8) & 0xF) as u8, sleeping: v & SLEEPING != 0, angry: v & ANGRY != 0, rank: ((v >> RANK_SHIFT) & 3) as u8, bandit: v & BANDIT != 0, fighting: v & FIGHT != 0 }
+    Meta { prof: (v & 0xFF) as u8, level: ((v >> 8) & 0xF) as u8, sleeping: v & SLEEPING != 0, angry: v & ANGRY != 0, rank: ((v >> RANK_SHIFT) & 3) as u8, bandit: v & BANDIT != 0, fighting: v & FIGHT != 0, casting: v & CAST != 0 }
 }
 
 /// What metadata index 17 says: the profession id, the level (1 to 5; 0 only when the byte was never set), sleeping, angry.

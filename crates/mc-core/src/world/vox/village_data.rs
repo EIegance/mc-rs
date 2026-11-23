@@ -45,6 +45,8 @@ impl World {
     /// The per-tick VOX work of the world: the time-jump watch, the dusk hooks (muster, march-out) of the patrol groups, and every 100 ticks the village pass.
     pub(in crate::world) fn vox_tick(&mut self) {
         self.vox_gates_close();
+        // VOX-CLERIC-SUMMON: the minions' targets and their end (every 10th tick)
+        self.vox_minions_tick();
         // VOX-GUARD-DEFEND-2 hook 1: the creepers and the infested houses of the villages (every 10th tick)
         self.vox_menace_tick();
         // VOX-DOOR-WARDEN hook: the doors of the houses with children while an alarm rings; VOX-RALLY hook: the joins, the victory poses (every 10th tick each)

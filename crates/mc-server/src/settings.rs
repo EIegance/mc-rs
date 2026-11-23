@@ -192,6 +192,11 @@ pub struct DedicatedSettings {
     pub announce_sleep: bool,
     /// The extension `spectator-mode` (SPECTATOR; not a vanilla property): game mode 3 exists. Default on; never added to the file.
     pub spectator_mode: bool,
+    /// The extension `ragdoll-physics` (RAGDOLL V2; not a vanilla property): the server simulates the ragdoll key's collapse. Default on; never added to the file.
+    pub ragdoll_physics: bool,
+    /// The extension `ragdoll-mob-death-odds` (RAGDOLL V2; not a vanilla property): a mob a player kills dies as a ragdoll, 1 in this; 0 = never.
+    /// Default 10000.
+    pub ragdoll_mob_death_odds: u32,
     /// The extension `server-hardening` (ROBUST-HARDEN; not a vanilla property): limits on a client's far moves, far block uses and book pages
     /// (`crate::hardening`). Default on; never added to the file.
     pub server_hardening: bool,
@@ -455,6 +460,8 @@ impl DedicatedSettings {
         let dry_nether_end = if p.contains("dry-nether-end") { p.get_bool("dry-nether-end", true) } else { true };
         let announce_sleep = if p.contains("announce-sleep") { p.get_bool("announce-sleep", true) } else { true };
         let spectator_mode = if p.contains("spectator-mode") { p.get_bool("spectator-mode", true) } else { true };
+        let ragdoll_physics = if p.contains("ragdoll-physics") { p.get_bool("ragdoll-physics", true) } else { true };
+        let ragdoll_mob_death_odds = if p.contains("ragdoll-mob-death-odds") { p.get_int("ragdoll-mob-death-odds", 10_000).clamp(0, 1_000_000) as u32 } else { 10_000 };
         let server_hardening = if p.contains("server-hardening") { p.get_bool("server-hardening", true) } else { true };
         let network_io_threads = if p.contains("network-io-threads") { p.get_bool("network-io-threads", true) } else { true };
         let max_connections_per_ip = if p.contains("max-connections-per-ip") { p.get_int("max-connections-per-ip", crate::netio::DEFAULT_MAX_CONNECTIONS_PER_IP as i32).clamp(0, 10_000) } else { crate::netio::DEFAULT_MAX_CONNECTIONS_PER_IP as i32 };
@@ -475,6 +482,7 @@ impl DedicatedSettings {
             guards: vox_part("vox-guards"),
             patrols: vox_part("vox-patrols"),
             cleric_magic: vox_part("vox-cleric-magic"),
+            summon: vox_part("vox-cleric-summon"),
             village_life: vox_part("vox-village-life"),
             hostile: vox_part("vox-hostile-villages"),
             work: vox_part("vox-village-work"),
@@ -556,6 +564,8 @@ impl DedicatedSettings {
             dry_nether_end,
             announce_sleep,
             spectator_mode,
+            ragdoll_physics,
+            ragdoll_mob_death_odds,
             server_hardening,
             network_io_threads,
             max_connections_per_ip,

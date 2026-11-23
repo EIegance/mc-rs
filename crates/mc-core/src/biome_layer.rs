@@ -403,23 +403,24 @@ impl Layer {
     /// run (WG-BS). Both empty for a config without `biome_sizes`.
     fn size_rules(cfg: &LayerConfig) -> (Vec<SizeRule>, Vec<(i32, SizeRule)>) {
         use mc_worldgen_config::decimal::FIXED;
-        let mut entries: Vec<(i32, f64)> = cfg
+        let mut entries: Vec<(i32, f64, bool)> = cfg
             .biome_sizes
             .iter()
-            .map(|e| (e.biome, if e.size.is_finite() { e.size.clamp(mc_worldgen_config::BIOME_SIZE_MIN, mc_worldgen_config::BIOME_SIZE_MAX) } else { 1.0 }))
-            .filter(|&(_, s)| (s - 1.0).abs() > 1e-9)
+            .map(|e| (e.biome, if e.size.is_finite() { e.size.clamp(mc_worldgen_config::BIOME_SIZE_MIN, mc_worldgen_config::BIOME_SIZE_MAX) } else { 1.0 }, e.share_draw))
+            .filter(|&(_, s, _)| (s - 1.0).abs() > 1e-9)
             .collect();
         entries.sort_by_key(|e| e.0);
         entries.dedup_by_key(|e| e.0);
         let temperate = cfg.group_table(false);
         let total: f64 = temperate.iter().map(|&(_, w)| w.max(0.0)).sum();
         let (mut grow, mut shrink) = (Vec::new(), Vec::new());
-        for (biome, s) in entries {
+        for (biome, s, share_draw) in entries {
             let table = PickTable::new(&temperate);
             let w: f64 = temperate.iter().filter(|e| e.0 == biome).map(|e| e.1.max(0.0)).sum();
             let share = if total > 0.0 { (w / total * FIXED as f64).round() as i32 } else { 0 };
             if s > 1.0 {
-                grow.push(SizeRule { biome, t: s, grow: true, share, table });
+                // (0.7.19 documents have no `share_draw` flag: they keep the representative rule, share 0, so their biomes do not change)
+                grow.push(SizeRule { biome, t: s, grow: true, share: if share_draw { share } else { 0 }, table });
             } else {
                 let m = (mc_jvm::det_math::log2(1.0 / s).ceil().max(1.0) as i32).min(cfg.biome_zooms.max(0));
                 let t = (s * (1u32 << m) as f64).max(1.0);
