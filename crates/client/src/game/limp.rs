@@ -12,7 +12,13 @@ use crate::ragdoll::{self, pose::Root, End, Limp, Status};
 impl Game {
     /// The own body is limp (not yet getting up): no walking, attacking, using, dropping, inventory.
     pub fn limp(&self) -> bool {
-        self.own_limp().is_some_and(|l| l.is_limp())
+        self.own_limp().is_some_and(|l| l.is_limp()) || self.own_streamed().is_some_and(|s| s.is_limp())
+    }
+
+    /// RAGDOLL V2: the own body the server simulates.
+    fn own_streamed(&self) -> Option<&crate::ragdoll::stream::Streamed> {
+        let id = self.body.as_ref()?.base.id;
+        self.ragdoll.streamed.get(&id)
     }
 
     /// Input that acts on the player is blocked: the orbit view or a limp body.
@@ -45,6 +51,21 @@ impl Game {
     /// The ragdoll key (no screen open): collapses the player, or starts the get-up. Does nothing outside a server game, dead, asleep, riding
     /// or in spectator mode.
     pub fn toggle_ragdoll(&mut self, ctx: &Ctx) {
+        // RAGDOLL V2: a server that simulates ragdolls is asked (the get-up is queued there while the body falls or tumbles)
+        if self.remote.as_ref().is_some_and(|r| r.net.ragdoll_physics) {
+            let limp = self.own_streamed().is_some_and(|s| s.is_limp());
+            let st = self.limp_status(ctx);
+            let blocked = self.is_dead() || self.sleeping() || st.is_none_or(|st| st.spectator || st.riding);
+            if let Some(r) = self.remote.as_mut() {
+                if limp {
+                    r.net.send_ragdoll(mc_net::ragdoll_channel::Up::GetUp);
+                } else if !blocked {
+                    r.net.send_ragdoll(mc_net::ragdoll_channel::Up::Collapse);
+                    self.ragdoll_moves_down = st.is_some_and(|st| st.move_down);
+                }
+            }
+            return;
+        }
         if let Some(l) = self.own_limp() {
             if l.is_limp() {
                 let id = self.body.as_ref().map(|b| b.base.id);
@@ -98,6 +119,9 @@ impl Game {
 
     /// Once a tick, after the entity's: the body's physics, the get-up triggers and the end conditions.
     pub(super) fn ragdoll_tick(&mut self, ctx: &Ctx) {
+        if !self.ragdoll.streamed.is_empty() {
+            self.streamed_tick(ctx);
+        }
         if self.ragdoll.map.is_empty() {
             return;
         }
@@ -129,5 +153,136 @@ impl Game {
                 self.release_limp_camera();
             }
         }
+    }
+
+    /// RAGDOLL V2: `MCRS|Ragdoll` from the server: a body's pose (the first one starts it: the own one takes the F5 view and the input) or its end.
+    pub(super) fn ragdoll_event(&mut self, r: &mut super::remote::RemoteGame, m: mc_net::ragdoll_channel::Down) {
+        use mc_net::ragdoll_channel::Down;
+        let entity = match &m {
+            Down::Pose { entity, .. } | Down::End { entity, .. } => *entity,
+        };
+        let own = r.net.entities.own_id == Some(entity);
+        let found = if own {
+            self.body.as_ref().map(|b| (b.base.id, b.living.body_yaw, b.base.height as f64 * 0.5))
+        } else {
+            r.net.entities.map.get(&entity).and_then(|e| {
+                let b = e.entity.base();
+                living_of(&e.entity).map(|l| (b.id, l.body_yaw, b.height as f64 * 0.5))
+            })
+        };
+        let Some((id, yaw, half)) = found else { return };
+        match m {
+            Down::Pose { flags, feet, parts, .. } => {
+                if let Some(s) = self.ragdoll.streamed.get_mut(&id) {
+                    if own && !s.is_limp() {
+                        self.take_limp_camera();
+                    }
+                    s.pose(feet, flags, &parts);
+                } else {
+                    if own {
+                        self.take_limp_camera();
+                    } else if let Some(w) = self.world.as_mut() {
+                        // (a corpse or a dead player's body stays past its 20th death tick until the end)
+                        w.ragdoll_hold.insert(id);
+                    }
+                    self.ragdoll.streamed.insert(id, crate::ragdoll::stream::Streamed::new(feet, flags, &parts, yaw, half));
+                }
+            }
+            Down::End { feet, .. } => {
+                if let Some(s) = self.ragdoll.streamed.get_mut(&id) {
+                    s.end(feet);
+                }
+                if let Some(w) = self.world.as_mut() {
+                    w.ragdoll_hold.remove(&id);
+                }
+                if let Some(e) = r.net.entities.map.get_mut(&entity) {
+                    if let Some(l) = living_of_mut(&mut e.entity) {
+                        if l.death_ticks >= 20 {
+                            // (released: the next death tick is the 20th, the body goes with the puffs)
+                            l.death_ticks = 19;
+                        }
+                    }
+                }
+                if own {
+                    self.release_limp_camera();
+                    self.put_own_at(feet);
+                }
+            }
+        }
+    }
+
+    /// The F5 view on the own body (the perspective it had comes back at the end).
+    fn take_limp_camera(&mut self) {
+        self.end_orbit();
+        self.ragdoll.map.clear();
+        if self.ragdoll_perspective.is_none() {
+            self.ragdoll_perspective = Some(self.perspective);
+        }
+        self.perspective = 1;
+    }
+
+    /// The own entity at these feet, standing still.
+    fn put_own_at(&mut self, feet: [f64; 3]) {
+        if let Some(b) = self.body.as_mut() {
+            let eye = b.base.y - b.base.shape.min_y;
+            b.base.set_position(feet[0], feet[1] + eye, feet[2]);
+            (b.base.velocity_x, b.base.velocity_y, b.base.velocity_z) = (0.0, 0.0, 0.0);
+            b.base.fall_distance = 0.0;
+            self.pos = (b.base.x, b.base.y, b.base.z);
+        }
+    }
+
+    /// RAGDOLL V2, once a tick: the drawing moves on, ended bodies and bodies of entities that are gone go, the own entity is where the body is,
+    /// a movement key pressed while limp asks for the get-up.
+    fn streamed_tick(&mut self, ctx: &Ctx) {
+        let own_id = self.body.as_ref().map(|b| b.base.id);
+        let alive: std::collections::HashSet<u64> = match self.remote.as_ref() {
+            Some(r) => r.net.entities.map.values().map(|e| e.entity.base().id).chain(own_id).collect(),
+            None => Default::default(),
+        };
+        let mut gone = Vec::new();
+        for (id, s) in self.ragdoll.streamed.iter_mut() {
+            if s.tick() || !alive.contains(id) {
+                gone.push(*id);
+            }
+        }
+        for id in gone {
+            self.ragdoll.streamed.remove(&id);
+            if let Some(w) = self.world.as_mut() {
+                w.ragdoll_hold.remove(&id);
+            }
+            if Some(id) == own_id {
+                self.release_limp_camera();
+            }
+        }
+        let Some(s) = self.own_streamed() else { return };
+        let (limp, feet) = (s.is_limp(), s.feet);
+        if !limp {
+            return;
+        }
+        self.put_own_at(feet);
+        let move_down = self.limp_status(ctx).is_some_and(|st| st.move_down);
+        if move_down && !self.ragdoll_moves_down {
+            if let Some(r) = self.remote.as_mut() {
+                r.net.send_ragdoll(mc_net::ragdoll_channel::Up::GetUp);
+            }
+        }
+        self.ragdoll_moves_down = move_down;
+    }
+}
+
+fn living_of(e: &Entity) -> Option<&mc_core::entity::LivingBase> {
+    match e {
+        Entity::Player(p) => Some(&p.living),
+        Entity::PathMob(m) => Some(&m.living),
+        _ => None,
+    }
+}
+
+fn living_of_mut(e: &mut Entity) -> Option<&mut mc_core::entity::LivingBase> {
+    match e {
+        Entity::Player(p) => Some(&mut p.living),
+        Entity::PathMob(m) => Some(&mut m.living),
+        _ => None,
     }
 }

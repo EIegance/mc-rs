@@ -193,3 +193,10 @@ The simulation runs in a local frame centred where the body started (f32 near 0;
 and zero it, bump from nearby entities, gather block boxes (rebuild colliders when changed), 3 steps, liquids per part, fall / impact damage,
 set the entity position, queued get-up check, pose to trackers. Ends: death, dimension change, disconnect, spectator mode, a teleport
 (server-side move > 8 blocks not made by the body), the get-up. The owner's move packets are ignored while limp.
+- **Dead while limp** (user 2026-11-23): a player who dies as a ragdoll stays a body for everyone (simulated, then resting) until the respawn
+  removes the entity (`World::ragdoll_hold` keeps the entity past its 20th death tick; no get-up, no more damage).
+- **Easter egg: mob death ragdolls** (user 2026-11-23): a mob a player kills dies as a ragdoll with odds 1 in N, `ragdoll_mob_death_odds`
+  (server `ragdoll-mob-death-odds` + single-player value, default 10000, 0 = never; the dice is a hash of the entity id and the world time,
+  no Random draw). Rigs: zombie, pigman and skeleton use the player rig (their model is the biped); every other mob is one box of its
+  entity size, and the whole model turns with it. Item drops at the death as vanilla, the experience at the 20th death tick as vanilla; the
+  corpse then rests (asleep + 3 s, at most 30 s) and goes with vanilla's puffs.

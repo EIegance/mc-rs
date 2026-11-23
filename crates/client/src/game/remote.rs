@@ -2432,6 +2432,7 @@ impl Game {
                     r.net.send_confirm(window, id);
                 }
             }
+            Event::Ragdoll(m) => self.ragdoll_event(r, m),
             Event::Played(played) => {
                 if let Some(w) = self.world.as_mut() {
                     w.played_net = Some(played);
