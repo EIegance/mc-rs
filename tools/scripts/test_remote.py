@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 import time
+import subprocess
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -711,8 +712,8 @@ class OracleOnly(unittest.TestCase):
 
     def test_defaults_name_civo_gcp_retired(self):
         self.assertEqual(remote.DEFAULT_VM, "civo")
-        self.assertEqual(remote.AUTO_VMS, ("civo", "aws"))
-        self.assertEqual(remote.GOLDENS_VMS, ("oracle", "civo", "aws"))
+        self.assertEqual(remote.AUTO_VMS, ("civo",))
+        self.assertEqual(remote.GOLDENS_VMS, ("oracle", "civo"))
         self.assertIn("gcp", remote.VMS)  # still named: its draining jobs attach and status
         self.assertNotIn("gcp", remote.RETIRED_VMS)  # a retired name refuses every ssh from its day, which would stop the draining jobs
         self.assertEqual((remote.vm_slots("civo"), remote.vm_jobs("civo"), remote.vm_floor_gb("civo")), (1, 14, 40))
@@ -977,6 +978,8 @@ class JobWait(unittest.TestCase):
         self.assertEqual((state, value, chunk), ("done", "0", b"xyz\n"))
 
     def test_poll_command_without_a_marker_and_without_a_process_says_run_0(self):
+        if os.name == "nt":
+            self.skipTest("the poll's /proc scan walks every msys process of the PC (> 60 s with hundreds of them); the poll runs on the Linux VMs")
         state, value, chunk = self._run_poll({"log": b"abc\n"})
         self.assertEqual((state, value, chunk), ("run", False, b"abc\n"))
 
@@ -999,38 +1002,101 @@ class CacheLockContention(unittest.TestCase):
             self.addCleanup(p.stop)
         self.lock = remote.PROBE_FILE.with_name(remote.PROBE_FILE.name + ".lock")
 
-    def test_held_lock_is_waited_for_past_the_old_120_s_limit(self):
+    def test_held_lock_is_waited_for_then_taken(self):
         self.lock.write_text("x", encoding="utf-8")
         sleeps = []
         clock = [1000.0]
 
         def fake_sleep(s):
             sleeps.append(s)
-            clock[0] += 30  # a 30 s step per poll: 5 polls pass the old 120 s limit
-            if len(sleeps) == 6:
+            clock[0] += 3
+            if len(sleeps) == 4:
                 self.lock.unlink()
 
         with mock.patch.object(remote.time, "time", lambda: clock[0]), mock.patch.object(remote.time, "sleep", fake_sleep), \
                 mock.patch.object(remote, "_lock_stale", lambda p: False):
-            with remote.cache_lock():
+            with remote.cache_lock() as got:
+                self.assertTrue(got)
                 self.assertTrue(self.lock.exists())
-        self.assertEqual(len(sleeps), 6)
+        self.assertEqual(len(sleeps), 4)
         self.assertFalse(self.lock.exists())
 
-    def test_gives_up_only_after_the_long_timeout_with_a_clear_message(self):
+    def test_timeout_goes_on_without_the_lock_and_leaves_the_holders_lock_alone(self):
         self.lock.write_text("x", encoding="utf-8")
         clock = [0.0]
 
         def fake_sleep(s):
-            clock[0] += 100
+            clock[0] += 5
 
         with mock.patch.object(remote.time, "time", lambda: clock[0]), mock.patch.object(remote.time, "sleep", fake_sleep), \
                 mock.patch.object(remote, "_lock_stale", lambda p: False):
-            with self.assertRaises(SystemExit) as cm:
-                with remote.cache_lock():
-                    self.fail("must not get the lock")
-        self.assertIn("probe-cache lock", str(cm.exception))
+            with remote.cache_lock() as got:
+                self.assertFalse(got)  # no SystemExit: the caller proceeds with what it has
         self.assertGreaterEqual(clock[0], remote.LOCK_WAIT_S)
+        self.assertLess(clock[0], remote.LOCK_WAIT_S + 10)
+        self.assertEqual(self.lock.read_text(encoding="utf-8"), "x")  # not removed by the one that gave up
+
+    def test_lock_of_a_dead_holder_is_broken_at_once(self):
+        self.lock.write_text(f"999999 {time.time():.0f} tok", encoding="utf-8")  # fresh, but its pid is gone
+        with mock.patch.object(remote.worktree, "pid_alive", lambda pid: False), \
+                mock.patch.object(remote.time, "sleep", lambda s: self.fail("a dead holder's lock must not be waited for")):
+            with remote.cache_lock() as got:
+                self.assertTrue(got)
+        self.assertFalse(self.lock.exists())
+
+    def test_lock_of_a_live_holder_is_kept_until_it_is_old(self):
+        self.lock.write_text(f"4242 {time.time():.0f} tok", encoding="utf-8")
+        with mock.patch.object(remote.worktree, "pid_alive", lambda pid: True):
+            self.assertFalse(remote._lock_stale(self.lock))
+            old = time.time() - remote.LOCK_STALE_S - 5  # a hung holder (a lock is held for milliseconds) is robbed by age
+            os.utime(self.lock, (old, old))
+            self.assertTrue(remote._lock_stale(self.lock))
+
+    def test_a_broken_lock_is_not_removed_by_its_old_holder(self):
+        with remote.cache_lock() as got:
+            self.assertTrue(got)
+            self.lock.write_text("1 2 someone-elses-token", encoding="utf-8")  # a waiter broke ours; another job holds now
+        self.assertEqual(self.lock.read_text(encoding="utf-8"), "1 2 someone-elses-token")
+
+    def test_unusable_lock_dir_is_not_an_error(self):
+        blocker = self.dir / "file"
+        blocker.write_text("x", encoding="utf-8")
+        with mock.patch.object(remote, "PROBE_FILE", blocker / "sub" / "probe.json"):
+            with remote.cache_lock() as got:
+                self.assertFalse(got)
+
+    def test_update_cache_is_skipped_not_failed_when_the_lock_stays_busy(self):
+        self.lock.write_text("x", encoding="utf-8")
+        clock = [0.0]
+        with mock.patch.object(remote.time, "time", lambda: clock[0]), \
+                mock.patch.object(remote.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + 2)), \
+                mock.patch.object(remote, "_lock_stale", lambda p: False):
+            self.assertFalse(remote.update_cache(lambda c: c.update(n=1)))
+        self.assertFalse(remote.PROBE_FILE.exists())
+
+    def test_readers_never_take_the_lock_and_see_whole_files_during_writes(self):
+        import threading
+        self.lock.write_text("held-by-a-hung-job", encoding="utf-8")  # a held lock does not block load_cache
+        remote.save_cache({"n": 0})
+        stop = threading.Event()
+        seen = []
+
+        def reader():
+            while not stop.is_set():
+                seen.append(remote.load_cache())
+
+        def writer():
+            for i in range(1, 40):
+                remote.save_cache({"n": i, "pad": "x" * 2000})
+
+        rt = threading.Thread(target=reader)
+        rt.start()
+        wt = threading.Thread(target=writer)
+        wt.start()
+        wt.join()
+        stop.set()
+        rt.join()
+        self.assertTrue(seen and all("n" in c for c in seen))  # never a {} from a torn read, never blocked
 
     def test_backoff_grows_has_jitter_and_is_capped(self):
         vals = [remote._backoff(n) for n in range(30)]
@@ -1048,14 +1114,6 @@ class CacheLockContention(unittest.TestCase):
         remote._take_over_stale(self.lock)
         self.assertFalse(self.lock.exists())
         remote._take_over_stale(self.lock)  # already gone: no error
-
-    def test_heartbeat_keeps_a_slow_holder_from_looking_stale(self):
-        with mock.patch.object(remote, "LOCK_HEARTBEAT_S", 0.05):
-            with remote.cache_lock():
-                old = time.time() - 1000
-                os.utime(self.lock, (old, old))
-                time.sleep(0.4)
-                self.assertFalse(remote._lock_stale(self.lock))
 
     def test_torn_file_is_reread_until_whole(self):
         remote.PROBE_FILE.write_text('{"probes": {"a": ', encoding="utf-8")
@@ -1127,6 +1185,110 @@ class CacheLockContention(unittest.TestCase):
         procs = [subprocess.Popen([sys.executable, "-I", "-c", code, scripts, str(remote.PROBE_FILE)]) for _ in range(4)]
         self.assertEqual([p.wait(timeout=120) for p in procs], [0, 0, 0, 0])
         self.assertEqual(remote.load_cache()["n"], 16)
+
+
+class ProbeAllDeadVm(unittest.TestCase):
+    """probe_all / probe_vm: a dead or hung VM cannot stall the others or the lock."""
+
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        p = mock.patch.object(remote, "PROBE_FILE", Path(td.name) / "probe.json")
+        p.start()
+        self.addCleanup(p.stop)
+
+    GOOD = {"free": 300 * GB, "total": 0, "goldens": 544, "dirs": {}}
+
+    def test_vms_are_probed_in_parallel(self):
+        def slow(vm, now):
+            time.sleep(0.4)
+            return dict(self.GOOD)
+
+        with mock.patch.object(remote, "probe_vm", slow):
+            t0 = time.time()
+            out = remote.probe_all(("a", "b", "c"), 1000)
+        self.assertLess(time.time() - t0, 0.9)  # serial would be 1.2 s
+        self.assertEqual(set(out), {"a", "b", "c"})
+        self.assertTrue(all(out.values()))
+
+    def test_a_hung_vm_counts_as_none_after_the_deadline_and_the_rest_answers(self):
+        import threading
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def probe(vm, now):
+            if vm == "dead":
+                release.wait(10)
+                return dict(self.GOOD)
+            return dict(self.GOOD)
+
+        with mock.patch.object(remote, "probe_vm", probe):
+            t0 = time.time()
+            out = remote.probe_all(("civo", "dead"), 1000, wait_s=0.3)
+        self.assertLess(time.time() - t0, 2)
+        self.assertIsNotNone(out["civo"])
+        self.assertIsNone(out["dead"])
+
+    def test_a_raising_probe_is_none_not_an_error(self):
+        def probe(vm, now):
+            if vm == "bad":
+                raise ValueError("boom")
+            return dict(self.GOOD)
+
+        with mock.patch.object(remote, "probe_vm", probe):
+            out = remote.probe_all(("civo", "bad"), 1000)
+        self.assertEqual((out["bad"], out["civo"] is not None), (None, True))
+
+    def test_probe_ssh_is_short_and_single_shot_for_the_dead(self):
+        with mock.patch.object(remote, "ssh", return_value=(255, b"", b"")) as ssh:
+            self.assertIsNone(remote.probe_vm("aws", 1000))
+        kw = ssh.call_args.kwargs
+        self.assertEqual((kw["connect_timeout"], kw["timeout"]), (remote.PROBE_CONNECT_S, remote.PROBE_SSH_TIMEOUT_S))
+        self.assertLessEqual(kw["retries"], 2)
+
+    def test_ssh_does_not_sleep_after_its_last_attempt(self):
+        with mock.patch.object(remote.subprocess, "run", return_value=subprocess.CompletedProcess([], 255, b"", b"x")), \
+                mock.patch.object(remote.time, "sleep") as sleep:
+            self.assertEqual(remote.ssh("civo", "true", check=False, retries=2)[0], 255)
+        self.assertEqual(sleep.call_count, 1)
+
+    def test_probe_is_returned_when_the_cache_write_lock_is_busy(self):
+        out = f"GOLDENS 5\n/dev/root {290 * GB} {252 * GB} {38 * GB} 87% /\n".encode()
+        lock = remote.PROBE_FILE.with_name(remote.PROBE_FILE.name + ".lock")
+        lock.write_text("x", encoding="utf-8")
+        clock = [1000.0]
+        with mock.patch.object(remote, "ssh", return_value=(0, out, b"")), \
+                mock.patch.object(remote.time, "time", lambda: clock[0]), \
+                mock.patch.object(remote.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + 2)), \
+                mock.patch.object(remote, "_lock_stale", lambda p: False):
+            p = remote.probe_vm("civo", 1000)
+        self.assertEqual(p["goldens"], 5)  # no failure: the answer is used, only the write-back is skipped
+        self.assertFalse(remote.PROBE_FILE.exists())
+
+    def test_resolve_once_survives_a_busy_lock_and_a_dead_vm(self):
+        lock = remote.PROBE_FILE.with_name(remote.PROBE_FILE.name + ".lock")
+        lock.write_text("x", encoding="utf-8")  # a hung holder, live pid unknown, not yet old
+        table = {"civo": dict(self.GOOD, probe_t=1000), "aws": None}
+        clock = [1000.0]
+        with mock.patch.object(remote, "AUTO_VMS", ("civo", "aws")), mock.patch.object(remote, "GOLDENS_VMS", ("civo", "aws")), \
+                mock.patch.object(remote, "probe_vm", side_effect=lambda vm, now: table[vm]), \
+                mock.patch.object(remote, "gc_agent_dirs", lambda vm, free, root=None: free), \
+                mock.patch.object(remote.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + 5)), \
+                mock.patch.object(remote.time, "time", lambda: clock[0]), \
+                mock.patch.object(remote, "_lock_stale", lambda p: False):
+            self.assertEqual(remote.resolve_vm("auto", "s-agent-x", "test", 10, True), "civo")
+
+    def test_no_ssh_runs_under_the_lock(self):
+        held = []
+
+        def fake_ssh(vm, cmd, **kw):
+            held.append(remote.PROBE_FILE.with_name(remote.PROBE_FILE.name + ".lock").exists())
+            return 255, b"", b""
+
+        with mock.patch.object(remote, "AUTO_VMS", ("civo", "aws")), mock.patch.object(remote, "ssh", fake_ssh):
+            with self.assertRaises(SystemExit):  # no VM answers: NoRoom, not a lock failure
+                remote.resolve_vm("auto", "s-agent-x", "test", 10, True)
+        self.assertEqual(held, [False, False])
 
 
 class SweepStaleArtifacts(unittest.TestCase):
