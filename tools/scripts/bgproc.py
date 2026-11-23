@@ -245,10 +245,14 @@ def _run_on_desktop(cmd, timeout=None, check=False, capture_output=False, text=N
     return r
 
 
-def mark_bench():
+def mark_bench(full_power=False):
     """Mark this script (and the child scripts it starts) as a benchmark: its game sessions are EXCLUSIVE (pc_gate: it waits until no
-    other session runs and holds every slot, so no screenshot run disturbs its numbers). Call it once, at the start of the script."""
+    other session runs and holds every slot, so no screenshot run disturbs its numbers). Call it once, at the start of the script.
+    `full_power=True` (a bench that measures frame time: pass it from the script's `--full-power` flag) also turns the gate's LOW POWER mode off
+    (EcoQoS, 4 cores, thread and frame caps; pc_gate item 5); the mode each launch ran in is in the `[pc-gate]` line and MCR_PC_POWER."""
     os.environ["MCR_PC_BENCH"] = "1"
+    if full_power:
+        os.environ["MCR_PC_FULL_POWER"] = "1"
 
 
 def _kw(kw):

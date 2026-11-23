@@ -10,7 +10,7 @@
 use mc_core::chunk::Chunk;
 use mc_core::lod_ingest::{ImportPlan, LodIngest};
 use mc_core::lod_seed::SeedInfo;
-use mc_core::lod_seed_src::{thread_count, SeedSource, SeedStats};
+use mc_core::lod_seed_src::{thread_count_env, SeedSource, SeedStats};
 use mc_core::lod_vox::ChunkSnapshot;
 use mc_core::world::World;
 use std::collections::HashMap;
@@ -598,7 +598,7 @@ impl LodClient {
             let sink = ingest.seed_sink();
             sink.set_has_save(self.region_dir.is_some());
             let logical = std::thread::available_parallelism().map_or(1, |n| n.get());
-            let threads = thread_count(threads_setting, logical);
+            let threads = thread_count_env(threads_setting, logical, std::env::var("MC_LOD_SEED_THREADS").ok().as_deref());
             let (tx, rx) = std::sync::mpsc::channel();
             // (`supported()` builds a generator and `stamp()` formats the whole config: both inside `start`, on this thread)
             if let Ok(handle) = std::thread::Builder::new().name("lod-seed-start".into()).spawn(move || drop(tx.send(SeedSource::start(info, sink, threads, SEED_PAUSE)))) {
