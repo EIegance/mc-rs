@@ -112,7 +112,7 @@ pub fn wrong_renderer(s: &Setting, env: Env) -> bool {
 
 /// Whether the button is greyed: the other renderer runs, the toggle it needs is off, or it is the renderer choice of a build without Vulkan.
 pub fn greyed(s: &Setting, env: Env, v: &Values) -> bool {
-    wrong_renderer(s, env) || s.needs.is_some_and(|k| !v.is_on(k)) || s.parent.is_some_and(|k| !v.is_on(k)) || (s.key == "renderer" && !env.vulkan_built)
+    wrong_renderer(s, env) || s.needs.is_some_and(|k| !v.is_on(k)) || (s.key == "renderer" && !env.vulkan_built)
 }
 
 /// The rows of a big page in the order the screen lists them (by category): the visible ones, the partner key of a pair left out.
