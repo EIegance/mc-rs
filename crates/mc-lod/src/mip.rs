@@ -32,6 +32,7 @@ use std::collections::BTreeSet;
 use std::io;
 
 use crate::key::SectionKey;
+use crate::mesh::{neighbor_reach, ALL_FACES};
 use crate::section::{Section, Source};
 use crate::store::LodStore;
 use crate::voxel::{self, Class, ClassTable, Voxel};
@@ -337,6 +338,29 @@ pub fn seal_caves(vox: &mut [Voxel], table: &ClassTable) {
 /// eight children, stored (or removed when it came out empty), and only parents whose stored copy actually changed are carried up, so
 /// an edit that does not alter the coarse view stops early. Returns every key written or removed above the changed ones.
 pub fn update_pyramid(store: &LodStore, changed: &[SectionKey], table: &ClassTable, top_level: u8) -> io::Result<Vec<SectionKey>> {
+    Ok(update_pyramid_reach(store, changed, table, top_level)?.into_iter().map(|e| e.0).collect())
+}
+
+/// The neighbours (bit per face, [`ALL_FACES`] = all) of a mip section whose mesh its rewrite from `old` (what the store held) to `new` can alter: the faces a
+/// changed voxel or fill byte lies within `NEIGHBOR_REACH` layers of (`neighbor_reach`, the rule the level-0 commit uses). A section that was not there, or that
+/// is gone, reaches every neighbour (an absent section reads as open sky, an air one does not). A rewrite that only moved the source or the stamp reaches none.
+fn pyramid_reach(old: Option<&Section>, new: &Section, table: &ClassTable) -> u8 {
+    let Some(old) = old else { return ALL_FACES };
+    if new.is_no_data() || old.is_no_data() {
+        return ALL_FACES;
+    }
+    let mut faces = neighbor_reach(&old.to_dense(), &new.to_dense());
+    // (the mesher reads the fill plane of a neighbour too: a plane that moved reaches like a voxel that did)
+    if faces != ALL_FACES && (old.fill().is_some() || new.fill().is_some()) {
+        let widen = |s: &Section| -> Vec<Voxel> { s.fill_dense(table).into_iter().map(Voxel::from).collect() };
+        faces |= neighbor_reach(&widen(old), &widen(new));
+    }
+    faces
+}
+
+/// [`update_pyramid`] with, for each key written or removed, the neighbours of the same level whose mesh the rewrite can alter ([`pyramid_reach`]): the caller
+/// meshes the key again and only those neighbours (LOD-MEM-D: an ancestor used to queue itself and all six).
+pub fn update_pyramid_reach(store: &LodStore, changed: &[SectionKey], table: &ClassTable, top_level: u8) -> io::Result<Vec<(SectionKey, u8)>> {
     let mut touched = Vec::new();
     let mut level_keys: BTreeSet<SectionKey> = changed.iter().copied().collect();
     while !level_keys.is_empty() {
@@ -365,8 +389,9 @@ pub fn update_pyramid(store: &LodStore, changed: &[SectionKey], table: &ClassTab
                 old.is_none_or(|o| o.version != m.version() || o.source != m.source || o.edges != m.edges())
             };
             if write_needed {
+                let reach = pyramid_reach(base.as_ref(), &m, table);
                 store.put(&m)?;
-                touched.push(p);
+                touched.push((p, reach));
                 next.insert(p);
             }
         }
@@ -378,6 +403,7 @@ pub fn update_pyramid(store: &LodStore, changed: &[SectionKey], table: &ClassTab
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh;
     use crate::testutil::{table, v, GLASS, GRASS, LEAVES, STONE, TALLGRASS, WATER};
     use crate::voxel::pack;
 
@@ -913,6 +939,110 @@ mod tests {
         let third = update_pyramid(&st, &[k], &t, 3).unwrap();
         assert_eq!(third.len(), 3);
         assert_eq!(st.section_count(), 0);
+    }
+
+    /// LOD-MEM-D: the stone floor of the tests below, an L0 section whose parent is the L1 section (1, 0, 1) (its octant x 1, y 0, z 1).
+    fn floor_pair(st: &LodStore, t: &ClassTable) -> (Section, Section) {
+        let k = SectionKey::new(0, 0, 3, 0, 3);
+        // (its east neighbour at level 1 comes from the L0 section next to it)
+        let e = SectionKey::new(0, 0, 4, 0, 3);
+        let f = |key| filled(key, Source::Real, 1, |_, y, _| if y < 10 { v(STONE) } else { 0 }, t);
+        let (a, b) = (f(k), f(e));
+        st.put(&a).unwrap();
+        st.put(&b).unwrap();
+        (a, b)
+    }
+
+    #[test]
+    fn a_new_or_removed_mip_reaches_every_neighbour_and_a_deep_edit_none() {
+        let t = table();
+        let dir = tempfile::tempdir().unwrap();
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        let (mut a, _) = floor_pair(&st, &t);
+        let k = a.key;
+        let first = update_pyramid_reach(&st, &[k, SectionKey::new(0, 0, 4, 0, 3)], &t, 3).unwrap();
+        assert!(!first.is_empty() && first.iter().all(|e| e.1 == ALL_FACES), "sections that were not there reach every neighbour: {first:?}");
+
+        // one voxel above the floor, deep inside the L1 section it lands in (L1 voxel 16, 5, 16): no neighbour is told, at any level
+        a.set(0, 10, 0, v(STONE));
+        a.refresh(&t);
+        st.put(&a).unwrap();
+        let deep = update_pyramid_reach(&st, &[k], &t, 3).unwrap();
+        assert!(!deep.is_empty());
+        assert_eq!(deep[0].0.level(), 1);
+        assert_eq!(deep[0].1, 0, "a change away from every border of the L1 section reaches no neighbour: {deep:?}");
+        assert!(deep.iter().all(|e| e.1 != ALL_FACES), "{deep:?}");
+
+        // the same at the east border of the L1 section (L1 voxel 31): only the east neighbour
+        a.set(31, 10, 10, v(STONE));
+        a.refresh(&t);
+        st.put(&a).unwrap();
+        let edge = update_pyramid_reach(&st, &[k], &t, 3).unwrap();
+        assert_eq!(edge[0].1, 1 << mesh::FACE_EAST, "{edge:?}");
+
+        // removing everything: the mips are gone, every neighbour looks again
+        st.put(&Section::empty(k, Source::Real, 2)).unwrap();
+        let gone = update_pyramid_reach(&st, &[k], &t, 3).unwrap();
+        assert_eq!(gone.len(), 3);
+        // (L3 above the neighbour pair keeps the other half: it is rewritten, not removed)
+        assert!(gone.iter().filter(|e| e.0.level() < 3).all(|e| e.1 == ALL_FACES), "{gone:?}");
+
+        // nothing changed: nothing is noted at all
+        assert!(update_pyramid_reach(&st, &[k], &t, 3).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_keys_of_the_reach_path_are_the_keys_of_the_plain_path() {
+        let t = table();
+        let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (s1, s2) = (LodStore::open(d1.path(), 0).unwrap(), LodStore::open(d2.path(), 0).unwrap());
+        let (mut a1, _) = floor_pair(&s1, &t);
+        let (mut a2, _) = floor_pair(&s2, &t);
+        let keys = [a1.key, SectionKey::new(0, 0, 4, 0, 3)];
+        assert_eq!(update_pyramid(&s1, &keys, &t, 4).unwrap(), update_pyramid_reach(&s2, &keys, &t, 4).unwrap().into_iter().map(|e| e.0).collect::<Vec<_>>());
+        for a in [&mut a1, &mut a2] {
+            a.set(5, 10, 5, v(STONE));
+            a.refresh(&t);
+        }
+        s1.put(&a1).unwrap();
+        s2.put(&a2).unwrap();
+        let plain = update_pyramid(&s1, &[a1.key], &t, 4).unwrap();
+        let reach = update_pyramid_reach(&s2, &[a2.key], &t, 4).unwrap();
+        assert_eq!(plain, reach.iter().map(|e| e.0).collect::<Vec<_>>());
+        // (and the stores end up the same)
+        for k in &plain {
+            assert_eq!(s1.meta(*k).unwrap().version, s2.meta(*k).unwrap().version);
+        }
+    }
+
+    /// The mesh of `n` with `s` on its west side (the other sides absent), as the client's mesh job makes it.
+    fn mesh_west(n: &Section, s: &Section, t: &ClassTable) -> mesh::SectionMesh {
+        let mut sides = [None; 6];
+        sides[mesh::FACE_WEST as usize] = Some(s);
+        mesh::mesh_section_cut(n, &mesh::Neighbors { sides }, t, &|_, _| false)
+    }
+
+    #[test]
+    fn a_neighbour_the_reach_skips_meshes_the_same() {
+        let t = table();
+        let dir = tempfile::tempdir().unwrap();
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        let (mut a, _) = floor_pair(&st, &t);
+        let (k, ke) = (a.key, SectionKey::new(0, 0, 4, 0, 3));
+        update_pyramid_reach(&st, &[k, ke], &t, 3).unwrap();
+        // L1: the section holding `a` and the one east of it
+        let (p, pe) = (k.parent().unwrap(), ke.parent().unwrap());
+        let east = st.get(pe).unwrap().unwrap();
+        let before = mesh_west(&east, &st.get(p).unwrap().unwrap(), &t);
+        assert!(!before.is_empty());
+        // deep edit: the reach says the east neighbour (which has `p` on its west) is not touched; and its mesh agrees
+        a.set(0, 10, 0, v(STONE));
+        a.refresh(&t);
+        st.put(&a).unwrap();
+        let r = update_pyramid_reach(&st, &[k], &t, 3).unwrap();
+        let reach = r.iter().find(|e| e.0 == p).expect("the L1 section changed").1;
+        assert_eq!(reach & (1 << mesh::FACE_EAST), 0);
+        assert!(mesh_west(&east, &st.get(p).unwrap().unwrap(), &t) == before, "the east neighbour's mesh did not move");
     }
 
     #[test]
