@@ -78,13 +78,18 @@ pub const SIDE_SECTION_WORDS: u32 = 1 + mc_lod::mesh::OCC_WORDS as u32;
 /// LK-5: bit 0 of a section's first side word.
 const SIDE_FLAG_OCC: u32 = 1;
 /// Bytes of the per-pass uniform block (see `lod.wgsl` `Frame`).
-pub const UNIFORM_SIZE: usize = 128 + 16 * 9 + 1024 + MASK_WORDS * 4 + crate::fog_curve::PACKED_BYTES + MORPH_BYTES + DITHER_BYTES + ATMOS_BYTES;
-/// ATM-4: the biome atmosphere's block (`Frame.atm`, `crate::atmos`), the last lane of the uniform; zeros while no haze is set.
+pub const UNIFORM_SIZE: usize = 128 + 16 * 9 + 1024 + MASK_WORDS * 4 + crate::fog_curve::PACKED_BYTES + MORPH_BYTES + DITHER_BYTES + SEAM_BYTES + ATMOS_BYTES;
+/// ATM-4: the biome atmosphere's block (`Frame.atm`, `crate::atmos`), the last lane of the uniform (after the seam lane); zeros while no haze is set.
 pub const ATMOS_BYTES: usize = crate::atmos::BYTES;
 /// V2 level morph: the two lanes after the fog curve (`Frame.morph`, `Frame.cover`; `look::MorphLanes`).
 pub const MORPH_BYTES: usize = 32;
 /// V2 thin dither: the four lanes at the end of the block (`Frame.dither`, `Frame.ray0`, `Frame.rayx`, `Frame.rayy`; `look::DitherLanes`).
 pub const DITHER_BYTES: usize = 64;
+/// LOD-SEAM-WATER: the last lane of the block (`Frame.seam`): the outer edge of the real terrain in blocks `[min x, min z, max x, max z]` (the terrain pass' `seam`; zeros = none),
+/// the distance the water's complementary alpha ramp is measured from. [`set_seam_lane`] writes it; [`uniform_bytes_lanes`] leaves zeros.
+pub const SEAM_BYTES: usize = 16;
+/// Where the seam lane starts in the block (the atmosphere block, ATM-4, follows it).
+pub const SEAM_OFFSET: usize = UNIFORM_SIZE - ATMOS_BYTES - SEAM_BYTES;
 /// The distance between the pass slots in the uniform buffer (a multiple of the 256-byte `minUniformBufferOffsetAlignment` limit).
 const UNIFORM_STRIDE: u64 = 10240;
 const _: () = assert!(UNIFORM_STRIDE as usize >= UNIFORM_SIZE && UNIFORM_STRIDE.is_multiple_of(256));
@@ -142,6 +147,9 @@ pub struct LodStats {
     /// LK-5: words of the side buffer in use (sections' occupancy), and how many sections have some.
     pub side_words: u64,
     pub side_sections: u32,
+    /// LOD-FIX-C / P19-5: the side buffer was full: sections that gave their occupancy up to a finer one, and uploads that got none (they draw without AO).
+    pub side_evicted: u64,
+    pub side_dropped: u64,
     pub arenas: u32,
     pub dropped_uploads: u64,
     /// Quads of the sections that passed, before the face culling (`quads` is what was drawn); LOD-G6.
@@ -152,6 +160,9 @@ pub struct LodStats {
     pub hiz_candidates: u32,
     pub hiz_hidden: u32,
 }
+
+/// LOD-GPU-COST (diagnostics for the frame log): the resident quads, the quads the GPU selection drew (a few frames ago) and the quads of the sections it passed, of the last opaque pass.
+pub static LOG_QUADS: [std::sync::atomic::AtomicU64; 3] = [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
 
 /// How a pass may break and reopen the rendering scope it records in (LOD-G1: the second phase is compute work, which cannot run inside one). `end` ends the
 /// scope on the pass' command buffer; `resume` opens it again on the same targets, keeping the colour and the depth (`LOAD`), with the multisampled
@@ -274,6 +285,25 @@ struct Layer {
     capacity: u64,
 }
 
+/// LOD-FIX-C / P19-5: which section gives its side data up for a new one of level `new_level` when the side buffer is full: the coarsest one, and only one strictly
+/// coarser than the newcomer (the AO of a far coarse section is the least visible; equals would only swap one patch for another). Ties: the smallest key, so
+/// the choice does not depend on the hash map's order. None: nothing is coarser, the newcomer goes without.
+fn pick_side_victim(cands: impl Iterator<Item = (u64, u8)>, new_level: u8) -> Option<u64> {
+    cands.filter(|&(_, l)| l > new_level).max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0))).map(|(k, _)| k)
+}
+
+/// A section whose side data waits for a range ([`Inner::side_wait`]).
+struct SideWait {
+    key: u64,
+    level: u8,
+    /// The renderer's serial when it started to wait (it gives up after [`SIDE_WAIT_SERIALS`]).
+    since: u64,
+    occupancy: Box<[u32; mc_lod::mesh::OCC_WORDS]>,
+}
+
+/// How many frames an upload's side data waits for a retiring range before the section goes without (the ranges retire after `FRAMES_IN_FLIGHT`).
+const SIDE_WAIT_SERIALS: u64 = 2 * FRAMES_IN_FLIGHT + 2;
+
 struct Sec {
     origin: [i64; 3],
     level: u8,
@@ -322,6 +352,13 @@ struct Inner {
     /// LK-5: the side data of the sections (occupancy for the ambient occlusion), sub-allocated like the arenas (frees held back `FRAMES_IN_FLIGHT`).
     side: HostBuffer,
     side_alloc: RangeAlloc,
+    /// LOD-FIX-C / P19-5: sections whose side data was taken away for a finer one when the side buffer was full, and uploads that got none at all (no AO): the counters
+    /// of the debug line.
+    side_evicted: u64,
+    side_dropped: u64,
+    /// LOD-FIX-C: uploads that found the side buffer full and caused an eviction: their occupancy waits for the victim's range to retire (frames in flight may still read
+    /// it), then [`Inner::fill_side_waiting`] gives them the data.
+    side_wait: Vec<SideWait>,
     /// LK-5: the ambient occlusion strength of the frame lane (`set_ambient_occlusion`).
     ao: bool,
     /// LK-6: the plant cards of the finest level are drawn (`set_distant_plants`); the cards' range comes from the plan's focal length.
@@ -365,6 +402,8 @@ struct Inner {
     hiz: bool,
     /// The last two-phase pass' camera and range, and the number of times the renderer was cleared (a change is a cut).
     hiz_last: Option<((f64, f64, f64), f64, u64)>,
+    /// Level hysteresis (LOD-FIX-C): the camera (x, z) the level walk measures from, dragged by [`cull::leash_step`].
+    walk_cam: std::cell::Cell<Option<[f64; 2]>>,
     hiz_epoch: u64,
     hiz_share: f32,
     /// The section table as the CPU keeps it, the slots changed since the last copy to the GPU, free and unused slots.
@@ -521,10 +560,21 @@ pub fn uniform_bytes_lanes(
     for v in dither.sel.iter().chain(dither.ray0.iter()).chain(dither.rayx.iter()).chain(dither.rayy.iter()) {
         b.extend_from_slice(&v.to_le_bytes());
     }
+    // the seam lane: zeros here (see `set_seam_lane`)
+    b.extend_from_slice(&[0u8; SEAM_BYTES]);
     // the biome atmosphere's block (ATM-4): the frame's, or zeros
     b.extend_from_slice(&crate::atmos::current().to_bytes());
     debug_assert_eq!(b.len(), UNIFORM_SIZE);
     b
+}
+
+/// Writes the seam lane of a block made by [`uniform_bytes_lanes`] (LOD-SEAM-WATER); `None` leaves the zeros (no real terrain: the shader keeps its old rules).
+pub fn set_seam_lane(block: &mut [u8], rect: Option<[f32; 4]>) {
+    let Some(r) = rect else { return };
+    let at = SEAM_OFFSET;
+    for (i, v) in r.iter().enumerate() {
+        block[at + i * 4..at + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
 }
 
 /// The level morph is off unless `MC_LOD_MORPH=1` (V2-4: the coarse tops lie at the mean ground now, the morph aimed at the mip's rounded-up top; development: the A/B of
@@ -645,6 +695,9 @@ impl LodRenderer {
             clip: HostBuffer::new(device, (TINT_CLIP_WORDS * 4) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "lod tint clipmap")?,
             side: HostBuffer::new(device, SIDE_WORDS as u64 * 4, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "lod side data")?,
             side_alloc: RangeAlloc::new(SIDE_WORDS),
+            side_evicted: 0,
+            side_dropped: 0,
+            side_wait: Vec::new(),
             ao: false,
             plants: false,
             tables_ready: false,
@@ -672,6 +725,7 @@ impl LodRenderer {
             face_cull: std::env::var("MC_LOD_NO_FACECULL").map_or(true, |v| v != "1"),
             hiz: std::env::var("MC_LOD_NO_HIZ").map_or(true, |v| v != "1"),
             hiz_last: None,
+            walk_cam: std::cell::Cell::new(None),
             hiz_epoch: 0,
             hiz_share: std::env::var("MC_LOD_HIZ_SHARE").ok().and_then(|v| v.parse().ok()).unwrap_or(cull::HIZ_SCREEN_SHARE),
             gpu,
@@ -919,7 +973,16 @@ impl LodRenderer {
         }
         let scope = Scope { end: &|| nf.end_scope(), resume: &|| nf.resume_scope() };
         match self.record(nf.cmd, nf.target.slot, nf.serial, nf.target.extent, nf.target.color_format, nf.target.samples, p, atlas, Some(&scope)) {
-            Ok(s) => s,
+            Ok(s) => {
+                // (the frame log's counters, `main.rs`: the opaque layer's pass)
+                if p.layer == 0 {
+                    use std::sync::atomic::Ordering::Relaxed;
+                    LOG_QUADS[0].store(s.resident_quads, Relaxed);
+                    LOG_QUADS[1].store(s.quads, Relaxed);
+                    LOG_QUADS[2].store(s.quads_all, Relaxed);
+                }
+                s
+            }
             Err(e) => {
                 eprintln!("[render-vk] lod: the pass could not be recorded: {e}");
                 LodStats::default()
@@ -950,14 +1013,22 @@ impl Inner {
         if mc_lod::zoom::enabled() {
             let f = mc_lod::zoom::factor_of_proj(f64::from(proj[5]));
             if f > 1.0 {
-                let base = f64::from(s.focal_px);
-                s.focal_px = (base * f) as f32;
-                // (H1: the load-in `too_coarse` test judges by the zoom the applied plan was made for, if that is smaller than the frame's: a node the plan
-                // keeps as a leaf is never hidden, and a plan whose cone was cut to its node budget does not hide what it could not refine)
-                s.too_coarse_focal_px = (base * f.min(f64::from(s.plan_factor).max(1.0))) as f32;
+                s = s.zoomed(f);
             }
         }
         s
+    }
+
+    /// Level hysteresis (LOD-FIX-C): moves the walk's camera along with the real one ([`cull::leash_step`]) and returns its offset from it (x, z). Both passes of a
+    /// frame and the CPU path call it with the same camera and get the same answer. `MC_LOD_HYST=0` turns it off (a zero offset).
+    fn walk_offset(&self, cam: (f64, f64, f64)) -> [f32; 2] {
+        if std::env::var_os("MC_LOD_HYST").is_some_and(|v| v == "0") {
+            self.walk_cam.set(None);
+            return [0.0; 2];
+        }
+        let w = cull::leash_step(self.walk_cam.get(), [cam.0, cam.2]);
+        self.walk_cam.set(Some(w));
+        [(w[0] - cam.0) as f32, (w[1] - cam.2) as f32]
     }
 
     /// V2 thin dither: the selection the walk runs with this frame: the frame's ([`Inner::frame_select`], L5), with the dither off for `MC_LOD_DITHER=0` (the
@@ -1248,6 +1319,7 @@ impl Inner {
 
     fn remove(&mut self, key: u64) {
         self.pending_quads.retain(|p| p.key != key);
+        self.side_wait.retain(|w| w.key != key);
         if let Some(s) = self.sections.remove(&key) {
             for (l, part) in s.parts.iter().enumerate() {
                 if part.count > 0 {
@@ -1387,7 +1459,7 @@ impl Inner {
             }
         }
         let born = (self.start.elapsed().as_secs_f64() * 16.0) as u32;
-        let side = if solid.is_empty() { None } else { occupancy.and_then(|o| self.alloc_side(o)) };
+        let side = if solid.is_empty() { None } else { occupancy.and_then(|o| self.alloc_side(key, o, level)) };
         let mut entry = cull::with_skirts(cull::pack_entry(origin, level, sp, wp, born, faces), skirts);
         if let Some((first, _)) = side {
             entry[cull::SIDE_WORD] = first;
@@ -1402,16 +1474,91 @@ impl Inner {
     }
 
     /// LK-5: room for a section's side data in the side buffer, written (the flags word and the occupancy). None when the buffer is full or the write fails.
-    fn alloc_side(&mut self, occupancy: &[u32; mc_lod::mesh::OCC_WORDS]) -> Option<(u32, u32)> {
-        let first = self.side_alloc.alloc(SIDE_SECTION_WORDS)?;
+    /// LOD-FIX-C / P19-5: a full buffer no longer drops the occupancy silently (the section would draw with no AO at all, a visible unshaded patch): the side data of a
+    /// coarser section is taken away instead ([`Inner::evict_side`]: the coarsest ones show the least AO), and only when no coarser one is left the section goes without,
+    /// counted and logged.
+    fn alloc_side(&mut self, key: u64, occupancy: &[u32; mc_lod::mesh::OCC_WORDS], level: u8) -> Option<(u32, u32)> {
+        let Some(first) = self.side_alloc.alloc(SIDE_SECTION_WORDS) else {
+            if self.evict_side(level) {
+                // (the victim's range retires after the frames in flight; the newcomer's data goes in then: `fill_side_waiting`)
+                self.side_wait.push(SideWait { key, level, since: self.serial, occupancy: Box::new(*occupancy) });
+            } else {
+                self.note_side_dropped(level);
+            }
+            return None;
+        };
+        self.write_side(first, occupancy).then_some((first, SIDE_SECTION_WORDS))
+    }
+
+    fn note_side_dropped(&mut self, level: u8) {
+        self.side_dropped += 1;
+        if self.side_dropped.is_power_of_two() {
+            eprintln!("[render-vk] lod: the side buffer is full ({} of {} words, {} evicted): {} level-{level} sections drew without AO so far", self.side_alloc.live(), SIDE_WORDS, self.side_evicted, self.side_dropped);
+        }
+    }
+
+    /// Writes the flags word and the occupancy of a section's side range; on a failure the (never published) range is given back.
+    fn write_side(&mut self, first: u32, occupancy: &[u32; mc_lod::mesh::OCC_WORDS]) -> bool {
         let head = [SIDE_FLAG_OCC];
         let runs = [(first as u64 * 4, &head[..]), ((first as u64 + 1) * 4, &occupancy[..])];
         if let Err(e) = self.side.write_words(runs) {
             eprintln!("[render-vk] lod: the side data of a section could not be written: {e}");
             self.side_alloc.free_now(first, SIDE_SECTION_WORDS);
-            return None;
+            return false;
         }
-        Some((first, SIDE_SECTION_WORDS))
+        true
+    }
+
+    /// Sets the side word of a resident section's entry (a queued upload's too).
+    fn set_side_word(&mut self, key: u64, slot: u32, word: u32) {
+        if let Some(p) = self.pending_quads.iter_mut().find(|p| p.key == key) {
+            p.entry[cull::SIDE_WORD] = word;
+        } else if let Some(mut e) = self.shadow.get(slot as usize).copied() {
+            e[cull::SIDE_WORD] = word;
+            self.set_entry(slot, e);
+        }
+    }
+
+    /// LOD-FIX-C: gives the sections that waited for a retiring range their side data (called after the allocator's `release_upto`). A section that is gone, replaced
+    /// or already has data is forgotten; one that waited for [`SIDE_WAIT_SERIALS`] frames goes without AO (counted).
+    fn fill_side_waiting(&mut self) {
+        if self.side_wait.is_empty() {
+            return;
+        }
+        for w in std::mem::take(&mut self.side_wait) {
+            let Some(sec) = self.sections.get(&w.key) else { continue };
+            if sec.level != w.level || sec.side.is_some() {
+                continue;
+            }
+            let slot = sec.slot;
+            match self.side_alloc.alloc(SIDE_SECTION_WORDS) {
+                Some(first) => {
+                    if self.write_side(first, &w.occupancy) {
+                        if let Some(sec) = self.sections.get_mut(&w.key) {
+                            sec.side = Some((first, SIDE_SECTION_WORDS));
+                        }
+                        self.set_side_word(w.key, slot, first);
+                    }
+                }
+                None if self.serial.saturating_sub(w.since) > SIDE_WAIT_SERIALS => self.note_side_dropped(w.level),
+                None => self.side_wait.push(w),
+            }
+        }
+    }
+
+    /// LOD-FIX-C / P19-5: frees the side data of the coarsest resident section that is coarser than `new_level` ([`pick_side_victim`]); false when there is none. The
+    /// victim draws without AO from the next table copy on (its entry's side word is cleared, also in a queued upload). The range retires after the frames in
+    /// flight like every other free (a frame still reading the victim's old entry never sees the newcomer's occupancy).
+    fn evict_side(&mut self, new_level: u8) -> bool {
+        let cands = self.sections.iter().filter(|(_, s)| s.side.is_some()).map(|(&k, s)| (k, s.level));
+        let Some(victim) = pick_side_victim(cands, new_level) else { return false };
+        let Some(sec) = self.sections.get_mut(&victim) else { return false };
+        let Some((first, len)) = sec.side.take() else { return false };
+        let slot = sec.slot;
+        self.side_alloc.free_after(first, len, self.serial);
+        self.set_side_word(victim, slot, cull::NO_SIDE);
+        self.side_evicted += 1;
+        true
     }
 
     fn stats(&self) -> LodStats {
@@ -1420,6 +1567,8 @@ impl Inner {
             resident_quads: self.resident_quads,
             side_words: self.side_alloc.live() as u64,
             side_sections: self.sections.values().filter(|s| s.side.is_some()).count() as u32,
+            side_evicted: self.side_evicted,
+            side_dropped: self.side_dropped,
             arenas: (self.layers[0].arenas.len() + self.layers[1].arenas.len()) as u32,
             dropped_uploads: self.dropped,
             ..LodStats::default()
@@ -1493,6 +1642,7 @@ impl Inner {
         self.serial = self.serial.max(serial);
         let release = self.serial.saturating_sub(FRAMES_IN_FLIGHT);
         self.side_alloc.release_upto(release);
+        self.fill_side_waiting();
         for l in &mut self.layers {
             for a in &mut l.arenas {
                 a.alloc.release_upto(release);
@@ -1614,6 +1764,7 @@ impl Inner {
             self.hiz_last = None;
         }
         let sel = self.walk_select(&p.proj);
+        let walk_off = self.walk_offset(p.cam);
         let cull_pass = CullPass {
             planes: frustum.planes().map(|pl| pl.map(|v| v as f32)),
             cam_floor,
@@ -1627,6 +1778,7 @@ impl Inner {
             face_cull: self.face_cull,
             hiz: hiz_pass.clone(),
             card_range: self.card_band(p.cam, &sel).1,
+            walk_off,
         };
         self.plans[frame_slot][layer] = Plan {
             serial,
@@ -1665,7 +1817,8 @@ impl Inner {
         let pipeline = self.pipeline(color_format, samples, layer, indirect)?;
         let offset = ((slot % SLOTS) * 2 + layer) as u64 * UNIFORM_STRIDE;
         let sel = self.walk_select(&p.proj);
-        let block = uniform_bytes_lanes(p, self.window, &self.mask, self.ring, self.ao, self.card_band(p.cam, &sel), self.point_end(p.cam), &self.morph_lanes(p.cam, &sel), &self.dither_lanes(p, extent, &sel));
+        let mut block = uniform_bytes_lanes(p, self.window, &self.mask, self.ring, self.ao, self.card_band(p.cam, &sel), self.point_end(p.cam), &self.morph_lanes(p.cam, &sel), &self.dither_lanes(p, extent, &sel));
+        set_seam_lane(&mut block, self.seam);
         self.uniform.write(offset, &block)?;
         let full = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent };
         let bind_common = |d: &ash::Device, layout: vk::PipelineLayout, set: vk::DescriptorSet| unsafe {
@@ -1731,6 +1884,7 @@ impl Inner {
         let frustum = Frustum::new(&p.proj, &p.model_view);
         let (cam_floor, cam_frac) = pass::split_camera(p.cam);
         let sel = self.walk_select(&p.proj);
+        let walk_off = self.walk_offset(p.cam);
         let walk = CullPass {
             planes: [[0.0; 4]; 6],
             cam_floor,
@@ -1744,6 +1898,7 @@ impl Inner {
             face_cull: self.face_cull,
             hiz: cull::HizPass::default(),
             card_range: self.card_band(p.cam, &sel).1,
+            walk_off,
         };
         let max2 = p.max_distance * p.max_distance;
         let card_range = walk.card_range;
@@ -1900,15 +2055,15 @@ mod tests {
         };
         let b = uniform_bytes(&p, [-5, 7], &new_mask());
         assert_eq!(b.len(), UNIFORM_SIZE);
-        assert_eq!(UNIFORM_SIZE, 9488 + 128 + 32 + 64 + 128, "the fog curve's 8 vec4 follow the cover mask (L1 playtest 1115), then the level morph's two lanes and the thin dither's four (V2), then the atmosphere's eight (ATM-4)");
+        assert_eq!(UNIFORM_SIZE, 9488 + 128 + 32 + 64 + 128, "the fog curve's 8 vec4 follow the cover mask (L1 playtest 1115), then the level morph's two lanes and the thin dither's four (V2), then the seam lane (LOD-SEAM-WATER), then the atmosphere's eight (ATM-4)");
         // L1: the curve's points travel in the block with the curve mode (zeros otherwise)
-        let at = UNIFORM_SIZE - ATMOS_BYTES - DITHER_BYTES - MORPH_BYTES - crate::fog_curve::PACKED_BYTES;
+        let at = UNIFORM_SIZE - ATMOS_BYTES - SEAM_BYTES - DITHER_BYTES - MORPH_BYTES - crate::fog_curve::PACKED_BYTES;
         assert!(b[at..].iter().all(|&x| x == 0));
         let curved = DrawParams { fog: Fog { mode: crate::terrain::pass::FogMode::Curve, ..p.fog }, ..p };
         let cb = uniform_bytes(&curved, [-5, 7], &new_mask());
         assert_eq!(&cb[at..at + crate::fog_curve::PACKED_BYTES], &crate::fog_curve::current().pack_bytes()[..]);
         // V2: the morph lanes follow the fog curve, the thin dither's lanes end the block; zeros unless given
-        let mat = UNIFORM_SIZE - ATMOS_BYTES - DITHER_BYTES - MORPH_BYTES;
+        let mat = UNIFORM_SIZE - ATMOS_BYTES - SEAM_BYTES - DITHER_BYTES - MORPH_BYTES;
         assert!(b[mat..].iter().all(|&x| x == 0));
         let lanes = look::morph_lanes(2.0, 771.0, 5, Some([-512, -512, 512, 512]), 0.0, 0.0);
         let mb = uniform_bytes_morph(&p, [-5, 7], &new_mask(), false, false, (0.0, 0.0), 0.0, &lanes);
@@ -1925,10 +2080,19 @@ mod tests {
         assert!(dl.sel[1] > 0.0, "the lanes are on: {dl:?}");
         let db = uniform_bytes_lanes(&p, [-5, 7], &new_mask(), false, false, (0.0, 0.0), 0.0, &lanes, &dl);
         assert_eq!(db[..mat + MORPH_BYTES], mb[..mat + MORPH_BYTES]);
-        let dat = UNIFORM_SIZE - ATMOS_BYTES - DITHER_BYTES;
+        let dat = UNIFORM_SIZE - ATMOS_BYTES - SEAM_BYTES - DITHER_BYTES;
         let dlane = |i: usize| f32::from_le_bytes(db[dat + 4 * i..dat + 4 * i + 4].try_into().unwrap());
         let want: Vec<f32> = dl.sel.iter().chain(dl.ray0.iter()).chain(dl.rayx.iter()).chain(dl.rayy.iter()).copied().collect();
         assert_eq!((0..16).map(dlane).collect::<Vec<f32>>(), want);
+        // LOD-SEAM-WATER: the seam lane ends the block, zeros until `set_seam_lane` writes the rect
+        assert!(b[SEAM_OFFSET..SEAM_OFFSET + SEAM_BYTES].iter().all(|&x| x == 0));
+        let mut sb = b.clone();
+        set_seam_lane(&mut sb, None);
+        assert_eq!(sb, b, "no rect: unchanged");
+        set_seam_lane(&mut sb, Some([-32.0, -48.0, 96.0, 112.0]));
+        let sl = |i: usize| f32::from_le_bytes(sb[SEAM_OFFSET + 4 * i..SEAM_OFFSET + 4 * i + 4].try_into().unwrap());
+        assert_eq!([sl(0), sl(1), sl(2), sl(3)], [-32.0, -48.0, 96.0, 112.0]);
+        assert_eq!(sb[..SEAM_OFFSET], b[..SEAM_OFFSET]);
         // LK-5: the ambient occlusion lane follows the look lane (x = 1 with the option on; `MC_LOD_AO=0` is not set in the tests)
         let ao_at = 128 + 16 * 8;
         assert_eq!(f32::from_le_bytes(b[ao_at..ao_at + 4].try_into().unwrap()), 0.0);
@@ -1945,7 +2109,7 @@ mod tests {
         assert_eq!((at(&b, 1), at(&b, 2)), (0.0, 0.0), "off: no band");
         // the cull block (LOD-G1: the occlusion fields follow the arena segments)
         assert_eq!(cull::CULL_UNIFORM_BYTES, 560);
-        assert_eq!(cull::CullPass { planes: [[0.0; 4]; 6], cam_floor: [0; 3], cam_frac: [0.0; 3], slots: 0, layer: 0, arenas: 0, max_distance: 1.0, select: Selection::default(), segs: [[0; 2]; MAX_LAYER_ARENAS], face_cull: true, hiz: cull::HizPass::default(), card_range: 0.0 }.to_bytes().len(), 560);
+        assert_eq!(cull::CullPass { planes: [[0.0; 4]; 6], cam_floor: [0; 3], cam_frac: [0.0; 3], slots: 0, layer: 0, arenas: 0, max_distance: 1.0, select: Selection::default(), segs: [[0; 2]; MAX_LAYER_ARENAS], face_cull: true, hiz: cull::HizPass::default(), card_range: 0.0, walk_off: [0.0; 2] }.to_bytes().len(), 560);
         // the window lanes: after proj, mv, fog colour, fog, misc, cam
         let at = 128 + 16 * 6;
         assert_eq!(i32::from_le_bytes(b[at..at + 4].try_into().unwrap()), -5);
@@ -1960,6 +2124,33 @@ mod tests {
         // the camera lane holds the floored block position
         let at = 128 + 16 * 3;
         assert_eq!(f32::from_le_bytes(b[at..at + 4].try_into().unwrap()), 1.0);
+    }
+
+    #[test]
+    fn a_full_side_buffer_gives_the_coarsest_sections_data_to_a_finer_one() {
+        let cands = [(10u64, 1u8), (11, 3), (12, 3), (13, 0), (14, 2)];
+        assert_eq!(pick_side_victim(cands.into_iter(), 0), Some(11), "the coarsest, ties by the smallest key");
+        assert_eq!(pick_side_victim(cands.into_iter().rev(), 0), Some(11), "whatever the iteration order");
+        assert_eq!(pick_side_victim(cands.into_iter(), 2), Some(11), "a level-2 newcomer takes from the level-3 ones");
+        assert_eq!(pick_side_victim(cands.into_iter(), 3), None, "nothing coarser than level 3: the newcomer goes without, it never swaps with an equal");
+        assert_eq!(pick_side_victim(std::iter::empty(), 0), None, "no section has side data");
+        assert_eq!(pick_side_victim([(1u64, 0u8), (2, 0)].into_iter(), 0), None, "all as fine as the newcomer");
+    }
+
+    #[test]
+    fn freeing_one_sections_side_range_leaves_room_for_the_next() {
+        // the bookkeeping `evict_side` + `alloc_side` run: a full allocator, the victim's range freed after the frames in flight, the newcomer then gets exactly that range
+        let mut a = RangeAlloc::new(3 * SIDE_SECTION_WORDS);
+        let ranges: Vec<u32> = (0..3).map(|_| a.alloc(SIDE_SECTION_WORDS).unwrap()).collect();
+        assert_eq!(a.alloc(SIDE_SECTION_WORDS), None, "full");
+        a.free_after(ranges[1], SIDE_SECTION_WORDS, 7);
+        assert_eq!(a.alloc(SIDE_SECTION_WORDS), None, "the victim's range is held back while frames in flight may read it");
+        a.release_upto(6);
+        assert_eq!(a.alloc(SIDE_SECTION_WORDS), None, "not yet retired");
+        a.release_upto(7);
+        assert_eq!(a.alloc(SIDE_SECTION_WORDS), Some(ranges[1]));
+        assert_eq!(a.alloc(SIDE_SECTION_WORDS), None, "full again: one eviction, one newcomer");
+        assert_eq!(a.live(), 3 * SIDE_SECTION_WORDS);
     }
 
     #[test]

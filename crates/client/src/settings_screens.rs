@@ -104,20 +104,50 @@ fn store_words(map: &HashMap<String, String>, env: Env) -> HashMap<&'static str,
     mc_settings::SETTINGS.iter().filter(|s| s.view == View::Store).map(|s| (s.key, store_word(s, map.get(s.key).map(String::as_str), env))).collect()
 }
 
+/// What the last world (or server connection) opened in this run applied: the extension options and the store words at that moment. `None`
+/// until a world opens. The next-world line compares against it, so a change a world already applied no longer waits for "the next world".
+type WorldBase = (ext_options::ExtOptions, HashMap<&'static str, Option<String>>);
+static WORLD_BASE: std::sync::Mutex<Option<WorldBase>> = std::sync::Mutex::new(None);
+
+/// A world or a server connection opens now: every next-world option as it stands is applied, so the line "Applies to the next world" starts over
+/// from these words.
+pub fn world_applied() {
+    // (unit tests share the process-wide options and edit them in parallel: a world a test opens is not a baseline for the others)
+    if cfg!(test) {
+        return;
+    }
+    *WORLD_BASE.lock().unwrap_or_else(|e| e.into_inner()) = Some(world_base_now());
+}
+
+/// The words as they stand now (what a world opened now applies).
+fn world_base_now() -> WorldBase {
+    let env = env();
+    (ext_options::current(), settings_store::with(|st| store_words(st.map(), env)))
+}
+
 /// The keys changed in this run that only a restart applies, and the ones only the next world applies. Every row counts, whichever part of the
-/// client holds its word: the extension options against their start, the other store rows against the file as it was when the game opened.
+/// client holds its word: the extension options against their start (restart) or against the last opened world (next world), the other store
+/// rows against the file as it was when the game opened (restart) or when the last world opened (next world).
 fn pending() -> (Vec<&'static str>, Vec<&'static str>) {
+    let base = WORLD_BASE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    pending_since(base)
+}
+
+/// [`pending`] with the words of the last opened world given (`None`: no world opened in this run, the start's words count).
+fn pending_since(base: Option<WorldBase>) -> (Vec<&'static str>, Vec<&'static str>) {
     let mut restart = gfx_options::pending_restart();
     restart.extend(ext_options::pending_restart());
-    let (start, now) = (ext_options::start(), ext_options::current());
-    let mut world: Vec<&'static str> = settings_store::keys_applying(Apply::NextWorld).into_iter().filter(|k| ext_options::KEYS.contains(k) && start.get(k) != now.get(k)).collect();
+    let now = ext_options::current();
+    let world_ext = base.as_ref().map_or_else(ext_options::start, |b| b.0);
+    let mut world: Vec<&'static str> = settings_store::keys_applying(Apply::NextWorld).into_iter().filter(|k| ext_options::KEYS.contains(k) && world_ext.get(k) != now.get(k)).collect();
     let env = env();
     let (was, is) = settings_store::with(|st| (store_words(st.start_map(), env), store_words(st.map(), env)));
-    for s in mc_settings::SETTINGS.iter().filter(|s| s.view == View::Store && was.get(s.key) != is.get(s.key)) {
+    let was_world = base.map_or_else(|| was.clone(), |b| b.1);
+    for s in mc_settings::SETTINGS.iter().filter(|s| s.view == View::Store) {
         match s.apply {
-            Apply::Restart => restart.push(s.key),
-            Apply::NextWorld => world.push(s.key),
-            Apply::Live => {}
+            Apply::Restart if was.get(s.key) != is.get(s.key) => restart.push(s.key),
+            Apply::NextWorld if was_world.get(s.key) != is.get(s.key) => world.push(s.key),
+            _ => {}
         }
     }
     (restart, world)

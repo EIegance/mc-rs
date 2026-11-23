@@ -129,3 +129,58 @@ fn the_deep_view_message_is_two_bytes_and_never_a_bounds_echo() {
     assert!(p2::decode_bounds(&p2::encode_bounds(WorldBounds::TALL)).is_some());
     assert!(!V2Link::default().deep_view);
 }
+
+fn one_player_net(hardening: bool) -> Net {
+    let mut n = Net::new(3, 10, 0);
+    n.net_mode = true;
+    n.hardening = hardening;
+    n.players.push(crate::ServerPlayer::new(1, 1, "Alice".to_string(), 0));
+    n
+}
+
+/// Audit 1122 #5: with `server-hardening` a repeated REGISTER of the channel and the echo of bounds that are active already no longer poke the pass throttle every
+/// tick; the first REGISTER, the first echo and a repeat after the gap work as before; with it off nothing changes.
+#[test]
+fn with_hardening_a_repeated_register_and_a_repeated_echo_do_not_poke_the_pass_every_tick() {
+    let reg = mc_net::ench_channel::register_list(&["MCRS|Skin", p2::CHANNEL]);
+    let mut n = one_player_net(true);
+    n.ticks = 1000;
+    n.proto2_register(0, Some(&reg));
+    assert!(n.players[0].v2.registered, "the first REGISTER at join is free");
+    // the first repeat is taken (it counts from the join's toggle tick, long ago) and starts the gap
+    n.ticks += 1;
+    n.players[0].v2.last_key = Some((0, 0, 0, 1));
+    n.proto2_register(0, Some(&reg));
+    assert!(n.players[0].v2.last_key.is_none());
+    for i in 1..crate::hardening::DEEP_TOGGLE_GAP {
+        n.players[0].v2.last_key = Some((0, 0, 0, 1));
+        n.ticks += 1;
+        n.proto2_register(0, Some(&reg));
+        assert!(n.players[0].v2.last_key.is_some(), "a repeat {i} ticks after is ignored");
+    }
+    n.ticks += 1;
+    n.players[0].v2.last_key = Some((0, 0, 0, 1));
+    n.proto2_register(0, Some(&reg));
+    assert!(n.players[0].v2.last_key.is_none(), "a repeat after the gap is taken");
+    // a toggle right after the join's REGISTER is not held up (the client sends it at join)
+    let mut j = one_player_net(true);
+    j.ticks = 5;
+    j.proto2_register(0, Some(&reg));
+    j.proto2_message(0, Some(&[p2::VERSION, p2::DEEP_VIEW_FLAG]));
+    assert!(j.players[0].v2.deep_view);
+
+    // the echo
+    for hardening in [true, false] {
+        let mut n = one_player_net(hardening);
+        n.proto2_register(0, Some(&reg));
+        n.players[0].v2.told = WorldBounds::TALL;
+        let echo = p2::encode_bounds(WorldBounds::TALL);
+        n.proto2_message(0, Some(&echo));
+        assert_eq!(n.players[0].v2.active, Some(WorldBounds::TALL), "the first echo activates");
+        n.players[0].v2.sent.insert((1, 1), 1);
+        n.players[0].v2.last_key = Some((0, 0, 0, 1));
+        n.proto2_message(0, Some(&echo));
+        assert_eq!(n.players[0].v2.sent.len(), usize::from(hardening), "hardening {hardening}: a second echo of the same bounds {}", if hardening { "is ignored" } else { "resends as vanilla" });
+        assert_eq!(n.players[0].v2.last_key.is_some(), hardening);
+    }
+}

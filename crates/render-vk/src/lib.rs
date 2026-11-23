@@ -30,6 +30,7 @@ pub mod present;
 pub mod shaders;
 pub mod studio;
 pub mod terrain;
+pub mod uma;
 
 pub use caps::{Caps, Tier, TierRequest};
 pub use device::Device;

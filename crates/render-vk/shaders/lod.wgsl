@@ -65,6 +65,8 @@ struct Frame {
     ray0: vec4<f32>,
     rayx: vec4<f32>,
     rayy: vec4<f32>,
+    // LOD-SEAM-WATER: the outer edge of the real terrain in world blocks (min x, min z, max x, max z; the terrain pass' `seam`), zeros = none
+    seam: vec4<f32>,
     // ATM-4 (the biome atmosphere's Full fog, `parts/atmos.wgsl`): the haze block, the last of the uniform; zeros (density 0) = the output is what it was without it
     atm: Atmos,
 }
@@ -134,6 +136,9 @@ const NO_SIDE: u32 = 0xFFFFFFFFu;
 const PLANT_STATE: u32 = 497u;
 const JITTER_XZ: f32 = 0.5 / 15.0;
 const JITTER_Y: f32 = 0.2 / 15.0;
+// lod-fix-e: a card's height at the end of the plants' band (a share of a block), and how far its texel contrast flattens toward the tile's mean colour there
+const CARD_FAR_HEIGHT: f32 = 0.4;
+const CARD_FLATTEN: f32 = 0.7;
 
 var<immediate> pc: Pc;
 
@@ -322,8 +327,12 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32, ro
             jz = f32((q.x >> 20u) & 15u) * JITTER_XZ - 0.25;
             jy = f32((q.y >> 24u) & 15u) * JITTER_Y - 0.2;
         }
+        // lod-fix-e (far tall grass): toward the end of the plants' band a card sinks (its height shrinks to CARD_FAR_HEIGHT of a block at the band's end) so that no tall flat
+        // shape stands over the ground tint that takes over; `card_height_scale` in look.rs is the same curve
+        let card_t = select(0.0, smoothstep(frame.ao.y, frame.ao.z, max(abs(centre.x), abs(centre.z))), frame.ao.z > 0.0);
+        let card_hs = 1.0 - (1.0 - CARD_FAR_HEIGHT) * card_t;
         p[0] = x + tt + jx;
-        p[1] = y + cv + jy;
+        p[1] = y + cv * card_hs + jy;
         p[2] = z + select(tt, 1.0 - tt, second) + jz;
     }
     // GP-1 R1 / LK-1: a water surface (mc-lod mesh.rs FLAG_WATER_TOP) lies below the top of its voxel: at level 0 by 1/9 of a block, as vanilla's fluid
@@ -682,8 +691,25 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     let dx = dpdx(in.uvb);
     let dy = dpdy(in.uvb);
     let edge = frame.win.z;
-    if (column_cut(in.cpos) && !(frame.misc.w >= 0.5 && in.face == 1u && water_overlap(in.cpos, in.rel))) {
-        discard;
+    // LOD-SEAM-WATER: the share of the water's alpha this fragment keeps (1 = all); under real columns it ramps 1 -> 0 over the SEAM_WATER_BAND blocks inside the real terrain's edge
+    var water_k = 1.0;
+    if (column_cut(in.cpos)) {
+        // (only a water top stays under a real column; the real water's own alpha ramps the other way, terrain.wgsl)
+        if (frame.misc.w < 0.5 || in.face != 1u) {
+            discard;
+        }
+        var kept = false;
+        if (frame.seam.z > frame.seam.x) {
+            let d = min(min(in.cpos.x - frame.seam.x, frame.seam.z - in.cpos.x), min(in.cpos.y - frame.seam.y, frame.seam.w - in.cpos.y));
+            if (d < SEAM_WATER_BAND) {
+                kept = true;
+                water_k = seam_water_weight(d);
+            }
+        }
+        // (a column beside a hole inside the covered area, not at its edge: the thin overlap that keeps the sea floor from showing through the cut)
+        if (!kept && !water_overlap(in.cpos, in.rel)) {
+            discard;
+        }
     }
     // V2 thin dither: the pixels of the level band that the other level of the pair owns
     if (!dither_keep(in.role, in.rel.xz, in.qd.z, in.clip.xy)) {
@@ -868,6 +894,11 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
             }
         }
     }
+    if (is_card && frame.ao.z > 0.0) {
+        // lod-fix-e: the card's blades lose contrast toward the tile's mean colour as the ground's plant-cover tint takes over (the same smoothstep), so the far field reads as one tone
+        let cw = smoothstep(frame.ao.y, frame.ao.z, max(abs(in.rel.x), abs(in.rel.z)));
+        col = vec4<f32>(mix(col.rgb, avg.rgb, cw * CARD_FLATTEN), col.a);
+    }
     // the tint (kinds 1..3 from the clipmap, the others from the biome table)
     var tint_rgb = vec3<f32>(1.0);
     if (kind >= 1u && kind <= 3u) {
@@ -944,7 +975,7 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
             a = 1.0;
         }
     } else {
-        a = water.a;
+        a = water.a * water_k;
     }
     // (the terrain's fog function, every mode: `parts/lod_fog.wgsl`)
     let f = fog_keep(u32(frame.fog.x + 0.5), frame.fog.y, frame.fog.z, frame.fog.w, fog_dist(in.rel));

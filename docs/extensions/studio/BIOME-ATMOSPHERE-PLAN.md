@@ -176,3 +176,6 @@ Order: ATM-1 -> ATM-2 -> ATM-3 -> ATM-5 (the user can build atmospheres now) -> 
     terrain, far field, sky and haze take the game's night blue). **The preview's particles are drawn by a GPU pass now** (the game's `ParticlePass` in a forward-depth mode
     over the Studio's scene), not painted by egui. **"Add from preset" stays empty**: a preset is copied in with no biomes attached (decision 5 stands). Done in ATM-5
     (`docs/decisions/pending/atm-5.md`).
+13. (User 2026-11-21, fog) **"Most opaque" (`fog.max_opacity`) is the maximum fog thickness**: 0.2 = an always see-through haze, 1.0 = the haze can fully hide distant land. **The
+    distance is set by the Density, not by this.** Done in STUDIO-ATM-FIX (`docs/decisions/pending/studio-atm-fix.md`): `simple_tier` puts the fog end where the optical depth
+    reaches 3 (`start + 3 / density`) and caps the haze share at `max_opacity`; the game's linear fog hides what lies past its end, so a low cap also keeps the end near the game's own.

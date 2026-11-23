@@ -91,6 +91,8 @@ mod far_ring_bench;
 #[cfg(test)]
 mod far_ring_tests;
 #[cfg(test)]
+mod tracker_moved_tests;
+#[cfg(test)]
 mod fix_traveller_tests;
 #[cfg(test)]
 mod portal_death_tests;
@@ -228,6 +230,8 @@ pub struct ServerPlayer {
     /// ROBUST-NET: the outbox of a socket connection reached [`MAX_TICK_OUTBOX`] inside one tick; what came after was dropped and the socket layer
     /// closes the connection at its next write (`disconnect.overflow`).
     pub send_overflow: bool,
+    /// ROBUST-NET (audit 1122 #7): the bytes of packets that are not chunk data in the outbox since it was last emptied (counted against [`MAX_TICK_ANSWER_OUTBOX`]).
+    pub answer_bytes: usize,
     /// The bytes handed to the socket and not yet written at the end of the last flush (set by the transport; the far ring keeps it small so a real
     /// chunk is not queued behind far data).
     pub write_backlog: usize,
@@ -279,11 +283,22 @@ pub struct ServerPlayer {
     /// [`hardening::VOX_EDIT_GAP`] / [`hardening::VOICE_GAP`] ticks).
     pub vox_edit_tick: i32,
     pub voice_change_tick: i32,
+    /// VOICE: the player's REGISTER listed `MCRS|Voice` (kept with voice off, so an Open to LAN that starts the relay later can register it), and a State
+    /// change that the one-per-second gate held back from the broadcast (flushed by `voice_publish`).
+    pub voice_listed: bool,
+    pub voice_state_pending: bool,
     pub art_action_tick: i32,
+    /// `server-hardening` (audit 1122 #1): the tick of the player's last Guards-tab patrol edit (at most one per [`hardening::VOX_EDIT_GAP`] ticks).
+    pub vox_patrol_tick: i32,
+    /// `server-hardening` (audit 1122 #3): the ticks of the player's last art upload start and My Art listing.
+    pub art_begin_tick: i32,
+    pub art_list_tick: i32,
     /// `server-hardening`: the tick of the last accepted Proto2 deep-view toggle, and the tab completions answered in the tick `tab_tick`.
     pub deep_toggle_tick: i32,
     pub tab_tick: i32,
     pub tab_count: u8,
+    /// `server-hardening` (audit 1122 #6): the REGISTER messages of the connection taken so far.
+    pub register_count: u8,
     /// `MCRS|Vox.Enter` (A3-4): the client listed it, so it is sent Title kind 2 (the village entered); the throttle of those titles.
     pub vox_enter: Option<crate::vox_net::EnterTracker>,
     /// The client lists `MCRS|Vox.Setup`: it draws the Ledger setup screen (2026-11-15).
@@ -318,6 +333,8 @@ pub struct ServerPlayer {
     /// ENCH-5: the last anvil quote line sent to a vanilla client as chat and the tick it was sent (at most one line a second).
     pub ench_quote_text: String,
     pub ench_quote_tick: i32,
+    /// The newest quote line held back by that limit with the window it belongs to; sent once the window is over (`ench_quote_flush`).
+    pub ench_quote_pending: Option<(i32, String)>,
     pub skin: Option<Vec<u8>>,
     pub skin_uploads: u8,
     /// `MCRS|Proto2` (WG-D5): the protocol v2 negotiation and the band sections this client has (see `proto2_net`).
@@ -390,6 +407,7 @@ impl ServerPlayer {
             disconnected: false,
             closed_at: None,
             send_overflow: false,
+            answer_bytes: 0,
             write_backlog: 0,
             interaction: Default::default(),
             menu_tracked: vec![None; 45],
@@ -411,10 +429,16 @@ impl ServerPlayer {
             vox_registered: false,
             vox_edit_tick: i32::MIN / 2,
             voice_change_tick: i32::MIN / 2,
+            voice_listed: false,
+            voice_state_pending: false,
             art_action_tick: i32::MIN / 2,
+            vox_patrol_tick: i32::MIN / 2,
+            art_begin_tick: i32::MIN / 2,
+            art_list_tick: i32::MIN / 2,
             deep_toggle_tick: i32::MIN / 2,
             tab_tick: i32::MIN / 2,
             tab_count: 0,
+            register_count: 0,
             vox_enter: None,
             vox_setup: false,
             vox_station: false,
@@ -435,6 +459,7 @@ impl ServerPlayer {
             fb_hidden: Default::default(),
             ench_quote_text: String::new(),
             ench_quote_tick: i32::MIN,
+            ench_quote_pending: None,
             skin: None,
             skin_uploads: 0,
             v2: Default::default(),
@@ -458,6 +483,9 @@ pub const MAX_PLUGIN_PAYLOAD: usize = 32766;
 /// ROBUST-NET: the most bytes a socket player's outbox may gather inside one tick (a login chunk burst is some MB; 1001 queued big answers are
 /// hundreds). Past it the connection is closed with "disconnect.overflow" and nothing more is kept for it.
 pub const MAX_TICK_OUTBOX: usize = 64 * 1024 * 1024;
+/// ROBUST-NET (audit 1122 #7): the most bytes of one tick's packets other than chunk data (51, 56): answers, plugin messages, chat. A request that is answered with far
+/// more than it cost (a listing, a tab completion) forced 64 MB of allocation a tick per connection before the overflow kick; a real tick sends well under 1 MB of these.
+pub const MAX_TICK_ANSWER_OUTBOX: usize = 8 * 1024 * 1024;
 
 /// A dimension waiting out of the server's world slot (see [`Net::other`]).
 pub struct OtherDimension {
@@ -963,14 +991,15 @@ impl Net {
             })
             .collect();
         // the maps are the dimensions' common storage: a holder is the very player object, wherever it is
+        // (only the players some map has a holder for are looked up by `tickHolder`, and only what it reads of them is kept)
         world.foreign_map_players = if world.maps.is_empty() {
             Vec::new()
         } else {
             self.players
                 .iter()
-                .filter(|p| p.dim != world.dimension)
+                .filter(|p| p.dim != world.dimension && world.map_has_holder(p.eid, p.network_id))
                 .filter_map(|p| match self.others.iter().find(|o| o.world.dimension == p.dim)?.world.entity_map.get(&p.eid) {
-                    Some(mc_core::entity::Entity::Player(pl)) => Some((**pl).clone()),
+                    Some(mc_core::entity::Entity::Player(pl)) => Some(mc_core::world::maps::MapPlayerView::of(pl)),
                     _ => None,
                 })
                 .collect()
@@ -985,10 +1014,14 @@ impl Net {
             return;
         }
         let dim = world.dimension;
-        for p in self.players.iter().filter(|p| p.dim != dim) {
-            if let Some(e) = self.others.iter().find(|o| o.world.dimension == p.dim).and_then(|o| o.world.entity_map.get(&p.eid)) {
-                world.refresh_ghost_player(p.network_id, e);
-            }
+        let away: Vec<(i32, &mc_core::entity::Entity)> = self
+            .players
+            .iter()
+            .filter(|p| p.dim != dim)
+            .filter_map(|p| Some((p.network_id, self.others.iter().find(|o| o.world.dimension == p.dim).and_then(|o| o.world.entity_map.get(&p.eid))?)))
+            .collect();
+        if !away.is_empty() {
+            world.refresh_ghost_players(&away);
         }
     }
 
@@ -1096,9 +1129,19 @@ impl Net {
         let p = &mut self.players[player];
         if self.net_mode {
             // ROBUST-NET: the 2 MB limit of the socket layer is measured after a write, so within one tick the outbox of a socket player had no bound
-            if !p.memory && p.outbox.len() + bytes.len() > MAX_TICK_OUTBOX {
-                p.send_overflow = true;
-                return;
+            if !p.memory {
+                if p.outbox.is_empty() {
+                    // (emptied since the last packet: by the end-of-tick write or a mid-tick flush)
+                    p.answer_bytes = 0;
+                }
+                let chunk = id == 51 || id == 56;
+                if p.outbox.len() + bytes.len() > MAX_TICK_OUTBOX || (!chunk && p.answer_bytes + bytes.len() > MAX_TICK_ANSWER_OUTBOX) {
+                    p.send_overflow = true;
+                    return;
+                }
+                if !chunk {
+                    p.answer_bytes += bytes.len() + 1;
+                }
             }
             p.outbox.push(id);
             p.outbox.extend_from_slice(bytes);

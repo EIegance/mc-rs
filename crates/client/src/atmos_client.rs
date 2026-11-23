@@ -643,6 +643,10 @@ impl AtmosClient {
         self.logged = Some(true);
         self.sim.clear();
         self.started = false;
+        // (the fade states are keyed by profile index: the new set's profile N must not start from the old profile N's)
+        self.fog = FogBlender::default();
+        self.fog_params = None;
+        self.prev_fog_params = None;
         self.resolved_bands = mc_core::client_bands::generation();
         self.loaded = Some(loaded);
         self.set = Some(Arc::new(set));

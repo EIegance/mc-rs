@@ -58,6 +58,8 @@ pub(super) struct Out {
     /// Creepers that blew up / that were killed first.
     pub exploded: usize,
     pub shot: usize,
+    /// VOX-HOUSE-SAFETY counters at the end: refuges chosen, door-break alerts, swings, far-side cells.
+    pub house: [u64; 4],
 }
 
 pub(super) fn monster(w: &mut World, kind: MobKind, x: f64, y: f64, z: f64, raid_skeletons: bool) -> u64 {
@@ -146,6 +148,34 @@ fn complex_terrain(w: &mut World) {
     house(w);
 }
 
+thread_local! {
+    /// The second house of VOX-HOUSE-SAFETY for the tests of this thread (the `*_with_a_refuge` reports).
+    static HOUSE2: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
+    /// (no first answer, no refuge) of VOX-HOUSE-SAFETY for the scenarios of this thread (the A/B of its parts).
+    static VARIANT: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
+}
+
+/// A second plank house (interior x -26..-20, z -3..3) with a registered door at (-19, 61, 0) that opens east, to the village (VOX-HOUSE-SAFETY, `DEFEND_HOUSE2=1`).
+fn house_west(w: &mut World) {
+    for x in -27..=-19 {
+        for z in -4..=4 {
+            for y in 61..=64 {
+                if y == 64 || x == -19 || x == -27 || z == -4 || z == 4 {
+                    put(w, x, y, z, 5, 0);
+                }
+            }
+        }
+    }
+    put(w, -19, 61, 0, 64, 0);
+    put(w, -19, 62, 0, 64, 8);
+    let a = w.villages.list[0];
+    let d = w.villages.new_door(crate::village::VillageDoor::new(-19, 61, 0, -1, 0, 0));
+    w.villages.village_add_door(a, d);
+}
+
 pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
     let mut rng = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32_D192_ED03);
     let mut w = village_world();
@@ -164,6 +194,15 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
     if scn == Scn::House {
         house(&mut w);
     }
+    // (`DEFEND_HOUSE2=1`: VOX-HOUSE-SAFETY, a second plank house west of the village with a registered door: the refuge of the villagers of the east house)
+    if std::env::var("DEFEND_HOUSE2").is_ok() || HOUSE2.with(std::cell::Cell::get) {
+        house_west(&mut w);
+    }
+    VARIANT.with(|v| {
+        let (na, nr) = v.get();
+        let m = &mut w.vox.as_mut().unwrap().rt.menace;
+        (m.no_answer, m.no_refuge) = (na, nr);
+    });
     // (`DEFEND_OFF=1`: the A/B run, every rule of vox-guard-defend-2 off)
     if std::env::var("DEFEND_OFF").is_ok() {
         w.vox.as_mut().unwrap().rt.menace.off = true;
@@ -410,6 +449,7 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
         }
     }
     out.crater = w.vox.as_ref().map_or(0, |v| v.rt.menace.recorded);
+    out.house = w.vox.as_ref().map_or([0; 4], |v| [v.rt.menace.refuged, v.rt.menace.door_breaks, v.rt.menace.swings, v.rt.menace.fled_far]);
     out.villagers_dead = vids.iter().filter(|&&v| !alive(&w, v)).count();
     out.guards_dead = gids.iter().filter(|&&g| !alive(&w, g)).count();
     out.near_dead = low.len();
@@ -420,7 +460,7 @@ pub(super) fn scenario(scn: Scn, seed: u64, limit: i64) -> Out {
 
 fn line(name: &str, seed: u64, o: &Out) -> String {
     format!(
-        "{name} seed {seed}: villagers dead {} guards dead {} near-dead {} cleared {:?} left {} idle {} stuck {} crater {} boom {} shot {} | {}",
+        "{name} seed {seed}: villagers dead {} guards dead {} near-dead {} cleared {:?} left {} idle {} stuck {} crater {} boom {} shot {} hs {:?} | {}",
         o.villagers_dead,
         o.guards_dead,
         o.near_dead,
@@ -431,6 +471,7 @@ fn line(name: &str, seed: u64, o: &Out) -> String {
         o.crater,
         o.exploded,
         o.shot,
+        o.house,
         o.deaths.iter().take(3).map(|d| d.replace(" died @", "@").replace("nearest monster ", "m ").replace("nearest guard ", "g ").replace(" away", "")).collect::<Vec<_>>().join(" | ")
     )
 }
@@ -480,6 +521,41 @@ fn voxdefend_report_night() {
 #[test]
 fn voxdefend_report_complex() {
     report("complex", Scn::Complex, 4500);
+}
+
+/// VOX-HOUSE-SAFETY: the same scenarios with a second house for the villagers of the infested one to go to.
+#[test]
+fn voxdefend_report_house_with_a_refuge() {
+    HOUSE2.with(|c| c.set(true));
+    report("house+refuge", Scn::House, 3000);
+}
+
+#[test]
+fn voxdefend_report_complex_with_a_refuge() {
+    HOUSE2.with(|c| c.set(true));
+    report("complex+refuge", Scn::Complex, 4500);
+}
+
+/// VOX-HOUSE-SAFETY: which part of it moves the numbers: the scenarios with the first answer off, the refuge off, both off (5 seeds each).
+#[test]
+fn voxdefend_report_house_safety_parts() {
+    let Ok(_) = std::env::var("DEFEND_REPORT") else { return };
+    let mut lines = vec![];
+    for (scn_name, scn, limit, h2) in [("creeper", Scn::Creeper, 4500, false), ("complex", Scn::Complex, 4500, false), ("complex+refuge", Scn::Complex, 4500, true), ("house+refuge", Scn::House, 3000, true)] {
+        for (name, na, nr) in [("all", false, false), ("no-answer", true, false), ("no-refuge", false, true), ("neither", true, true)] {
+            HOUSE2.with(|c| c.set(h2));
+            VARIANT.with(|v| v.set((na, nr)));
+            let (mut vd, mut left, mut boom) = (0, 0, 0);
+            for seed in 1..=5u64 {
+                let o = scenario(scn, seed, limit);
+                vd += o.villagers_dead;
+                left += o.left.len();
+                boom += o.exploded;
+            }
+            lines.push(format!("{scn_name} {name}: villagers dead {vd} left {left} boom {boom}"));
+        }
+    }
+    panic!("REPORT\n{}", lines.join("\n"));
 }
 
 #[test]

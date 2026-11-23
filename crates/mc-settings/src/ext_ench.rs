@@ -7,6 +7,17 @@ use crate::ext::{ExtKey, ExtKind};
 
 pub const FILE_NAME: &str = "enchanting-rework.properties";
 
+/// The defaults version a new file is written with (`# defaults-version=N`); raise it with each entry added to [`OLD_DEFAULTS`].
+pub const DEFAULTS_VERSION: u32 = 2;
+
+/// Keys whose default changed: `(key, old default, defaults version that introduced the new one)`; none yet (see `ext_vox::OLD_DEFAULTS`).
+pub const OLD_DEFAULTS: &[(&str, &str, u32)] = &[];
+
+/// The default of `key` in the current schema.
+pub fn default_of(key: &str) -> Option<String> {
+    keys().into_iter().find(|k| k.key == key).map(|k| k.default)
+}
+
 /// The comment block at the top of the file.
 pub const HEADER: &str = "# Enchanting rework parameters (an extension; read when enchanting-rework is on in server.properties). Flat key=value, one per line.\n\
 # Every key is listed with its default and a comment; a missing key is added with its default on start.\n";

@@ -324,6 +324,9 @@ pub fn end_session() {
 
 /// Once a frame from the main loop: starts the engine while the mic test is on (and `voice_enabled`), stops it when it is not, and hands it the
 /// push-to-talk key, the settings and the listener's player choices. With the feature off this is one settings lookup.
+///
+/// `view` builds the game's view (every other player's place, the roster): it is called only when the sync is due, never on the frames in between
+/// (V6 of the voice audit 1122: it walked the whole entity map every frame, voice on or off).
 pub fn frame(ctx: &Ctx, view: impl FnOnce() -> Option<WorldView>, no_screen: bool) {
     // (the keys come from `key_event` at the moment of the key; the rest of this (settings, roster, places, the server's state) follows the game at
     // `SYNC_EVERY` of real time, not once per frame: 800 times a second was 800 clones and locks. A change of `no_screen` is not waited for.)
@@ -348,7 +351,7 @@ pub fn frame(ctx: &Ctx, view: impl FnOnce() -> Option<WorldView>, no_screen: boo
         load_mic_name(&ctx.game_dir);
     });
     // (the server's address keys the player choices; the roster feeds the Players tab)
-    let (places, roster, server) = match view {
+    let (places, roster, server) = match view() {
         Some(v) => (v.places, Some(v.roster), v.server),
         None => (Default::default(), None, String::new()),
     };

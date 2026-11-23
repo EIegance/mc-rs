@@ -27,6 +27,9 @@ pub struct FogParams {
 /// The fog end never goes below this many blocks (a very dense profile still leaves a sane GL fog range).
 pub const MIN_FAR: f32 = 4.0;
 
+/// The optical depth at which the haze has closed in (`1 - e^-3`, 95 % of the view): where the density puts the fog end.
+pub const HAZE_DEPTH: f32 = 3.0;
+
 /// What the Simple tier asks of the game's own linear fog (ATM-3): a tint of the fog and sky colour, a nearer fog end, and how far the sky takes the haze.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SimpleFog {
@@ -43,12 +46,15 @@ pub struct SimpleFog {
 /// below the camera does not show from above (the Full tier does show it).
 pub fn simple_tier(p: &FogParams, cam_y: f32, far: f32) -> SimpleFog {
     let rho = (p.density * (-(p.falloff * (cam_y - p.base_y)).clamp(-80.0, 80.0)).exp()).clamp(0.0, 1.0);
-    // the optical depth at which the haze has taken `max_opacity` of the view
-    let l = -(1.0 - p.max_opacity.clamp(0.0, 0.999)).ln();
-    let far_atm = (p.start + l / rho.max(1e-6)).max(MIN_FAR);
-    let end = far.min(far_atm);
-    // the haze share at the fog's end (it ends at `far_atm` at the latest, where the share is `max_opacity`)
-    let mix = if rho <= 0.0 { 0.0 } else { (1.0 - (-rho * (end - p.start).max(0.0)).exp()).min(p.max_opacity.clamp(0.0, 1.0)) };
+    let cap = p.max_opacity.clamp(0.0, 1.0);
+    // the density sets the distance: the haze closes in at a fixed optical depth (`HAZE_DEPTH`) behind the clear start
+    let far_atm = (p.start + HAZE_DEPTH / rho.max(1e-6)).max(MIN_FAR);
+    let full = far.min(far_atm);
+    // `max_opacity` is the thickest the haze gets (USER DECISION 2026-11-21). The game's linear fog hides what lies past its end, so a thin haze
+    // (a low cap) keeps the end near the game's own, and only a cap of 1 brings it all the way to the density's
+    let end = (far - (far - full) * cap).max(MIN_FAR.min(far));
+    // the haze share at the fog's end: the optical depth's, never above the cap
+    let mix = if rho <= 0.0 { 0.0 } else { (1.0 - (-rho * (end - p.start).max(0.0)).exp()).min(cap) };
     SimpleFog { color: p.color, mix, far: end, sky_tint: p.sky_tint }
 }
 
@@ -219,12 +225,12 @@ mod tests {
 
     #[test]
     fn simple_tier_uniform_haze() {
-        let p = params();
-        // falloff 0: the same at any height; the end is where the haze has taken max_opacity: 8 + ln(10) / 0.05
+        // the density sets the distance, the cap the thickness: cap 1, falloff 0: the same at any height, the end where the depth is HAZE_DEPTH
+        let p = FogParams { max_opacity: 1.0, ..params() };
         for y in [-20.0, 70.0, 250.0] {
-            let s = simple_tier(&p, y, 1000.0);
-            assert!((s.far - (8.0 + 10f32.ln() / 0.05)).abs() < 1e-3, "{s:?}");
-            assert!((s.mix - 0.9).abs() < 1e-4);
+            let s = simple_tier(&p, y, 160.0);
+            assert!((s.far - (8.0 + HAZE_DEPTH / 0.05)).abs() < 1e-3, "{s:?}");
+            assert!((s.mix - (1.0 - (-HAZE_DEPTH).exp())).abs() < 1e-4, "{s:?}");
             assert_eq!((s.color, s.sky_tint), (p.color, 0.5));
         }
         // a far end inside the haze's own: the share is the optical depth's
@@ -233,6 +239,27 @@ mod tests {
         // a far end inside the clear start: nothing
         let s = simple_tier(&p, 70.0, 6.0);
         assert!(s.mix == 0.0 && s.far == 6.0);
+    }
+
+    #[test]
+    fn simple_tier_cap_is_the_thickness_not_the_distance() {
+        // user decision 2026-11-21: "Most opaque" is the maximum fog thickness; the density sets the distance
+        let thin = simple_tier(&FogParams { max_opacity: 0.2, ..params() }, 70.0, 160.0);
+        let thick = simple_tier(&FogParams { max_opacity: 1.0, ..params() }, 70.0, 160.0);
+        assert!(thin.mix <= 0.2 + 1e-6 && thin.mix > 0.15, "{thin:?}");
+        assert!(thick.mix > 0.9, "{thick:?}");
+        // a thin haze leaves the game's own end (it hides what lies behind) nearly where it is: it never fogs the land in at 11 blocks
+        assert!(thin.far > 130.0 && thick.far < 80.0, "{thin:?} {thick:?}");
+        // the thicker the cap, the nearer the end and the denser the haze, both monotone
+        let mut last = (f32::MAX, 0.0f32);
+        for cap in [0.05, 0.2, 0.5, 0.9, 1.0] {
+            let s = simple_tier(&FogParams { max_opacity: cap, ..params() }, 70.0, 160.0);
+            assert!(s.far <= last.0 + 1e-4 && s.mix >= last.1 - 1e-6, "cap {cap}: {s:?}");
+            last = (s.far, s.mix);
+        }
+        // the density moves the distance at a fixed cap
+        let dense = simple_tier(&FogParams { max_opacity: 1.0, density: 0.1, ..params() }, 70.0, 160.0);
+        assert!(dense.far < thick.far);
     }
 
     #[test]
@@ -256,7 +283,7 @@ mod tests {
     #[test]
     fn simple_tier_layer_seen_from_above_is_thin() {
         // exponential falloff: dense at base_y 60, the camera 80 blocks above it
-        let p = FogParams { density: 0.2, base_y: 60.0, falloff: 0.25, start: 0.0, ..params() };
+        let p = FogParams { density: 0.2, base_y: 60.0, falloff: 0.25, start: 0.0, max_opacity: 1.0, ..params() };
         let below = simple_tier(&p, 60.0, 160.0);
         let above = simple_tier(&p, 140.0, 160.0);
         assert!(below.far < 25.0 && below.mix > 0.85, "{below:?}");
