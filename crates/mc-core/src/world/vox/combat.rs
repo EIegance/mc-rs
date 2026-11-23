@@ -384,7 +384,8 @@ impl World {
         let mut searches = 0;
         for c in cands {
             // (VOX-GUARD-DEFEND-2: a monster inside an infested house is known from the village's scan: no sight needed)
-            let far = c.dist > SENSE_THROUGH_WALLS && !self.vox_menace_house_mob(c.id);
+            // (VOX-FIGHT-RB23: the board's assignment needs no sight: the village's scan knows where it is)
+            let far = c.dist > SENSE_THROUGH_WALLS && !c.assigned && !self.vox_menace_house_mob(c.id);
             if far && !self.mob_can_see_cached(e, l, c.id) {
                 // (VOX-GUARD-TACTICS: an archer takes a creeper it cannot see from here when a cell with a line of sight exists)
                 if !(kit && self.vox_vantage_pickable(e, ax, c.id, c.dist)) {
@@ -788,15 +789,9 @@ impl World {
         let at_feet = |p: (f64, f64, f64), r: f64| (p.0 - e.x).hypot(p.2 - e.z) <= r && (p.1 - e.y).abs() < CONTACT_DY;
         let Some((ax_, ay, az, ..)) = attacker.and_then(|a| self.target_body(a)) else { return true };
         let hit_at_feet = at_feet((ax_, ay, az), CONTACT);
-        if at_feet(cur, CONTACT_HOLD) {
-            // (test variant 8: a weaker attacker at the feet is struck first)
-            if !ab::on(8) && hit_at_feet {
-                let hp = match attacker.and_then(|a| self.entity_map.get(&a)) {
-                    Some(Entity::PathMob(a)) => a.living.health,
-                    _ => cur_hp,
-                };
-                return hp >= cur_hp;
-            }
+        // (test variant 8: the target is held within the sword's reach only)
+        let _ = cur_hp;
+        if at_feet(cur, if ab::on(8) { CONTACT_HOLD } else { 2.0 }) {
             return true;
         }
         !hit_at_feet
@@ -864,6 +859,14 @@ impl World {
         let every = ab::on(ab::STRIKE);
         if !is_guard(ax) || !self.vox_menace_on() || (!every && (self.time + e.id as i64) % 4 != 0) {
             return None;
+        }
+        // (test variant 16: only on the way to a target that is not at the guard's feet)
+        if every && !ab::on(16) {
+            if let Some((tx, ty, tz, ..)) = self.target_body(target) {
+                if (tx - e.x).hypot(tz - e.z) <= CONTACT_HOLD && (ty - e.y).abs() < CONTACT_DY {
+                    return None;
+                }
+            }
         }
         let yaw = f64::from(l.head_yaw).to_radians();
         let (fx, fz) = (-yaw.sin(), yaw.cos());

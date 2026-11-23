@@ -141,7 +141,9 @@ pub fn assign(threats: &[Threat], guards: &[BGuard], unreach: impl Fn(u64, u64) 
                     None => Some((cost, g.id, gi)),
                     Some(cur) => {
                         let c = &threats[cur];
-                        let donor = !at_feet(g, c) && (count(&on, cur) >= 2 || (t.vill_d + DONOR_GAIN < c.vill_d && !bow_need(c)) || (bow_need(t) && !bow_need(c)));
+                        // (one of two on a threat moves only while it is still on its way: not engaged yet)
+                        let pair = count(&on, cur) >= 2 && flat(g.pos, c.pos) > 2.0 * CONTACT_HOLD;
+                        let donor = !at_feet(g, c) && (pair || (t.vill_d + DONOR_GAIN < c.vill_d && !bow_need(c)) || (bow_need(t) && !bow_need(c)));
                         donor.then_some((cost + DONOR_COST, g.id, gi))
                     }
                 }
