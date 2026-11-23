@@ -271,7 +271,7 @@ impl Net {
                 let (dx, dz) = (b.x - b.prev_x, b.z - b.prev_z);
                 // a walker's step pushes the part it walks into, away from it
                 let speed = (dx * dx + dz * dz).sqrt();
-                (speed > 0.02).then(|| ([b.x, b.y + b.height as f64 * 0.3, b.z], [dx * 0.6, 0.02, dz * 0.6]))
+                (speed > 0.02).then_some(([b.x, b.y + b.height as f64 * 0.3, b.z], [dx * 0.6, 0.02, dz * 0.6]))
             })
             .collect();
         for (at, dv) in bumps {
