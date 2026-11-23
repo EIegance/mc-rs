@@ -208,6 +208,9 @@ struct MeshResult {
     thread: String,
     /// Wall nanoseconds the job took (read, neighbours, mesh).
     ns: u64,
+    /// The request sequence number of the job that made it (`LodView::request`; 0 from `mesh_job` itself): a result older than the latest request of its
+    /// section is dropped, so a late result of an earlier job can never replace a newer one (the versions are content hashes, they have no order).
+    seq: u64,
 }
 
 /// Counters for the debug line and the tests.
@@ -306,6 +309,9 @@ pub struct LodView {
     pending_meshes: FxMap<SectionKey, MeshResult>,
     /// Whether the mesh workers are held back because `pending_meshes` is more than two updates' worth.
     meshes_paused: bool,
+    /// The sequence number of the latest mesh request of each section (see `MeshResult::seq`); pruned to the queued and resident sections.
+    mesh_seq: FxMap<SectionKey, u64>,
+    seq_clock: u64,
     /// LOD memory audit M2: nodes of the plan whose region file the store's budget deleted and whose plan lists no section yet: they are not "ready and
     /// empty" (the coarser ancestor stays drawn) until a plan lists sections for them again.
     evicted_nodes: FxSet<Node>,
@@ -374,6 +380,8 @@ impl LodView {
             leaves: FxSet::default(),
             plan_leaves: Vec::new(),
             pending_meshes: FxMap::default(),
+            mesh_seq: FxMap::default(),
+            seq_clock: 0,
             meshes_paused: false,
             evicted_nodes: FxSet::default(),
             ready_nodes: FxSet::default(),
@@ -601,6 +609,7 @@ impl LodView {
         self.plans.cancel_queued();
         self.queued.clear();
         self.pending_meshes.clear();
+        self.mesh_seq.clear();
         self.evicted_nodes.clear();
         self.plan_leaves.clear();
         if std::mem::take(&mut self.meshes_paused) {
@@ -685,7 +694,10 @@ impl LodView {
         let prio = self.prio_of(key, cam);
         self.stats.mesh_jobs += 1;
         let (store, cache) = (self.store.clone(), self.sections.clone());
-        self.meshes.submit_tagged(prio, key.raw(), move || mesh_job(&store, &cache, key));
+        self.seq_clock += 1;
+        let seq = self.seq_clock;
+        self.mesh_seq.insert(key, seq);
+        self.meshes.submit_tagged(prio, key.raw(), move || MeshResult { seq, ..mesh_job(&store, &cache, key) });
     }
 
     /// LOD-KEEP-DETAIL: puts the queued mesh jobs in order for the camera's new place without dropping them (only the jobs of sections that are neither in the plan
@@ -796,13 +808,22 @@ impl LodView {
             if !self.mesh_threads.contains(&r.thread) {
                 self.mesh_threads.insert(r.thread.clone());
             }
+            // (a result of an earlier job than the latest request of its section: a job of before a cancel that ran on; never replaces what a later job made)
+            if self.mesh_seq.get(&r.key).is_some_and(|&latest| r.seq != 0 && r.seq < latest) {
+                continue;
+            }
             if !(self.wanted_set.contains(&Node::of_key(r.key)) || self.layers.contains(r.key)) {
+                self.mesh_seq.remove(&r.key);
                 self.queued.remove(&r.key);
                 self.redo.remove(&r.key);
                 continue;
             }
             // (a result of a section that waits already is replaced: the later one was made from the later data. Versions are content hashes, no order)
             self.pending_meshes.insert(r.key, r);
+        }
+        if self.mesh_seq.len() > 2 * (self.layers.len() + self.queued.len()) + 1024 {
+            let (layers, queued) = (&self.layers, &self.queued);
+            self.mesh_seq.retain(|k, _| queued.contains(k) || layers.contains(*k));
         }
         let (max_uploads, max_bytes) = if v22() { (MAX_UPLOADS, MAX_UPLOAD_BYTES) } else { (LEGACY_MAX_UPLOADS, LEGACY_MAX_UPLOAD_BYTES) };
         let spent = Instant::now();
@@ -1172,7 +1193,7 @@ fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshR
     let t0 = Instant::now();
     let thread = std::thread::current().name().unwrap_or("?").to_string();
     let Some(section) = cache.get(store, key) else {
-        return MeshResult { key, version: 0, mesh: None, thread, ns: t0.elapsed().as_nanos() as u64 };
+        return MeshResult { key, version: 0, mesh: None, thread, ns: t0.elapsed().as_nanos() as u64, seq: 0 };
     };
     // (the six neighbours of the same level, by face: down, up, north, south, west, east)
     let mut owned = [None, None, None, None, None, None];
@@ -1204,7 +1225,7 @@ fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshR
     for o in &owned {
         version = (version ^ o.as_ref().map_or(0, |n| n.version())).wrapping_mul(0x0100_0193).rotate_left(7);
     }
-    MeshResult { key, version, mesh: Some(mesh), thread, ns: t0.elapsed().as_nanos() as u64 }
+    MeshResult { key, version, mesh: Some(mesh), thread, ns: t0.elapsed().as_nanos() as u64, seq: 0 }
 }
 
 #[cfg(test)]
@@ -1637,6 +1658,35 @@ mod tests {
         assert!(view.pending_meshes.is_empty());
     }
 
+    /// A late result of an earlier job (a job of before a cancel that ran on) never replaces the result of the later request of its section.
+    #[test]
+    fn a_late_result_of_an_earlier_request_never_replaces_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, -3, 3, -3, 3, 8);
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(200.0, None);
+        settle(&mut view, &mut rec, (0.0, 0.0), &p);
+        let far = SectionKey::new(0, 0, 1, 0, 1);
+        assert!(view.is_resident(far));
+        let h = ing.store_handle();
+        ing.store().put(&ground(far, 10)).unwrap();
+        let mut older = mesh_job(&h, &SectionCache::default(), far);
+        ing.store().put(&ground(far, 14)).unwrap();
+        let mut newer = mesh_job(&h, &SectionCache::default(), far);
+        assert_ne!(older.version, newer.version);
+        let newer_version = newer.version;
+        // the section was requested twice (the second after a cancel); the first job finishes last
+        view.mesh_seq.insert(far, 7);
+        older.seq = 6;
+        newer.seq = 7;
+        inject(&view, vec![newer, older]);
+        view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
+        assert_eq!(view.versions[&far], newer_version, "the older job's late result is dropped");
+        assert!(view.pending_meshes.is_empty());
+    }
+
     /// LOD memory audit M9: more than two updates' worth of finished meshes waiting holds the mesh workers back; they go on when the hand-over caught up.
     #[test]
     fn a_pile_of_finished_meshes_holds_the_workers_until_the_hand_over_caught_up() {
@@ -1651,7 +1701,7 @@ mod tests {
             let k = SectionKey::new(0, 0, 1000 + x, 0, 0);
             view.wanted_set.insert(Node::of_key(k));
             view.queued.insert(k);
-            view.pending_meshes.insert(k, MeshResult { key: k, version: x as u32 + 1, mesh: Some(SectionMesh::default()), thread: String::new(), ns: 0 });
+            view.pending_meshes.insert(k, MeshResult { key: k, version: x as u32 + 1, mesh: Some(SectionMesh::default()), thread: String::new(), ns: 0, seq: 0 });
         }
         view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
         assert!(view.pending_meshes.len() > 2 * max, "at most {max} are handed over an update, {} wait", view.pending_meshes.len());
@@ -2602,7 +2652,7 @@ mod tests {
                 while !r.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(1));
                 }
-                MeshResult { key: SectionKey::new(0, 0, 9000 + i as i32, 0, 0), version: 0, mesh: None, thread: String::new(), ns: 0 }
+                MeshResult { key: SectionKey::new(0, 0, 9000 + i as i32, 0, 0), version: 0, mesh: None, thread: String::new(), ns: 0, seq: 0 }
             });
         }
         let t0 = Instant::now();
