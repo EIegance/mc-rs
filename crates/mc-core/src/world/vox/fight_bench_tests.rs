@@ -328,6 +328,7 @@ pub(super) struct Run {
     /// Guards that ever carried the archer flag (a fletcher kit in their post's store).
     pub archers_flagged: usize,
     pub trace: String,
+    pub sched_fighting: u32,
 }
 
 fn raw(w: &World, id: u64) -> Option<&PathMob> {
@@ -449,6 +450,9 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
             let tgt = m.mob.attack_target.and_then(|x| live(&w, x).map(|o| (x, o)));
             if let Some((tid, o)) = tgt {
                 if mons.contains(&tid) {
+                    if m.goals.active.iter().any(|&i| matches!(m.goals.goals[i].1, crate::entity::Goal::VoxSchedule { .. })) {
+                        out.sched_fighting += 1;
+                    }
                     if let Some(prev) = last_target.insert(g, tid) {
                         if prev != tid && live(&w, prev).is_some() {
                             out.switches += 1;
@@ -549,6 +553,8 @@ enum M {
     Uncovered,
     Passive,
     DoorJam,
+    /// Guard-ticks with a monster as target while the schedule goal ran (VOX-FIGHT-RB1: the fight record owns a fighting guard, always 0).
+    Sched,
 }
 
 impl Agg {
@@ -578,6 +584,7 @@ impl Agg {
             M::Uncovered => self.sum(|r| r.uncovered as f64),
             M::Passive => self.sum(|r| r.passive as f64),
             M::DoorJam => self.sum(|r| r.door_jam as f64),
+            M::Sched => self.sum(|r| r.sched_fighting as f64),
         }
     }
 }
@@ -592,7 +599,7 @@ fn agg(scene: Scene) -> Agg {
 fn row(scene: Scene, a: &Agg) -> String {
     let mons: usize = a.runs.iter().map(|r| r.mons).sum();
     format!(
-        "{:<4} {:<28} {:>2}/{:<2} {}/5 {:>5.0} {:>5.0} {:>2} {:>2} {:>5.1} {:>4.0} {:>6.1} {:>3.0} {:>5.0} {:>4.0} {:>2}/{:<2} {:>3.0} {:>4.0} {:>5.0} {:>2.0} {:>4.0} {}",
+        "{:<4} {:<28} {:>2}/{:<2} {}/5 {:>5.0} {:>5.0} {:>2} {:>2} {:>5.1} {:>4.0} {:>6.1} {:>3.0} {:>5.0} {:>4.0} {:>2}/{:<2} {:>3.0} {:>4.0} {:>5.0} {:>2.0} {:>4.0} {:>3.0} {}",
         scene.name(),
         scene.what(),
         a.get(M::Kills),
@@ -615,11 +622,12 @@ fn row(scene: Scene, a: &Agg) -> String {
         a.get(M::Uncovered),
         a.get(M::Passive),
         a.get(M::DoorJam),
+        a.get(M::Sched),
         scene.known_bad()
     )
 }
 
-const HEADER: &str = "scn  what                         kills clr clear  kill vd gd dmg/k up% path/k sw  idle fac% blast  swC swCt uncov pas jam known-bad";
+const HEADER: &str = "scn  what                         kills clr clear  kill vd gd dmg/k up% path/k sw  idle fac% blast  swC swCt uncov pas jam sch known-bad";
 
 /// A band: the metric may not get worse than `limit` (`Hi`: at most, `Lo`: at least).
 #[derive(Clone, Copy)]
@@ -631,7 +639,8 @@ enum B {
 /// The bands of a scene: the baseline of 2026-11-22 (vox-guard-tactics + main b2b1a9dc9) with room on the worse side (COMBAT-BENCH.md). The user's
 /// decisions are bands of their own: no sword on a creeper (D1, 2026-11-21) is 0 everywhere.
 fn bands(scene: Scene) -> Vec<B> {
-    let mut b = vec![B::Hi(M::SwordOnCreeper, 0.0), B::Hi(M::CreeperSwordTarget, 0.0)];
+    // (VOX-FIGHT-RB1: the schedule goal never runs for a guard with a target, in every scene)
+    let mut b = vec![B::Hi(M::SwordOnCreeper, 0.0), B::Hi(M::CreeperSwordTarget, 0.0), B::Hi(M::Sched, 0.0)];
     // (known-bad scenes: the band holds today's bad number; the goal of the rebuild is in COMBAT-BENCH.md)
     let extra: Vec<B> = match scene {
         Scene::A1 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 110.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 7.0), B::Hi(M::Switches, 1.0), B::Hi(M::Idle, 20.0), B::Hi(M::FacingPct, 10.0)],

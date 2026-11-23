@@ -311,7 +311,7 @@ impl World {
     }
 
     pub(in crate::world) fn vox_goal_can_start(&mut self, e: &EntityBase, goal: &mut Goal, ax: &AnimalCtx) -> bool {
-        if self.vox.is_none() {
+        if self.vox.is_none() || self.vox_fighting(ax) {
             return false;
         }
         let (p, t) = self.vox_pick(e, ax, PHASE_NONE);
@@ -325,8 +325,17 @@ impl World {
         true
     }
 
+    /// VOX-FIGHT-RB1 (review R1): a guard with a target is the fight record's: the schedule goal neither starts nor runs on for it, so nothing walks it away from (or
+    /// turns it from) the monster it fights; the attack goal starts on the target, path or not.
+    pub(in crate::world) fn vox_fighting(&self, ax: &AnimalCtx) -> bool {
+        ax.attack_target.is_some() && super::combat::is_guard(ax) && self.vox.as_ref().is_some_and(|v| v.cfg.parts.guards)
+    }
+
     pub(in crate::world) fn vox_goal_continue(&mut self, e: &EntityBase, goal: &Goal, ax: &AnimalCtx) -> bool {
         let Goal::VoxSchedule { phase, target, task, .. } = goal else { return false };
+        if self.vox_fighting(ax) {
+            return false;
+        }
         let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return false };
         // the pick runs every 10 ticks (the goal's own tick counter), at once while an alarm rings; the night look of the alarm still runs on its beat
         if *task % 10 != 0 {
@@ -400,9 +409,9 @@ impl World {
         let Goal::VoxSchedule { phase, target, goto, repath, crop, task } = goal else { return };
         let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return };
         *task += 1;
-        // VOX-GUARD-FIGHT-3 (P19-V2, user 2026-11-22): a guard with no target steps out of a lit fuse by the plain navigation (the villager walk's path budget and retry
-        // pause left it standing in the blast)
-        if ax.vil.vox.as_deref().is_some_and(|v| v.prof == Prof::Guard && !v.bandit) && self.vox_menace_backoff(e, l, nav, ax) {
+        // VOX-GUARD-FIGHT-3 (P19-V2, user 2026-11-22): a guard with no target steps out of a creeper's blast range by the plain navigation (the villager walk's path
+        // budget and retry pause left it standing in the blast); VOX-FIGHT-RB1: and holds its watch after a fight (the fight record's idle executor)
+        if self.vox_fight_idle_tick(e, l, nav, look, ax) {
             return;
         }
         // VOX-SCAFFOLD hook 3: a goal that is not the repair while the mason's pillar job runs: off the pillar, safely

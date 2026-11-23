@@ -493,6 +493,11 @@ impl World {
     pub(in crate::world) fn vox_guard_target_keep(&mut self, e: &EntityBase, l: &mut LivingBase, m: &MobBase, nav: &Navigation, ax: &AnimalCtx, blind: &mut i32) -> bool {
         let Some(t) = m.attack_target else { return false };
         let Some((tx, ty, tz, ..)) = self.target_body(t) else { return false };
+        // VOX-FIGHT-RB1 (review R1): a target beyond the leash is let go at once (the attack goal stops there; a guard keeps no target it does not act on, so the
+        // schedule goal never runs with one)
+        if !self.vox_goal_target_ok(ax, floor_d(tx), floor_d(ty), floor_d(tz)) {
+            return false;
+        }
         let d = ((e.x - tx).powi(2) + (e.y - ty).powi(2) + (e.z - tz).powi(2)).sqrt();
         // VOX-GUARD-TACTICS: a swordsman under a target 3 blocks above it for 60 ticks gives it up; an archer shoots it from further away
         if self.vox_vantage_above_stall(e, ax, t) == Some(true) {

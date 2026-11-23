@@ -89,7 +89,7 @@ pub(super) fn zombies(w: &World) -> Vec<u64> {
 }
 
 /// One line per mob for the screenshot scene (`tools/scripts/voxcombat_shots.py`): kind, x, y, z, body yaw, head yaw, fighting, child.
-fn scene_dump(w: &World, ids: &[u64]) -> String {
+pub(super) fn scene_dump(w: &World, ids: &[u64]) -> String {
     ids.iter()
         .filter_map(|&id| match w.entity_map.get(&id) {
             Some(Entity::PathMob(m)) if !m.base.removed && m.living.health > 0.0 => {

@@ -197,10 +197,7 @@ impl World {
                 return Some(r);
             }
         }
-        // VOX-GUARD-DEFEND-2: a guard within blast range of a creeper steps out of it, before anything else
-        if let Some(c) = self.vox_menace_guard_cell(e) {
-            return Some((super::schedule::PHASE_POST, c));
-        }
+        // (VOX-FIGHT-RB1: the step out of a blast and the watch after a fight are the fight record's, `tactics.rs` `vox_fight_idle_tick` at the top of the schedule tick)
         // VOX-HOUSE-SAFETY: one of the two nearest free guards answers a house with a monster in it (or at a door being broken) first, at combat speed
         if !v.bandit {
             if let Some(c) = self.vox_menace_answer_cell(e) {
@@ -209,12 +206,6 @@ impl World {
         }
         // VOX-GUARD-TACTICS: a swordsman with a skeleton it cannot walk to stands where the skeleton cannot see it
         if let Some(c) = self.vox_cover_cell(e, ax) {
-            return Some((super::schedule::PHASE_POST, c));
-        }
-        // VOX-TACTICS hook: a guard that just held its wall or its ground watches from there a few seconds
-        // (D2: a guard standing its watch answers an alert at once: the watch is for a quiet village)
-        if let Some(c) = self.vox_tactics_watch_cell(e.id).filter(|_| self.vox_guard_alerted(ax).is_none()) {
-            // (G3, audit 2026-11-18: the watch stands at the cell, it is not work strokes)
             return Some((super::schedule::PHASE_POST, c));
         }
         // playtest 0.7.16 item 6: an attack on the village wakes the guards, who arm quickly and defend (a guard with a post needs the duty system for the gear)

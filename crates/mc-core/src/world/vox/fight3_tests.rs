@@ -38,9 +38,9 @@ fn line(w: &World, g: u64) -> String {
     let tgt = m.mob.attack_target;
     let d = tgt.and_then(|t| mob(w, t)).map_or(-1.0, |t| (t.base.x - m.base.x).hypot(t.base.z - m.base.z));
     let vx = w.vox.as_ref().unwrap();
-    let st = vx.rt.tactics.of.get(&g).map(|t| format!("{:?}", t.stance)).unwrap_or_default();
+    let st = vx.rt.tactics.fights.get(&g).map(|t| format!("{:?}", t.stance)).unwrap_or_default();
     let nav = m.nav.path.as_ref().map(|p| format!("{}/{}{:?}", p.current, p.length, p.nodes.get((p.length as usize).saturating_sub(1)))).unwrap_or_default();
-    let back = vx.rt.menace.back.get(&g).map(|b| format!("{:?}", b.0)).unwrap_or_default();
+    let back = vx.rt.tactics.fights.get(&g).and_then(|f| f.back).map(|b| format!("{:?}", b.0)).unwrap_or_default();
     let bow = m.living.equipment[0].as_ref().is_some_and(|s| s.id == BOW);
     format!(
         "({:.1},{:.1},{:.1}) h{:.0} tg{} d{d:.1} {goals} {st} nav{nav} back{back} bow{} att{}",

@@ -569,7 +569,7 @@ mod h3 {
             if bow_at.is_none() && in_hand(&w, g) == Some(BOW) {
                 bow_at = Some(t);
             }
-            held_wall |= w.vox.as_ref().unwrap().rt.tactics.of.get(&g).is_some_and(|t| t.stance == Stance::HoldWall);
+            held_wall |= w.vox.as_ref().unwrap().rt.tactics.fights.get(&g).is_some_and(|t| t.stance == Stance::HoldWall);
             dmg.extend(arrow_damages(&w));
         }
         assert!(bow_at.is_some_and(|t| t <= 20), "the bow is in hand within a second: {bow_at:?}");
@@ -597,7 +597,7 @@ mod h3 {
             pin(&mut w, z, 31.5, 0.5);
             run(&mut w, 6000 + t, 1);
         }
-        assert_eq!(w.vox.as_ref().unwrap().rt.tactics.of.get(&g).map(|t| t.stance), Some(Stance::HoldWall));
+        assert_eq!(w.vox.as_ref().unwrap().rt.tactics.fights.get(&g).map(|t| t.stance), Some(Stance::HoldWall));
         assert_eq!(w.vox_tactics_watch_cell(g), None, "no watch while it fights");
         // the enemy is gone: the guard watches from where it held, for 3 to 6 seconds, then the record frees
         w.remove_entity_now(z);
@@ -607,13 +607,13 @@ mod h3 {
         run(&mut w, 6060, 12);
         let cell = w.vox_tactics_watch_cell(g).expect("watching");
         assert_eq!(cell.1, 65, "from the tower top");
-        let t = w.vox.as_ref().unwrap().rt.tactics.of[&g];
+        let t = w.vox.as_ref().unwrap().rt.tactics.fights[&g];
         assert!(t.until >= 6060 + WATCH_TICKS && t.until <= 6072 + WATCH_TICKS + WATCH_EXTRA as i64, "a watch of 3 to 6 seconds: until {}", t.until);
         run(&mut w, 6072, WATCH_TICKS + WATCH_EXTRA as i64 + 20);
         assert_eq!(w.vox_tactics_watch_cell(g), None, "the watch ran out");
-        assert_eq!(w.vox.as_ref().unwrap().rt.tactics.of.get(&g).map(|t| t.stance), Some(Stance::Free));
+        assert_eq!(w.vox.as_ref().unwrap().rt.tactics.fights.get(&g).map(|t| t.stance), Some(Stance::Free));
         run(&mut w, 6300, 400);
-        assert!(!w.vox.as_ref().unwrap().rt.tactics.of.contains_key(&g), "a record is forgotten after a while");
+        assert!(!w.vox.as_ref().unwrap().rt.tactics.fights.contains_key(&g), "a record is forgotten after a while");
     }
 
     #[test]
@@ -621,12 +621,12 @@ mod h3 {
         let mut w = flat(VoxConfig::default());
         village_at_post(&mut w);
         let g = tower_guard(&mut w, &[bow(0), ItemStack::new(ARROW, 20, 0)]);
-        w.vox.as_mut().unwrap().rt.tactics.of.insert(987_654, super::super::tactics::Tactic { seen: 0, ..Default::default() });
+        w.vox.as_mut().unwrap().rt.tactics.fights.insert(987_654, super::super::tactics::Fight { seen: 0, ..Default::default() });
         let z = zombie_at(&mut w, 31.5, 0.5);
         set_target(&mut w, g, z);
         run(&mut w, 6000, 40);
-        assert!(!w.vox.as_ref().unwrap().rt.tactics.of.contains_key(&987_654), "the stale record is pruned");
-        assert!(w.vox.as_ref().unwrap().rt.tactics.of.contains_key(&g), "the live one stays");
+        assert!(!w.vox.as_ref().unwrap().rt.tactics.fights.contains_key(&987_654), "the stale record is pruned");
+        assert!(w.vox.as_ref().unwrap().rt.tactics.fights.contains_key(&g), "the live one stays");
     }
 
     #[test]
@@ -637,7 +637,7 @@ mod h3 {
         let z = zombie_at(&mut w, 9.5, 0.5);
         set_target(&mut w, f, z);
         run(&mut w, 6000, 60);
-        assert!(w.vox.as_ref().unwrap().rt.tactics.of.is_empty());
+        assert!(w.vox.as_ref().unwrap().rt.tactics.fights.is_empty());
     }
 
     #[test]
@@ -650,7 +650,7 @@ mod h3 {
         run(&mut w, 6060, 40);
         w.remove_entity_now(z2);
         run(&mut w, 6100, 600);
-        assert!(w.vox.as_ref().unwrap().rt.tactics.of.get(&g).is_none_or(|t| t.stance != Stance::HoldWall));
+        assert!(w.vox.as_ref().unwrap().rt.tactics.fights.get(&g).is_none_or(|t| t.stance != Stance::HoldWall));
     }
 
     #[test]
