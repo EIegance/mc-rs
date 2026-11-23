@@ -282,6 +282,18 @@ fn pick_side_victim(cands: impl Iterator<Item = (u64, u8)>, new_level: u8) -> Op
     cands.filter(|&(_, l)| l > new_level).max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0))).map(|(k, _)| k)
 }
 
+/// A section whose side data waits for a range ([`Inner::side_wait`]).
+struct SideWait {
+    key: u64,
+    level: u8,
+    /// The renderer's serial when it started to wait (it gives up after [`SIDE_WAIT_SERIALS`]).
+    since: u64,
+    occupancy: Box<[u32; mc_lod::mesh::OCC_WORDS]>,
+}
+
+/// How many frames an upload's side data waits for a retiring range before the section goes without (the ranges retire after `FRAMES_IN_FLIGHT`).
+const SIDE_WAIT_SERIALS: u64 = 2 * FRAMES_IN_FLIGHT + 2;
+
 struct Sec {
     origin: [i64; 3],
     level: u8,
@@ -334,6 +346,9 @@ struct Inner {
     /// of the debug line.
     side_evicted: u64,
     side_dropped: u64,
+    /// LOD-FIX-C: uploads that found the side buffer full and caused an eviction: their occupancy waits for the victim's range to retire (frames in flight may still read
+    /// it), then [`Inner::fill_side_waiting`] gives them the data.
+    side_wait: Vec<SideWait>,
     /// LK-5: the ambient occlusion strength of the frame lane (`set_ambient_occlusion`).
     ao: bool,
     /// LK-6: the plant cards of the finest level are drawn (`set_distant_plants`); the cards' range comes from the plan's focal length.
@@ -659,6 +674,7 @@ impl LodRenderer {
             side_alloc: RangeAlloc::new(SIDE_WORDS),
             side_evicted: 0,
             side_dropped: 0,
+            side_wait: Vec::new(),
             ao: false,
             plants: false,
             tables_ready: false,
@@ -1271,6 +1287,7 @@ impl Inner {
 
     fn remove(&mut self, key: u64) {
         self.pending_quads.retain(|p| p.key != key);
+        self.side_wait.retain(|w| w.key != key);
         if let Some(s) = self.sections.remove(&key) {
             for (l, part) in s.parts.iter().enumerate() {
                 if part.count > 0 {
@@ -1410,7 +1427,7 @@ impl Inner {
             }
         }
         let born = (self.start.elapsed().as_secs_f64() * 16.0) as u32;
-        let side = if solid.is_empty() { None } else { occupancy.and_then(|o| self.alloc_side(o, level)) };
+        let side = if solid.is_empty() { None } else { occupancy.and_then(|o| self.alloc_side(key, o, level)) };
         let mut entry = cull::with_skirts(cull::pack_entry(origin, level, sp, wp, born, faces), skirts);
         if let Some((first, _)) = side {
             entry[cull::SIDE_WORD] = first;
@@ -1428,46 +1445,86 @@ impl Inner {
     /// LOD-FIX-C / P19-5: a full buffer no longer drops the occupancy silently (the section would draw with no AO at all, a visible unshaded patch): the side data of a
     /// coarser section is taken away instead ([`Inner::evict_side`]: the coarsest ones show the least AO), and only when no coarser one is left the section goes without,
     /// counted and logged.
-    fn alloc_side(&mut self, occupancy: &[u32; mc_lod::mesh::OCC_WORDS], level: u8) -> Option<(u32, u32)> {
-        let first = match self.side_alloc.alloc(SIDE_SECTION_WORDS) {
-            Some(f) => f,
-            None => match self.evict_side(level).then(|| self.side_alloc.alloc(SIDE_SECTION_WORDS)).flatten() {
-                Some(f) => f,
-                None => {
-                    self.side_dropped += 1;
-                    if self.side_dropped.is_power_of_two() {
-                        eprintln!("[render-vk] lod: the side buffer is full ({} of {} words, {} evicted): {} level-{level} sections drew without AO so far", self.side_alloc.live(), SIDE_WORDS, self.side_evicted, self.side_dropped);
-                    }
-                    return None;
-                }
-            },
+    fn alloc_side(&mut self, key: u64, occupancy: &[u32; mc_lod::mesh::OCC_WORDS], level: u8) -> Option<(u32, u32)> {
+        let Some(first) = self.side_alloc.alloc(SIDE_SECTION_WORDS) else {
+            if self.evict_side(level) {
+                // (the victim's range retires after the frames in flight; the newcomer's data goes in then: `fill_side_waiting`)
+                self.side_wait.push(SideWait { key, level, since: self.serial, occupancy: Box::new(*occupancy) });
+            } else {
+                self.note_side_dropped(level);
+            }
+            return None;
         };
+        self.write_side(first, occupancy).then_some((first, SIDE_SECTION_WORDS))
+    }
+
+    fn note_side_dropped(&mut self, level: u8) {
+        self.side_dropped += 1;
+        if self.side_dropped.is_power_of_two() {
+            eprintln!("[render-vk] lod: the side buffer is full ({} of {} words, {} evicted): {} level-{level} sections drew without AO so far", self.side_alloc.live(), SIDE_WORDS, self.side_evicted, self.side_dropped);
+        }
+    }
+
+    /// Writes the flags word and the occupancy of a section's side range; on a failure the (never published) range is given back.
+    fn write_side(&mut self, first: u32, occupancy: &[u32; mc_lod::mesh::OCC_WORDS]) -> bool {
         let head = [SIDE_FLAG_OCC];
         let runs = [(first as u64 * 4, &head[..]), ((first as u64 + 1) * 4, &occupancy[..])];
         if let Err(e) = self.side.write_words(runs) {
             eprintln!("[render-vk] lod: the side data of a section could not be written: {e}");
             self.side_alloc.free_now(first, SIDE_SECTION_WORDS);
-            return None;
+            return false;
         }
-        Some((first, SIDE_SECTION_WORDS))
+        true
+    }
+
+    /// Sets the side word of a resident section's entry (a queued upload's too).
+    fn set_side_word(&mut self, key: u64, slot: u32, word: u32) {
+        if let Some(p) = self.pending_quads.iter_mut().find(|p| p.key == key) {
+            p.entry[cull::SIDE_WORD] = word;
+        } else if let Some(mut e) = self.shadow.get(slot as usize).copied() {
+            e[cull::SIDE_WORD] = word;
+            self.set_entry(slot, e);
+        }
+    }
+
+    /// LOD-FIX-C: gives the sections that waited for a retiring range their side data (called after the allocator's `release_upto`). A section that is gone, replaced
+    /// or already has data is forgotten; one that waited for [`SIDE_WAIT_SERIALS`] frames goes without AO (counted).
+    fn fill_side_waiting(&mut self) {
+        if self.side_wait.is_empty() {
+            return;
+        }
+        for w in std::mem::take(&mut self.side_wait) {
+            let Some(sec) = self.sections.get(&w.key) else { continue };
+            if sec.level != w.level || sec.side.is_some() {
+                continue;
+            }
+            let slot = sec.slot;
+            match self.side_alloc.alloc(SIDE_SECTION_WORDS) {
+                Some(first) => {
+                    if self.write_side(first, &w.occupancy) {
+                        if let Some(sec) = self.sections.get_mut(&w.key) {
+                            sec.side = Some((first, SIDE_SECTION_WORDS));
+                        }
+                        self.set_side_word(w.key, slot, first);
+                    }
+                }
+                None if self.serial.saturating_sub(w.since) > SIDE_WAIT_SERIALS => self.note_side_dropped(w.level),
+                None => self.side_wait.push(w),
+            }
+        }
     }
 
     /// LOD-FIX-C / P19-5: frees the side data of the coarsest resident section that is coarser than `new_level` ([`pick_side_victim`]); false when there is none. The
-    /// victim draws without AO from the next table copy on (its entry's side word is cleared, also in a queued upload). The range is reused at once: a frame in
-    /// flight may read the new occupancy for the victim for a frame, on a far coarse section.
+    /// victim draws without AO from the next table copy on (its entry's side word is cleared, also in a queued upload). The range retires after the frames in
+    /// flight like every other free (a frame still reading the victim's old entry never sees the newcomer's occupancy).
     fn evict_side(&mut self, new_level: u8) -> bool {
         let cands = self.sections.iter().filter(|(_, s)| s.side.is_some()).map(|(&k, s)| (k, s.level));
         let Some(victim) = pick_side_victim(cands, new_level) else { return false };
         let Some(sec) = self.sections.get_mut(&victim) else { return false };
         let Some((first, len)) = sec.side.take() else { return false };
         let slot = sec.slot;
-        self.side_alloc.free_now(first, len);
-        if let Some(p) = self.pending_quads.iter_mut().find(|p| p.key == victim) {
-            p.entry[cull::SIDE_WORD] = cull::NO_SIDE;
-        } else if let Some(mut e) = self.shadow.get(slot as usize).copied() {
-            e[cull::SIDE_WORD] = cull::NO_SIDE;
-            self.set_entry(slot, e);
-        }
+        self.side_alloc.free_after(first, len, self.serial);
+        self.set_side_word(victim, slot, cull::NO_SIDE);
         self.side_evicted += 1;
         true
     }
@@ -1553,6 +1610,7 @@ impl Inner {
         self.serial = self.serial.max(serial);
         let release = self.serial.saturating_sub(FRAMES_IN_FLIGHT);
         self.side_alloc.release_upto(release);
+        self.fill_side_waiting();
         for l in &mut self.layers {
             for a in &mut l.arenas {
                 a.alloc.release_upto(release);
@@ -2039,11 +2097,15 @@ mod tests {
 
     #[test]
     fn freeing_one_sections_side_range_leaves_room_for_the_next() {
-        // the bookkeeping `evict_side` + `alloc_side` run: a full allocator, the victim's range freed now, the newcomer gets exactly that range
+        // the bookkeeping `evict_side` + `alloc_side` run: a full allocator, the victim's range freed after the frames in flight, the newcomer then gets exactly that range
         let mut a = RangeAlloc::new(3 * SIDE_SECTION_WORDS);
         let ranges: Vec<u32> = (0..3).map(|_| a.alloc(SIDE_SECTION_WORDS).unwrap()).collect();
         assert_eq!(a.alloc(SIDE_SECTION_WORDS), None, "full");
-        a.free_now(ranges[1], SIDE_SECTION_WORDS);
+        a.free_after(ranges[1], SIDE_SECTION_WORDS, 7);
+        assert_eq!(a.alloc(SIDE_SECTION_WORDS), None, "the victim's range is held back while frames in flight may read it");
+        a.release_upto(6);
+        assert_eq!(a.alloc(SIDE_SECTION_WORDS), None, "not yet retired");
+        a.release_upto(7);
         assert_eq!(a.alloc(SIDE_SECTION_WORDS), Some(ranges[1]));
         assert_eq!(a.alloc(SIDE_SECTION_WORDS), None, "full again: one eviction, one newcomer");
         assert_eq!(a.live(), 3 * SIDE_SECTION_WORDS);
