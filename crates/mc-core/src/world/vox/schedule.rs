@@ -75,7 +75,8 @@ pub(in crate::world) fn vox_mut(ax: &mut AnimalCtx) -> &mut VoxVillager {
 impl World {
     /// Gives a villager the VOX goal when it lacks it (a villager made before the switch, or loaded from a save).
     pub(in crate::world) fn vox_ensure_goal(&self, g: &mut crate::entity::GoalSelector) {
-        if g.goals.iter().any(|(_, goal)| matches!(goal, Goal::VoxSchedule { .. })) {
+        // (the goal is appended, so from the back it is found at once; `any` does not care for the order)
+        if g.goals.iter().rev().any(|(_, goal)| matches!(goal, Goal::VoxSchedule { .. })) {
             return;
         }
         // appended: the indices of the goals that run stay valid; the priority puts it above the vanilla stay-indoors (2 is shared: the earlier
@@ -443,6 +444,11 @@ impl World {
         let Goal::VoxSchedule { phase, target, goto, repath, crop, task } = goal else { return };
         let Some(cfg) = self.vox.as_ref().map(|v| v.cfg.clone()) else { return };
         *task += 1;
+        // VOX-GUARD-FIGHT-3 (P19-V2, user 2026-11-22): a guard with no target steps out of a lit fuse by the plain navigation (the villager walk's path budget and retry
+        // pause left it standing in the blast)
+        if ax.vil.vox.as_deref().is_some_and(|v| v.prof == Prof::Guard && !v.bandit) && self.vox_menace_backoff(e, l, nav, ax) {
+            return;
+        }
         // VOX-SCAFFOLD hook 3: a goal that is not the repair while the mason's pillar job runs: off the pillar, safely
         if *phase != PHASE_REPAIR && self.vox.as_ref().is_some_and(|v| !v.rt.threat.scaf.jobs.is_empty()) {
             self.vox_scaffold_rescue(e);

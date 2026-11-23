@@ -16,6 +16,9 @@ pub struct Holder {
     last_update_time: i64,
     /// The extension `server-relight`: the world time of the last light resend to this holder's players.
     last_light_resend: i64,
+    /// The holder's place in creation order (`ChunkMap::chunks` is sorted by it): the light resend pass finds where a marked chunk stands in
+    /// the round without walking the list.
+    seq: u64,
     /// WG-D5: the changed rows outside the core band (their y does not fit the 8 bits of `dirty_blocks`): (local x << 4 | local z, y).
     band_changes: Vec<(u8, i32)>,
     /// More than 63 band rows changed: the sections are sent whole.
@@ -44,6 +47,8 @@ pub struct ChunkMap {
     last_update_time: i64,
     /// The extension `server-relight`: where the light resend pass goes on (an index into `chunks`).
     light_cursor: usize,
+    /// The `seq` of the next holder.
+    next_seq: u64,
 }
 
 /// The extension `server-relight` (SRL-3): a chunk's light must be quiet this many ticks before it is resent.
@@ -72,7 +77,42 @@ impl ChunkMap {
         // (vanilla: 15; here up to 80, which the callers limit: `settings::clamp_view_distance`)
         assert!(view_distance <= crate::settings::MAX_VIEW_DISTANCE, "Too big view radius!");
         assert!(view_distance >= 3, "Too small view radius!");
-        Self { players: Vec::new(), holders: Default::default(), chunks: Vec::new(), dirty: Vec::new(), view_distance, last_update_time: 0, light_cursor: 0 }
+        Self { players: Vec::new(), holders: Default::default(), chunks: Vec::new(), dirty: Vec::new(), view_distance, last_update_time: 0, light_cursor: 0, next_seq: 0 }
+    }
+
+    /// A new holder for the chunk (last in creation order).
+    fn add_holder(&mut self, key: (i32, i32)) {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        self.holders.insert(
+            key,
+            Holder {
+                players: Vec::new(),
+                pos: key,
+                dirty_blocks: [0; 64],
+                blocks_changed: 0,
+                dirty_sections: 0,
+                last_update_time: 0,
+                last_light_resend: i64::MIN / 2,
+                seq,
+                band_changes: Vec::new(),
+                band_overflow: false,
+                band_dirty: 0,
+            },
+        );
+        self.chunks.push(key);
+    }
+
+    /// Sorts `(chunk, seq)` pairs of held chunks into the order a walk of `chunks` from the index `start` (wrapping round) meets them: the
+    /// chunk at `start` and those after it, then those before it. `chunks` is in creation order, which `seq` follows.
+    fn sort_round(&self, marked: &mut [((i32, i32), u64)], start: usize) {
+        let start_seq = self.holders[&self.chunks[start]].seq;
+        marked.sort_unstable_by_key(|&(_, seq)| (seq < start_seq, seq));
+    }
+
+    /// The index in `chunks` of the holder with this `seq`.
+    fn index_of(&self, seq: u64) -> usize {
+        self.chunks.partition_point(|c| self.holders[c].seq < seq)
     }
 
     /// `ChunkMap.onBlockChanged(x, y, z)`.
@@ -131,22 +171,7 @@ impl Net {
             return false;
         }
         world.load_chunk(x, z);
-        self.chunk_map.holders.insert(
-            key,
-            Holder {
-                players: Vec::new(),
-                pos: key,
-                dirty_blocks: [0; 64],
-                blocks_changed: 0,
-                dirty_sections: 0,
-                last_update_time: 0,
-                last_light_resend: i64::MIN / 2,
-                band_changes: Vec::new(),
-                band_overflow: false,
-                band_dirty: 0,
-            },
-        );
-        self.chunk_map.chunks.push(key);
+        self.chunk_map.add_holder(key);
         true
     }
 
@@ -392,8 +417,9 @@ impl Net {
         // `updateLight` bailed out (`isAreaLoaded(17)` round the change: the chunk within 3 of the edge of a client's view). Decided
         // now, where the players are when they get the change.
         let v = self.chunk_map.view_distance;
-        for at in 0..n {
-            let key = self.chunk_map.chunks[at];
+        // (only the marked chunks are looked at: the marks are few and the held chunks many; what is done to one chunk does not depend on the others)
+        let mut marked: Vec<((i32, i32), u64)> = world.light_mark_keys().filter_map(|key| self.chunk_map.holders.get(&key).map(|h| (key, h.seq))).collect();
+        for &(key, _) in &marked {
             let Some((_, inb, lazy, _)) = world.light_marks_split(key.0, key.1) else { continue };
             if inb | lazy == 0 {
                 continue;
@@ -412,9 +438,11 @@ impl Net {
         let start = self.chunk_map.light_cursor % n;
         let mut sent = 0;
         let mut next = start;
-        for i in 0..n {
-            let at = (start + i) % n;
-            let key = self.chunk_map.chunks[at];
+        // the marked chunks in the order of the round from `start` (the held chunks are in creation order, which `seq` follows): from the
+        // chunk at `start` on, then the ones before it
+        marked.retain(|&(key, _)| world.light_marks_split(key.0, key.1).is_some());
+        self.chunk_map.sort_round(&mut marked, start);
+        for &(key, seq) in &marked {
             let Some((oob, _, lazy, written)) = world.light_marks_split(key.0, key.1) else { continue };
             let quiet = now - written;
             if oob | lazy == 0 || quiet < LIGHT_SETTLE_TICKS {
@@ -482,6 +510,9 @@ impl Net {
                 log.push((tick, key.0, key.1, mask));
             }
             sent += 1;
+            // (the index of the chunk: the list is sorted by `seq`)
+            let at = self.chunk_map.index_of(seq);
+            debug_assert_eq!(self.chunk_map.chunks[at], key);
             next = (at + 1) % n;
         }
         self.chunk_map.light_cursor = next;
@@ -750,5 +781,64 @@ impl ServerHooks for Net {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod light_round_tests {
+    //! SRL resend pass: the marked chunks are met in the order of a walk of the held chunks from the cursor, and a chunk's index is found
+    //! from its `seq`, through holders added and removed anywhere in the list.
+    use super::*;
+
+    fn remove(m: &mut ChunkMap, key: (i32, i32)) {
+        m.holders.remove(&key).unwrap();
+        let i = m.chunks.iter().position(|&c| c == key).unwrap();
+        m.chunks.remove(i);
+    }
+
+    #[test]
+    fn the_marked_chunks_come_in_the_order_of_the_walk_from_the_cursor() {
+        let mut m = ChunkMap::new(10);
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut rnd = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        let mut next_key = 0;
+        for round in 0..300 {
+            // some holders are added (at the end) and some go (anywhere), like a player walking
+            for _ in 0..rnd(6) {
+                m.add_holder((next_key, -next_key));
+                next_key += 1;
+            }
+            for _ in 0..rnd(5) {
+                if m.chunks.len() > 1 {
+                    let key = m.chunks[rnd(m.chunks.len() as u64) as usize];
+                    remove(&mut m, key);
+                }
+            }
+            let n = m.chunks.len();
+            if n == 0 {
+                continue;
+            }
+            // a set of marked chunks (a few, or all) and a cursor (any value, as the pass keeps it)
+            let all = round % 7 == 0;
+            let marked_keys: Vec<(i32, i32)> = m.chunks.iter().copied().filter(|_| all || rnd(8) == 0).collect();
+            let cursor = rnd(n as u64 * 3) as usize;
+            let start = cursor % n;
+            // the old pass: walk every held chunk from `start`, keep the marked ones, remember the index
+            let old: Vec<((i32, i32), usize)> = (0..n)
+                .map(|i| (start + i) % n)
+                .filter(|&at| marked_keys.contains(&m.chunks[at]))
+                .map(|at| (m.chunks[at], at))
+                .collect();
+            // the new one: the marks in any order (reversed here), sorted by `seq`
+            let mut marked: Vec<((i32, i32), u64)> = marked_keys.iter().rev().map(|&k| (k, m.holders[&k].seq)).collect();
+            m.sort_round(&mut marked, start);
+            let new: Vec<((i32, i32), usize)> = marked.iter().map(|&(k, seq)| (k, m.index_of(seq))).collect();
+            assert_eq!(new, old, "round {round}, {n} chunks, start {start}");
+        }
     }
 }

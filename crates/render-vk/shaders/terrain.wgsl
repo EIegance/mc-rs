@@ -555,7 +555,12 @@ fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
     if pass_u.dyn_count.y != 0u {
         lm = glowed(lm, f.uv, dpdx(f.uv_px), dpdy(f.uv_px));
     }
-    let c = water_rgba(t, f.color.rgb, 1.0, lm, f.color.a);
+    var c = water_rgba(t, f.color.rgb, 1.0, lm, f.color.a);
+    // LOD-SEAM-WATER: the translucent colour pass beside distant terrain (`aa.x` = -1, `set_water_seam`): in the last SEAM_WATER_BAND blocks the real water's alpha makes room
+    // for the distant water drawn under it (`parts/seam.wgsl`); `ramp` is the light ramp's weight, 1 - d / SEAM_RAMP_BLOCKS
+    if pass_u.aa.x < -0.5 && f.ramp > 0.0 {
+        c.a = seam_real_alpha(c.a, seam_water_weight(SEAM_RAMP_BLOCKS * (1.0 - f.ramp)));
+    }
     if (c.a <= pass_u.misc.x) {
         discard;
     }

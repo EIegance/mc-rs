@@ -39,6 +39,11 @@ impl Buf {
         self.alloc.as_mut().and_then(|a| a.mapped_slice_mut())
     }
 
+    /// The buffer's memory is mapped (host-visible): its bytes can be written in place.
+    pub fn is_host_mapped(&self) -> bool {
+        self.alloc.as_ref().is_some_and(|a| a.mapped_ptr().is_some())
+    }
+
     /// Makes host writes visible to the device on memory that is not coherent (a no-op on coherent memory).
     pub fn flush(&self, dev: &Device) {
         let Some(a) = self.alloc.as_ref() else { return };

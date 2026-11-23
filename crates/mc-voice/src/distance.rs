@@ -67,6 +67,16 @@ impl RangeParams {
         RangeParams { range, shout_range, edge_gain: 0.2, tail_power: 2.0, cutoff_near_hz: 12_000.0, cutoff_far_hz: 900.0, reverb_max: 0.35 }
     }
 
+    /// Like [`RangeParams::new`], but nobody is heard from beyond `cap` blocks (the tracking range of a small view distance: the client has no place for a
+    /// speaker farther away). The shout tail may then end below [`MIN_SHOUT_RANGE`]; `cap` of infinity is `new`. The client builds the same model from the
+    /// Hello with `cap` = the Hello's shout range.
+    pub fn capped(range: f32, shout_range: f32, cap: f32) -> Self {
+        let cap = cap.max(MIN_RANGE);
+        let range = range.clamp(MIN_RANGE, MAX_RANGE).min(cap);
+        let shout_range = shout_range.clamp(MIN_SHOUT_RANGE, MAX_SHOUT_RANGE).min(cap).max(range);
+        RangeParams { range, shout_range, ..RangeParams::new(DEFAULT_RANGE, DEFAULT_SHOUT_RANGE) }
+    }
+
     /// A whisper: linear falloff to 0 at `range`, no tail, no filter.
     pub fn whisper(range: f32) -> Self {
         let range = range.max(1.0);
@@ -214,6 +224,20 @@ mod tests {
         assert_eq!(p.spatial(128.0), Spatial::SILENT);
         assert!(p.audible_sq(127.0 * 127.0) && !p.audible_sq(128.0 * 128.0));
         assert!(p.spatial(127.0).gain > 0.0);
+    }
+
+    #[test]
+    fn a_cap_ends_the_shout_tail_early_and_an_infinite_cap_changes_nothing() {
+        let free = RangeParams::capped(48.0, 112.0, f32::INFINITY);
+        assert_eq!((free.range, free.shout_range), (48.0, 112.0));
+        let p = RangeParams::capped(48.0, 112.0, 80.0);
+        assert_eq!((p.range, p.shout_range), (48.0, 80.0));
+        assert!(p.audible_sq(79.0 * 79.0) && !p.audible_sq(80.0 * 80.0), "nobody is heard from the cap on");
+        let tiny = RangeParams::capped(48.0, 112.0, 0.0);
+        assert_eq!((tiny.range, tiny.shout_range), (8.0, 8.0), "the smallest range is the floor");
+        // the client builds the model from the Hello with the cap = its shout range: the same model
+        let again = RangeParams::capped(48.0, 80.0, 80.0);
+        assert_eq!((again.range, again.shout_range), (48.0, 80.0));
     }
 
     #[test]

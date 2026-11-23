@@ -213,6 +213,10 @@ pub struct Inner {
     pub taau_in: Option<taau::TaauFrame>,
     /// SESSION-AUDIT 1115: frames in a row the TAAU history was not used (past [`TAAU_IDLE_FRAMES`] it is freed).
     pub taau_idle: u32,
+    /// Frames in a row the render-scale targets ([`Inner::world`]) were not wanted (past [`TAAU_IDLE_FRAMES`] they are freed).
+    pub world_idle: u32,
+    /// Frames in a row the multisampled targets were not wanted (past [`TAAU_IDLE_FRAMES`] they are freed).
+    pub msaa_idle: u32,
     /// The mover rectangles of the current TAAU frame (`Emu::taau_dynamic`); taken by its `world_end`.
     pub taau_rects: Vec<crate::post::taau::Mover>,
     /// P-0: the render thread's clock per subsystem (`rt_stats`).
@@ -249,6 +253,8 @@ impl Inner {
             taau: None,
             taau_in: None,
             taau_idle: 0,
+            world_idle: 0,
+            msaa_idle: 0,
             taau_rects: Vec::new(),
             rt: rt_stats::WorkerClock::default(),
         }
@@ -364,6 +370,8 @@ impl Inner {
         self.taau = None;
         self.taau_in = None;
         self.taau_idle = 0;
+        self.world_idle = 0;
+        self.msaa_idle = 0;
         self.taau_rects.clear();
         self.pending.clear();
         self.comp = None;

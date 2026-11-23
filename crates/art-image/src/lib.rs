@@ -23,6 +23,8 @@ use std::path::Path;
 /// The largest picture side (pixels) and file (bytes) taken from the player's PC.
 pub const MAX_SOURCE_DIM: u32 = 8192;
 pub const MAX_SOURCE_BYTES: u64 = 64 << 20;
+/// The largest side (pixels) of one of our canonical painting files (16 blocks x 64 px); [`decode_canonical`] refuses a header over it.
+pub const MAX_CANONICAL_DIM: u32 = 1024;
 /// The pixels per block the Easel offers (the server's `ca-max-px` caps them).
 pub const PX_CHOICES: [u32; 3] = [16, 32, 64];
 
@@ -546,6 +548,10 @@ pub fn decode_canonical(bytes: &[u8]) -> Option<Image> {
     let mut dec = png::Decoder::new(Cursor::new(bytes));
     dec.set_transformations(png::Transformations::EXPAND);
     let mut reader = dec.read_info().ok()?;
+    // (a crafted header must not make the buffer below gigabytes big)
+    if reader.info().width > MAX_CANONICAL_DIM || reader.info().height > MAX_CANONICAL_DIM {
+        return None;
+    }
     let mut buf = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut buf).ok()?;
     if info.bit_depth != png::BitDepth::Eight {

@@ -163,7 +163,7 @@ fn a_new_launcher_that_crashes_at_start_is_rolled_back_and_the_old_one_restarted
 }
 
 #[test]
-fn a_slow_new_launcher_that_still_runs_is_kept_with_its_rollback_copy() {
+fn a_new_launcher_that_still_runs_after_the_grace_is_kept_and_the_helper_deletes_the_rollback_copy() {
     let d = tempfile::tempdir().unwrap();
     let inst = setup(d.path());
     let polls = Cell::new(0);
@@ -176,7 +176,25 @@ fn a_slow_new_launcher_that_still_runs_is_kept_with_its_rollback_copy() {
     let mut env = Env { in_use: &in_use, restart: &mut restart, wait: Duration::from_secs(1), poll: Duration::from_millis(1), started_wait: Duration::from_millis(20) };
     apply(&inst, "mc-launcher.exe", &sha(b"new launcher"), &mut env).unwrap();
     assert_eq!(std::fs::read(inst.join("mc-launcher.exe")).unwrap(), b"new launcher");
-    assert!(inst.join("mc-launcher.exe.old").is_file(), "the new launcher deletes it when its window shows");
+    assert!(!inst.join("mc-launcher.exe.old").exists(), "the helper deletes it itself: in Program Files the new launcher cannot");
+}
+
+#[test]
+fn a_new_launcher_that_exits_during_the_grace_is_rolled_back_even_without_the_started_file() {
+    // installer audit 2026-11-22, finding 6: a crash after the first 15 s (here: after the first wait) still restores the old launcher
+    let d = tempfile::tempdir().unwrap();
+    let inst = setup(d.path());
+    let polls = Cell::new(0);
+    // (old exits after the first look; the new one runs for the started_wait, then is gone)
+    let in_use = |_: &Path| {
+        polls.set(polls.get() + 1);
+        polls.get() > 1 && polls.get() < 4
+    };
+    let mut restart = |_: &Path| Ok(());
+    let mut env = Env { in_use: &in_use, restart: &mut restart, wait: Duration::from_secs(1), poll: Duration::from_millis(1), started_wait: Duration::from_millis(20) };
+    let r = apply(&inst, "mc-launcher.exe", &sha(b"new launcher"), &mut env);
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(std::fs::read(inst.join("mc-launcher.exe")).unwrap(), b"old launcher", "the old launcher is back");
 }
 
 #[test]

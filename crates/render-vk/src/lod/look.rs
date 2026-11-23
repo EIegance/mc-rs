@@ -42,6 +42,30 @@ pub fn card_weight(d: f32, band: (f32, f32)) -> f32 {
     1.0 - t * t * (3.0 - 2.0 * t)
 }
 
+/// lod-fix-e (far tall grass): the height of a card at the end of the plants' band, in blocks (the shader's `CARD_FAR_HEIGHT`), and how far its texel contrast flattens toward the
+/// tile's mean colour there (`CARD_FLATTEN`). With the hashed fade and the ground's plant-cover tint they make the far field read as one tone, not as standing cards.
+pub const CARD_FAR_HEIGHT: f32 = 0.4;
+pub const CARD_FLATTEN: f32 = 0.7;
+
+/// The share of the band's fade a card at `d` blocks (Chebyshev) has gone through: the ground tint's weight, `1 - card_weight`; 0 without a band (`band.1 <= 0`).
+pub fn far_fade(d: f32, band: (f32, f32)) -> f32 {
+    if band.1 <= 0.0 {
+        0.0
+    } else {
+        1.0 - card_weight(d, band)
+    }
+}
+
+/// The shader's card height scale at `d`: 1 inside the band's full part, [`CARD_FAR_HEIGHT`] at its end (the card sinks into the ground it fades to).
+pub fn card_height_scale(d: f32, band: (f32, f32)) -> f32 {
+    1.0 - (1.0 - CARD_FAR_HEIGHT) * far_fade(d, band)
+}
+
+/// The mix weight of a card's colour toward its tile's mean colour at `d` (the shader's `cw * CARD_FLATTEN`).
+pub fn card_flatten(d: f32, band: (f32, f32)) -> f32 {
+    far_fade(d, band) * CARD_FLATTEN
+}
+
 /// LK-6: the corner of a card in voxel units, the shader's card geometry. `card` 0 = the diagonal from (0.05, 0.05) to (0.95, 0.95), 1 = the one from (0.05, 0.95) to (0.95, 0.05)
 /// (vanilla's `drawCrossedSquares`: `0.5 +- 0.45`); `back` = the eye is behind the card's plane, so the corners run the other way and the card still winds counter-clockwise
 /// seen from the eye. Corners 0..3 are bottom start, bottom end, top end, top start along the card.
@@ -627,6 +651,34 @@ mod tests {
         assert!(mc_lod::mesh::card_jitter_y(15).abs() < 1e-6 && (mc_lod::mesh::card_jitter_y(0) + 0.2).abs() < 1e-6);
         // the tall grass tile the far ground takes its colour from: state 31 << 4 | 1
         assert!(s.contains("const PLANT_STATE: u32 = 497u;") && 31 * 16 + 1 == 497);
+    }
+
+    #[test]
+    fn a_far_card_sinks_and_flattens_toward_the_ground_tint() {
+        let b = (192.0, 224.0);
+        // full height and full contrast inside the band, the shrunken card at its end, monotone in between
+        assert_eq!((card_height_scale(100.0, b), card_flatten(100.0, b)), (1.0, 0.0));
+        assert!((card_height_scale(b.1, b) - CARD_FAR_HEIGHT).abs() < 1e-6);
+        assert!((card_flatten(b.1 + 10.0, b) - CARD_FLATTEN).abs() < 1e-6);
+        let (mut h, mut f) = (1.0f32, 0.0f32);
+        for i in 0..=64 {
+            let d = b.0 + (b.1 - b.0) * i as f32 / 64.0;
+            let (nh, nf) = (card_height_scale(d, b), card_flatten(d, b));
+            assert!(nh <= h + 1e-6 && nf >= f - 1e-6 && nh >= CARD_FAR_HEIGHT - 1e-6 && nf <= CARD_FLATTEN + 1e-6);
+            (h, f) = (nh, nf);
+        }
+        // the fade is the ground tint's own weight: card + tint = 1 everywhere
+        for d in [150.0, 192.0, 200.0, 210.0, 224.0, 300.0] {
+            assert!((far_fade(d, b) + card_weight(d, b) - 1.0).abs() < 1e-6);
+        }
+        // Distant Plants off (no band): nothing changes
+        assert_eq!((far_fade(500.0, (0.0, 0.0)), card_height_scale(500.0, (0.0, 0.0))), (0.0, 1.0));
+        // the shader writes the same
+        let s = shader();
+        assert!(s.contains("const CARD_FAR_HEIGHT: f32 = 0.4;") && s.contains("const CARD_FLATTEN: f32 = 0.7;"));
+        assert!(s.contains("let card_hs = 1.0 - (1.0 - CARD_FAR_HEIGHT) * card_t;"));
+        assert!(s.contains("p[1] = y + cv * card_hs + jy;"));
+        assert!(s.contains("col = vec4<f32>(mix(col.rgb, avg.rgb, cw * CARD_FLATTEN), col.a);"));
     }
 
     /// The signed area of the quad (corners 0 1 2 3) seen from `eye` projected on the x / z plane with y up: positive = counter-clockwise from the eye.

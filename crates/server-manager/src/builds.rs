@@ -299,8 +299,21 @@ impl Store {
         fs::write(tmp.join(suite::MANIFEST_FILE), &v.manifest_bytes).map_err(|e| e.to_string())?;
         fs::write(tmp.join(suite::SIGNATURE_FILE), v.signature).map_err(|e| e.to_string())?;
         let dest = self.versions().join(&name);
-        let _ = fs::remove_dir_all(&dest);
-        fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+        // (republishing the same version: the live folder is moved aside, the new one renamed in, then the old one deleted; if the rename fails the old
+        // one is put back, so `current` never names a missing folder: installer audit 2026-11-22, finding 11)
+        let aside = self.versions().join(format!(".old-{name}"));
+        let _ = fs::remove_dir_all(&aside);
+        let had_old = dest.exists();
+        if had_old {
+            fs::rename(&dest, &aside).map_err(|e| format!("the published version {name} is in use and could not be replaced: {e}"))?;
+        }
+        if let Err(e) = fs::rename(&tmp, &dest) {
+            if had_old {
+                let _ = fs::rename(&aside, &dest);
+            }
+            return Err(e.to_string());
+        }
+        let _ = fs::remove_dir_all(&aside);
         self.set_current(&name)?;
         // INST-4: the web setup package_personal.py leaves in the suite folder is what `/setup.exe` serves (best effort, via a .part + rename)
         // (verified against the SIGNED manifest first; a stored setup of an older version that this manifest does not name is removed)
@@ -583,6 +596,22 @@ mod tests {
         assert_eq!(fs::read(s.blob_path(&sha).unwrap()).unwrap(), b"aaa");
         // publishing again copies nothing new
         assert_eq!(publish(&s, &src).unwrap().new_blobs, 0);
+    }
+
+    #[test]
+    fn republishing_the_same_version_replaces_it_without_a_gap_and_leaves_nothing_aside() {
+        // installer audit 2026-11-22, finding 11
+        let t = tempfile::tempdir().unwrap();
+        let src = make_src(t.path(), "suite-a", "0.7.1", "2026-10-31T10:00:00Z", &[("a.exe", b"aaa")]);
+        let s = Store::new(&t.path().join("app"));
+        publish(&s, &src).unwrap();
+        // a stale aside folder of an earlier failed run is cleared, not published
+        fs::create_dir_all(s.versions().join(".old-0.7.1-abcd1234")).unwrap();
+        publish(&s, &src).unwrap();
+        assert_eq!(s.current_name().as_deref(), Some("0.7.1-abcd1234"));
+        assert!(s.current_manifest().is_some(), "the live version is there");
+        assert_eq!(s.list().len(), 1);
+        assert!(!s.versions().join(".old-0.7.1-abcd1234").exists() && !s.versions().join(".tmp-0.7.1-abcd1234").exists());
     }
 
     #[test]

@@ -1378,3 +1378,84 @@ fn a_mismatching_upload_of_a_file_the_server_has_by_now_claims_nothing() {
     assert!(a.store().unwrap().row(&ch::hex(&hash)).unwrap().owned_by("Bob"));
     assert_eq!(a.store().unwrap().len(), 1);
 }
+
+// ---------------------------------------------------------------------------------------------------------------- server robustness audit 1122 (#3, #4)
+
+/// #3: with `server-hardening` a player's upload starts and My Art listings are one per 10 ticks (a flood of fresh hashes was a quota pass over the index each); a normal
+/// rate, and a server without hardening, are unchanged.
+#[test]
+fn a_flood_of_upload_starts_and_listings_is_one_each_per_ten_ticks_with_hardening() {
+    let t = Tmp::new("flood_begin");
+    let mut a = state(&t, ArtConfig::default());
+    put(&mut a, b"mine", PAINTING, "Alice");
+    let mut n = net(&["Alice", "Bob"], Some(a));
+    n.hardening = true;
+    for i in 0..2 {
+        register(&mut n, i);
+        inbox(&mut n, i);
+    }
+    n.ticks = 100;
+    for i in 0..200u8 {
+        say(&mut n, 0, &ToServer::Begin(begin_of(&png(i), PAINTING)));
+        say(&mut n, 0, &ToServer::ListMine);
+    }
+    let msgs = inbox(&mut n, 0);
+    let results: Vec<Code> = msgs.iter().filter_map(|m| if let ToClient::Result { code, .. } = m { Some(*code) } else { None }).collect();
+    assert_eq!(results.iter().filter(|c| **c == Code::Continue).count(), 1, "one start taken");
+    assert_eq!(results.iter().filter(|c| **c == Code::Busy).count(), 199, "the others told the server is busy (a small answer)");
+    assert_eq!(msgs.iter().filter(|m| matches!(m, ToClient::MyList { .. })).count(), 1, "one listing");
+    assert_eq!(n.art.partials(), 1);
+    // Bob is not affected by Alice's flood
+    say(&mut n, 1, &ToServer::Begin(begin_of(&png(250), PAINTING)));
+    assert!(matches!(inbox(&mut n, 1)[..], [ToClient::Result { code: Code::Continue, .. }]));
+    // ten ticks later Alice's next start and listing are taken again
+    n.ticks += 10;
+    say(&mut n, 0, &ToServer::Begin(begin_of(&png(251), PAINTING)));
+    say(&mut n, 0, &ToServer::ListMine);
+    let msgs = inbox(&mut n, 0);
+    assert!(matches!(msgs[0], ToClient::Result { code: Code::Continue, .. }), "{msgs:?}");
+    assert!(matches!(msgs[1], ToClient::MyList { .. }));
+    // without hardening every start is answered as before
+    n.hardening = false;
+    for i in 0..3u8 {
+        say(&mut n, 0, &ToServer::ListMine);
+        say(&mut n, 0, &ToServer::Begin(begin_of(&png(i), PAINTING)));
+    }
+    assert_eq!(inbox(&mut n, 0).iter().filter(|m| matches!(m, ToClient::MyList { .. })).count(), 3);
+}
+
+/// #4: with `server-hardening` one address holds at most 3 partial uploads and the last 4 slots are an operator's; the 33rd name still gets a slot when the address holds
+/// few; without hardening the old rule (32 slots, first come first served) stays.
+#[test]
+fn with_hardening_one_address_cannot_hold_every_upload_slot() {
+    let t = Tmp::new("ip_slots");
+    let mut a = state(&t, ArtConfig::default());
+    a.hardening = true;
+    a.caller_ip = Some("10.0.0.1".into());
+    for i in 0..3 {
+        let name = format!("Bot{i}");
+        assert_eq!(only_result(a.begin(&who(&name, i), begin_of(&png(i as u8), PAINTING), 1)).0, Code::Continue);
+    }
+    assert_eq!(only_result(a.begin(&who("Bot3", 3), begin_of(&png(3), PAINTING), 1)).0, Code::Busy, "the fourth name of one address");
+    assert_eq!(only_result(a.begin(&who("Bot0", 0), begin_of(&png(77), PAINTING), 1)).0, Code::Continue, "a partial of the address may be replaced");
+    a.caller_ip = Some("10.0.0.2".into());
+    assert_eq!(only_result(a.begin(&who("Carol", 10), begin_of(&png(100), PAINTING), 1)).0, Code::Continue, "another address is not affected");
+    // fill up to the operators' reserve with other addresses
+    let mut i = 20u32;
+    while a.partials() + crate::hardening::ART_PARTIALS_OP_RESERVE < MAX_PARTIALS {
+        a.caller_ip = Some(format!("10.1.{i}.1"));
+        assert_eq!(only_result(a.begin(&who(&format!("P{i}"), i), begin_of(&png(i as u8), PAINTING), 1)).0, Code::Continue);
+        i += 1;
+    }
+    a.caller_ip = Some("10.9.9.9".into());
+    assert_eq!(only_result(a.begin(&who("Late", 99), begin_of(&png(200), PAINTING), 1)).0, Code::Busy, "the last slots are not for players");
+    let op = Who { op: true, ..who("Opal", 98) };
+    assert_eq!(only_result(a.begin(&op, begin_of(&png(201), PAINTING), 1)).0, Code::Continue, "an operator gets one");
+    // an unknown address (the integrated server's) is not limited by address
+    a.hardening = false;
+    a.caller_ip = None;
+    for k in 0..3 {
+        let _ = a.begin(&who(&format!("Local{k}"), 200 + k), begin_of(&png(210 + k as u8), PAINTING), 1);
+    }
+    assert!(a.partials() <= MAX_PARTIALS);
+}
