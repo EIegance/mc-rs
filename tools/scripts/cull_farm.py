@@ -1,7 +1,7 @@
 """CULL-FARM: build the player's client + server (perf layer, Vulkan) on a VM and run cull_farm.sh there (a buried farm room with mobs, chests, items,
 frames, seen from the ground, with and without the farm's block churn); the summary table comes back to U:/mcwt/reports/cullfarm-<label>.txt.
 
-    python -I tools/scripts/cull_farm.py LABEL[@K=V,K=V] ... [--vm gcp] [--rd 16] [--env K=V ...] [--keep-target]
+    python -I tools/scripts/cull_farm.py LABEL[@K=V,K=V] ... [--vm civo] [--rd 16] [--env K=V ...] [--keep-target]
 
 A/B in one binary: `after before@MC_CULL_KEPT=off`.
 
@@ -23,7 +23,7 @@ FEATURES = "mc-server/perf-layer,client/perf-layer,client/vulkan,mc-server/mimal
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("labels", nargs="*", help="LABEL or LABEL@K=V,K=V (that run's own environment)")
-    ap.add_argument("--vm", default="gcp")
+    ap.add_argument("--vm", default="civo")
     ap.add_argument("--rd", type=int, default=16)
     ap.add_argument("--env", action="append", default=[])
     ap.add_argument("--keep-target", action="store_true")

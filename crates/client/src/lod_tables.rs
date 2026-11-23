@@ -574,8 +574,13 @@ mod tests {
         assert_eq!(thin_post(139), Some((4, 12)));
         assert_eq!(thin_post(113), Some((6, 10)));
         assert_eq!(thin_post(1), None);
-        let mut sprites = vec![Sprite::test_sprite("stone", 32, 16, 16)];
-        sprites.push(Sprite::test_sprite("missingno", 0, 0, 16));
+        // (opaque sprites: `Sprite::test_sprite` is all transparent, which `average` reads as a cut-out tile)
+        let opaque = |name: &str, x: i32, y: i32| {
+            let mut s = Sprite::test_sprite(name, x, y, 16);
+            s.frames[0] = vec![0xFF80_8080; 256];
+            s
+        };
+        let sprites = vec![opaque("stone", 32, 16), opaque("missingno", 0, 0)];
         let atlas = Atlas::test_atlas(64, 64, sprites);
         let t = build(&atlas, &colors(), 4096, true);
         let tile = |id: usize, face: usize| t.faces[(id << 4) * 6 + face] & 0xFFFF;

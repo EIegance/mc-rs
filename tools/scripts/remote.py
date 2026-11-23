@@ -61,7 +61,7 @@ holds its target dir unless that VM's queue is more than QUEUE_SLACK jobs per sl
 to a VM without the goldens first (none today). The VMs must hold the goldens (GOLDENS_VMS) and pass the guard. A NEW agent
 target dir needs its booking (new_target_gb: 1.3 x the biggest live agent target dir on that VM, NEW_TARGET_GB when none) plus
 NEW_TARGET_HEADROOM_GB free after the other bookings; the booking shrinks as the dir fills (du in the probe) and a
-dir that never appears lapses after RESERVE_TTL_S. Decisions run under cache_lock, so concurrent jobs queue.
+dir that never appears lapses after RESERVE_TTL_S. Decisions and bookings run under a short cache_lock (never across an ssh; a busy lock is gone around after 20 s, never a failure).
 `--no-goldens` marks a test job that reads no golden file (preland.py runs its plain crates that way).
 """
 import argparse
@@ -89,10 +89,10 @@ import rust_pin  # noqa: E402  (the one Rust version: rust-toolchain.toml; statu
 
 ROOT = worktree.ROOT
 VMS = {
-    "gcp": {"user": "mc-rs-gcp", "host": "136.87.183.194", "key": "~/.ssh/gcp_build", "slots": 2, "jobs": 8, "floor_gb": 40},  # mcrs-build, us-west1-b, 16 vCPU / 47 GB / 377 GB, Ubuntu 24.04 (2026-11-06)
+    "gcp": {"user": "mc-rs-gcp", "host": "136.87.183.194", "key": "~/.ssh/gcp_build", "slots": 2, "jobs": 8, "floor_gb": 40},  # mcrs-build, us-west1-b, 16 vCPU / 47 GB / 377 GB, Ubuntu 24.04 (2026-11-06). RETIRING 2026-11-22 (credit limit): draining jobs only, no new work
     "oracle": {"user": "ubuntu", "host": "147.224.55.70", "key": "~/.ssh/oracle_build.key", "slots": 2, "jobs": 10, "floor_gb": 25},  # 193 GB and cannot grow: a smaller floor, and out of AUTO_VMS
     "civo": {"user": "ubuntu", "host": "212.2.243.132", "key": "~/.ssh/civo_build", "slots": 1, "jobs": 14, "floor_gb": 40},  # Civo, 16 vCPU / 29 GB, Ubuntu 24.04, 73 GB root + 296 GB /data (/home and /tmp are bind mounts of it) (2026-11-19)
-    "aws": {"user": "ubuntu", "host": "18.119.11.132", "key": "~/.ssh/mcrs-aws.pem"},
+    "aws": {"user": "ubuntu", "host": "3.144.251.75", "key": "~/.ssh/aws_build", "slots": 1, "jobs": 6, "floor_gb": 40},  # EC2 c7i.2xlarge-class 8 vCPU / 15 GB, us-east-2, 968 GB root, Ubuntu 24.04, temporary (credit): 2026-11-22..11-27
     "azure": {"user": "azureuser", "host": "20.3.145.205", "key": "~/.ssh/mcrs-build_key.pem"},  # D16as_v6, x86_64, 16 vCPU / 62 GB (2026-10-28)
     "ibm": {"user": "ubuntu", "host": "174.37.175.82", "key": "~/.ssh/ibm_build", "slots": 2, "jobs": 8, "floor_gb": 40},  # IBM VPC bx2d-16x64, Dallas 1, 16 vCPU / 62 GB, 559 GB local NVMe (/home, /tmp; wiped on a STOP), Ubuntu 24.04 (2026-11-12, $200 credit). RETIRED 2026-11-19: see RETIRED_VMS
 }
@@ -101,7 +101,7 @@ RETIRED_VMS = {"ibm": "2026-11-20"}  # VM name -> the day it is deleted. Off AUT
 DEFAULT_SLOTS, DEFAULT_JOBS = 2, 8  # heavy slots per VM and CARGO_BUILD_JOBS per slot when a VMS row has no "slots" / "jobs"
 # 2026-11-11 (docs/decisions/pending/compute-efficiency.md item 5): gcp 2 x 8 (16 vCPU, cpu pressure 76 %: a third slot adds nothing),
 # oracle 2 x 10 (20 vCPU, idle). Measure again once the merged test binaries land: read `cpu some avg60` under a full queue (40-70 %).
-DEFAULT_VM = "gcp"  # the heavy-job VM when --vm is not given (GCP mcrs-build since 2026-11-06; Azure 2026-10-28..11-05, before that "oracle", "aws")
+DEFAULT_VM = "civo"  # the heavy-job VM when --vm is not given. gcp retiring 2026-11-22, credit limit (civo since 2026-11-22; GCP mcrs-build 2026-11-06..11-21; Azure 2026-10-28..11-05, before that "oracle", "aws")
 REPO = "mc-rs"  # ~/mc-rs on the VM
 REMOTE_WT = "mcwt"  # ~/mcwt: snapshots, targets, reports, jobs (what worktree.py derives from ROOT.parent)
 REPORTS = worktree.WT / "reports"
@@ -116,11 +116,11 @@ GZ_RATIO = 8  # a shared golden kept as <name>.golden.gz is recaptured plain (ab
 GB = 1 << 30
 LOW_FREE_GB = 50  # `status` / `clean` flag a VM below this
 AUTO = "auto"
-AUTO_VMS = ("gcp", "civo")  # the candidates of `--vm auto`. civo in 2026-11-19 (16 vCPU / 29 GB, 1 slot x 14, the full golden set; docs/CLOUD.md "Civo build VM"). oracle out since 2026-11-12 (193 GB: goldens 68 GB + one agent target fill it; jobs died ENOSPC; still a --vm name, perf PMU); ibm out 2026-11-19 (retired, RETIRED_VMS); GCP mcrs-build since 2026-11-06; Azure gone 2026-11-05
+AUTO_VMS = ("civo",)  # the candidates of `--vm auto`. aws out 2026-11-23 (account suspended by AWS; its VMS row stays). aws in 2026-11-22 (8 vCPU / 15 GB, 1 slot x 6). gcp left 2026-11-22 (retiring, credit limit: no new work). civo in 2026-11-19 (16 vCPU / 29 GB, 1 slot x 14, the full golden set; docs/CLOUD.md "Civo build VM"). oracle out since 2026-11-12 (193 GB: goldens 68 GB + one agent target fill it; jobs died ENOSPC; still a --vm name, perf PMU); ibm out 2026-11-19 (retired, RETIRED_VMS); GCP mcrs-build since 2026-11-06; Azure gone 2026-11-05
 # the VMs whose golden dir is complete (the oracle_* tests need every suite). Measured 2026-10-25: aws 666 entries (all
 # suites); oracle 544 entries, 542 of the suites (124 world suites missing, e.g. worldbonus*, worldcov3*). Set this when
 # oracle is filled; `remote.py status` shows the counts.
-GOLDENS_VMS = ("gcp", "oracle", "civo")  # civo: goldens streamed GCP -> PC -> civo 2026-11-19 (docs/CLOUD.md); goldens copied Oracle -> GCP (+ the PC-only ones) on 2026-11-06 (docs/CLOUD.md); ibm (1120 entries, 2026-11-12) left the list on 2026-11-19 with its retirement
+GOLDENS_VMS = ("oracle", "civo")  # aws out 2026-11-23 (suspended). aws: goldens streamed civo -> PC -> aws 2026-11-22. gcp left 2026-11-22 (retiring; its goldens stay on the disk until it is deleted). civo: goldens streamed GCP -> PC -> civo 2026-11-19 (docs/CLOUD.md); goldens copied Oracle -> GCP (+ the PC-only ones) on 2026-11-06 (docs/CLOUD.md); ibm (1120 entries, 2026-11-12) left the list on 2026-11-19 with its retirement
 NEW_TARGET_GB = {"test": 70, "clippy": 7}  # room a NEW agent target dir books, GB (2^30). Measured 2026-11-10: the three dirs of one
 # agent (test + clippy + clippy-perf) reach ~70 GB (the 2026-10-26 figure, 31.2 GiB, predates the perf layer)
 TARGET_MEASURE_FACTOR = 1.3  # a new test target dir books this times the biggest live agent target dir on its VM (new_target_gb)
@@ -132,18 +132,48 @@ JOB_BOOKING_TTL_S = 180  # a job booking counts for the queue this long
 NEW_TARGET_HEADROOM_GB = 5  # a new target dir starts when its booking and this much more are free after the other bookings
 PROBE_TTL_S = 60  # a VM's free disk, golden count and target dir sizes are reused this long (else one ssh per probe)
 RESERVE_TTL_S = 600  # a booking whose target dirs have not appeared lapses after this (a started build shows in du at once)
-LOCK_STALE_S = 120  # the probe file's lock (cache_lock) not touched for this long belonged to a crashed job: taken over
-LOCK_HEARTBEAT_S = 10  # the holder touches its lock this often (a slow probe under the lock must not look crashed)
-LOCK_WAIT_S = 3600  # a waiting job gives up on the lock only after this long (25 jobs queue behind each other's probes)
+LOCK_STALE_S = 30  # the probe file's lock (cache_lock) is held for milliseconds (no ssh under it): one older than this, or whose holder pid is dead, is broken
+LOCK_WAIT_S = 20  # a waiting job goes on WITHOUT the lock after this long (cache_lock yields False): contention never fails a job
+LOCK_WRITE_WAIT_S = 5  # the lock wait of a probe write-back (a cache: skipped when the lock stays busy)
+PROBE_SSH_TIMEOUT_S = 60  # one probe ssh is killed after this (a hung ssh must not stall a decision); the probe is cheap now (df, cat, ls), so this bounds a dead VM, not du
+PROBE_CONNECT_S = 8  # ssh ConnectTimeout of a probe: a dead VM answers "no" in seconds, not 30 s x 3 tries
+PROBE_ALL_S = 90  # probe_all waits this long for all the VMs; one that has not answered falls back to its last known probe (stale_probe), else None
+PROBE_STALE_S = 1800  # a probe that fails (slow disk, hung ssh) is replaced by the last known values when those are younger than this
+SIZES_REFRESH_MIN = 10  # the VM-side size cache (PROBE_SIZES) is refreshed in the background when older than this many minutes
 CACHE_READ_RETRY_S = 10  # a torn / momentarily unreadable probe file is re-read for this long
 CACHE_WRITE_RETRY_S = 10  # a refused replace of the probe file is retried for this long
 PROBE_FILE = worktree.WT / "vm-probe-cache.json"  # probes and bookings, shared by the checkouts on this PC
-PROBE_SH = ('echo "GOLDENS $(ls "$HOME/%s/oracle/golden" 2>/dev/null | wc -l)"\n' % REPO) + 'df -B1 -P "$HOME" | tail -1\n' + (
-    'cd "$HOME/%s" 2>/dev/null && for d in target-*; do [ -d "$d" ] && echo "DIR $(du -sk "$d" | cut -f1) $d"; done\n' % REMOTE_WT) + (
-    '[ -d /tmp/mcwt-sccache ] && echo "DIR $(du -sk /tmp/mcwt-sccache | cut -f1) /tmp/mcwt-sccache"\n') + (
+# The probe must stay cheap on a VM whose disk is saturated (2026-11-22: `du` over ~17 agent target dirs timed out and "civo does not
+# answer" failed most prelands): only df, a directory listing and a read of a cache file run on the job's critical path. The sizes of the
+# target dirs and the golden count come from ~/mcwt/.probe-sizes, which a nice'd, detached `du` refreshes in the background (at most one at
+# a time, when the file is older than SIZES_REFRESH_MIN minutes); a dir the cache does not know yet reads as 0 KiB.
+PROBE_SIZES = "$HOME/mcwt/.probe-sizes"
+PROBE_REFRESH_SH = r"""
+C="$HOME/mcwt/.probe-sizes"
+{
+  echo "GOLDENS $(ls "$HOME/mc-rs/oracle/golden" 2>/dev/null | wc -l)"
+  cd "$HOME/mcwt" 2>/dev/null && for d in target-*; do [ -d "$d" ] && echo "DIR $(du -sk "$d" 2>/dev/null | cut -f1) $d"; done
+  [ -d /tmp/mcwt-sccache ] && echo "DIR $(du -sk /tmp/mcwt-sccache 2>/dev/null | cut -f1) /tmp/mcwt-sccache"
+  true
+} > "$C.tmp" 2>/dev/null && mv -f "$C.tmp" "$C"
+rmdir "$C.run" 2>/dev/null
+"""
+PROBE_SH = (
+    'C="%s"\n' % PROBE_SIZES
+    # the golden count: the cached line, else one readdir
+    + 'g=$(grep -m1 "^GOLDENS " "$C" 2>/dev/null); echo "${g:-GOLDENS $(ls "$HOME/%s/oracle/golden" 2>/dev/null | wc -l)}"\n' % REPO
+    + 'df -B1 -P "$HOME" | tail -1\n'
+    # target dirs: names from a listing, sizes from the cache (0 when unknown)
+    + 'cd "$HOME/%s" 2>/dev/null && for d in target-*; do [ -d "$d" ] && echo "DIR $(awk -v n="$d" \'$1=="DIR" && $3==n {print $2}\' "$C" 2>/dev/null | head -1 | grep . || echo 0) $d"; done\n' % REMOTE_WT
+    + '[ -d /tmp/mcwt-sccache ] && echo "DIR $(awk -v n=/tmp/mcwt-sccache \'$1=="DIR" && $3==n {print $2}\' "$C" 2>/dev/null | head -1 | grep . || echo 0) /tmp/mcwt-sccache"\n'
+    # the background refresh: one at a time (mkdir lock, broken after 60 min), detached from this ssh, lowest CPU and IO priority
+    + '[ -n "$(find "$C.run" -maxdepth 0 -mmin +60 2>/dev/null)" ] && rmdir "$C.run" 2>/dev/null\n'
+    + 'if [ -z "$(find "$C" -mmin -%d 2>/dev/null)" ] && mkdir "$C.run" 2>/dev/null; then\n' % SIZES_REFRESH_MIN
+    + '  R=$(cat <<\'MCWT_REFRESH_EOF\'\n' + PROBE_REFRESH_SH + 'MCWT_REFRESH_EOF\n  )\n'
+    + '  $(command -v setsid) nohup nice -n 19 $(command -v ionice >/dev/null 2>&1 && echo ionice -c3) bash -c "$R" >/dev/null 2>&1 </dev/null &\nfi\n'
     # the load of the VM: 1-minute load average, cores, and the testpar jobs there (running + waiting for a slot; anchored,
     # so the `bash -c` wrapper of a job, which holds the same words, does not count twice)
-    'echo "LOAD $(cut -d" " -f1 /proc/loadavg) $(nproc) $(pgrep -fc "^python3 -I tools/scripts/testpar.py --root")"\ntrue\n')
+    + 'echo "LOAD $(cut -d" " -f1 /proc/loadavg) $(nproc) $(pgrep -fc "^python3 -I tools/scripts/testpar.py --root")"\ntrue\n')
 CLEAN_AGENT_SH = r"""
 cd "$HOME/mcwt" 2>/dev/null || exit 0
 for d in "target-$NAME" "target-$NAME"-*; do
@@ -162,7 +192,7 @@ def retired_message(vm, today=None):
     """The refusal for a VM retired on or before `today` (YYYY-MM-DD, default now), else None. ISO dates compare as text."""
     day = time.strftime("%Y-%m-%d") if today is None else today
     if vm in RETIRED_VMS and day >= RETIRED_VMS[vm]:
-        return f"remote.py: VM '{vm}' was retired and deleted on {RETIRED_VMS[vm]}: use --vm gcp (docs/CLOUD.md)"
+        return f"remote.py: VM '{vm}' was retired and deleted on {RETIRED_VMS[vm]}: use --vm civo (docs/CLOUD.md)"
     return None
 
 
@@ -175,22 +205,22 @@ def _ssh_base(vm):
     return key, f"{c['user']}@{c['host']}"
 
 
-def _opts(key):
+def _opts(key, connect_timeout=30):
     return ["-i", key, "-o", "StrictHostKeyChecking=accept-new", "-o", "ServerAliveInterval=20",
-            "-o", "ServerAliveCountMax=6", "-o", "ConnectTimeout=30", "-o", "BatchMode=yes"]
+            "-o", "ServerAliveCountMax=6", "-o", f"ConnectTimeout={connect_timeout}", "-o", "BatchMode=yes"]
 
 
-def ssh(vm, cmd, stdin=None, check=True, retries=3, timeout=None):
+def ssh(vm, cmd, stdin=None, check=True, retries=3, timeout=None, connect_timeout=30):
     """Runs `cmd` (a bash string) on the VM; returns (rc, stdout bytes, stderr bytes). Retries ssh-level failures (255).
     `timeout` (seconds, per attempt): an ssh that hangs (a half-dead connection) is killed and counts as an ssh-level
     failure (255), so a poll never blocks for hours (2026-10-31: a land waited 3 h for a job that had long finished)."""
     key, dest = _ssh_base(vm)
     for attempt in range(retries):
         try:
-            p = subprocess.run(["ssh", *_opts(key), dest, cmd], input=stdin, capture_output=True, timeout=timeout)
+            p = subprocess.run(["ssh", *_opts(key, connect_timeout), dest, cmd], input=stdin, capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             p = subprocess.CompletedProcess([], 255, b"", f"ssh timed out after {timeout}s".encode())
-        if p.returncode != 255:
+        if p.returncode != 255 or attempt == retries - 1:
             break
         time.sleep(3 * (attempt + 1))
     if check and p.returncode != 0:
@@ -997,7 +1027,7 @@ def _backoff(n, cap=2.0):
     >>> all(0.05 <= _backoff(0) <= 0.15 for _ in range(20)), all(_backoff(50) <= 3.0 for _ in range(20))
     (True, True)
     """
-    return min(cap, 0.1 * 1.5 ** n) * random.uniform(0.5, 1.5)
+    return min(cap, 0.1 * 1.5 ** min(n, 60)) * random.uniform(0.5, 1.5)  # min(n, 60): 1.5 ** n overflows a float near n = 1750 (a lock wait of an hour died of it, 2026-11-21)
 
 
 def load_cache():
@@ -1047,26 +1077,33 @@ def fresh(entry, now, ttl):
     return isinstance(entry, dict) and now - entry.get("t", 0) < ttl
 
 
-def _lock_stale(path):
+def _lock_holder_pid(path):
     try:
-        return time.time() - path.stat().st_mtime > LOCK_STALE_S
+        return int(path.read_text(encoding="utf-8").split()[0])
+    except (OSError, ValueError, IndexError):
+        return None  # empty (the holder is between create and write) or unreadable: only the age decides
+
+
+def _lock_stale(path):
+    """A lock is stale when it is older than LOCK_STALE_S (it is held for milliseconds) or its holder's pid is dead."""
+    try:
+        if time.time() - path.stat().st_mtime > LOCK_STALE_S:
+            return True
     except OSError:
         return False
+    pid = _lock_holder_pid(path)
+    return pid is not None and pid != os.getpid() and not worktree.pid_alive(pid)
 
 
 def _take_over_stale(path):
     """Removes a stale lock without deleting a live one that another waiter took over a moment before us: the stale file is first
-    renamed to a name of our own (one waiter wins the rename), and a renamed file that turns out fresh is put back."""
+    renamed to a name of our own (one waiter wins the rename), and a renamed file that turns out live is put back."""
     mine = path.with_name(f"{path.name}.stale.{os.getpid()}.{random.randrange(1 << 30)}")
     try:
         os.replace(path, mine)
     except OSError:
         return  # someone else took it over (or released it) first
-    try:
-        fresh_now = time.time() - mine.stat().st_mtime <= LOCK_STALE_S
-    except OSError:
-        fresh_now = False
-    if fresh_now:  # we grabbed a live lock: give it back unless a third job has already created a new one
+    if not _lock_stale(mine):  # we grabbed a live lock: give it back unless a third job has already created a new one
         try:
             os.link(mine, path)
         except OSError:
@@ -1076,47 +1113,59 @@ def _take_over_stale(path):
 
 
 @contextlib.contextmanager
-def cache_lock():
-    """Holds `<probe file>.lock` (created O_EXCL) while a job decides and books, so two jobs that start at the same moment decide
-    one after the other. Waiters back off with jitter and wait up to LOCK_WAIT_S (25 jobs each probing two VMs queue for minutes);
-    only then SystemExit. The holder touches the lock every LOCK_HEARTBEAT_S, so a lock older than LOCK_STALE_S is a crashed
-    job's and is taken over, while a slow live holder is never robbed."""
+def cache_lock(wait_s=None):
+    """Holds `<probe file>.lock` (created O_EXCL, holding "<pid> <time> <token>") around a short read-modify-write of the probe
+    file; never around an ssh. Yields True when held. A lock whose holder is dead or which is older than LOCK_STALE_S is broken.
+    After `wait_s` (default LOCK_WAIT_S) without getting it, yields False instead of failing: the caller goes on with what it
+    has (the cache is only a cache), so lock contention can never fail a job (2026-11-12, 11-21, 11-22)."""
+    wait_s = LOCK_WAIT_S if wait_s is None else wait_s
     path = PROBE_FILE.with_name(PROBE_FILE.name + ".lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    t0 = time.time()
-    n = 0
-    while True:
-        try:
-            os.close(os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-            break
-        except FileExistsError:
-            if _lock_stale(path):
-                _take_over_stale(path)
-                continue
-        except PermissionError:
-            pass  # Windows: the file is being deleted by its holder right now; retry
-        if time.time() - t0 > LOCK_WAIT_S:
-            raise SystemExit(f"[remote] the probe-cache lock {path} was held by other jobs for {LOCK_WAIT_S:.0f} s (it is "
-                             f"released when a job has decided its VM; a crashed holder's lock is taken over after {LOCK_STALE_S} s "
-                             f"without a heartbeat). Rerun this command; delete the lock file only if no remote.py job is running.")
-        time.sleep(_backoff(n))
-        n += 1
-    done = threading.Event()
-
-    def beat():
-        while not done.wait(LOCK_HEARTBEAT_S):
-            with contextlib.suppress(OSError):
-                os.utime(path, None)
-
-    hb = threading.Thread(target=beat, daemon=True)
-    hb.start()
+    token = f"{os.getpid()} {time.time():.0f} {threading.get_ident()}.{random.randrange(1 << 30)}"
+    got = False
     try:
-        yield
+        path.parent.mkdir(parents=True, exist_ok=True)
+        t0 = time.time()
+        n = 0
+        while True:
+            try:
+                fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                try:
+                    os.write(fd, token.encode())
+                finally:
+                    os.close(fd)
+                got = True
+                break
+            except FileExistsError:
+                if _lock_stale(path):
+                    _take_over_stale(path)
+                    continue
+            except PermissionError:
+                pass  # Windows: the file is being deleted by its holder right now; retry
+            if time.time() - t0 > wait_s:
+                break
+            time.sleep(_backoff(n))
+            n += 1
+    except OSError:
+        pass  # an unusable lock dir: go on without
+    try:
+        yield got
     finally:
-        done.set()
-        hb.join(timeout=2)
-        with contextlib.suppress(OSError):
-            path.unlink()
+        if got:
+            with contextlib.suppress(OSError):
+                if path.read_text(encoding="utf-8") == token:  # not a lock that a waiter broke and another job now holds
+                    path.unlink()
+
+
+def update_cache(fn):
+    """fn(cache) then save, under a short lock; True when written. When the lock stays busy the update is skipped: the callers
+    only write probes (a cache), never bookings."""
+    with cache_lock(LOCK_WRITE_WAIT_S) as got:
+        if not got:
+            return False
+        cache = load_cache()
+        fn(cache)
+        save_cache(cache)
+        return True
 
 
 def target_dirs(name, kind):
@@ -1221,7 +1270,7 @@ def choose_vm(probes, need_gb, needs_goldens, force=False, candidates=None, kind
     'aws'
     >>> choose_vm({"aws": {"free": 4 * GB, "raw": 63 * GB, "goldens": 544, "target": False}, "oracle": None}, 10, True, **both)[0] is None
     True
-    >>> go = {"candidates": ("gcp", "oracle")}
+    >>> go = {"candidates": ("gcp", "oracle"), "goldens_vms": ("gcp", "oracle")}  # gcp is still named here: a draining VM is out of GOLDENS_VMS
     >>> choose_vm({"gcp": {"free": 400 * GB, "goldens": 640, "target": False}, "oracle": {"free": 100 * GB, "goldens": 544, "target": False}}, 10, False, **go)[0]  # gcp + oracle named here (the production list changes)
     'gcp'
     >>> choose_vm({"gcp": None, "oracle": {"free": 100 * GB, "goldens": 544, "target": False}}, 10, True, **go)[0]  # GCP down: Oracle
@@ -1287,27 +1336,81 @@ def new_target_verdict(free_eff, present, kind="test", force=False, gb=None):
                    f"(--force-disk overrides)")
 
 
+def stale_probe(vm, now, max_age=PROBE_STALE_S):
+    """The last known probe of `vm` (any age under `max_age`), marked "stale": True, or None: what a job uses when the probe ssh is slow
+    or fails (a busy VM must not fail admission; the values only gate and rank, the job's own ssh fails loudly if the VM is gone)."""
+    cache = load_cache()
+    probes = cache.get("probes") if isinstance(cache.get("probes"), dict) else {}
+    e = probes.get(vm)
+    if not isinstance(e, dict) or not all(k in e for k in ("t", "free", "total", "goldens")) or now - e["t"] >= max_age:
+        return None
+    return {"free": e["free"], "total": e["total"], "goldens": e["goldens"], "dirs": e.get("dirs") or {}, "probe_t": e["t"], "stale": True,
+            **{k: e[k] for k in ("load", "cores", "tp") if k in e}}
+
+
 def probe_vm(vm, now):
-    """{"free", "total", "goldens", "dirs" ({target dir: bytes}), "probe_t", and "load" / "cores" / "tp" when the probe has them} of a VM: the probe file's entry when under PROBE_TTL_S old, else
-    one ssh (written back). None when the VM does not answer."""
+    """{"free", "total", "goldens", "dirs" ({target dir: bytes}), "probe_t", and "load" / "cores" / "tp" when the probe has them} of a VM: the probe file's entry when under PROBE_TTL_S old (read without any lock: the file is replaced atomically), else
+    one short ssh (cheap commands only: PROBE_SH; written back under a brief lock, skipped when that is busy). When the ssh fails or
+    times out, the last known values (stale_probe, "stale": True) stand in; None when the VM does not answer and none is known."""
     cache = load_cache()
     probes = cache.get("probes") if isinstance(cache.get("probes"), dict) else {}
     e = probes.get(vm)
     if not fresh(e, now, PROBE_TTL_S):
-        rc, out, _ = ssh(vm, "bash -s", stdin=PROBE_SH.encode(), check=False)
+        rc, out, _ = ssh(vm, "bash -s", stdin=PROBE_SH.encode(), check=False, retries=2, timeout=PROBE_SSH_TIMEOUT_S,
+                         connect_timeout=PROBE_CONNECT_S)
         if rc != 0:
-            return None
+            return stale_probe(vm, now)
         text = out.decode(errors="replace")
         try:
             goldens, total, _used, free = parse_probe(text)
         except (ValueError, IndexError):
-            return None
+            return stale_probe(vm, now)
         e = {"t": now, "free": free, "total": total, "goldens": goldens, "dirs": parse_dirs(text), **parse_load(text)}
-        probes[vm] = e
-        cache["probes"] = probes
-        save_cache(cache)
+
+        def put(c, vm=vm, e=e):
+            if not isinstance(c.get("probes"), dict):
+                c["probes"] = {}
+            c["probes"][vm] = e
+
+        update_cache(put)
     return {"free": e["free"], "total": e["total"], "goldens": e["goldens"], "dirs": e.get("dirs") or {}, "probe_t": e["t"],
             **{k: e[k] for k in ("load", "cores", "tp") if k in e}}
+
+
+def probe_all(vms, now, wait_s=None):
+    """{vm: probe_vm(vm, now)} with the VMs probed in parallel; a VM that has not answered after `wait_s` (default PROBE_ALL_S)
+    or whose probe raised something other than SystemExit counts as its last known probe (stale_probe) or None, so one dead or hung VM
+    cannot stall the others."""
+    wait_s = PROBE_ALL_S if wait_s is None else wait_s
+    vms = list(vms)
+    if len(vms) == 1:
+        return {vms[0]: probe_vm(vms[0], now)}
+    out = {v: None for v in vms}
+    errs = []
+
+    def run(v):
+        try:
+            out[v] = probe_vm(v, now)
+        except SystemExit as e:  # a retired VM name etc.: as when probed inline
+            errs.append(e)
+        except Exception:  # noqa: BLE001
+            out[v] = stale_probe(v, time.time())
+
+    ths = [threading.Thread(target=run, args=(v,), daemon=True) for v in vms]
+    for t in ths:
+        t.start()
+    end = time.time() + wait_s
+    for t in ths:
+        t.join(max(0.0, end - time.time()))
+    for v, t in zip(vms, ths):
+        if t.is_alive() and out[v] is None:  # a probe still hanging at the deadline: the last known values, not a failed job
+            try:
+                out[v] = stale_probe(v, now)
+            except Exception:  # noqa: BLE001
+                pass
+    if errs and all(v is None for v in out.values()):
+        raise errs[0]
+    return dict(out)
 
 
 def pending_jobs(booked, vm, probe_t, now):
@@ -1350,15 +1453,22 @@ def resolve_vm(vm, name, what, need_gb, needs_goldens, force=False, dry=False, w
 def resolve_once(vm, name, what, need_gb, needs_goldens, force=False, dry=False):
     """The VM a test / clippy job runs on: `vm` as named (after the disk guard and the new-target check), or under `auto` the
     choose_vm pick. Prints the choice; SystemExit when refused. A job that starts new target dirs books them (not in a dry run).
-    The decision and the booking run under cache_lock, so two jobs that start at once decide one after the other."""
+    The VM probes, the GC and the disk guard run first, without the lock; the decision and the booking run under a short cache_lock
+    (so two jobs that start at once decide one after the other), and a lock that stays busy is gone around, not an error."""
     now = time.time()
-    with cache_lock():
-        cands = AUTO_VMS if vm == AUTO else (vm,)
-        probes = {v: probe_vm(v, now) for v in cands}
-        if vm == AUTO:  # a VM under the GC trigger frees its idle agent dirs before the choice (an explicit VM: disk_guard)
-            for v in cands:
-                if probes[v] and probes[v]["free"] < GC_TRIGGER_GB * GB:
-                    probes[v]["free"] = gc_agent_dirs(v, probes[v]["free"])
+    cands = AUTO_VMS if vm == AUTO else (vm,)
+    # everything that talks to a VM runs BEFORE the lock (probes in parallel, the GC, the disk guard): the lock is held only
+    # around the decision from the cache and the booking write, so a hung ssh can never hold the other jobs up
+    probes = probe_all(cands, now)
+    if vm == AUTO:  # a VM under the GC trigger frees its idle agent dirs before the choice (an explicit VM: disk_guard)
+        for v in cands:
+            if probes[v] and probes[v]["free"] < GC_TRIGGER_GB * GB:
+                probes[v]["free"] = gc_agent_dirs(v, probes[v]["free"])
+    else:
+        disk_guard(vm, need_gb, what, force)
+    with cache_lock() as got:
+        if not got:
+            print("[remote] the probe-cache lock is busy: deciding without it (a booking may be missed by a concurrent job)", flush=True)
         live = live_reserves(load_cache().get("reserve") or [], {v: p["dirs"] for v, p in probes.items() if p}, now)
         booked = load_cache().get("jobs") or []
         key = f"{name}:{what}"
@@ -1393,7 +1503,6 @@ def resolve_once(vm, name, what, need_gb, needs_goldens, force=False, dry=False)
                                  f"`remote.py status` shows the disks.")
             print(f"[remote] auto -> {chosen} ({reason})", flush=True)
         else:
-            disk_guard(vm, need_gb, what, force)
             if info[vm] is None:
                 raise SystemExit(f"[remote] {vm} does not answer")
             ok, text = new_target_verdict(info[vm]["free"], info[vm]["target"], what, force, info[vm]["new_gb"])

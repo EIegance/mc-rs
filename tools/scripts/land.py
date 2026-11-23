@@ -3,7 +3,7 @@
 land.py - land finished agent branches on main with ONE command and ONE final line.
 
     python -I tools/scripts/land.py [BRANCH ...] [--full [--full-both]] [--local|--remote] [--no-push] [--no-screens]
-                                    [--no-verify] [--no-trial] [--no-bisect] [--vm gcp|oracle] [--dry-run]
+                                    [--no-verify] [--no-trial] [--no-bisect] [--vm civo|oracle] [--dry-run]
 
 Docs-only fast path (not with --full): when every path the merged set changes is a *.md file or under docs/, the land is the
 merge and the push: no vm-target, no check, no bisect, no NOT_PORTED regeneration, no VM contact for a check ("docs only, no
@@ -13,7 +13,7 @@ Two modes (docs/ref/WORKFLOW.md, "Landing"):
   default  the FAST land: merge, then the check on the merged main, push. No full verify, no screenshot gate. The check is
            skipped ("check OK (stamp)") when the merged tree already has a preland-ok stamp (a branch based on the current main,
            preland-ed clean and committed by its agent: the merged tree is the branch's tree). Otherwise it is
-           `preland.py --quick --base origin/main --keep` on the VM (--vm, default gcp: `--full-clippy` = the two workspace clippy passes and the tests
+           `preland.py --quick --base origin/main --keep` on the VM (--vm, default civo: `--full-clippy` = the two workspace clippy passes and the tests
            of the touched crates there, so the PC stays free); when no VM answers, --local or MCR_LOCAL=1: `preland.py --quick --local
            --deps --base origin/main --keep` on the PC (PC mode: one clippy pass, the shipped feature set, and the release tests
            of the touched crates and their dependents, at below-normal priority in target/preland).

@@ -265,6 +265,7 @@ class Admission(unittest.TestCase):
         ps = [mock.patch.dict(os.environ, {"MCR_LEASE_DIR": str(self.leases)}),
               mock.patch.object(remote, "PROBE_FILE", self.tmp / "probe.json"),
               mock.patch.object(remote, "AUTO_VMS", ("gcp",)),
+              mock.patch.object(remote, "GOLDENS_VMS", ("gcp",)),
               mock.patch.object(remote, "probe_vm", lambda vm, now: (dict(self.probe[vm], probe_t=now) if self.probe.get(vm) else None)),
               mock.patch.object(remote, "gc_agent_dirs", lambda vm, free, root=None: free)]
         for p in ps:
@@ -347,7 +348,7 @@ class Admission(unittest.TestCase):
 
     def test_dead_vm_does_not_wait(self):
         self.probe["gcp"] = None
-        with mock.patch.object(remote.time, "sleep", lambda s: self.fail("waited")), redirect_stdout(io.StringIO()):
+        with mock.patch.object(remote.time, "sleep", lambda s: self.fail("waited")), redirect_stdout(io.StringIO()),                 mock.patch.object(remote, "disk_guard"):  # no real ssh to the named VM (gcp is shut down: its ssh retries slept)
             with self.assertRaises(SystemExit):
                 remote.resolve_vm("gcp", "s-agent-n", "test", 10, True, False, False, wait_s=3600)
 
