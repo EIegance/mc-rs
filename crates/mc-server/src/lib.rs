@@ -6,6 +6,7 @@
 //! `World.tickEntities`, the chunk map's inside `ServerWorld.tick`); [`Server`] is the handle.
 
 pub mod chunk_map;
+pub mod save_writer;
 pub mod crash;
 pub mod crash_watch;
 pub mod data;
@@ -1421,9 +1422,8 @@ impl Net {
         let dat = dir.join(format!("{name}.dat"));
         // SAVE-AUDIT 6: the file is replaced in one step (vanilla deletes `NAME.dat` and then renames the temporary file in: a failed rename
         // or a crash in between lost the player's inventory); a failure is reported, the old file stays
-        if let Err(e) = mc_core::session_lock::guard_file(&dat).and_then(|()| mc_core::atomic_io::write_atomic(&dat, &bytes)) {
-            crate::slog!("Failed to save player data for {name}: {e}");
-        }
+        // (SRV-SAVE-THREAD: queued by the autosave, written at once otherwise)
+        crate::save_writer::write_guarded(&dat, bytes, &format!("Failed to save player data for {name}"));
     }
 
     /// `PlayerManager.saveAll()`.
@@ -2194,6 +2194,8 @@ impl Server {
                 }
                 crate::slog!("loading single player");
             } else if let Some(dir) = net.player_dir.as_ref().filter(|_| path_safe(name)) {
+                // (SRV-SAVE-THREAD: an autosave may still have this player's file queued)
+                crate::save_writer::drain_pending();
                 if let Ok(bytes) = std::fs::read(dir.join(format!("{name}.dat"))) {
                     match mc_core::nbt::read_compressed(&bytes) {
                         Ok(root) => {

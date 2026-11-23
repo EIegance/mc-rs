@@ -691,6 +691,7 @@ impl Net {
             return;
         }
         let Some(dir) = self.player_dir.clone() else { return };
+        crate::save_writer::drain_pending();
         world.vox_set_saved_spawns(read_saved_spawns(&dir));
     }
 
