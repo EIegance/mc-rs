@@ -218,11 +218,13 @@ fn a_player_who_dies_limp_stays_a_body_until_the_respawn() {
     assert!(!s.world.ragdoll_hold.contains(&eid));
 }
 
-/// A cow (a peaceful world removes a zombie at once) next to player `a`, dead as from `a`'s blow, the dice thrown with the odds set: whether it
+/// A cow (a peaceful world removes a zombie at once; the animals are allowed) next to player `a`, dead as from `a`'s blow, the dice thrown with the odds set: whether it
 /// became a corpse.
 fn kill_zombie(odds: u32) -> (Server, u64, bool) {
     let (mut s, a, _b, _c, _) = three();
     s.net().ragdoll_mob_odds = odds;
+    // (vanilla removes every animal of a server with spawn-animals off; nothing spawns naturally: do_mob_spawning stays off)
+    s.world.spawn_animals = true;
     s.tick();
     let pe = eid_of(&mut s, a);
     let zid = s.with_net(|_n, w| {
