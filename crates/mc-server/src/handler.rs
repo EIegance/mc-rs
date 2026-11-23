@@ -133,7 +133,7 @@ impl Net {
         // closed: the chest the player had open is in the old world, and the player's coordinates are the new world's
         let invalid = match &world.entity_map[&eid] {
             Entity::Player(p) if p.open_menu.is_some() => {
-                let p = (**p).clone();
+                let p = crate::menu_net::MenuViewer::of(p);
                 !self.check_open_menu(world, &p)
             }
             _ => false,

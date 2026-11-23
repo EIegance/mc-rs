@@ -89,6 +89,8 @@ mod shared_chunks_tests;
 #[cfg(test)]
 mod far_ring_bench;
 #[cfg(test)]
+mod menu_viewer_tests;
+#[cfg(test)]
 mod far_ring_tests;
 #[cfg(test)]
 mod tracker_moved_tests;
@@ -1483,7 +1485,7 @@ impl Net {
         self.menu_update_player(p, idx, true);
         self.furnace_properties(world, idx, p, false);
         self.brewing_properties(world, idx, p, 0);
-        if !self.check_open_menu(world, p) {
+        if !self.check_open_menu(world, &menu_net::MenuViewer::of(p)) {
             world.entity_map.insert(eid, Entity::Player(Box::new(p.clone())));
             self.close_menu(world, idx);
             if let Some(Entity::Player(q)) = world.entity_map.get(&eid) {
