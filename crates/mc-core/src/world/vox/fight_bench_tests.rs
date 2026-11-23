@@ -771,14 +771,34 @@ fn voxfight_bench_is_deterministic() {
 fn voxfight_bench_table() {
     let Ok(rep) = std::env::var("FIGHT_BENCH") else { return };
     let seed: usize = std::env::var("FIGHT_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
-    let rows: Vec<(Scene, Agg)> = std::thread::scope(|s| {
-        let hs: Vec<_> = Scene::ALL.iter().map(|&sc| s.spawn(move || (sc, agg(sc)))).collect();
+    // (VOX-FIGHT-RB23: `FIGHT_AB=<mask>` adds each scene again with the parts of `combat::ab` in the mask off, on the same thread)
+    let mask: u32 = std::env::var("FIGHT_AB").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let rows: Vec<(Scene, Agg, Option<Agg>)> = std::thread::scope(|s| {
+        let hs: Vec<_> = Scene::ALL
+            .iter()
+            .map(|&sc| {
+                s.spawn(move || {
+                    let a = agg(sc);
+                    let b = (mask != 0).then(|| {
+                        super::combat::ab::OFF.with(|o| o.set(mask));
+                        let b = agg(sc);
+                        super::combat::ab::OFF.with(|o| o.set(0));
+                        b
+                    });
+                    (sc, a, b)
+                })
+            })
+            .collect();
         hs.into_iter().map(|h| h.join().expect("a scene")).collect()
     });
     let mut lines = vec![HEADER.to_string()];
-    for (sc, a) in &rows {
+    for (sc, a, b) in &rows {
         lines.push(row(*sc, a));
+        if let Some(b) = b {
+            lines.push(format!("{} (off {mask})", row(*sc, b)));
+        }
     }
+    let rows: Vec<(Scene, Agg)> = rows.into_iter().map(|(s, a, _)| (s, a)).collect();
     if rep == "2" {
         for (sc, a) in &rows {
             let r = &a.runs[seed.saturating_sub(1).min(4)];

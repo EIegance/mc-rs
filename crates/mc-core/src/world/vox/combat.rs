@@ -91,6 +91,33 @@ pub const CONTACT_BONUS: f64 = 48.0;
 /// blocks cheaper for a guard with a bow kit, which hands its own target over for it (`vox_guard_spread_keep`).
 pub const BOW_FIRST_BONUS: f64 = 24.0;
 
+/// VOX-FIGHT-RB23: a test-only A/B switch of the combat rebuild's new logic, per thread (the fight bench runs each scene on its own thread: `FIGHT_AB=<mask>` on
+/// `voxfight_bench_table` prints every scene with the masked parts off beside the row with them on). Outside the tests every part is always on.
+pub mod ab {
+    /// Slice 2: the `Contact` rule in place of the revenge special cases, and the strike in reach at every ready blow.
+    pub const CONTACT: u32 = 1;
+    /// Slice 3: the village threat board (assignment by arrival time, shares counted from the board, bow-only threats to a bow guard).
+    pub const BOARD: u32 = 2;
+
+    #[cfg(test)]
+    thread_local! {
+        /// The parts switched off on this thread.
+        pub static OFF: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Whether the part `bit` runs.
+    #[cfg(test)]
+    pub fn on(bit: u32) -> bool {
+        OFF.with(|o| o.get() & bit == 0)
+    }
+
+    #[cfg(not(test))]
+    #[inline(always)]
+    pub fn on(_bit: u32) -> bool {
+        true
+    }
+}
+
 /// The detection range (blocks) of a guard of `level` on duty.
 pub fn detect_range(level: i32) -> f64 {
     (DETECT_MIN + (DETECT_MAX - DETECT_MIN) * f64::from((level - 1).clamp(0, 4)) / 4.0).clamp(DETECT_MIN, DETECT_MAX)
