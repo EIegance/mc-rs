@@ -365,6 +365,8 @@ struct Inner {
     ao: bool,
     /// LK-6: the plant cards of the finest level are drawn (`set_distant_plants`); the cards' range comes from the plan's focal length.
     plants: bool,
+    /// LOD-HAZE (`lod_haze`): the aerial-perspective haze from the real chunks' edge outward; live, off = the lane is zero and the shader's output is unchanged.
+    haze: bool,
     tables_ready: bool,
     /// LK-2: the block textures and what they are sampled with (made by `set_tables`; None until then), the staging of the animated layers' rewrites per frame
     /// slot, and the rewrites waiting for the next `prepare`.
@@ -601,6 +603,15 @@ pub fn set_seam_lane(block: &mut [u8], rect: Option<[f32; 4]>) {
     }
 }
 
+/// LOD-HAZE: writes the haze's strength into the unused fourth float of the thin dither's ray lane (`Frame.ray0.w`; `dither.w` is the V2-6 threshold offset); `false` leaves the block as it was (zero).
+pub fn set_haze_lane(block: &mut [u8], on: bool) {
+    if !on {
+        return;
+    }
+    let at = UNIFORM_SIZE - ATMOS_BYTES - SEAM_BYTES - DITHER_BYTES + 28;
+    block[at..at + 4].copy_from_slice(&look::HAZE_STRENGTH.to_le_bytes());
+}
+
 /// The level morph is off unless `MC_LOD_MORPH=1` (V2-4: the coarse tops lie at the mean ground now, the morph aimed at the mip's rounded-up top; development: the A/B of
 /// the look rig on one build; the client's mesh job reads the same variable and builds the plain meshes otherwise).
 fn morph_disabled() -> bool {
@@ -738,6 +749,7 @@ impl LodRenderer {
             side_wait: Vec::new(),
             ao: false,
             plants: false,
+            haze: false,
             tables_ready: false,
             tile_array: None,
             samplers: [vk::Sampler::null(); 2],
@@ -864,6 +876,11 @@ impl LodRenderer {
     /// LK-6: the plants of the finest level are drawn as two crossed cards each (fading out from 6 to 3 pixels a block; the cull drops them beyond that); live.
     pub fn set_distant_plants(&self, on: bool) {
         self.lock().plants = on;
+    }
+
+    /// LOD-HAZE (`lod_haze`, not vanilla): a gentle haze toward the fog colour from the real chunks' edge outward; live. Off (the default) = pixel-identical to without it.
+    pub fn set_haze(&self, on: bool) {
+        self.lock().haze = on;
     }
 
     pub fn remove(&self, key: u64) {
@@ -1914,6 +1931,7 @@ impl Inner {
         let sel = self.walk_select(&p.proj);
         let mut block = uniform_bytes_lanes(p, self.window, &self.mask, self.ring, self.ao, self.card_band(p.cam, &sel), self.point_end(p.cam), &self.morph_lanes(p.cam, &sel), &self.dither_lanes(p, extent, &sel));
         set_seam_lane(&mut block, self.seam);
+        set_haze_lane(&mut block, self.haze);
         self.uniform.write(offset, &block)?;
         let full = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent };
         let bind_common = |d: &ash::Device, layout: vk::PipelineLayout, set: vk::DescriptorSet| unsafe {
@@ -2253,6 +2271,15 @@ mod tests {
         let sl = |i: usize| f32::from_le_bytes(sb[SEAM_OFFSET + 4 * i..SEAM_OFFSET + 4 * i + 4].try_into().unwrap());
         assert_eq!([sl(0), sl(1), sl(2), sl(3)], [-32.0, -48.0, 96.0, 112.0]);
         assert_eq!(sb[..SEAM_OFFSET], b[..SEAM_OFFSET]);
+        // LOD-HAZE: off writes nothing; on writes the strength into ray0.w only
+        let mut hb = b.clone();
+        set_haze_lane(&mut hb, false);
+        assert_eq!(hb, b, "haze off: the block is untouched");
+        set_haze_lane(&mut hb, true);
+        let hat = UNIFORM_SIZE - ATMOS_BYTES - SEAM_BYTES - DITHER_BYTES + 28;
+        assert_eq!(f32::from_le_bytes(hb[hat..hat + 4].try_into().unwrap()), look::HAZE_STRENGTH);
+        assert_eq!(hb[..hat], b[..hat]);
+        assert_eq!(hb[hat + 4..], b[hat + 4..]);
         // LK-5: the ambient occlusion lane follows the look lane (x = 1 with the option on; `MC_LOD_AO=0` is not set in the tests)
         let ao_at = 128 + 16 * 8;
         assert_eq!(f32::from_le_bytes(b[ao_at..ao_at + 4].try_into().unwrap()), 0.0);

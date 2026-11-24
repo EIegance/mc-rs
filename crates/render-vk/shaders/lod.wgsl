@@ -62,7 +62,7 @@ struct Frame {
     // V2 thin dither: x the selection's quality / focal, y the band's start (a fraction of the switch distance; 0 = off), z the angle of a pattern cell (radians), w V2-6:
     // the threshold's offset of this frame (TAAU on: the golden-ratio sequence of the frame index, the history averages the pattern; else 0)
     dither: vec4<f32>,
-    // V2 thin dither: the view ray through framebuffer point (0, 0) and its change per pixel along x and y (camera-relative world axes, one common scale)
+    // V2 thin dither: the view ray through framebuffer point (0, 0) and its change per pixel along x and y (camera-relative world axes, one common scale); ray0.w: LOD-HAZE: the haze's strength (0 = off)
     ray0: vec4<f32>,
     rayx: vec4<f32>,
     rayy: vec4<f32>,
@@ -664,6 +664,20 @@ fn fog_dist(rel: vec3<f32>) -> f32 {
     return abs(dot(vec3<f32>(frame.mv[0].z, frame.mv[1].z, frame.mv[2].z), rel) + frame.mv[3].z);
 }
 
+// LOD-HAZE: the share of the fog colour mixed in: strength * t^2 with t = the distance beyond the real terrain's edge over the span from that edge to the fog's end
+// (`look.rs` `haze_amount` is the reference: zero at the edge, rising to the strength at the fog's end, monotonic). Without a real edge (no seam rect) the edge is the camera.
+fn haze_amount(in: VsOut) -> f32 {
+    var beyond = fog_dist(in.rel);
+    var radius = 0.0;
+    if (frame.seam.z > frame.seam.x) {
+        let d = min(min(in.cpos.x - frame.seam.x, frame.seam.z - in.cpos.x), min(in.cpos.y - frame.seam.y, frame.seam.w - in.cpos.y));
+        beyond = max(-d, 0.0);
+        radius = 0.5 * (frame.seam.z - frame.seam.x);
+    }
+    let t = clamp(beyond / max(frame.fog.z - radius, 1.0), 0.0, 1.0);
+    return frame.ray0.w * t * t;
+}
+
 // seam fix (hairline): the LOD overlaps the exact renderer's chunks by COVER_BAND blocks on every edge of the covered area. The exact renderer's side faces and the LOD's
 // ground meet on the chunk plane, and at a grazing angle the rasterizer's rounding of the two edges leaves a gap one or two pixels wide through which the LOD's solid
 // faces show (a black hairline). A fragment is cut only where the column is covered at its position and at the band's distance on each side (the 0.5 block shift that
@@ -1002,6 +1016,11 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     var hazed = rgb;
     if (frame.atm.haze.w > 0.0) {
         hazed = atmos_apply(frame.atm, in.rel, in.clip.xy, rgb);
+    }
+    // LOD-HAZE (not vanilla, `lod_haze`): a gentle aerial perspective from the real chunks' edge outward toward the fog colour (the fog_color lane already follows time of day,
+    // weather and the biome atmosphere); `frame.ray0.w` = 0 leaves the colour untouched
+    if (frame.ray0.w > 0.0 && (frame.fog.x == 1.0 || frame.fog.x == 4.0)) {
+        hazed = mix(hazed, frame.fog_color.rgb, haze_amount(in));
     }
     return vec4<f32>(mix(frame.fog_color.rgb, hazed, f), a);
 }

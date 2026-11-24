@@ -1602,6 +1602,7 @@ impl Game {
                     smooth_lighting: self.ao != 0,
                     plants: p.plants,
                     fade_in: p.fade_in,
+                    haze: p.haze,
                     fade_band: p.fade_band,
                 });
             }

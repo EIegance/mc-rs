@@ -165,3 +165,8 @@ default by Q3. Lossless or dev-only paths get `MC_LOD_*` knobs, no row: `MC_LOD_
 - **Level crossfade strength: "Have a slider".** Graphics > Distant Terrain > **Level Blend** (`lod_fade_band`, 0-30 % in steps of 5, default **10 %**, live): the band
   ends at parent error e = 1 + percent / 100 (10 % = e 1.1, the light strength inside the ~0.1 ms budget; 25 % = e 1.25, about -27 % level pops for +0.3 ms
   on the RTX 4060 Ti at RD 32). 0 % = the hard switch (pixel-identical to the walk without the band). Measurements: `docs/decisions/pending/lod-v2-6b.md`.
+
+## User answers, round 7 (2026-11-24, lod-look-audit finding 5)
+- **Distance haze (LOD-HAZE), in-game graphics option `lod_haze`, default OFF.** When on: a soft aerial-perspective haze starts at the edge of the real chunks and ramps outward toward the sky/fog
+  colour (the fog colour lane already follows day/night/weather and the biome atmosphere), replacing the hard pale band at 75 % of the LOD distance; off = pixel-identical to before.
+  Formula: `0.8 * t^2`, t = blocks beyond the real edge / span to the fog end (about 20 % halfway; `lod/look.rs haze_amount`). Uniform lane: `Frame.ray0.w` (`dither.w` is the Level Blend's TAAU threshold offset). Live, ~0 GPU (a few ALU in the LOD fragment).
