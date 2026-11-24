@@ -296,7 +296,8 @@ fn the_door_warden_can_be_switched_off_for_the_a_b_run() {
 fn the_warden_walks_to_the_doorway_and_faces_out() {
     let (mut w, gs, kids) = setup(3, 1);
     ring(&mut w, NIGHT + 600);
-    for t in 0..260 {
+    // (no monster near: the post lasts the quiet grace of 200 ticks)
+    for t in 0..190 {
         hold(&mut w, kids[0], 22.5, 0.5);
         run(&mut w, NIGHT + t, 1);
     }

@@ -134,7 +134,23 @@ fn a_live_publish_stores_the_pack_applies_the_world_gen_and_offers_it() {
     assert!(host.remove_content("../x").is_err());
 }
 
-/// ATM-6: a publish that makes the offer too big (over 64 packs) keeps the previous offer for the clients and says so in the reply.
+/// A pack of about `mb` MiB that does not compress much (a JSON string of pseudo-random printable characters).
+fn big_pack(name: &str, mb: usize) -> Vec<u8> {
+    let mut x: u64 = 0x9E37_79B9_7F4A_7C15 ^ name.len() as u64;
+    let mut pad = String::with_capacity(mb << 20);
+    for _ in 0..(mb << 20) {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let c = (b'#' + (x % 88) as u8) as char;
+        pad.push(if c == '\\' { 'x' } else { c });
+    }
+    let body = format!("{{\"pad\":\"{pad}\"}}");
+    let extra = BTreeMap::from([("entities/x.json".to_string(), body.into_bytes())]);
+    ContentPack::build(&Meta { name: name.into(), ..Meta::default() }, "test", None, extra).unwrap().to_bytes().unwrap()
+}
+
+/// ATM-6: a publish that makes the offer too big (over 32 MiB) keeps the previous offer for the clients and says so in the reply.
 #[test]
 fn a_publish_over_the_offer_limit_keeps_the_previous_offer_and_says_so() {
     let tmp = Temp::new("toobig");
@@ -142,12 +158,9 @@ fn a_publish_over_the_offer_limit_keeps_the_previous_offer_and_says_so() {
     mc_content::world::add_pack(&world, &pack("First", None)).unwrap();
     let mut host = open(&tmp.0, true);
     assert_eq!(host.server.net().content_offer.as_ref().map(|o| o.items.len()), Some(1));
-    // 64 more packs put into the folder by hand: the next publish makes 66
-    for i in 0..64 {
-        mc_content::world::add_pack(&world, &pack(&format!("Extra {i}"), None)).unwrap();
-    }
-    let r = host.publish_content(&pack("Last", None)).unwrap();
-    assert!(r.notes.iter().any(|n| n.contains("not offered to clients") && n.contains("at most 64")), "{:?}", r.notes);
+    mc_content::world::add_pack(&world, &big_pack("Big one", 24)).unwrap();
+    let r = host.publish_content(&big_pack("Big two", 24)).unwrap();
+    assert!(r.notes.iter().any(|n| n.contains("not offered to clients") && n.contains("at most")), "{:?}", r.notes);
     assert_eq!(host.server.net().content_offer.as_ref().map(|o| o.items.len()), Some(1), "the previous offer stays");
 }
 
