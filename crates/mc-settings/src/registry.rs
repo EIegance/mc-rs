@@ -924,6 +924,13 @@ pub static SETTINGS: &[Setting] = &[
         .needs("lod")
         .hint("Draws grass and flowers as real plants just past the full chunks; further out the ground takes their colour.")
         .at(U::Graphics, "Distant Terrain").cost(C::LowCost),
+    // V2-6 (user 2026-11-24: "Have a slider"): the level crossfade's strength; 0 = the hard level switch
+    slider("lod_fade_band", DistantTerrain, "Level Blend", 0, 30, 5, "%", "10", Live)
+        .store()
+        .vk()
+        .needs("lod")
+        .hint("How much distant detail levels blend where they meet (more costs GPU time); 0% switches them at once.")
+        .at(U::Graphics, "Distant Terrain").cost(C::LowCost),
     slider("lod_cache_mb", DistantTerrain, "Terrain Cache", 256, 16384, 256, " MB", "2048", Live)
         .store()
         .vk()

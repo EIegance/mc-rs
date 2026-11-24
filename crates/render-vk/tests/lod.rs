@@ -1011,6 +1011,12 @@ fn the_fade_in_setting_off_is_a_no_op() {
         r.lod.set_selection(sel(0));
         let (plain, _) = r.render(SKY, &p).unwrap();
         assert_eq!(off.rgba, plain.rgba, "gpu {gpu}: the gate off draws what no birth length draws");
+        // (V2-6: a Level Blend of 0 is the hard switch, pixel for pixel, whatever the selection's band says)
+        r.lod.set_level_blend(0);
+        r.lod.set_selection(Selection { dither: true, ..sel(cull::BIRTH_MS) });
+        let (band_off, _) = r.render(SKY, &p).unwrap();
+        assert_eq!(band_off.rgba, plain.rgba, "gpu {gpu}: Level Blend 0 is the hard level switch");
+        r.lod.set_level_blend(10);
         r.lod.set_birth_fade(true);
         r.lod.set_selection(sel(0));
         let (zero, _) = r.render(SKY, &p).unwrap();

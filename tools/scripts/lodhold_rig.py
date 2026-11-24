@@ -9,6 +9,8 @@ world with the LOD on (ring off), a picture every few ticks, and the count of cl
     python -I tools/scripts/lodhold_rig.py run   --exe mc-client.exe --scene vert --vamp 40 --vspeed 0.5 --every 1 [--nohiz]
     python -I tools/scripts/lodhold_rig.py run   --exe mc-client.exe --scene rd --view 32 --rd-to 8 --ticks 220 --every 1 [--mode mp --serve mc_serve.exe]
     python -I tools/scripts/lodhold_rig.py count --dir DIR --label fly-hold0 [--clear R,G,B] [--tol 10] [--flash 20]
+    python -I tools/scripts/lodhold_rig.py run   --exe mc-client.exe --scene fly --speed 0.25 --every 1 --tag band0 --env MC_LOD_BAND=0 [--lod-distance 80]
+    python -I tools/scripts/lodhold_rig.py pops  --dir DIR --label fly-band0 [--thr 6] [--rows-to 0.5]     (V2-6: the level pops of a slow flight)
 
 The camera looks forward and steeply down (pitch 50 from 60 blocks up: every pixel is below the horizon, the real-chunk window's edge is in the upper part of the picture), so a
 pixel of the clear colour is a hole. `fly`: a straight flight at `--speed` blocks a tick, the camera aimed along it. `back`: the same flight with the camera aimed the other way
@@ -19,7 +21,12 @@ and `--rd-at` ticks after the warm-up the render distance is set to `--rd-to` ch
 A picture is taken every `--every` ticks (1: one a tick; the window steps of the real terrain happen in the first frame after a tick, which is the frame the picture is taken in). The
 numbers: clear px (the sky colour inside the terrain picture = a hole), and with `--flash T` the flash px: pixels whose colour is T or more away (mean absolute RGB) from both the
 previous and the next picture while those two agree to within T / 2: a one-frame excursion (an x-ray, a popped node). Run the same scene with `--lod 0` for the floor of the
-flash count (the real terrain alone: animated water, leaves) and compare. `--mode mp` plays on a local server (127.0.0.1; `--serve` = mc_serve.exe): the plan cover, the served radius and
+flash count (the real terrain alone: animated water, leaves) and compare.
+
+`pops` (V2-6, the level crossfade): per pair of consecutive pictures, the 8 x 8 blocks whose mean colour steps by `--thr` or more (mean absolute RGB) and then stays
+(the next picture within thr / 2 of the new mean): a patch of the picture that changes at once and keeps the change, which is what a hard level switch looks like; a
+dithered crossfade spreads the same change over many frames, so its block means move by less than the threshold a frame. `--tag` names an arm's pictures, `--env K=V`
+(repeatable) sets the game's environment for it (`MC_LOD_BAND=0`: the hard switch), `--lod-distance` the distant terrain's range in chunks. `--mode mp` plays on a local server (127.0.0.1; `--serve` = mc_serve.exe): the plan cover, the served radius and
 the trailing ring of P19-2 exist only there.
 """
 import argparse
@@ -39,9 +46,9 @@ s = lk.s
 pb = lk.pb
 
 
-def gfx_text(view, lod=1):
+def gfx_text(view, lod=1, lod_distance=0):
     lines = ["renderer=vulkan", f"render_distance={view}", "client_relight=off", "terrain_path=native", "clouds=off"]
-    lines += ["lod=on", f"lod_distance={min(256, view + 24)}", "lod_quality=balanced", "lod_plants=on"] if lod else ["lod=off"]
+    lines += ["lod=on", f"lod_distance={lod_distance or min(256, view + 24)}", "lod_quality=balanced", "lod_plants=on"] if lod else ["lod=off"]
     return "\n".join(lines) + "\n"
 
 
@@ -51,7 +58,8 @@ def run(a):
     g = ss.WORK / f"game-hold-{a.view}"
     pb.write_options(g, {"viewDistance": "0"})
     ss.fresh_world(g)
-    (g / "rust-graphics.txt").write_text(gfx_text(a.view, a.lod), encoding="utf-8")
+    (g / "rust-graphics.txt").write_text(gfx_text(a.view, a.lod, a.lod_distance), encoding="utf-8")
+    tag = a.tag or f"hold{a.hold}"
     sx, sz = cb.spawn()
     x, y, z = sx + a.dx, a.y, sz + a.dz
     yaw = a.yaw
@@ -75,14 +83,15 @@ def run(a):
         extra.update(rd_at=warm + a.rd_at, rd_to=a.rd_to)
     spec = ss.WORK / f"spec-hold-{a.scene}-{a.hold}.txt"
     spec.write_text(ss.spec_text(x, y, z, warm, yaw, a.pitch, fly=fly, speed=speed, flyyaw=flyyaw, extra=extra))
-    files = [(t, str(out / f"{a.scene}-hold{a.hold}-{t - warm:04d}.png")) for t in shots]
+    files = [(t, str(out / f"{a.scene}-{tag}-{t - warm:04d}.png")) for t in shots]
     for _, f in files:
         Path(f).unlink(missing_ok=True)
     w, h = (int(v) for v in a.size.split("x"))
     env = dict(os.environ, MC_BENCH_SPEC=str(spec), MC_NO_FOCUS="1", MC_INTEGRATED_VIEW=str(a.view), MC_LOD_LOG="1", MC_LOD_HOLD=str(a.hold), **({"MC_LOD_NO_HIZ": "1"} if a.nohiz else {}),
                MC_SHOT_AGES=",".join(f"{ss.SETTLE + t}:{f}" for t, f in files), **dict(kv.split("=", 1) for kv in cb.GFX))
+    env.update(dict(kv.split("=", 1) for kv in a.env))
     cmd = [a.exe, "--jar", str(s.GAME / "client.jar"), "--gameDir", str(g), "--graphics", str(g / "rust-graphics.txt"), "--username", "Bench", "--no-tips", "--width", str(w), "--height", str(h)]
-    log = out / f"run-{a.scene}-hold{a.hold}.log"
+    log = out / f"run-{a.scene}-{tag}.log"
     cb.wait_idle(60)
     server = None
     try:
@@ -167,6 +176,48 @@ def count(a):
               f"flash frames {sum(1 for n in fls if n > a.min)} flash mean {sum(fls) / len(fls):.0f} max {max(fls)} | last-10 clear mean {sum(tot[-10:]) / len(tot[-10:]):.0f}")
 
 
+def block_means(w, h, rgb, rows_to=1.0, bs=8):
+    """The mean colour (r, g, b sums / count) of every `bs` x `bs` block of the picture's top `rows_to` share, as a flat list of (r, g, b)."""
+    out = []
+    for by in range(0, int(h * rows_to) - bs + 1, bs):
+        for bx in range(0, w - bs + 1, bs):
+            r = g = b = 0
+            for yy in range(by, by + bs):
+                i = (yy * w + bx) * 3
+                row = rgb[i:i + bs * 3]
+                r += sum(row[0::3])
+                g += sum(row[1::3])
+                b += sum(row[2::3])
+            n = bs * bs
+            out.append((r / n, g / n, b / n))
+    return out
+
+
+def pop_blocks(prev, cur, nxt, thr):
+    """Blocks (from `block_means`) whose mean steps by `thr` or more (mean absolute RGB) from `prev` to `cur` and stays: `nxt` within thr / 2 of `cur`."""
+    n = 0
+    for p, c, x in zip(prev, cur, nxt):
+        if (abs(c[0] - p[0]) + abs(c[1] - p[1]) + abs(c[2] - p[2])) >= 3 * thr and (abs(x[0] - c[0]) + abs(x[1] - c[1]) + abs(x[2] - c[2])) * 2 < 3 * thr:
+            n += 1
+    return n
+
+
+def pops(a):
+    """V2-6: the level pops of a scripted flight: per picture the popped blocks (`pop_blocks`), and a summary line."""
+    sys.path.insert(0, str(HERE))
+    import screendiff
+    means = []
+    for f in sorted(Path(a.dir).glob(f"{a.label}-*.png")):
+        w, h, rgb = screendiff.read_png(str(f))[:3]
+        means.append((f.name, block_means(w, h, rgb, a.rows_to)))
+    rows = [(means[k][0], pop_blocks(means[k - 1][1], means[k][1], means[k + 1][1], a.thr)) for k in range(1, len(means) - 1)]
+    for name, n in rows:
+        print(f"{name}\t{n}")
+    if rows:
+        v = [n for _, n in rows]
+        print(f"POPS {a.label}: pictures {len(v)} popped blocks total {sum(v)} mean {sum(v) / len(v):.1f} max {max(v)} pictures-with-pops {sum(1 for n in v if n > 0)}")
+
+
 def diff_px(a, b, w, h, thr):
     """Pixels (sampled every 2nd row and column) whose colour differs by `thr` or more (mean absolute RGB) between two pictures."""
     n = 0
@@ -230,6 +281,14 @@ def main():
     r.add_argument("--size", default="1280x720")
     r.add_argument("--timeout", type=int, default=1200)
     r.add_argument("--out", default="U:/mcwt/reports/lod-seam-hold-shots")
+    r.add_argument("--tag", default="", help="the arm's name in the picture files (default hold<N>)")
+    r.add_argument("--env", action="append", default=[], help="K=V for the game's environment (repeatable)")
+    r.add_argument("--lod-distance", type=int, default=0, help="the distant terrain's range, chunks (default render distance + 24)")
+    pp = sub.add_parser("pops")
+    pp.add_argument("--dir", required=True)
+    pp.add_argument("--label", required=True)
+    pp.add_argument("--thr", type=float, default=6.0, help="the block mean's step (mean absolute RGB) that counts as a pop")
+    pp.add_argument("--rows-to", type=float, default=1.0, help="only the top share of the picture (the far terrain: 0.5)")
     c = sub.add_parser("count")
     c.add_argument("--dir", required=True)
     c.add_argument("--label", required=True)
@@ -248,6 +307,8 @@ def main():
     a = ap.parse_args()
     if a.cmd == "diff":
         diff(a)
+    elif a.cmd == "pops":
+        pops(a)
     elif a.cmd == "gen":
         cb.gen(a)
     elif a.cmd == "run":

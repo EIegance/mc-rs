@@ -59,7 +59,8 @@ struct Frame {
     morph: vec4<f32>,
     // V2 level morph: the square of the real chunks relative to the camera, blocks (x0, z0, x1, z1); zeros without one
     cover: vec4<f32>,
-    // V2 thin dither: x the selection's quality / focal, y the band's start (a fraction of the switch distance; 0 = off), z the angle of a pattern cell (radians), w unused
+    // V2 thin dither: x the selection's quality / focal, y the band's start (a fraction of the switch distance; 0 = off), z the angle of a pattern cell (radians), w V2-6:
+    // the threshold's offset of this frame (TAAU on: the golden-ratio sequence of the frame index, the history averages the pattern; else 0)
     dither: vec4<f32>,
     // V2 thin dither: the view ray through framebuffer point (0, 0) and its change per pixel along x and y (camera-relative world axes, one common scale)
     ray0: vec4<f32>,
@@ -244,17 +245,20 @@ fn dither_threshold(pix: vec2<f32>) -> f32 {
     let d = frame.ray0.xyz + pix.x * frame.rayx.xyz + pix.y * frame.rayy.xyz;
     let a = vec2<f32>(atan2(d.x, d.z), atan2(d.y, length(d.xz)));
     let c = vec2<i32>(floor(a / frame.dither.z));
-    return dither_bayer8(vec2<u32>(bitcast<u32>(c.x) & 7u, bitcast<u32>(c.y) & 7u));
+    return fract(dither_bayer8(vec2<u32>(bitcast<u32>(c.x) & 7u, bitcast<u32>(c.y) & 7u)) + frame.dither.w);
 }
 
-// the parent level's share of the band at the camera-relative horizontal position `h`; `scale` the blocks a voxel of the child level spans
+// the parent level's share of the band at the camera-relative horizontal position `h`; `scale` the blocks a voxel of the child level spans (look.rs `dither_band`)
 fn dither_weight(h: vec2<f32>, scale: f32) -> f32 {
-    // (the band is shelved unless asked for: a start of 0 leaves the pattern to the birth fade)
+    // (V2-6: the band is on with the Fade-In option; a start of 0 leaves the pattern to the birth fade)
     if (frame.dither.y <= 0.0) {
         return 0.0;
     }
     let ds = 2.0 * scale / frame.dither.x;
-    let band = clamp((length(h) / ds - frame.dither.y) / (1.0 - frame.dither.y), 0.0, 1.0);
+    // (V2-6: 1 - smoothstep(1, 1 / start, e) of the parent's error e = ds / d: no kink where the band begins or ends)
+    let e = ds / max(length(h), 0.001);
+    let s = clamp((e - 1.0) / (1.0 / frame.dither.y - 1.0), 0.0, 1.0);
+    let band = 1.0 - s * s * (3.0 - 2.0 * s);
     let gap = max(max(frame.cover.x - h.x, h.x - frame.cover.z), max(frame.cover.y - h.y, h.y - frame.cover.w));
     let guard = clamp((gap - MORPH_GUARD0) / (MORPH_GUARD1 - MORPH_GUARD0), 0.0, 1.0);
     return min(band, guard);
