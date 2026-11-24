@@ -14,7 +14,7 @@ use super::*;
 use crate::vox_ext::beats as b;
 use crate::vox_ext::types::{act, flag};
 use crate::vox_ext::work::{in_plaza_radius, plaza_keep_out, plaza_scale};
-use super::places::{AnchorKey, Claim, Kind, Prio, STALL_GROUP};
+use super::places::{AnchorKey, Ask, Claim, Kind, Prio, STALL_GROUP};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -312,6 +312,14 @@ impl World {
         let Some((c, r)) = self.vox.as_ref().and_then(|v| v.villages.get(village)).map(|v| (v.center, v.radius)) else { return };
         if let Some(v) = self.vox.as_mut() {
             v.rt.plazas.retain(|_, p| p.day >= day - 2);
+            // (review R8: the places tables go with them: old bells, villages that are gone; the villager table loses their holders)
+            let places = &mut v.rt.places;
+            let before = places.villages.len();
+            places.villages.retain(|_, vp| vp.day >= day - 2);
+            if places.villages.len() != before {
+                let villages = &places.villages;
+                places.of.retain(|_, vk| villages.contains_key(vk));
+            }
         }
         if let Some(bell) = self.vox_nearest_bell(c.0, c.1, c.2, r.max(16) + 16) {
             self.plaza_ensure(cfg, bell, day);
@@ -346,9 +354,10 @@ impl World {
             // (a keeper keeps its stall, a food role standing near a stall stays at that one)
             let mut keepers = by_uuid.clone();
             let mut near = by_uuid.clone();
-            if let Some((AnchorKey { kind: Kind::Stall(s), .. }, Claim::Seat { cell, .. })) = self.place_of(e.id) {
+            // (a food role waiting in a stall's queue stays at that stall too, review R2)
+            if let Some((AnchorKey { kind: Kind::Stall(s), .. }, held)) = self.place_of(e.id) {
                 let s = s as usize;
-                if stalls.get(s).is_some_and(|sp| *sp == cell) {
+                if matches!(held, Claim::Seat { cell, .. } if stalls.get(s).is_some_and(|sp| *sp == cell)) {
                     keepers.retain(|i| *i != s);
                     keepers.insert(0, s);
                 }
@@ -356,15 +365,16 @@ impl World {
                 near.insert(0, s);
             }
             let mut got: Option<[i32; 3]> = None;
+            // (review R2: a keeper's claim never queues, and only the first stall of `near` may: a food role never hops between the queues of two stalls)
             for i in keepers {
-                if let Claim::Seat { cell, .. } = self.place_claim(key, e.id, stall_key(i), Prio::Owner, STALL_GROUP + i as u16, 0) {
+                if let Claim::Seat { cell, .. } = self.place_ask(key, e.id, stall_key(i), Prio::Owner, STALL_GROUP + i as u16, 0, Ask { no_queue: true, ..Ask::default() }) {
                     got = Some(cell);
                     break;
                 }
             }
             if got.is_none() {
-                for i in near {
-                    if let Claim::Seat { cell, .. } | Claim::Queue { cell, .. } = self.place_claim(key, e.id, stall_key(i), Prio::Social, STALL_GROUP + i as u16, 1) {
+                for (k, i) in near.into_iter().enumerate() {
+                    if let Claim::Seat { cell, .. } | Claim::Queue { cell, .. } = self.place_ask(key, e.id, stall_key(i), Prio::Social, STALL_GROUP + i as u16, 1, Ask { no_queue: k > 0, ..Ask::default() }) {
                         got = Some(cell);
                         break;
                     }
@@ -552,6 +562,10 @@ impl World {
             if *timer <= 0 || nav.is_done() {
                 *timer = 40;
                 if !self.vox_walk_to(e, l, nav, (f64::from(tx) + 0.5, f64::from(ty), f64::from(tz) + 0.5), self.vox_pace(e, ax), ax.safe_fall) && self.vox_walk_gave_up(e.id) {
+                    // (review R6: a seat another villager blocks costs that seat only: another one of the place; the day's gather only when none is left)
+                    if let Some(c) = self.vox_walk_reseat(e) {
+                        return Some(tup(c));
+                    }
                     vox_mut(ax).flags |= flag::UNREACH_BELL;
                     self.vox_unreach_set(e.id, super::walk::unreach::SPOT);
                 }
@@ -1040,3 +1054,7 @@ mod places_p2_tests;
 #[cfg(test)]
 #[path = "places_p34_tests.rs"]
 mod places_p34_tests;
+
+#[cfg(test)]
+#[path = "places_fix_tests.rs"]
+mod places_fix_tests;

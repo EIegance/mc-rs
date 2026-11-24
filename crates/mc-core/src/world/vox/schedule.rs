@@ -88,10 +88,14 @@ impl World {
 
     /// What the villager should be doing now and where: (phase, block).
     fn vox_pick(&mut self, e: &EntityBase, ax: &AnimalCtx, running: u8) -> (u8, (i32, i32, i32)) {
+        // (review R4, claim on commit: the pick only looks at the places it asks for; the goal that starts on its answer claims the seat (`vox_goto`), so a pick that
+        // a beat or a duty overrides never takes a seat, nor lets the running goal's seat go)
+        let was = self.vox.as_mut().map(|v| std::mem::replace(&mut v.rt.places.probe, true));
         let r = self.vox_pick_inner(e, ax, running);
         // VOX-GUARD-DEFEND-2 hook 3: nobody goes into a house with a monster in it or at its door
-        if self.vox.as_ref().is_some_and(|v| !v.rt.menace.houses.is_empty()) {
-            return self.vox_menace_house_filter(e, ax, r);
+        let r = if self.vox.as_ref().is_some_and(|v| !v.rt.menace.houses.is_empty()) { self.vox_menace_house_filter(e, ax, r) } else { r };
+        if let (Some(v), Some(was)) = (self.vox.as_mut(), was) {
+            v.rt.places.probe = was;
         }
         r
     }
@@ -186,6 +190,13 @@ impl World {
         if matches!(act, Activity::Meal | Activity::Gather) {
             let kind = if act == Activity::Meal { super::attend::Gathering::Meal } else { super::attend::Gathering::Gather };
             match self.vox_attend(cfg, e, v, kind) {
+                // (review R1: the hurt still have their dinner, at home: the meal phase at the bed eats from the pocket and the station's store, as a villager that gave up
+                // its spot does; without a bed it comes to the meal)
+                Some(super::attend::Away::Home) if act == Activity::Meal => {
+                    if let Some(b) = v.bed {
+                        return reach(unreach::MEAL, (PHASE_MEAL, pos(b)));
+                    }
+                }
                 Some(super::attend::Away::Home) => return v.bed.filter(|_| blocked & unreach::bit(unreach::EVENT) == 0).map_or(none, |b| (PHASE_EVENT, pos(b))),
                 Some(super::attend::Away::Busy) => return self.vox_activity_pick(cfg, e, v, ax, Activity::Work, blocked, none),
                 None => {}
@@ -359,11 +370,14 @@ impl World {
     pub(in crate::world) fn vox_goto(&mut self, e: &EntityBase, ax: &AnimalCtx, p: u8, t: (i32, i32, i32)) -> Option<(i32, i32, i32)> {
         let at = |c: [i32; 3]| Some((c[0], c[1], c[2]));
         match p {
+            // (review R1/R8: the meal at home (the hurt, a villager that gave up its spot) is eaten beside the bed, never at a ring of seats round it)
+            PHASE_MEAL if ax.vil.vox.as_deref().and_then(|v| v.bed).is_some_and(|b| (b[0], b[1], b[2]) == t) => Some(self.vox_approach(t)),
             PHASE_GATHER | PHASE_MEAL => match self.vox_ring_claim(e, t) {
                 Claim::Seat { cell, .. } | Claim::Queue { cell, .. } => at(cell),
                 _ => None,
             },
-            PHASE_PLAZA => Some(t),
+            // (review R4: the pick only looked at the seat; the goal that starts on it claims it now)
+            PHASE_PLAZA => self.place_commit(e.id, [t.0, t.1, t.2]).map(|c| (c[0], c[1], c[2])),
             PHASE_CHEST => match self.place_of(e.id) {
                 Some((k, Claim::Seat { cell, .. } | Claim::Queue { cell, .. })) if k.kind == Kind::Chest => at(cell),
                 _ => match self.vox_chest_claim(e, ax.vil.vox.as_deref().and_then(|v| v.bell), [t.0, t.1, t.2], Prio::Need) {
@@ -574,7 +588,7 @@ impl World {
                 return;
             }
             PHASE_EVENT => {
-                self.vox_event_tick(&cfg, e, l, nav, ax, (tx, ty, tz), *goto, crop, repath);
+                self.vox_event_tick(&cfg, e, l, nav, ax, (tx, ty, tz), goto, crop, repath);
                 return;
             }
             PHASE_PEN => {
@@ -653,6 +667,14 @@ impl World {
                 let (gx, gy, gz) = *goto;
                 // (given up after `walk.giveup` ticks without getting closer: not tried again today, the dawn evaluation shows why)
                 if !self.vox_walk_to(e, l, nav, (gx as f64 + 0.5, gy as f64, gz as f64 + 0.5), if *phase == PHASE_ALERT { super::guards::COMBAT_SPEED } else { self.vox_pace(e, ax) }, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
+                    // (review R6: a seat that another villager blocks costs that seat only: the goal walks on to another seat of the same place)
+                    if matches!(*phase, PHASE_WORK | PHASE_CLAIM | PHASE_GEAR | PHASE_BEAT | PHASE_GATHER | PHASE_MEAL) && *goto != *target {
+                        if let Some(c) = self.vox_walk_reseat(&*e) {
+                            *goto = (c[0], c[1], c[2]);
+                            (*repath, *crop) = (0, None);
+                            return;
+                        }
+                    }
                     // (the flag is the dawn report's hint; the pick reads the expiring per-kind table)
                     let (bit, kind) = match *phase {
                         PHASE_SLEEP => (flag::UNREACH_BED, unreach::BED),
