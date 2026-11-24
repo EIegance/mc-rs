@@ -9,3 +9,4 @@
    given up) picks `PHASE_EVENT` to its bed (the same walk-and-stand the gathering's `Away::Home` uses) instead of its work. Rest = no work; it ends with the health (cleric, potion) or the
    hours. Healing rate untouched (open user question). Gather/meal/shows already sent the hurt home (P4, R1).
 3. No COMPAT bump (runtime only).
+4. town_bench dusk state (muster at 12000) re-recorded on purpose; the day and night-raid states are unchanged.
