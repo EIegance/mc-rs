@@ -125,6 +125,8 @@ pub mod ab {
     pub const COMING: u32 = 256;
     /// VOX-FIGHT-POLISH: the board reads a guard's detection range from its record, not its follow range of the moment.
     pub const RANGE: u32 = 512;
+    /// VOX-FIGHT-POLISH: the keep's re-search and the revenge check need the guard on the ground too (the `AIR` rule of the drops).
+    pub const AIR_KEEP: u32 = 1024;
 
     #[cfg(test)]
     thread_local! {
@@ -503,7 +505,7 @@ impl World {
 
     /// VOX-FIGHT-POLISH: a path search of guard `e` now says something (it stands on the ground or swims: vanilla `canNavigate`).
     fn vox_may_search(&mut self, e: &EntityBase, l: &LivingBase, nav: &Navigation) -> bool {
-        !ab::on(ab::AIR) || self.nav_can_update(e, l, nav)
+        !ab::on(ab::AIR_KEEP) || self.nav_can_update(e, l, nav)
     }
 
     /// VOX-FIGHT-RB23B: guard `g` found no path to monster `t` within the last [`UNREACH_TRIED`] ticks, and `t` has not moved `UNREACH_MON_MOVE` since.
