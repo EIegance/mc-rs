@@ -178,3 +178,25 @@ fn shade_floor_and_other_worlds() {
         }
     });
 }
+
+/// A sampler that made a region hands its other nodes over once (16 of level 0, 4 of level 1), each the node a later ask makes.
+#[test]
+fn a_made_region_hands_over_its_nodes_once() {
+    big_stack(|| {
+        let info = SeedInfo::vanilla(31337);
+        let mut s = populated(&info);
+        let _ = s.node(0, 41, -23);
+        let extras = s.take_extras();
+        assert!(s.take_extras().is_empty(), "handed over once");
+        let count = |lv: u8| extras.iter().filter(|(l, _)| *l == lv).map(|(_, v)| v.len()).sum::<usize>();
+        assert_eq!((count(0), count(1)), (16, 4));
+        let mut other = populated(&info);
+        for (lv, nodes) in &extras {
+            for (x, z, m) in nodes {
+                let side = 4 >> lv;
+                assert!(x.div_euclid(side) == 41i32.div_euclid(4) && z.div_euclid(side) == (-23i32).div_euclid(4), "L{lv} ({x}, {z}) is of the region");
+                assert!(same(m, &other.node(*lv, *x, *z)), "L{lv} ({x}, {z})");
+            }
+        }
+    });
+}

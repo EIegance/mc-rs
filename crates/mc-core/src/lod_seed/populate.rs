@@ -102,13 +102,15 @@ pub struct PopWindow {
     lineage: u64,
     /// Regions this maker made (the others came from the cache).
     pub built: u64,
+    /// The regions made since [`PopWindow::take_fresh`] (the last few).
+    fresh: Vec<(i32, i32, Region)>,
 }
 
 impl PopWindow {
     pub fn new(info: &SeedInfo) -> PopWindow {
         let mut source = ChunkSource::with_config(info.seed, crate::biome_layer::WorldGeneratorType::Default, true, info.config.clone());
         source.set_top(info.bounds.max_y);
-        PopWindow { source: Some(Box::new(source)), info: info.clone(), lineage: info.lineage64(), built: 0 }
+        PopWindow { source: Some(Box::new(source)), info: info.clone(), lineage: info.lineage64(), built: 0, fresh: Vec::new() }
     }
 
     /// The scratch world of a region: the server's world settings, the given source.
@@ -156,10 +158,19 @@ impl PopWindow {
                 let r: Region = Arc::new(self.build(rx, rz, stamp));
                 lock(m).put(key, r.clone());
                 drop(guard);
+                if self.fresh.len() >= 4 {
+                    self.fresh.remove(0);
+                }
+                self.fresh.push((rx, rz, r.clone()));
                 r
             }
         };
         region[((z - rz * NODES) * NODES + (x - rx * NODES)) as usize].clone()
+    }
+
+    /// The regions this maker made since the last call, `(rx, rz, nodes)`.
+    pub fn take_fresh(&mut self) -> Vec<(i32, i32, Region)> {
+        std::mem::take(&mut self.fresh)
     }
 
     /// Makes region `(rx, rz)`: its world loaded in [`PopWindow::load_order`], its 16 level-0 nodes.

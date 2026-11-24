@@ -782,6 +782,25 @@ impl Sampler {
     }
 }
 
+/// Level-1 node `(x, z)` from its four level-0 children (index `dz * 2 + dx`) by the mip rule.
+fn l1_from_kids(x: i32, z: i32, kids: &[BTreeMap<i32, Section>]) -> BTreeMap<i32, Section> {
+    let table = class_table();
+    let mut out = BTreeMap::new();
+    let rows: std::collections::BTreeSet<i32> = kids.iter().flat_map(|k| k.keys().map(|sy| sy.div_euclid(2))).collect();
+    for sy1 in rows {
+        let key = SectionKey::new(0, 1, x, sy1, z);
+        let refs: [Option<&Section>; 8] = std::array::from_fn(|i| {
+            let (dx, dz, dy) = (i & 1, (i >> 1) & 1, (i >> 2) & 1);
+            kids[dz * 2 + dx].get(&(sy1 * 2 + dy as i32))
+        });
+        let s = downsample(key, &refs, table);
+        if !s.is_all_air() {
+            out.insert(sy1, s);
+        }
+    }
+    out
+}
+
 /// The level-0 node `(x, z)` (2 x 2 chunks) from the level-0 columns of its chunks: the sections of its rows that hold a block.
 pub(crate) fn l0_from_columns(x: i32, z: i32, stamp: u32, cols: &[ChunkColumn]) -> BTreeMap<i32, Section> {
     let mut dense: BTreeMap<i32, Vec<Voxel>> = BTreeMap::new();
@@ -818,21 +837,35 @@ impl Sampler {
     /// level 0 have them): the children cost the full chunks, so a caller that is about to ask for them keeps these instead of making them again.
     fn l1_with_children(&mut self, x: i32, z: i32) -> (BTreeMap<i32, Section>, Vec<BTreeMap<i32, Section>>) {
         let kids: Vec<BTreeMap<i32, Section>> = (0..4).map(|i| self.l0_node(x * 2 + (i & 1), z * 2 + (i >> 1))).collect();
-        let table = class_table();
-        let mut out = BTreeMap::new();
-        let rows: std::collections::BTreeSet<i32> = kids.iter().flat_map(|k| k.keys().map(|sy| sy.div_euclid(2))).collect();
-        for sy1 in rows {
-            let key = SectionKey::new(0, 1, x, sy1, z);
-            let refs: [Option<&Section>; 8] = std::array::from_fn(|i| {
-                let (dx, dz, dy) = (i & 1, (i >> 1) & 1, (i >> 2) & 1);
-                kids[dz * 2 + dx].get(&(sy1 * 2 + dy as i32))
-            });
-            let s = downsample(key, &refs, table);
-            if !s.is_all_air() {
-                out.insert(sy1, s);
+        (l1_from_kids(x, z, &kids), kids)
+    }
+
+    /// V2-7: the other nodes of the populated regions this sampler made since the last call, by level (0: the region's 16 level-0 nodes, 1: its 4 level-1
+    /// nodes; rows as [`Sampler::node`] keeps them): a region is made whole, so a seed worker puts the ones the view lists too instead of asking the region
+    /// again. The asked node is among them (its second put finds it covered). Empty with [`Sampler::populate`] off.
+    #[allow(clippy::type_complexity)]
+    pub fn take_extras(&mut self) -> Vec<(u8, Vec<(i32, i32, BTreeMap<i32, Section>)>)> {
+        let Some(p) = self.pop.as_mut() else { return Vec::new() };
+        let n = populate::REGION / 2;
+        let (rows0, rows1) = (column_y_range(0), column_y_range(1));
+        let (mut l0, mut l1) = (Vec::new(), Vec::new());
+        for (rx, rz, region) in p.take_fresh() {
+            let at = |x: i32, z: i32| &region[((z - rz * n) * n + (x - rx * n)) as usize];
+            for i in 0..n * n {
+                let (x, z) = (rx * n + i % n, rz * n + i / n);
+                let mut m = at(x, z).clone();
+                m.retain(|sy, _| rows0.contains(sy));
+                l0.push((x, z, m));
+            }
+            for j in 0..(n / 2) * (n / 2) {
+                let (x1, z1) = (rx * n / 2 + j % (n / 2), rz * n / 2 + j / (n / 2));
+                let kids: Vec<BTreeMap<i32, Section>> = (0..4).map(|i| at(x1 * 2 + (i & 1), z1 * 2 + (i >> 1)).clone()).collect();
+                let mut m = l1_from_kids(x1, z1, &kids);
+                m.retain(|sy, _| rows1.contains(sy));
+                l1.push((x1, z1, m));
             }
         }
-        (out, kids)
+        [(1u8, l1), (0u8, l0)].into_iter().filter(|(_, v)| !v.is_empty()).collect()
     }
 
     /// The ground and surface heights (`corner_tops`' numbers) of the 32 x 32 voxel columns of a node of level 2 or more, index `vz * 32 + vx`, and the

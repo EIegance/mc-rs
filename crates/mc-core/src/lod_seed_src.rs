@@ -248,13 +248,19 @@ fn lower_priority() {
 /// of the queue and put now, as the worker would put them (the same coverage rule), instead of making each chunk a second time. A child that is not queued
 /// (not wanted, or being made by another worker) is left alone: nothing is stored that the view did not ask for.
 fn put_children(sh: &Shared, kids: Vec<(i32, i32, std::collections::BTreeMap<i32, mc_lod::Section>)>) {
+    put_listed(sh, 0, kids);
+}
+
+/// The nodes of `level` made along with the asked one (a level-1 node's children; V2-7: the other nodes of a populated region) that the queue lists: taken out of
+/// the queue and put; the others are dropped (the region cache answers them cheaply while it keeps them).
+fn put_listed(sh: &Shared, level: u8, kids: Vec<(i32, i32, std::collections::BTreeMap<i32, mc_lod::Section>)>) {
     if kids.is_empty() {
         return;
     }
     let queued: Vec<bool> = {
         let mut q = lock(&sh.q);
         kids.iter()
-            .map(|&(kx, kz, _)| match q.list.iter().position(|n| *n == (0u8, kx, kz)) {
+            .map(|&(kx, kz, _)| match q.list.iter().position(|n| *n == (level, kx, kz)) {
                 Some(p) => {
                     q.list.remove(p);
                     true
@@ -267,13 +273,13 @@ fn put_children(sh: &Shared, kids: Vec<(i32, i32, std::collections::BTreeMap<i32
         if !queued {
             continue;
         }
-        match sh.sink.coverage(0, kx, kz, sh.stamp) {
+        match sh.sink.coverage(level, kx, kz, sh.stamp) {
             Coverage::Full => {
-                sh.sink.put_node(0, kx, kz, sh.stamp, std::collections::BTreeMap::new(), false);
+                sh.sink.put_node(level, kx, kz, sh.stamp, std::collections::BTreeMap::new(), false);
                 sh.skipped.fetch_add(1, Ordering::Relaxed);
             }
             c => {
-                sh.sink.put_node(0, kx, kz, sh.stamp, sections, c == Coverage::Missing);
+                sh.sink.put_node(level, kx, kz, sh.stamp, sections, c == Coverage::Missing);
                 sh.made.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -330,6 +336,10 @@ fn worker(sh: Arc<Shared>, idx: usize) {
                 sh.sink.put_node(level, x, z, sh.stamp, sections, c == Coverage::Missing);
                 sh.made.fetch_add(1, Ordering::Relaxed);
                 put_children(&sh, kids);
+                // (V2-7: a populated region is made whole; its other listed nodes go in now)
+                for (lv, nodes) in sampler.take_extras() {
+                    put_listed(&sh, lv, nodes);
+                }
             }
         }
         sh.running.fetch_sub(1, Ordering::AcqRel);
