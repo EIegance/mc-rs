@@ -83,7 +83,7 @@ fn gen_of(seed: i64, cfg: &GenConfig, bounds: WorldBounds, full_grids: bool) -> 
 }
 
 /// A marker feature on the surface with a slope limit (the verdict reads the ground of every column its footprint touches).
-fn marker_feature(spacing: i32, slope: Option<i32>, water: Water) -> CustomFeature {
+fn marker_feature(spacing: u32, slope: Option<i32>, water: Water) -> CustomFeature {
     let mut p = Primitive::new(PrimKind::Sphere);
     p.size = [[7.0; 2]; 3];
     p.material = vec![MixEntry::new(57, 0, 1.0)];
