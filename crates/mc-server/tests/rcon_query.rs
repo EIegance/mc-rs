@@ -106,22 +106,35 @@ impl Run {
     }
 }
 
-/// Everything the server sends within `wait`, and whether it closed the connection.
-fn read_for(conn: &mut TcpStream, wait: Duration) -> (Vec<u8>, bool) {
+/// What the server sends on `conn`: waits (up to 30 s) until `expect_len` bytes have come, or, with `expect_closed`, until the server has
+/// closed the connection; then looks 200 ms more for anything extra (or for a close nobody expected). The server answers on its tick, which a
+/// loaded VM can stall for seconds, so a short fixed window after the request read the reply as missing (flake, 2026-11).
+fn read_for(conn: &mut TcpStream, expect_len: usize, expect_closed: bool) -> (Vec<u8>, bool) {
     let mut data = Vec::new();
-    let end = Instant::now() + wait;
+    let mut closed = false;
+    let give_up = Instant::now() + Duration::from_secs(30);
     let mut buf = [0u8; 4096];
+    let mut grace_until: Option<Instant> = None;
     loop {
-        let left = end.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return (data, false);
+        let done = data.len() >= expect_len && (!expect_closed || closed);
+        if done && grace_until.is_none() {
+            grace_until = Some(Instant::now() + Duration::from_millis(200));
         }
-        conn.set_read_timeout(Some(left)).unwrap();
+        let end = grace_until.unwrap_or(give_up);
+        let left = end.saturating_duration_since(Instant::now());
+        if closed || left.is_zero() {
+            return (data, closed);
+        }
+        conn.set_read_timeout(Some(left.min(Duration::from_millis(200)))).unwrap();
         match conn.read(&mut buf) {
-            Ok(0) => return (data, true),
+            Ok(0) => closed = true,
             Ok(n) => data.extend_from_slice(&buf[..n]),
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return (data, false),
-            Err(_) => return (data, true),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                if grace_until.is_some() {
+                    return (data, closed);
+                }
+            }
+            Err(_) => closed = true,
         }
     }
 }
@@ -162,7 +175,7 @@ fn rcon_replies_match_the_original() {
         if !request.is_empty() {
             c.write_all(&request).unwrap();
         }
-        let (got, was_closed) = read_for(c, Duration::from_millis(400));
+        let (got, was_closed) = read_for(c, hex(reply).len(), *closed);
         assert_eq!(got, hex(reply), "{name}: the reply");
         assert_eq!(was_closed, *closed, "{name}: closed by the server");
     }
@@ -219,7 +232,19 @@ fn token_of(reply: &[u8], sid: [u8; 4]) -> i32 {
     std::str::from_utf8(&reply[5..end]).unwrap().parse().expect("a decimal token")
 }
 
+/// A request that must be answered: waits up to 30 s (the server answers on its tick, which a loaded VM can stall).
 fn request(sock: &UdpSocket, to: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+    sock.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    send_and_read(sock, to, bytes)
+}
+
+/// A request that must stay unanswered: looks 400 ms.
+fn no_reply(sock: &UdpSocket, to: &str, bytes: &[u8]) -> bool {
+    sock.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
+    send_and_read(sock, to, bytes).is_none()
+}
+
+fn send_and_read(sock: &UdpSocket, to: &str, bytes: &[u8]) -> Option<Vec<u8>> {
     sock.send_to(bytes, to).unwrap();
     let mut buf = [0u8; 1460];
     match sock.recv_from(&mut buf) {
@@ -257,11 +282,11 @@ fn query_replies_match_the_original() {
     hs.extend_from_slice(&SID_B);
     let t2 = token_of(&request(&sock, &to, &hs).expect("a handshake reply"), SID_B);
     assert_eq!(request(&sock, &to, &stat(SID_B, t2, true)).unwrap(), full_stat(SID_B, port), "served from the cache, session B");
-    assert!(request(&sock, &to, &stat(SID_A, t1, false)).is_none(), "the first token was replaced: no reply");
-    assert!(request(&sock, &to, &stat(SID_B, t2 + 1, false)).is_none(), "a wrong token: no reply");
+    assert!(no_reply(&sock, &to, &stat(SID_A, t1, false)), "the first token was replaced: no reply");
+    assert!(no_reply(&sock, &to, &stat(SID_B, t2 + 1, false)), "a wrong token: no reply");
     assert_eq!(request(&sock, &to, &stat(SID_B, t2, false)).unwrap(), basic_stat(SID_B, port));
-    assert!(request(&sock, &to, &[0xfe, 0xfd, 5, 0, 0, 0, 0]).is_none(), "an unknown type: no reply");
-    assert!(request(&sock, &to, &[0xfe, 0xfd]).is_none(), "too short: no reply");
+    assert!(no_reply(&sock, &to, &[0xfe, 0xfd, 5, 0, 0, 0, 0]), "an unknown type: no reply");
+    assert!(no_reply(&sock, &to, &[0xfe, 0xfd]), "too short: no reply");
     drop(sock);
     run.stop();
     let _ = std::fs::remove_dir_all(&tmp);
@@ -291,7 +316,7 @@ fn rcon_and_query_defaults_are_written_as_vanilla_writes_them() {
     auth.extend_from_slice(&3i32.to_le_bytes());
     auth.extend_from_slice(body.as_bytes());
     conn.write_all(&auth).unwrap();
-    let (got, _) = read_for(&mut conn, Duration::from_millis(400));
+    let (got, _) = read_for(&mut conn, 14, false);
     assert_eq!(got, vec![0x0au8, 0, 0, 0, 7, 0, 0, 0, 2, 0, 0, 0, 0, 0], "authenticated with the password");
     drop(conn);
     run.stop();

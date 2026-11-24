@@ -448,8 +448,8 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>, tx: Sender<Job>) {
                 }
                 let (shared2, tx2) = (shared.clone(), tx.clone());
                 let spawned = std::thread::Builder::new().name("worldgen-admin-conn".into()).spawn(move || {
-                    serve_connection(stream, &shared2, &tx2);
-                    shared2.clients.fetch_sub(1, Ordering::SeqCst);
+                    let mut slot = Slot { shared: &shared2, held: true };
+                    serve_connection(stream, &shared2, &tx2, &mut slot);
                 });
                 if spawned.is_err() {
                     shared.clients.fetch_sub(1, Ordering::SeqCst);
@@ -461,8 +461,31 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>, tx: Sender<Job>) {
     }
 }
 
-fn refuse(stream: &mut TcpStream, shared: &Shared, id: &Value, code: &str, message: &str, extra: Value) {
+/// One of the [`MAX_CLIENTS`] places of a connection; freed once, by [`Slot::release`] or when the connection thread ends.
+struct Slot<'a> {
+    shared: &'a Shared,
+    held: bool,
+}
+
+impl Slot<'_> {
+    fn release(&mut self) {
+        if std::mem::take(&mut self.held) {
+            self.shared.clients.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+fn refuse(stream: &mut TcpStream, shared: &Shared, slot: &mut Slot, id: &Value, code: &str, message: &str, extra: Value) {
     shared.refused.fetch_add(1, Ordering::SeqCst);
+    // The place is free before the client can read the refusal: a refused connection used to keep it until its thread had drained the
+    // socket, so a client that connected again straight away (or five refused ones in a row on a loaded machine) met "too_many_clients".
+    slot.release();
     let mut body = json!({"id": id, "ok": false, "code": code, "error": message});
     if let Value::Object(map) = extra {
         for (k, v) in map {
@@ -493,7 +516,7 @@ fn close_refused(stream: &mut TcpStream) {
     }
 }
 
-fn serve_connection(mut stream: TcpStream, shared: &Shared, tx: &Sender<Job>) {
+fn serve_connection(mut stream: TcpStream, shared: &Shared, tx: &Sender<Job>, slot: &mut Slot) {
     stream.set_nodelay(true).ok();
     // a connection that says nothing must not hold a slot for ever
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
@@ -504,17 +527,17 @@ fn serve_connection(mut stream: TcpStream, shared: &Shared, tx: &Sender<Job>) {
         _ => None,
     };
     let Some(hello) = hello.filter(|h| h.get("cmd").and_then(Value::as_str) == Some("hello")) else {
-        refuse(&mut stream, shared, &Value::Null, "bad_hello", "the first message must be hello", Value::Null);
+        refuse(&mut stream, shared, slot, &Value::Null, "bad_hello", "the first message must be hello", Value::Null);
         return;
     };
     let id = hello.get("id").cloned().unwrap_or(Value::Null);
     if !hello.get("token").and_then(Value::as_str).is_some_and(|t| same_token(t, &shared.token)) {
-        refuse(&mut stream, shared, &id, "bad_token", "the token is wrong (read admin.json again: it changes at every server start)", Value::Null);
+        refuse(&mut stream, shared, slot, &id, "bad_token", "the token is wrong (read admin.json again: it changes at every server start)", Value::Null);
         return;
     }
     let theirs: Vec<u64> = hello.get("versions").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
     let Some(chosen) = SUPPORTED.iter().rev().find(|v| theirs.contains(&u64::from(**v))) else {
-        refuse(&mut stream, shared, &id, "protocol_mismatch", &format!("this server speaks protocol {SUPPORTED:?}, the client {theirs:?}"), json!({"server_versions": SUPPORTED}));
+        refuse(&mut stream, shared, slot, &id, "protocol_mismatch", &format!("this server speaks protocol {SUPPORTED:?}, the client {theirs:?}"), json!({"server_versions": SUPPORTED}));
         return;
     };
     stream.set_read_timeout(None).ok();
