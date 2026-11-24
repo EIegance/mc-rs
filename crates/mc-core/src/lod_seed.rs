@@ -48,6 +48,11 @@ fn stamp_sampler_version() -> u32 {
     SAMPLER_VERSION + *BUMP.get_or_init(|| std::env::var("MC_LOD_SAMPLER_BUMP").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0))
 }
 
+/// V2-7: `MC_LOD_SEED_POPULATE=0` makes the near seed land the statistical one again (a dev / A-B knob, no settings row; unset or anything else: populated).
+fn populate_env() -> bool {
+    std::env::var("MC_LOD_SEED_POPULATE").map_or(true, |v| v.trim() != "0")
+}
+
 /// The sky light the air of a seed-made level-0 section never falls below (the sampler lights straight down only, so the air under an overhang or in a recess would be 0
 /// and every face seen inside it black; a real chunk has the light the server spread sideways, grey there). Water keeps its depth falloff.
 pub const SEED_SHADE_SKY: u8 = 12;
@@ -377,7 +382,7 @@ pub struct Sampler {
     /// The biome's trees on the seed land ([`forest`]; on, off in this crate's unit tests, whose older cases compare the sampler with the generator's stages alone).
     pub forests: bool,
     /// V2-7: levels 0 and 1 from the populated chunks of a scratch world ([`populate::PopWindow`]; on, off in this crate's unit tests, whose older cases
-    /// compare the sampler with the generator's stages alone). Off: the raw chunk with [`Sampler::forests`]' trees and grass, as before.
+    /// compare the sampler with the generator's stages alone, and with `MC_LOD_SEED_POPULATE=0`). Off: the raw chunk with [`Sampler::forests`]' trees and grass, as before.
     pub populate: bool,
     /// The scratch world of [`Sampler::populate`], made at the first populated chunk.
     pop: Option<populate::PopWindow>,
@@ -401,7 +406,7 @@ impl Sampler {
         gen.set_top(info.bounds.max_y);
         let beta = info.config.beta.as_ref().map(|_| Arc::new(crate::beta::BetaGenerator::new(info.seed)));
         let height = if beta.is_some() { BETA_HEIGHT } else { gen.column_height() };
-        Some(Sampler { info: info.clone(), gen, beta, stamp: info.stamp(), height, buf: Vec::new(), stats: SamplerStats::default(), freeze: true, forests: !cfg!(test), populate: !cfg!(test), pop: None, forest_biomes: HashMap::new(), cells: None })
+        Some(Sampler { info: info.clone(), gen, beta, stamp: info.stamp(), height, buf: Vec::new(), stats: SamplerStats::default(), freeze: true, forests: !cfg!(test), populate: !cfg!(test) && populate_env(), pop: None, forest_biomes: HashMap::new(), cells: None })
     }
 
     pub fn stamp(&self) -> u32 {

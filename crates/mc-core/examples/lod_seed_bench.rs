@@ -140,8 +140,11 @@ region profile: {ms:.1} ms (64 chunks, 100 generated): {}", parts.join(", "));
     println!("\njungle list of 256 chunks: {trees} trees, {leaves} leaf blocks, {:.2} ms", t0.elapsed().as_secs_f64() * 1000.0);
 
     // the fill: every node of a view of `radius` chunks (the plan the view makes: L0 within the first ring, coarser with the distance), made by the source
-    for threads in [1usize, 2, 4] {
-        let dir = std::env::temp_dir().join(format!("lod-seed-bench-{}-{threads}", std::process::id()));
+    // (V2-7: `pop off` = the statistical near land, MC_LOD_SEED_POPULATE=0, the before of the populated one)
+    for (threads, pop) in [(1usize, false), (1, true), (2, true), (4, false), (4, true)] {
+        // (no other thread reads the environment now: the previous source's workers are joined)
+        std::env::set_var("MC_LOD_SEED_POPULATE", if pop { "1" } else { "0" });
+        let dir = std::env::temp_dir().join(format!("lod-seed-bench-{}-{threads}-{pop}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let ing = LodIngest::open(&dir, 0, mc_lod::DEFAULT_TOP_LEVEL).unwrap();
         let src = SeedSource::start(info.clone(), ing.seed_sink(), threads, Duration::ZERO).expect("source");
@@ -158,7 +161,8 @@ region profile: {ms:.1} ms (64 chunks, 100 generated): {}", parts.join(", "));
         let wall = t0.elapsed();
         let st = src.stats();
         println!(
-            "\nfill to {radius} chunks, {threads} workers: {} nodes in {:.1} s ({:.1} s of generating), first 24 nodes {:.2} s, store {} sections",
+            "\nfill to {radius} chunks, {threads} workers, pop {}: {} nodes in {:.1} s ({:.1} s of generating), first 24 nodes {:.2} s, store {} sections",
+            if pop { "on" } else { "off" },
             st.made,
             wall.as_secs_f64(),
             st.gen_ns as f64 / 1e9,
