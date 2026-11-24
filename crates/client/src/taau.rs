@@ -22,6 +22,8 @@ struct Frame {
     jitter: [f32; 2],
     /// The same in clip space.
     ndc: [f32; 2],
+    /// The frame's position in the jitter sequence (the LOD's level crossfade moves its dither with it).
+    index: u64,
 }
 
 /// A camera: projection, model-view, position.
@@ -182,7 +184,7 @@ pub fn note_entity(e: &mc_core::entity::Entity, partial: f32) {
 pub fn begin_frame(display: (i32, i32), percent: u8) {
     let n = FRAMES.fetch_add(1, Ordering::Relaxed);
     let (jitter, ndc) = crate::vk_backend::taau_jitter(n, percent, display);
-    FRAME.with(|f| f.set(Some(Frame { jitter, ndc })));
+    FRAME.with(|f| f.set(Some(Frame { jitter, ndc, index: n })));
 }
 
 /// The frame's world is drawn.
@@ -203,6 +205,11 @@ pub fn end_frame() {
 /// Whether a TAAU frame is being drawn.
 pub fn active() -> bool {
     FRAME.with(|f| f.get().is_some())
+}
+
+/// The index of the TAAU frame being drawn (the position in the jitter sequence); None outside a TAAU frame.
+pub fn frame_index() -> Option<u64> {
+    FRAME.with(|f| f.get()).map(|f| f.index)
 }
 
 /// The jitter of the frame being drawn in clip space (x right, y up); None outside a TAAU frame.
@@ -349,7 +356,7 @@ mod tests {
                 assert!(v.ndc[0].abs() <= 1.0 / 960.0 + 1e-6 && v.ndc[1].abs() <= 1.0 / 540.0 + 1e-6, "{v:?}");
             }
         } else {
-            assert_eq!(a, b);
+            assert_eq!((a.jitter, a.ndc), (b.jitter, b.ndc));
         }
     }
 }

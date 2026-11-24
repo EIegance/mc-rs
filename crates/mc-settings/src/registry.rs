@@ -928,7 +928,7 @@ pub static SETTINGS: &[Setting] = &[
         .store()
         .vk()
         .needs("lod")
-        .hint("New distant terrain fades in over a moment instead of appearing at once.")
+        .hint("New distant terrain fades in over a moment, and distant detail levels blend into each other, instead of switching at once.")
         .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
     slider("lod_cache_mb", DistantTerrain, "Terrain Cache", 256, 16384, 256, " MB", "2048", Live)
         .store()

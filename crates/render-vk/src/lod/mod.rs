@@ -421,6 +421,8 @@ struct Inner {
     birth_gate: bool,
     /// LOD-FIX-D: a clock (ms) that replaces the wall clock of the birth fade (tests); `None` = time since `start`.
     test_clock: Option<u32>,
+    /// V2-6: the dither threshold's offset of the frame (TAAU: the golden-ratio sequence of its frame index; 0 without TAAU).
+    dither_offset: f32,
     /// The column nodes whose sections are all resident, and how the hierarchy walk reads them (see `cull.rs`).
     nodes: NodeSet,
     select: Selection,
@@ -602,6 +604,11 @@ fn morph_disabled() -> bool {
 
 /// V2 thin dither: the pattern's cell in pixels, `None` = off. `MC_LOD_DITHER=0` switches the dither off (the A/B of the look rig on one build: the hard switch at
 /// the level lines); `MC_LOD_DITHER=<px>` sets the cell (development: 2 trades a coarser pattern for less aliasing in motion); unset = [`look::DITHER_CELL_PX`].
+/// V2-6: the dither threshold's offset for a TAAU frame index: `fract(n * 0.618...)` (a low-discrepancy sequence over (0, 1)), 0 without one.
+pub fn dither_offset_of(frame: Option<u64>) -> f32 {
+    frame.map_or(0.0, |n| ((n % (1 << 24)) as f64 * 0.618_033_988_749_894_9).fract() as f32)
+}
+
 fn dither_cell_px() -> Option<f32> {
     static V: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
     *V.get_or_init(|| look::dither_cell_of(std::env::var("MC_LOD_DITHER").ok().as_deref()))
@@ -755,6 +762,7 @@ impl LodRenderer {
             plans: vec![[Plan::default(), Plan::default()]; FRAME_SLOTS],
             start: std::time::Instant::now(),
             test_clock: None,
+            dither_offset: 0.0,
             birth_gate: true,
             nodes: NodeSet::default(),
             select: Selection::default(),
@@ -868,9 +876,16 @@ impl LodRenderer {
         }
     }
 
-    /// LOD-FIX-D: new nodes fade in (`lod_fade_in`); off = they appear at once, as before the fade. Live.
+    /// LOD-FIX-D: new nodes fade in (`lod_fade_in`); off = they appear at once, as before the fade. Live. V2-6: the same option carries the level crossfade
+    /// (the distance band): off = the hard level switch too.
     pub fn set_birth_fade(&self, on: bool) {
         self.lock().birth_gate = on;
+    }
+
+    /// V2-6: the TAAU frame being drawn (`None` without TAAU): the dither threshold moves by the golden-ratio offset of its index each frame, so the history averages
+    /// the band and the birth fade into a blend; without TAAU the pattern stays fixed to the world.
+    pub fn set_dither_frame(&self, frame: Option<u64>) {
+        self.lock().dither_offset = dither_offset_of(frame);
     }
 
     /// Tests: the clock (ms) of the birth fade (`None` = the wall clock).
@@ -1067,7 +1082,8 @@ impl Inner {
         let cell = dither_cell_px().is_some();
         // (LOD-FIX-D: the birth fade is on whatever the shelved distance band says; it needs the pattern's lanes, so `MC_LOD_DITHER=0` (the hard switch) has none; the
         // water layer has none: `CullPass::to_bytes`)
-        Selection { dither: s.dither && cell, birth_ms: if cell && s.enabled && self.birth_gate { s.birth_ms } else { 0 }, now_ms: self.now_ms(), ..s }
+        // (V2-6: the level crossfade belongs to the Fade-In option too: off = the hard switch and no birth fade)
+        Selection { dither: s.dither && cell && self.birth_gate, birth_ms: if cell && s.enabled && self.birth_gate { s.birth_ms } else { 0 }, now_ms: self.now_ms(), ..s }
     }
 
     /// LOD-FIX-D: the clock of the birth fade, ms (nodes are stamped with it when they become ready).
@@ -1095,6 +1111,7 @@ impl Inner {
         match dither_cell_px() {
             Some(cell) if sel.enabled && (sel.dither || sel.birth_ms > 0) => {
                 let mut l = look::dither_lanes(sel.quality_px, sel.focal_px, &p.proj, &p.model_view, [extent.width, extent.height], cell);
+                l.sel[3] = self.dither_offset;
                 if !sel.dither {
                     // (the birth fade only: the pattern without the distance band)
                     l.sel[1] = 0.0;
@@ -2074,6 +2091,18 @@ impl Drop for Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// V2-6: the TAAU frame's dither offset: 0 without TAAU, in [0, 1) and spread over the range for consecutive frames.
+    #[test]
+    fn the_dither_offset_is_0_without_taau_and_spreads_over_frames() {
+        assert_eq!(dither_offset_of(None), 0.0);
+        let v: Vec<f32> = (0..64u64).map(|n| dither_offset_of(Some(n + 1_000_000_000))).collect();
+        assert!(v.iter().all(|x| (0.0..1.0).contains(x)), "{v:?}");
+        for k in 0..8 {
+            let lo = k as f32 / 8.0;
+            assert!(v.iter().any(|&x| x >= lo && x < lo + 0.125), "every eighth of (0, 1) is hit within 64 frames: {k}");
+        }
+    }
 
     /// CPU audit 1123 #9: the copied mask and quads are the bytes the word-at-a-time loops wrote.
     #[test]

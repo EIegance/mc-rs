@@ -95,10 +95,16 @@ mod real {
     }
 
     /// What the GPU walk reads of a plan.
-    /// The thin dither is opt-in (`MC_LOD_DITHER=1`, or a cell size in pixels): the look check found no visible gain over the hard switch.
+    /// V2-6 (user answer 6: the level crossfade always): the level hand-over is a dithered complementary crossfade, on with the Fade-In option (the renderer's gate).
+    /// `MC_LOD_DITHER=0` (the hard switch, no birth fade either) or `MC_LOD_BAND=0` (the band alone off) are the A/B of the look rig.
     fn dither_wanted() -> bool {
         static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *V.get_or_init(|| std::env::var("MC_LOD_DITHER").is_ok_and(|v| v.trim() != "0" && !v.trim().is_empty()))
+        *V.get_or_init(|| band_wanted(std::env::var("MC_LOD_DITHER").ok().as_deref(), std::env::var("MC_LOD_BAND").ok().as_deref()))
+    }
+
+    /// [`dither_wanted`] from the two variables' values: on unless one of them is `0`.
+    pub fn band_wanted(dither: Option<&str>, band: Option<&str>) -> bool {
+        dither.is_none_or(|v| v.trim() != "0") && band.is_none_or(|v| v.trim() != "0")
     }
 
     /// LOD-FIX-D: the length of the birth fade in ms (0 = off): unset = `cull::BIRTH_MS`; the A/B of the look rig on one build.
@@ -118,8 +124,8 @@ mod real {
             top_level: p.top_level as u32,
             cover: p.cover.map(|c| [c.0 as i32, c.1 as i32, c.2 as i32, c.3 as i32]),
             max_distance: p.max_distance as f32,
-            // (V2 thin dither: SHELVED, off unless `MC_LOD_DITHER` is set to something but `0` (look check integ-b18: no visible gain at the normal view, a stipple
-            // on the silhouettes under a zoom); the renderer reads the same variable for the cell size)
+            // (V2-6: the level crossfade, on unless `MC_LOD_DITHER=0` / `MC_LOD_BAND=0`; the renderer reads `MC_LOD_DITHER` for the cell size and gates the band with
+            // the Fade-In option)
             dither: dither_wanted(),
             plan_factor: p.zoom_factor as f32,
             too_coarse_focal_px: 0.0,
@@ -672,6 +678,15 @@ mod real {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// V2-6: the level crossfade is on by default; `MC_LOD_DITHER=0` or `MC_LOD_BAND=0` switch it off.
+        #[test]
+        fn the_crossfade_is_on_unless_a_variable_says_0() {
+            assert!(band_wanted(None, None));
+            assert!(band_wanted(Some("1"), Some("1.4")));
+            assert!(!band_wanted(Some("0"), None));
+            assert!(!band_wanted(None, Some(" 0 ")));
+        }
 
         #[test]
         fn the_fog_eases_in_and_out_instead_of_jumping() {

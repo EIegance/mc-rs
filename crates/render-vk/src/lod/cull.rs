@@ -88,8 +88,26 @@ pub const ROLE_CHILD: u32 = 1;
 /// the children's band, so the two levels share every pixel of the band and the parent has all of it where it takes over.
 pub const ROLE_FADE: u32 = 2;
 /// V2 thin dither: where the band starts, a fraction of the switch distance `ds` (the children's level hands over to the parent's at `ds`, Euclidean: [`CullPass::accepted`]).
-/// `1 / 1.15` of LOD-TECH-HARDENED T1 ("residual dither, e in [1, 1.15]"), rounded: about 100 blocks deep at level 0 with 2 px at focal 771.
-pub const DITHER_START: f32 = 0.87;
+/// V2-6 (level crossfade, on by default): the band is the parent's error `e = ds / d` in `[1, DITHER_E_MAX]`, the parent's share `1 - smoothstep(1, DITHER_E_MAX, e)`
+/// (`look::dither_band`, `lod.wgsl` `dither_weight`); the start is `1 / DITHER_E_MAX` of `ds`.
+pub const DITHER_START: f32 = 1.0 / DITHER_E_MAX;
+/// V2-6: the band's far end in parent error (see [`DITHER_START`]).
+pub const DITHER_E_MAX: f32 = 1.25;
+
+/// V2-6: the band's start the walk, the cull and the lanes use: [`DITHER_START`], or `1 / e` for `MC_LOD_BAND=<e>` with `e` in (1, 4] (the A/B of the look rig and
+/// the GPU bench on one build; `MC_LOD_BAND=0` switches the band off in the client, `lod_draw::dither_wanted`).
+pub fn dither_start() -> f32 {
+    static V: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| band_start_of(std::env::var("MC_LOD_BAND").ok().as_deref()))
+}
+
+/// `MC_LOD_BAND`'s value as the band's start: an `e` in (1, 4] gives `1 / e`, anything else [`DITHER_START`].
+pub fn band_start_of(v: Option<&str>) -> f32 {
+    match v.and_then(|v| v.trim().parse::<f32>().ok()) {
+        Some(e) if e > 1.0 && e <= 4.0 => 1.0 / e,
+        _ => DITHER_START,
+    }
+}
 /// LOD-FIX-D (birth fade): the section has no stand-in to complement it, so it only shows the share of its pixels `1 - w` ([`birth_code`]): it keeps a fragment
 /// whose threshold is at least `w`, like a child, but without the distance band's weight (nothing is drawn in the other pixels: the node fades in from the
 /// background). Only with a nonzero child code; a section drawn in [`ROLE_CHILD`] carries the same code.
@@ -473,7 +491,7 @@ impl CullPass {
         }
         let sel = &self.select;
         // (z: the thin dither's start, 0 = off; the water layer never dithers)
-        let dither = if sel.dither && self.layer == 0 { DITHER_START } else { 0.0 };
+        let dither = if sel.dither && self.layer == 0 { dither_start() } else { 0.0 };
         // (w: the quality / focal ratio the load-in `too_coarse` test judges with: the plan's zoom factor, not the frame's)
         for v in [sel.quality_px / sel.focal_px.max(1.0), sel.max_distance, dither, sel.quality_px / sel.coarse_focal().max(1.0)] {
             put(v.to_bits());
@@ -803,7 +821,7 @@ impl CullPass {
             return false;
         }
         let sel = self.select.quality_px / self.select.focal_px.max(1.0);
-        node_far(level, nx, nz, self.cam_floor, self.walk_frac()) > DITHER_START * (1u32 << level) as f32 / sel
+        node_far(level, nx, nz, self.cam_floor, self.walk_frac()) > dither_start() * (1u32 << level) as f32 / sel
             && self.cover_gap(level, nx, nz) > SEAM_L0 * (1u32 << (level - 1)) as f32
     }
 
@@ -1009,6 +1027,23 @@ pub fn segments(live: &[u32]) -> [[u32; 2]; MAX_LAYER_ARENAS] {
         base += n * CMDS_PER_SECTION as u32;
     }
     segs
+}
+
+#[cfg(test)]
+mod band_tests {
+    use super::*;
+
+    /// V2-6: `MC_LOD_BAND=<e>` sets the band's far end in parent error, anything else keeps the default.
+    #[test]
+    fn the_band_variable_sets_the_start_or_keeps_the_default() {
+        assert_eq!(band_start_of(None), DITHER_START);
+        assert_eq!(band_start_of(Some("1.4")), 1.0 / 1.4);
+        assert_eq!(band_start_of(Some(" 2 ")), 0.5);
+        for v in ["0", "1", "0.5", "9", "x", ""] {
+            assert_eq!(band_start_of(Some(v)), DITHER_START, "{v}");
+        }
+        assert!(DITHER_START > 0.0 && DITHER_START < 1.0 && (DITHER_START * DITHER_E_MAX - 1.0).abs() < 1e-6);
+    }
 }
 
 #[cfg(test)]

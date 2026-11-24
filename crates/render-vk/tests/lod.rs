@@ -1011,6 +1011,10 @@ fn the_fade_in_setting_off_is_a_no_op() {
         r.lod.set_selection(sel(0));
         let (plain, _) = r.render(SKY, &p).unwrap();
         assert_eq!(off.rgba, plain.rgba, "gpu {gpu}: the gate off draws what no birth length draws");
+        // (V2-6: the option carries the level crossfade too: off = the hard switch, whatever the selection's band says)
+        r.lod.set_selection(Selection { dither: true, ..sel(cull::BIRTH_MS) });
+        let (band_off, _) = r.render(SKY, &p).unwrap();
+        assert_eq!(band_off.rgba, plain.rgba, "gpu {gpu}: the gate off is the hard level switch too");
         r.lod.set_birth_fade(true);
         r.lod.set_selection(sel(0));
         let (zero, _) = r.render(SKY, &p).unwrap();
