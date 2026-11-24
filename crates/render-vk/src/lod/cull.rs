@@ -522,8 +522,10 @@ impl CullPass {
 }
 
 
-/// Cells of the ready-node hash (a power of two; at most half are used).
-pub const NODE_CAP: usize = 1 << 15;
+/// Cells of the ready-node hash (a power of two; at most half are used: 32 768 nodes, one for each slot of the section table at the most). LOD-NODE-TABLE: was
+/// 1 << 15 (16 384 nodes): Fine at RD 32 / LOD 256 wants about 20 000, and the ~3 500 nodes past the cap never became ready. `lod_cull.wgsl` `NODE_MASK` is this
+/// minus one.
+pub const NODE_CAP: usize = 1 << 16;
 const OCC: u32 = 1 << 31;
 const TOMB: u32 = 1 << 30;
 /// Probes the GPU makes before it gives up (the CPU refuses an insert that would need more).
@@ -2305,5 +2307,12 @@ mod tests {
             }
         }
         assert!(hidden > 50, "{hidden} hidden nodes");
+    }
+
+    #[test]
+    fn the_shaders_node_mask_is_the_tables_size_minus_one() {
+        let src = include_str!("../../shaders/lod_cull.wgsl");
+        assert!(src.contains(&format!("const NODE_MASK: u32 = {}u;", NODE_CAP - 1)), "lod_cull.wgsl NODE_MASK must be {}", NODE_CAP - 1);
+        const { assert!(NODE_CAP / 2 >= MAX_SECTIONS, "a node for every slot of the section table fits") };
     }
 }

@@ -152,6 +152,8 @@ pub struct LodStats {
     pub side_dropped: u64,
     pub arenas: u32,
     pub dropped_uploads: u64,
+    /// Ready nodes the node table refused because it was full (`cull::NODE_CAP` / 2 nodes; the node stays not ready, so its ground is a hole). 0 in a healthy run.
+    pub nodes_refused: u64,
     /// Quads of the sections that passed, before the face culling (`quads` is what was drawn); LOD-G6.
     pub quads_all: u64,
     /// LOD-G1: the opaque pass was two-phase, the sections that passed the other tests but were not seen last time (their boxes were rastered), and how many of
@@ -389,6 +391,8 @@ struct Inner {
     serial: u64,
     resident_quads: u64,
     dropped: u64,
+    /// Ready nodes refused by a full node table.
+    nodes_refused: u64,
     /// Keys of the uploads that were dropped, until the view takes them ([`LodRenderer::take_failed_uploads`]).
     failed: Vec<u64>,
     order: Vec<DrawItem>,
@@ -753,6 +757,7 @@ impl LodRenderer {
             serial: 0,
             resident_quads: 0,
             dropped: 0,
+            nodes_refused: 0,
             failed: Vec::new(),
             order: Vec::new(),
             gpu_on: gpu.is_some(),
@@ -881,7 +886,10 @@ impl LodRenderer {
         if ready {
             let now = g.now_ms();
             if !g.nodes.insert_at(level as u32, x, z, now) {
-                g.dropped += 1;
+                g.nodes_refused += 1;
+                if g.nodes_refused.is_power_of_two() {
+                    eprintln!("[render-vk] lod: the ready-node table is full ({} nodes): {} nodes refused so far (their ground stays a hole)", cull::NODE_CAP / 2, g.nodes_refused);
+                }
             }
         } else {
             g.nodes.remove(level as u32, x, z);
@@ -1657,6 +1665,7 @@ impl Inner {
             side_dropped: self.side_dropped,
             arenas: (self.layers[0].arenas.len() + self.layers[1].arenas.len()) as u32,
             dropped_uploads: self.dropped,
+            nodes_refused: self.nodes_refused,
             ..LodStats::default()
         }
     }
