@@ -904,6 +904,13 @@ pub static SETTINGS: &[Setting] = &[
         .needs("lod")
         .hint("Where the fog starts when distant terrain is drawn; Far keeps the nearby land clear and fogs the last quarter.")
         .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
+    // LOD-HAZE (user 2026-11-24, lod-look-audit finding 5): aerial perspective from the real chunks' edge outward, off by default
+    tog("lod_haze", DistantTerrain, "Distance Haze", "off", Live)
+        .store()
+        .vk()
+        .needs("lod")
+        .hint("Distant terrain fades gently toward the sky colour from the edge of the nearby chunks outward, so far land and sea are softer instead of ending in a pale band.")
+        .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
     // GP-1 R1 (docs/extensions/perf/GPU-PLAN.md): real chunk meshes out to N chunks, the distant terrain's finest level beyond (default off until the seam is accepted)
     tog("lod_ring", DistantTerrain, "Full Detail Ring", "off", Live)
         .store()

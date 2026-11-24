@@ -274,6 +274,17 @@ impl DitherLanes {
     pub const OFF: DitherLanes = DitherLanes { sel: [0.0; 4], ray0: [0.0; 4], rayx: [0.0; 4], rayy: [0.0; 4] };
 }
 
+/// LOD-HAZE (`lod_haze`, not vanilla): the haze's strength, the share of the fog colour mixed into the distant terrain at the fog's end (before the fog itself takes over).
+pub const HAZE_STRENGTH: f32 = 0.8;
+
+/// LOD-HAZE: the share of the fog colour mixed in at `beyond` blocks past the real terrain's edge, when the edge is `span` blocks from the fog's end: `strength * t^2`,
+/// `t = beyond / span` in 0..1. Zero at the edge (so the real chunks and the haze meet without a step), monotonic, `strength` at the end (about 20 % halfway). The shader's
+/// `haze_amount` is this function. `strength` 0 = off.
+pub fn haze_amount(beyond: f32, span: f32, strength: f32) -> f32 {
+    let t = (beyond / span.max(1.0)).clamp(0.0, 1.0);
+    strength * t * t
+}
+
 /// `MC_LOD_DITHER`'s value as the pattern's cell (pixels), `None` = off: unset or not a number = [`DITHER_CELL_PX`], `0` (or below) = off.
 pub fn dither_cell_of(v: Option<&str>) -> Option<f32> {
     match v.map(|s| s.trim().parse::<f32>()) {
@@ -1233,6 +1244,26 @@ mod far_tests {
             assert!(w >= last - 1e-6);
             last = w;
         }
+    }
+
+    #[test]
+    fn the_haze_ramp_starts_at_zero_rises_monotonically_and_off_is_zero() {
+        assert_eq!(haze_amount(0.0, 800.0, HAZE_STRENGTH), 0.0);
+        assert_eq!(haze_amount(-50.0, 800.0, HAZE_STRENGTH), 0.0, "inside the real chunks");
+        let mut last = 0.0;
+        for i in 0..=1000 {
+            let h = haze_amount(i as f32, 800.0, HAZE_STRENGTH);
+            assert!(h >= last, "monotonic at {i}");
+            assert!((0.0..=HAZE_STRENGTH).contains(&h));
+            last = h;
+        }
+        assert!((haze_amount(800.0, 800.0, HAZE_STRENGTH) - HAZE_STRENGTH).abs() < 1e-6 && haze_amount(5000.0, 800.0, HAZE_STRENGTH) == HAZE_STRENGTH, "capped at the end");
+        assert!((haze_amount(400.0, 800.0, HAZE_STRENGTH) - 0.2).abs() < 1e-6, "about 20 % halfway");
+        assert_eq!(haze_amount(300.0, 800.0, 0.0), 0.0, "strength 0 = off");
+        assert!(haze_amount(10.0, 0.0, HAZE_STRENGTH).is_finite(), "a zero span does not divide by zero");
+        // the shader carries the same formula and only acts on a non-zero lane
+        let s = shader();
+        assert!(s.contains("return frame.dither.w * t * t;") && s.contains("if (frame.dither.w > 0.0 &&"));
     }
 
     #[test]

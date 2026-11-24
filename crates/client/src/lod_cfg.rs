@@ -9,7 +9,7 @@ use crate::settings_store;
 
 /// The registry keys of the LOD settings: the store holds their words.
 pub const KEYS: &[&str] =
-    &["lod", "lod_distance", "lod_quality", "lod_fade", "lod_fog", "lod_cache_mb", "lod_ring", "lod_ring_chunks", "lod_seed", "lod_seed_threads", "lod_plants", "lod_seed_populate"];
+    &["lod", "lod_distance", "lod_quality", "lod_fade", "lod_fog", "lod_haze", "lod_cache_mb", "lod_ring", "lod_ring_chunks", "lod_seed", "lod_seed_threads", "lod_plants", "lod_seed_populate"];
 
 /// How small a far voxel may get on screen before a finer level is drawn (PLAN section 5: Fast 4 px, Balanced 2 px, Fine 1 px at 1080p).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +58,8 @@ pub struct Params {
     pub plants: bool,
     /// LOD-FIX-D: a node group that becomes ready fades in instead of appearing at once (needs `enabled`).
     pub fade_in: bool,
+    /// LOD-HAZE: the aerial-perspective haze beyond the real chunks (`lod_haze`, live, default off).
+    pub haze: bool,
     /// V2-7: the near seed land from the world's own population (`lod_seed_populate`, live; off = trees placed by statistics).
     pub seed_populate: bool,
 }
@@ -92,6 +94,7 @@ impl Params {
             seed_populate: on("lod_seed_populate"),
             plants: on("lod") && on("lod_plants"),
             fade_in: on("lod") && on("lod_fade"),
+            haze: on("lod") && on("lod_haze"),
         }
     }
 
@@ -225,6 +228,11 @@ mod tests {
         assert!(!off.fade_in && off.plants == p.plants);
         let no_lod = Params::from_words(&|k| (k == "lod").then(|| "off".to_string()));
         assert!(!no_lod.fade_in);
+        // LOD-HAZE (user 2026-11-24): off by default, follows `lod`
+        assert_eq!(mc_settings::setting("lod_haze").unwrap().default_value(true, false), Some("off"));
+        assert!(!p.haze);
+        assert!(Params::from_words(&|k| (k == "lod_haze").then(|| "on".to_string())).haze);
+        assert!(!Params::from_words(&|k| matches!(k, "lod_haze" | "lod").then(|| if k == "lod" { "off" } else { "on" }.to_string())).haze);
         // V2-7: Accurate Near Trees, coordinator default on (user to confirm)
         assert_eq!(mc_settings::setting("lod_seed_populate").unwrap().default_value(true, false), Some("on"));
         assert!(p.seed_populate);

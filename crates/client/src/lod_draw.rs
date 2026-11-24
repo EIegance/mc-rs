@@ -186,6 +186,7 @@ mod real {
         ao_sent: Option<bool>,
         plants_sent: Option<bool>,
         fade_in_sent: Option<bool>,
+        haze_sent: Option<bool>,
         /// LK-4: the tint clipmap's worker thread (the target queues the surface maps to it), the dimension it was made for.
         tint: OffThread<TintWorker>,
         tint_dim: Option<i8>,
@@ -260,6 +261,8 @@ mod real {
         pub plants: bool,
         /// LOD-FIX-D: new nodes fade in (`lod_fade`).
         pub fade_in: bool,
+        /// LOD-HAZE: the aerial-perspective haze beyond the real chunks (`lod_haze`).
+        pub haze: bool,
     }
 
     pub fn mask_key(a: &DrawArgs<'_>, player: (i32, i32), tol: f64) -> MaskKey {
@@ -341,6 +344,7 @@ mod real {
                 ao_sent: None,
                 plants_sent: None,
                 fade_in_sent: None,
+                haze_sent: None,
             })
         }
 
@@ -414,6 +418,11 @@ mod real {
                 self.fade_in_sent = Some(a.fade_in);
                 let (l, on) = (self.renderer.clone(), a.fade_in);
                 in_stream(move || l.set_birth_fade(on));
+            }
+            if self.haze_sent != Some(a.haze) {
+                self.haze_sent = Some(a.haze);
+                let (l, on) = (self.renderer.clone(), a.haze);
+                in_stream(move || l.set_haze(on));
             }
             let player = ((a.pos.0.floor() as i32) >> 4, (a.pos.2.floor() as i32) >> 4);
             self.tol = crate::lod_ring::move_tolerance(self.prev_xz, (a.pos.0, a.pos.2));
