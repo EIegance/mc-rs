@@ -101,7 +101,7 @@ pub fn main() {
         mc_core::gen_timing::set_enabled(false);
         let parts: Vec<String> = mc_core::gen_timing::STAGES.iter().enumerate().filter(|(i, _)| t.nanos[*i] > 0).map(|(i, st)| format!("{} {:.1}", st.name(), t.nanos[i] as f64 / 1e6)).collect();
         println!("
-region profile: {ms:.1} ms (64 chunks, 100 generated): {}", parts.join(", "));
+region profile: {ms:.1} ms (64 chunks, 144 generated): {}", parts.join(", "));
     }
     // the worst node: the slowest of a spread of nodes per level, forests on against off (a forest-heavy biome stands out by its ratio)
     println!("\nlevel  spread  slowest on (ms)  same node off (ms)  ratio");
