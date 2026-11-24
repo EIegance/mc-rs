@@ -1585,7 +1585,9 @@ impl Game {
                     window_count: render_world::chunk_count(window_key),
                     target_count: render_world::chunk_count(target_key),
                     ring_chunks: ring_n,
-                    meshed: &|cx, cz| renderer.column_meshed(cx, cz) && w.chunk(cx, cz).is_none_or(|c| mesh.column_compiled_to(cx, cz, c.highest_section_offset() >> 4)),
+                    // (LOD-VERTICAL-HOLES: up to the highest section of any band: a tall world's peak over y 256 lies in the high band, whose sections arrive and
+                    // compile after the core's; the core's top alone hid the distant terrain over a peak that was not drawn yet)
+                    meshed: &|cx, cz| renderer.column_meshed(cx, cz) && w.chunk(cx, cz).is_none_or(|c| mesh.column_compiled_to(cx, cz, c.highest_offset_all() >> 4)),
                     meshed_gen: renderer.meshed_generation(),
                     complete: &|cx, cz| w.chunk(cx, cz).is_some_and(|c| mesh.column_compiled_to(cx, cz, c.highest_section_offset() >> 4)),
                     compile_gen: mesh.compile_generation(),

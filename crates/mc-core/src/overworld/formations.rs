@@ -590,11 +590,12 @@ impl OverworldGenerator {
         // the ground: the highest solid block of the density grid column at the centre
         let (cx, cz) = (d.wx >> 4, d.wz >> 4);
         let (i, j) = (((d.wx & 15) >> 2) as usize, ((d.wz & 15) >> 2) as usize);
-        let (grid, _) = self.density_grid_rows(cx, cz, rows, false);
+        // (WG-PERF-C: the rows above the ones any column of the chunk can still be solid in are not evaluated; the cells there are air)
+        let (grid, layers) = self.density_grid_capped(cx, cz, rows, !self.full_ground_grids, rows);
         let nrows = rows as usize;
         let ground_at = |i: usize, j: usize| -> Option<i32> {
             let col = &grid[(i * 5 + j) * nrows..][..nrows];
-            (0..((nrows - 1) * 8) as i32).rev().find(|&y| {
+            (0..(layers * 8) as i32).rev().find(|&y| {
                 let (k, s) = ((y / 8) as usize, (y % 8) as f64 / 8.0);
                 col[k] + (col[k + 1] - col[k]) * s > 0.0
             })
@@ -648,6 +649,8 @@ impl OverworldGenerator {
         let nrows = rows as usize;
         let hi = (sea - 1).min(((nrows - 1) * 8) as i32 - 1);
         let r = reach + 4;
+        // (the cells read are the ones up to `hi`: the rows above the one over them are not evaluated)
+        let cap = if self.full_ground_grids { rows } else { hi.max(0) / 8 + 2 };
         let mut grids: HashMap<(i32, i32), Vec<f64>> = HashMap::new();
         let mut sx = (wx - r) & !3;
         while sx <= wx + r {
@@ -658,7 +661,7 @@ impl OverworldGenerator {
                     let (cx, cz) = (sx >> 4, sz >> 4);
                     let grid = match grids.entry((cx, cz)) {
                         std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                        std::collections::hash_map::Entry::Vacant(e) => e.insert(self.density_grid_rows(cx, cz, rows, false).0),
+                        std::collections::hash_map::Entry::Vacant(e) => e.insert(self.density_grid_capped(cx, cz, rows, false, cap).0),
                     };
                     let (i, j) = (((sx & 15) >> 2) as usize, ((sz & 15) >> 2) as usize);
                     let col = &grid[(i * 5 + j) * nrows..][..nrows];

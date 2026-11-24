@@ -599,6 +599,19 @@ impl GameOptions {
         crate::rd_state::view_preset(self.view_distance, self.render_distance_chunks())
     }
 
+    /// LOD-SKY (not vanilla): the preset the sky pass, the sun / moon and the sunrise tint read. While the distant terrain is drawn
+    /// (`lod_draw::fog_extent`) it is the preset of the distance the land reaches, so a short real render distance still gets the Far sky
+    /// over the distant land; with the LOD off it is [`Self::view_preset`] exactly.
+    pub fn sky_preset(&self) -> i32 {
+        crate::rd_state::lod_sky_preset(self.view_preset(), crate::lod_draw::fog_extent())
+    }
+
+    /// LOD-SKY: the preset the fog colour's `4 - preset` and the fog brightness read, as a number that eases from the real render
+    /// distance's preset to [`Self::sky_preset`] with `lod_draw::fog_ease` (the fog moves out over 1.5 s, the colour with it).
+    pub fn fog_preset_f(&self) -> f32 {
+        crate::rd_state::blend_preset(self.view_preset(), self.sky_preset(), crate::lod_draw::fog_ease())
+    }
+
     /// `GameRenderer.renderDistance`: `256 >> viewDistance` blocks, or a custom render distance's chunks times 16.
     pub fn render_distance_blocks(&self) -> i32 {
         crate::rd_state::distance_blocks(self.view_distance, self.render_distance_chunks())

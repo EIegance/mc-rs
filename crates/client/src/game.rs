@@ -1684,7 +1684,7 @@ impl Game {
             self.shafts_seen.set(false);
             return;
         }
-        let drawn = ctx.options.view_preset() < 2 && crate::gfx_options::sky() && crate::gfx_options::sun_moon() && self.blindness_ticks().is_none() && !matches!(self.liquid_inside(cam), 8..=11);
+        let drawn = ctx.options.sky_preset() < 2 && crate::gfx_options::sky() && crate::gfx_options::sun_moon() && self.blindness_ticks().is_none() && !matches!(self.liquid_inside(cam), 8..=11);
         let light = if drawn { crate::shafts::light(env.dimension, env.sun_angle(partial), env.rain, self.atmos.shaft_tint(partial)) } else { None };
         let view = light.and_then(|l| crate::cam_matrix::current().map(|(proj, mv)| (proj, mv, l)));
         let shown = crate::vk_backend::shafts_frame(view.as_ref().map(|(proj, mv, l)| (proj, mv, l.dir, l.color, l.strength)));
@@ -3661,12 +3661,12 @@ impl Game {
         // SOD-22b: the clouds drawn before the terrain (camera below their layer) blend over the sky and write depth (`docs/decisions/pending/sod-22b.md`):
         // their depth goes first, the sky on the pixels they cover (`GL_NOTEQUAL` against the cleared depth) and their colour after it; the terrain then
         // finds the depth it found in the original, and the rest of the sky comes after it, on the pixels still clear.
-        let late_sky = ctx.options.view_preset() < 2
+        let late_sky = ctx.options.sky_preset() < 2
             && matches!(env.dimension, 0 | 1)
             && crate::vk_backend::sky_after_opaque()
             && crate::vk_backend::terrain_active();
         let sky_in_clouds = late_sky && cam.1 < 128.0 && ctx.options.render_clouds && crate::gfx_options::clouds() && env.dimension == 0;
-        if ctx.options.view_preset() < 2 {
+        if ctx.options.sky_preset() < 2 {
             // (the fog end of the sky is read by the terrain's fog culling in both orders)
             self.setup_fog(ctx, -1, cam);
             if !late_sky {
@@ -4155,11 +4155,11 @@ impl Game {
     /// `GameRenderer.setupClearColor(tickDelta)`: the fog colour of this frame from the sky, the dimension's fog,
     /// the sunrise, the weather, the camera's liquid, the smoothed fog brightness and the depth below y 32.
     fn setup_clear_color(&mut self, ctx: &Ctx, env: &crate::sky::SkyEnv, cam: (f64, f64, f64), partial: f32) {
-        let var4 = 1.0f32 / (4 - ctx.options.view_preset()) as f32;
+        let var4 = 1.0f32 / (4.0 - ctx.options.fog_preset_f());
         let var19 = 1.0 - (var4 as f64).powf(0.25) as f32;
         let [var6, var7, var8] = env.sky_color(partial);
         let [mut r, mut g, mut b] = env.fog_color(partial);
-        if ctx.options.view_preset() < 2 {
+        if ctx.options.sky_preset() < 2 {
             let dir = if math_helper::sin(env.sun_angle(partial)) > 0.0 { -1.0f64 } else { 1.0 };
             // the look vector's x (LivingEntity.getLookVector) dotted with (+-1, 0, 0)
             let k = (std::f64::consts::PI / 180.0) as f32;
@@ -4562,7 +4562,7 @@ impl Game {
         let (x, y, z) = (self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
         let dim = self.world.as_ref().map_or(self.sky.dimension, |w| w.dimension);
         let cell = crate::sky::brightness_table(dim)[self.raw_brightness(x, y, z).clamp(0, 15) as usize];
-        let far = (3 - ctx.options.view_preset()) as f32 / 3.0;
+        let far = (3.0 - ctx.options.fog_preset_f()) / 3.0;
         cell * (1.0 - far) + far
     }
 

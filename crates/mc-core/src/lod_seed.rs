@@ -391,6 +391,10 @@ pub struct Sampler {
     /// LOD load-in: the 3D biome cells (band biomes, WG-E1) of the chunk `raw` made last, for the freeze: the population asks `biome_at(x, y, z)`, so a cold band
     /// (a snowy peak) freezes at its height and a warm one under a cold column does not. `None` for a chunk without cells (every vanilla chunk) and for Beta land.
     cells: Option<Box<crate::band_cells::BiomeCells>>,
+    /// Tests: walk every row of every column in `column_with`, as before WG-PERF-C (the rows above a column's highest block are open air at full light, and
+    /// the slabs were filled with exactly that).
+    #[doc(hidden)]
+    pub scan_all_rows: bool,
 }
 
 impl Sampler {
@@ -406,7 +410,7 @@ impl Sampler {
         gen.set_top(info.bounds.max_y);
         let beta = info.config.beta.as_ref().map(|_| Arc::new(crate::beta::BetaGenerator::new(info.seed)));
         let height = if beta.is_some() { BETA_HEIGHT } else { gen.column_height() };
-        Some(Sampler { info: info.clone(), gen, beta, stamp: info.stamp(), height, buf: Vec::new(), stats: SamplerStats::default(), freeze: true, forests: !cfg!(test), populate: !cfg!(test) && populate_env(), pop: None, forest_biomes: HashMap::new(), cells: None })
+        Some(Sampler { info: info.clone(), gen, beta, stamp: info.stamp(), height, buf: Vec::new(), stats: SamplerStats::default(), freeze: true, forests: !cfg!(test), populate: !cfg!(test) && populate_env(), pop: None, forest_biomes: HashMap::new(), cells: None, scan_all_rows: false })
     }
 
     pub fn stamp(&self) -> u32 {
@@ -490,7 +494,10 @@ impl Sampler {
                 let col = (x * 16 + z) * h;
                 let biome = biomes[z << 4 | x];
                 let mut light = 15i32;
-                for y in (0..h).rev() {
+                // (WG-PERF-C: above the column's highest block every row is air at full light, which is what the slab was filled with; unless a band cell can
+                // give such a row another biome, start at that block. A column of air keeps row 0, the one row that is never lit.)
+                let top = if self.scan_all_rows || cells.is_some() { h - 1 } else { self.buf[col..col + h].iter().rposition(|&id| id != 0).unwrap_or(0) };
+                for y in (0..=top).rev() {
                     let id = self.buf[col + y];
                     // (populateHeightMap: straight down from the top, the row 0 is never lit, an opaque block ends the light; air keeps the shade floor [`SEED_SHADE_SKY`])
                     let op = *opacity[id as usize].get_or_insert_with(|| block::opacity(id as i32).clamp(0, 255) as u8);

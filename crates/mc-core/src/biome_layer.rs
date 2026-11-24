@@ -1006,12 +1006,19 @@ fn size_area(rng: &mut Rng, p: &mut Layer, rule: &SizeRule, x: i32, z: i32, sx: 
                     }
                 } else if own == b && rep != b {
                     // a cell of the biome whose coarse cell is not: one of the land neighbours takes it
-                    let cand: Vec<i32> = [rep, at(xx - 1, zz), at(xx + 1, zz), at(xx, zz - 1), at(xx, zz + 1)].into_iter().filter(|&v| v != b && is_land(v)).collect();
-                    if cand.is_empty() {
+                    let mut cand = [0i32; 5];
+                    let mut n = 0usize;
+                    for v in [rep, at(xx - 1, zz), at(xx + 1, zz), at(xx, zz - 1), at(xx, zz + 1)] {
+                        if v != b && is_land(v) {
+                            cand[n] = v;
+                            n += 1;
+                        }
+                    }
+                    if n == 0 {
                         b
                     } else {
                         rng.set_chunk_seed(xx as i64, zz as i64);
-                        cand[rng.next_int(cand.len() as i32) as usize]
+                        cand[rng.next_int(n as i32) as usize]
                     }
                 } else {
                     own
