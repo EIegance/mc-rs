@@ -95,12 +95,18 @@ pub struct SeedInfo {
     /// The identity of the world's folder on its server ([`read_or_create_world_id`]; LOD world id): a world reset with the same seed and config has another one, so a
     /// client does not show the old world's builds in the distance. `None`: a server that sends none (an older one), a world with no folder.
     pub world_id: Option<u64>,
+    /// The level's `MapFeatures` (`generate-structures`): the populated near land ([`populate`]) places villages, temples, mineshafts and strongholds only
+    /// when it is on (LOD-POP-FIX). `true` for a server that does not send it (an older one: what the land was made with before).
+    pub map_features: bool,
 }
 
 /// The file in a world's folder that holds its identity (16 hex digits).
 pub const WORLD_ID_FILE: &str = "mcrs-world-id.txt";
 /// The marker before the world id at the end of the wire form (an older client ignores the bytes after the deflated config).
 const WIRE_WORLD_ID: &[u8; 4] = b"WID1";
+/// The marker right after the deflated config of a world with structures off ([`SeedInfo::map_features`], LOD-POP-FIX): an older client ignores it with the
+/// rest after the deflated config; a wire form without it is a world with structures (as every older server's).
+const WIRE_NO_STRUCTURES: &[u8; 4] = b"NST1";
 /// The marker that ends the stamp section of the wire form (WORLDGEN-FIX-A): `[u32 len][stamp bytes]` for each stamp the config refers to, then the
 /// section's length (u32) and this marker, between the deflated config and the world id. An older client ignores everything after the deflated config.
 const WIRE_STAMPS: &[u8; 4] = b"STP1";
@@ -131,7 +137,13 @@ pub fn read_or_create_world_id(dir: &Path) -> Option<u64> {
 
 impl SeedInfo {
     pub fn new(seed: i64, config: Arc<GenConfig>, bounds: WorldBounds) -> SeedInfo {
-        SeedInfo { seed, config, bounds, world_id: None }
+        SeedInfo { seed, config, bounds, world_id: None, map_features: true }
+    }
+
+    /// The same world with the level's `generate-structures` flag ([`SeedInfo::map_features`]).
+    pub fn with_map_features(mut self, on: bool) -> SeedInfo {
+        self.map_features = on;
+        self
     }
 
     /// The same world with the identity stamp of its folder.
@@ -166,9 +178,15 @@ impl SeedInfo {
             Ok(Some(store)) => {
                 let cfg = store.active_config().ok()?;
                 let bounds = WorldBounds::load(save_dir).ok()?;
-                Some(SeedInfo { seed: data.seed, config: Arc::new(cfg.gen), bounds, world_id: read_world_id(save_dir) })
+                Some(SeedInfo { seed: data.seed, config: Arc::new(cfg.gen), bounds, world_id: read_world_id(save_dir), map_features: data.map_features })
             }
-            Ok(None) => Some(SeedInfo { seed: data.seed, config: crate::gen_config::for_world(ty), bounds: WorldBounds::VANILLA, world_id: read_world_id(save_dir) }),
+            Ok(None) => Some(SeedInfo {
+                seed: data.seed,
+                config: crate::gen_config::for_world(ty),
+                bounds: WorldBounds::VANILLA,
+                world_id: read_world_id(save_dir),
+                map_features: data.map_features,
+            }),
             Err(_) => None,
         }
     }
@@ -196,6 +214,9 @@ impl SeedInfo {
         let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
         let _ = z.write_all(&json);
         v.extend_from_slice(&z.finish().unwrap_or_default());
+        if !self.map_features {
+            v.extend_from_slice(WIRE_NO_STRUCTURES);
+        }
         // (stamps the config refers to, in the order they are met, as many as fit: the rest stay missing and the client builds nothing from the seed)
         let mut section: Vec<u8> = Vec::new();
         for r in mc_worldgen_config::stamps::referenced(&self.config) {
@@ -250,6 +271,11 @@ impl SeedInfo {
             }
             _ => (body, &body[..0]),
         };
+        // (LOD-POP-FIX: a world with structures off; none from an older server)
+        let (body, map_features) = match body.strip_suffix(WIRE_NO_STRUCTURES.as_slice()) {
+            Some(b) => (b, false),
+            None => (body, true),
+        };
         let mut json = Vec::new();
         flate2::read::ZlibDecoder::new(body).take(MAX_WIRE_CONFIG as u64 + 1).read_to_end(&mut json).ok()?;
         if json.len() > MAX_WIRE_CONFIG {
@@ -271,7 +297,7 @@ impl SeedInfo {
             let _ = mc_worldgen_config::stamps::register(&rest[4..4 + len]);
             rest = &rest[4 + len..];
         }
-        Some(SeedInfo { seed, config: Arc::new(config), bounds: WorldBounds { min_y, max_y }, world_id })
+        Some(SeedInfo { seed, config: Arc::new(config), bounds: WorldBounds { min_y, max_y }, world_id, map_features })
     }
 
     /// The `stamp` of every section made from this world: a hash of the config, the bounds, the engine and the sampler version (the seed is part of the
@@ -285,7 +311,11 @@ impl SeedInfo {
         // (WORLDGEN-FIX-A: +4 when the config has stamps: sections an older client made of such a world without them were wrong under the same stamp)
         let has_stamps = !mc_worldgen_config::stamps::referenced(&self.config).is_empty();
         let sampler = stamp_sampler_version() + if self.config.bands.is_empty() { 0 } else { 2 } + if has_stamps { 4 } else { 0 };
-        let text = format!("{config}|{}..{}|{ENGINE_VERSION}|{sampler}|{}", self.bounds.min_y, self.bounds.max_y, self.seed);
+        let mut text = format!("{config}|{}..{}|{ENGINE_VERSION}|{sampler}|{}", self.bounds.min_y, self.bounds.max_y, self.seed);
+        // (LOD-POP-FIX: the populated near land of a world with structures off has no villages: its own stamp; a world with structures keeps its stamp)
+        if !self.map_features {
+            text.push_str("|no-structures");
+        }
         let h = fnv64(&text);
         (h ^ (h >> 32)) as u32
     }

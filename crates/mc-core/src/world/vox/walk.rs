@@ -78,6 +78,8 @@ const NEAR: f64 = 2.0;
 const NEAR_GIVEUP: i64 = 200;
 /// VOX-LIFE F10: the stuck back-off applies within this many blocks of the target only (farther, a stuck walker takes the detour of `detour.rs`, which needs its searches).
 const STUCK_NEAR: f64 = 8.0;
+/// Review R5: a target another walker gave up is given up at once only by a walker that starts within this many blocks of where that one gave up (the same blob).
+const BAD_NEAR: f64 = 4.0;
 
 /// The path budget of one village: the tick, the searches granted in it and the refused walkers (entity id, tick of the last ask) in the order of the first refusal.
 #[derive(Clone, Debug, Default)]
@@ -93,16 +95,17 @@ pub struct PathBudgets {
     by_village: std::collections::HashMap<i32, VillageBudget>,
     /// AI-1: the path searches the VOX walks started (a counter for the benches and tests).
     pub searches: u64,
-    /// VOX-LIFE F10: the target cells a walk gave up after failed searches, with the world time until which a new walk to them gives up at once.
-    bad: std::collections::HashMap<(i32, i32, i32), i64>,
+    /// VOX-LIFE F10: the target cells a walk gave up after failed searches, with the world time until which a new walk to them gives up at once and where (x, z) the walker
+    /// that gave up stood (review R5: whether a cell can be reached depends on where the walk starts).
+    bad: std::collections::HashMap<(i32, i32, i32), (i64, f64, f64)>,
 }
 
 impl PathBudgets {
-    fn mark_bad(&mut self, cell: (i32, i32, i32), now: i64) {
+    fn mark_bad(&mut self, cell: (i32, i32, i32), now: i64, at: (f64, f64)) {
         if self.bad.len() > 256 {
-            self.bad.retain(|_, until| *until > now);
+            self.bad.retain(|_, b| b.0 > now);
         }
-        self.bad.insert(cell, now + BAD_TTL);
+        self.bad.insert(cell, (now + BAD_TTL, at.0, at.1));
     }
 }
 
@@ -114,7 +117,7 @@ impl World {
     pub(in crate::world) fn vox_walk_to(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, to: (f64, f64, f64), speed: f64, safe_fall: i32) -> bool {
         let speed = self.vox_hurry(e.x, e.z, speed);
         let d2 = (to.0 - e.x).powi(2) + (to.1 - e.y).powi(2) + (to.2 - e.z).powi(2);
-        if !self.vox_walk_track(e.id, to, d2) {
+        if !self.vox_walk_track(e, to, d2) {
             nav.path = None;
             return false;
         }
@@ -132,7 +135,7 @@ impl World {
             return false;
         }
         // VOX-LIFE F10: a target another walker found unreachable a moment ago, and a walker waiting at the end of a path that stopped short of its cell, search no more
-        if let Some(r) = self.vox_walk_backoff(e.id, nav, to, d2) {
+        if let Some(r) = self.vox_walk_backoff(e, nav, to, d2) {
             return r;
         }
         if !self.vox_walk_grant(e.id, e.x, e.z) {
@@ -162,7 +165,7 @@ impl World {
                     w.retry = now + (RETRY << (w.fails - 1).min(3));
                     if w.fails >= FAILS_GIVEUP {
                         w.gave_up = true;
-                        vox.rt.path_budget.mark_bad(cell, now);
+                        vox.rt.path_budget.mark_bad(cell, now, (e.x, e.z));
                     }
                 }
             }
@@ -171,15 +174,20 @@ impl World {
     }
 
     /// VOX-LIFE F10: `Some(answer)` when this call must not start a search. (1) A fresh walk to a cell that a walker of the village gave up on within `BAD_TTL` ticks is given
-    /// up at once (the others of a blob do not each learn it again). (2) A walker at the end of its path, within `NEAR` blocks of the target but not on it, that searched less
-    /// than `RETRY` ticks ago waits (the cell is taken, or the way ends short of it); after `NEAR_GIVEUP` ticks of that the target is given up, the caller takes another
-    /// seat, and the cell is remembered as in (1).
-    fn vox_walk_backoff(&mut self, id: u64, nav: &Navigation, to: (f64, f64, f64), d2: f64) -> Option<bool> {
+    /// up at once (the others of a blob do not each learn it again) - review R5: only by a walker within `BAD_NEAR` blocks of where that one gave up, and never while an
+    /// alarm rings there (the refuge, the muster and the alert walks of a siege are each walker's own). (2) A walker at the end of its path, within `NEAR` blocks of the
+    /// target but not on it, that searched less than `RETRY` ticks ago waits (the cell is taken, or the way ends short of it); after `NEAR_GIVEUP` ticks of that the target
+    /// is given up, the caller takes another seat (`vox_walk_reseat`), and the cell is remembered as in (1).
+    fn vox_walk_backoff(&mut self, e: &EntityBase, nav: &Navigation, to: (f64, f64, f64), d2: f64) -> Option<bool> {
         let now = self.time;
-        let vox = self.vox.as_mut()?;
         let cell = (floor_d(to.0), floor_d(to.1), floor_d(to.2));
-        let w = vox.rt.walks.get_mut(&id)?;
-        if !w.has_path && w.searched == 0 && vox.rt.path_budget.bad.get(&cell).is_some_and(|&until| until > now) {
+        let fresh = self.vox.as_ref()?.rt.walks.get(&e.id).is_some_and(|w| !w.has_path && w.searched == 0);
+        let shared = fresh
+            && self.vox.as_ref()?.rt.path_budget.bad.get(&cell).is_some_and(|&(until, bx, bz)| until > now && (e.x - bx).powi(2) + (e.z - bz).powi(2) <= BAD_NEAR * BAD_NEAR)
+            && !self.vox_alarm_at(e.x, e.z);
+        let vox = self.vox.as_mut()?;
+        let w = vox.rt.walks.get_mut(&e.id)?;
+        if shared {
             w.gave_up = true;
             return Some(false);
         }
@@ -189,7 +197,7 @@ impl World {
             }
             if now - w.near_since > NEAR_GIVEUP {
                 w.gave_up = true;
-                vox.rt.path_budget.mark_bad(cell, now);
+                vox.rt.path_budget.mark_bad(cell, now, (e.x, e.z));
                 return Some(false);
             }
             return Some(true);
@@ -463,9 +471,20 @@ impl World {
         self.vox.as_ref().and_then(|v| v.rt.walks.get(&id)).is_some_and(|w| w.gave_up)
     }
 
+    /// Review R6: a walk given up that came within `STUCK_NEAR` blocks of its seat (another villager stands on it, the way ends short of it) costs that seat only: the
+    /// villager takes another seat of the same place (`place_shuffle`, the nearest free one). `Some(cell)`: the new seat, the caller walks there (a new walk); `None` (never
+    /// near, no seat held, nothing else free): the caller gives the target up as before.
+    pub(in crate::world) fn vox_walk_reseat(&mut self, e: &EntityBase) -> Option<super::places::PCell> {
+        let near = self.vox.as_ref().and_then(|v| v.rt.walks.get(&e.id)).is_some_and(|w| w.gave_up && w.best <= STUCK_NEAR * STUCK_NEAR);
+        if !near {
+            return None;
+        }
+        self.place_shuffle(e)
+    }
+
     /// Records the progress of a walk; false when it is (or just was) given up.
-    fn vox_walk_track(&mut self, id: u64, to: (f64, f64, f64), d2: f64) -> bool {
-        let now = self.time;
+    fn vox_walk_track(&mut self, e: &EntityBase, to: (f64, f64, f64), d2: f64) -> bool {
+        let (id, now) = (e.id, self.time);
         let Some(vox) = self.vox.as_mut() else { return true };
         let giveup = vox.cfg.walk_giveup as i64;
         let cell = (floor_d(to.0), floor_d(to.1), floor_d(to.2));
@@ -485,7 +504,7 @@ impl World {
         } else if now - w.since >= giveup {
             w.gave_up = true;
             // (F10: the others walking to the same cell are not left to find that out one by one)
-            vox.rt.path_budget.mark_bad(cell, now);
+            vox.rt.path_budget.mark_bad(cell, now, (e.x, e.z));
         }
         let ok = !w.gave_up;
         // (at most once per tick: with more than KEEP walkers a prune per call would be quadratic)

@@ -3,7 +3,8 @@
 //! only by where the villager stands and walks.
 //!
 //! A villager is away from a gathering (the gather, the meal, a show) when
-//! - it is hurt (below half its health, `flag::HURT_NOW`): it goes home, to its bed;
+//! - it is hurt (below half its health, `flag::HURT_NOW`): it goes home, to its bed (the meal it eats there, `schedule.rs` `PHASE_MEAL` at the bed, review R1);
+//! - (the guard-on-duty check below comes before the funeral and meal exemptions: a guard on duty misses those too; its own pick, `vox_guard_pick`, runs first anyway)
 //! - it is a guard on duty (the garrison at an alarm is its own pick, `events.rs`);
 //! - the gathering is a gather or a show other than a funeral and it has goods in hand (a delivery walk), a farmer's fields are ripe or dry, or a fisherman is landing
 //!   its catch: it stays at its work. (The meal is eaten at the plaza from the pocket or the station's store, `vox_meal`, so work keeps nobody from it: a villager that

@@ -80,6 +80,8 @@ impl VkTerrainSink {
         // LOD L3: the distant terrain is drawn in the colour passes (the opaque one after the real terrain, the water one before the real water)
         let lod = if depth_only { None } else { crate::lod_draw::pass_hook(&self.terrain) };
         let mip_levels = self.terrain.wanted_mip_levels();
+        // (V2-6: the TAAU frame, read here on the game thread: the LOD's level crossfade moves its dither threshold with it)
+        let taau_frame = crate::taau::frame_index();
         // (no frame in progress, a minimised window: the pass is not drawn, and nothing is kept for a later frame)
         emu.in_stream_with(&self.handles, move |i, bytes| {
             // the matrices as the game's `glGetFloatv` read them in `set_terrain_view` (`snapshot_camera`, earlier in the stream)
@@ -102,6 +104,7 @@ impl VkTerrainSink {
                             max_distance: *max_distance,
                             mip_levels,
                         };
+                        l.set_dither_frame(taau_frame);
                         // (GP-0: the distant terrain's GPU time, apart from the real terrain's)
                         nf.stamp(render_vk::emu::gpass::Pass::Lod, true);
                         let t0 = render_vk::emu::rt_stats::enabled().then(std::time::Instant::now);

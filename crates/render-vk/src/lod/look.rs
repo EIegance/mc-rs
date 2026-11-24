@@ -373,10 +373,12 @@ pub fn dither_lanes(quality_px: f32, focal_px: f32, proj: &[f32; 16], mv: &[f32;
     }
 }
 
-/// The parent level's share of the band at `d` blocks (horizontal, Euclidean) from the camera, the switch distance `ds`: 0 up to `start * ds`, 1 from `ds`, linear
-/// between (the shader's `band`, without the guard).
+/// The parent level's share of the band at `d` blocks (horizontal, Euclidean) from the camera, the switch distance `ds`: 0 up to `start * ds`, 1 from `ds`, and
+/// between (V2-6) `1 - smoothstep(1, 1 / start, e)` of the parent's error `e = ds / d` (the shader's `band`, without the guard): no kink at either end of the band.
 pub fn dither_band(d: f32, ds: f32, start: f32) -> f32 {
-    ((d / ds - start) / (1.0 - start)).clamp(0.0, 1.0)
+    let e = ds / d.max(0.001);
+    let s = ((e - 1.0) / (1.0 / start - 1.0)).clamp(0.0, 1.0);
+    1.0 - s * s * (3.0 - 2.0 * s)
 }
 
 /// The shader's `dither_weight`: `h` the camera-relative horizontal position (blocks), `scale` the blocks a voxel of the **child** level spans, `cover` the real
@@ -413,7 +415,9 @@ pub fn direction_cell(d: [f32; 3], cell: f32) -> [i32; 2] {
 pub fn dither_threshold(pix: [f32; 2], l: &DitherLanes) -> f32 {
     let d: [f32; 3] = std::array::from_fn(|i| l.ray0[i] + pix[0] * l.rayx[i] + pix[1] * l.rayy[i]);
     let c = direction_cell(d, l.sel[2]);
-    bayer8(c[0] as u32 & 7, c[1] as u32 & 7)
+    // (V2-6: moved by the frame's offset under TAAU, wrapped; both partners of a pair read the same value, so they stay complementary)
+    let t = bayer8(c[0] as u32 & 7, c[1] as u32 & 7) + l.sel[3];
+    t - t.floor()
 }
 
 /// The shader's `dither_keep`: whether a fragment of a section drawn in `role` ([`super::cull::ROLE_CHILD`] | [`super::cull::ROLE_FADE`]) keeps its pixel; `scale`
@@ -981,7 +985,9 @@ mod dither_tests {
         let s = text("lod.wgsl");
         assert!(s.contains(&format!("const ROLE_CHILD: u32 = {ROLE_CHILD}u;")) && s.contains(&format!("const ROLE_FADE: u32 = {ROLE_FADE}u;")));
         assert!(s.contains("let ds = 2.0 * scale / frame.dither.x;"));
-        assert!(s.contains("let band = clamp((length(h) / ds - frame.dither.y) / (1.0 - frame.dither.y), 0.0, 1.0);"));
+        assert!(s.contains("let e = ds / max(length(h), 0.001);") && s.contains("let s = clamp((e - 1.0) / (1.0 / frame.dither.y - 1.0), 0.0, 1.0);"));
+        assert!(s.contains("let band = 1.0 - s * s * (3.0 - 2.0 * s);"));
+        assert!(s.contains("return fract(dither_bayer8(vec2<u32>(bitcast<u32>(c.x) & 7u, bitcast<u32>(c.y) & 7u)) + frame.dither.w);"));
         assert!(s.contains("w = max(w, dither_weight(h, scale));") && s.contains("keep = t >= w;") && s.contains("max(f32((word >> 7u) & 15u) * (1.0 / 15.0), dither_weight(h, 0.5 * scale))"));
         assert!(s.contains("var w = f32((word >> 3u) & 15u) * (1.0 / 15.0);") && s.contains(&format!("const ROLE_BIRTH: u32 = {ROLE_BIRTH}u;")));
         assert_eq!((ROLE_CODE_C, ROLE_CODE_F, ROLE_BITS), (3, 7, 11), "the shader reads the codes at bits 3 and 7 of the 11-bit word");
@@ -1067,7 +1073,15 @@ mod dither_tests {
 
     #[test]
     fn the_two_levels_split_every_pixel_of_the_band() {
-        let (l, ..) = lanes(30.0, -5.0, 0.0);
+        // (V2-6: also with the TAAU frame's threshold offset: both partners read the same moved threshold)
+        for off in [0.0f32, 0.381_966, 0.999] {
+            split_every_pixel(off);
+        }
+    }
+
+    fn split_every_pixel(off: f32) {
+        let (mut l, ..) = lanes(30.0, -5.0, 0.0);
+        l.sel[3] = off;
         let cover = [0.0f32; 4];
         let sel = l.sel[0];
         let mut fractional = 0;
@@ -1088,10 +1102,47 @@ mod dither_tests {
                 dither_keep(ROLE_FADE, h, 4.0 * s, pix, &l, &cover),
             ];
             assert_eq!(n.iter().filter(|&&k| k).count(), 1, "{n:?}");
+            // a young group over its stand-in (LOD-FIX-D codes) in the band: still exactly one
+            let code = i % 16;
+            let (c, f) = (dither_keep(pack_role(ROLE_CHILD, code, 0), h, s, pix, &l, &cover), dither_keep(pack_role(ROLE_FADE, 0, code), h, 2.0 * s, pix, &l, &cover));
+            assert!(c != f, "offset {off} code {code}: child {c}, parent {f}");
             let w = dither_weight(h, s, &l, &cover);
             fractional += usize::from(w > 0.0 && w < 1.0);
         }
         assert!(fractional > 1000, "the samples cross the band: {fractional}");
+    }
+
+    #[test]
+    fn the_band_is_smooth_in_the_parent_error_and_monotone_in_the_distance() {
+        let ds = 771.0f32;
+        let mut prev = 0.0f32;
+        for k in 0..=400 {
+            let d = ds * (0.6 + 0.5 * k as f32 / 400.0);
+            let w = dither_band(d, ds, DITHER_START);
+            assert!((0.0..=1.0).contains(&w) && w >= prev - 1e-6, "monotone in d: {d} {w} after {prev}");
+            prev = w;
+        }
+        assert_eq!(dither_band(ds * DITHER_START * 0.999, ds, DITHER_START), 0.0);
+        assert_eq!(dither_band(ds * 1.0001, ds, DITHER_START), 1.0);
+        // (no kink: the slope at both ends of the band is near 0)
+        // (1 % of the band's depth in from either end: a linear band would be about 0.01 there, the smoothstep about 3e-4)
+        let eps = 0.01 * (1.0 - DITHER_START);
+        assert!(dither_band(ds * (DITHER_START + eps), ds, DITHER_START) < 1e-3);
+        assert!(dither_band(ds * (1.0 - eps), ds, DITHER_START) > 1.0 - 1e-3);
+    }
+
+    #[test]
+    fn the_frame_offset_moves_the_threshold_and_wraps() {
+        let (mut l, ..) = lanes(10.0, -3.0, 0.0);
+        for i in 0..500u32 {
+            let pix = [(i * 37 % W) as f32 + 0.5, (i * 11 % H) as f32 + 0.5];
+            l.sel[3] = 0.0;
+            let t0 = dither_threshold(pix, &l);
+            l.sel[3] = 0.75;
+            let t1 = dither_threshold(pix, &l);
+            assert!((0.0..1.0).contains(&t1), "{t1}");
+            assert!(((t0 + 0.75).fract() - t1).abs() < 1e-6, "{t0} {t1}");
+        }
     }
 
     #[test]
@@ -1112,7 +1163,9 @@ mod dither_tests {
                     for r in [0.0f32, 0.5, DITHER_START * 0.999] {
                         assert_eq!(dither_weight([a.cos() * ds * r, -a.sin() * ds * r], scale, &l, &cover), 0.0, "quality {quality} level {level} r {r}");
                     }
-                    let mid = dither_weight([a.cos() * ds * (1.0 + DITHER_START) / 2.0, a.sin() * ds * (1.0 + DITHER_START) / 2.0], scale, &l, &cover);
+                    // (V2-6: smoothstep in the parent's error e = ds / d: one half at the middle of [1, 1 / start] in e)
+                    let rm = 2.0 / (1.0 + 1.0 / DITHER_START);
+                    let mid = dither_weight([a.cos() * ds * rm, a.sin() * ds * rm], scale, &l, &cover);
                     assert!((mid - 0.5).abs() < 1e-3, "{mid}");
                 }
             }
