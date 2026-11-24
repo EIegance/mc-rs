@@ -152,6 +152,8 @@ pub struct LodStats {
     pub side_dropped: u64,
     pub arenas: u32,
     pub dropped_uploads: u64,
+    /// Ready nodes the node table refused because it was full (`cull::NODE_CAP` / 2 nodes; the node stays not ready, so its ground is a hole). 0 in a healthy run.
+    pub nodes_refused: u64,
     /// Quads of the sections that passed, before the face culling (`quads` is what was drawn); LOD-G6.
     pub quads_all: u64,
     /// LOD-G1: the opaque pass was two-phase, the sections that passed the other tests but were not seen last time (their boxes were rastered), and how many of
@@ -391,6 +393,8 @@ struct Inner {
     serial: u64,
     resident_quads: u64,
     dropped: u64,
+    /// Ready nodes refused by a full node table.
+    nodes_refused: u64,
     /// Keys of the uploads that were dropped, until the view takes them ([`LodRenderer::take_failed_uploads`]).
     failed: Vec<u64>,
     order: Vec<DrawItem>,
@@ -423,6 +427,10 @@ struct Inner {
     birth_gate: bool,
     /// LOD-FIX-D: a clock (ms) that replaces the wall clock of the birth fade (tests); `None` = time since `start`.
     test_clock: Option<u32>,
+    /// V2-6: the dither threshold's offset of the frame (TAAU: the golden-ratio sequence of its frame index; 0 without TAAU).
+    dither_offset: f32,
+    /// V2-6: the level crossfade's band end in parent error (`lod_fade_band`: 1 + percent / 100; 1 = off, the hard switch).
+    band_e: f32,
     /// The column nodes whose sections are all resident, and how the hierarchy walk reads them (see `cull.rs`).
     nodes: NodeSet,
     select: Selection,
@@ -595,12 +603,12 @@ pub fn set_seam_lane(block: &mut [u8], rect: Option<[f32; 4]>) {
     }
 }
 
-/// LOD-HAZE: writes the haze's strength into the unused fourth float of the thin dither's first lane (`Frame.dither.w`); `false` leaves the block as it was (zero).
+/// LOD-HAZE: writes the haze's strength into the unused fourth float of the thin dither's ray lane (`Frame.ray0.w`; `dither.w` is the V2-6 threshold offset); `false` leaves the block as it was (zero).
 pub fn set_haze_lane(block: &mut [u8], on: bool) {
     if !on {
         return;
     }
-    let at = UNIFORM_SIZE - ATMOS_BYTES - SEAM_BYTES - DITHER_BYTES + 12;
+    let at = UNIFORM_SIZE - ATMOS_BYTES - SEAM_BYTES - DITHER_BYTES + 28;
     block[at..at + 4].copy_from_slice(&look::HAZE_STRENGTH.to_le_bytes());
 }
 
@@ -613,6 +621,20 @@ fn morph_disabled() -> bool {
 
 /// V2 thin dither: the pattern's cell in pixels, `None` = off. `MC_LOD_DITHER=0` switches the dither off (the A/B of the look rig on one build: the hard switch at
 /// the level lines); `MC_LOD_DITHER=<px>` sets the cell (development: 2 trades a coarser pattern for less aliasing in motion); unset = [`look::DITHER_CELL_PX`].
+/// V2-6: the band end in parent error for a Level Blend `percent` (at most 50 %), unless `MC_LOD_BAND` says `0` (off) or an `e` in (1, 4].
+pub fn band_e_of(percent: u32, env: Option<&str>) -> f32 {
+    match env.map(str::trim) {
+        Some("0") => 1.0,
+        Some(v) if v.parse::<f32>().is_ok_and(|e| e > 1.0 && e <= 4.0) => 1.0 / cull::band_start_of(Some(v)),
+        _ => 1.0 + percent.min(50) as f32 / 100.0,
+    }
+}
+
+/// V2-6: the dither threshold's offset for a TAAU frame index: `fract(n * 0.618...)` (a low-discrepancy sequence over (0, 1)), 0 without one.
+pub fn dither_offset_of(frame: Option<u64>) -> f32 {
+    frame.map_or(0.0, |n| ((n % (1 << 24)) as f64 * 0.618_033_988_749_894_9).fract() as f32)
+}
+
 fn dither_cell_px() -> Option<f32> {
     static V: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
     *V.get_or_init(|| look::dither_cell_of(std::env::var("MC_LOD_DITHER").ok().as_deref()))
@@ -747,6 +769,7 @@ impl LodRenderer {
             serial: 0,
             resident_quads: 0,
             dropped: 0,
+            nodes_refused: 0,
             failed: Vec::new(),
             order: Vec::new(),
             gpu_on: gpu.is_some(),
@@ -767,6 +790,8 @@ impl LodRenderer {
             plans: vec![[Plan::default(), Plan::default()]; FRAME_SLOTS],
             start: std::time::Instant::now(),
             test_clock: None,
+            dither_offset: 0.0,
+            band_e: cull::DITHER_E_MAX,
             birth_gate: true,
             nodes: NodeSet::default(),
             select: Selection::default(),
@@ -878,7 +903,10 @@ impl LodRenderer {
         if ready {
             let now = g.now_ms();
             if !g.nodes.insert_at(level as u32, x, z, now) {
-                g.dropped += 1;
+                g.nodes_refused += 1;
+                if g.nodes_refused.is_power_of_two() {
+                    eprintln!("[render-vk] lod: the ready-node table is full ({} nodes): {} nodes refused so far (their ground stays a hole)", cull::NODE_CAP / 2, g.nodes_refused);
+                }
             }
         } else {
             g.nodes.remove(level as u32, x, z);
@@ -888,6 +916,18 @@ impl LodRenderer {
     /// LOD-FIX-D: new nodes fade in (`lod_fade`); off = they appear at once, as before the fade. Live.
     pub fn set_birth_fade(&self, on: bool) {
         self.lock().birth_gate = on;
+    }
+
+    /// V2-6 (user 2026-11-24: "Have a slider"): the level crossfade's strength, the `lod_fade_band` percent: the band ends at parent error `1 + percent / 100`
+    /// (0 = off: the hard switch, the walk and the shader of a selection without the dither). Live. `MC_LOD_BAND=0|<e>` in the environment wins (the A/B).
+    pub fn set_level_blend(&self, percent: u32) {
+        self.lock().band_e = band_e_of(percent, std::env::var("MC_LOD_BAND").ok().as_deref());
+    }
+
+    /// V2-6: the TAAU frame being drawn (`None` without TAAU): the dither threshold moves by the golden-ratio offset of its index each frame, so the history averages
+    /// the band and the birth fade into a blend; without TAAU the pattern stays fixed to the world.
+    pub fn set_dither_frame(&self, frame: Option<u64>) {
+        self.lock().dither_offset = dither_offset_of(frame);
     }
 
     /// Tests: the clock (ms) of the birth fade (`None` = the wall clock).
@@ -1084,7 +1124,15 @@ impl Inner {
         let cell = dither_cell_px().is_some();
         // (LOD-FIX-D: the birth fade is on whatever the shelved distance band says; it needs the pattern's lanes, so `MC_LOD_DITHER=0` (the hard switch) has none; the
         // water layer has none: `CullPass::to_bytes`)
-        Selection { dither: s.dither && cell, birth_ms: if cell && s.enabled && self.birth_gate { s.birth_ms } else { 0 }, now_ms: self.now_ms(), ..s }
+        // (V2-6: the level crossfade follows the Level Blend slider: 0 = the hard switch, the selection without the dither)
+        let band = self.band_e > 1.0;
+        Selection {
+            dither: s.dither && cell && band,
+            band_start: if band { 1.0 / self.band_e } else { s.band_start },
+            birth_ms: if cell && s.enabled && self.birth_gate { s.birth_ms } else { 0 },
+            now_ms: self.now_ms(),
+            ..s
+        }
     }
 
     /// LOD-FIX-D: the clock of the birth fade, ms (nodes are stamped with it when they become ready).
@@ -1112,6 +1160,8 @@ impl Inner {
         match dither_cell_px() {
             Some(cell) if sel.enabled && (sel.dither || sel.birth_ms > 0) => {
                 let mut l = look::dither_lanes(sel.quality_px, sel.focal_px, &p.proj, &p.model_view, [extent.width, extent.height], cell);
+                l.sel[3] = self.dither_offset;
+                l.sel[1] = sel.band_start;
                 if !sel.dither {
                     // (the birth fade only: the pattern without the distance band)
                     l.sel[1] = 0.0;
@@ -1632,6 +1682,7 @@ impl Inner {
             side_dropped: self.side_dropped,
             arenas: (self.layers[0].arenas.len() + self.layers[1].arenas.len()) as u32,
             dropped_uploads: self.dropped,
+            nodes_refused: self.nodes_refused,
             ..LodStats::default()
         }
     }
@@ -2093,6 +2144,30 @@ impl Drop for Inner {
 mod tests {
     use super::*;
 
+    /// V2-6: the TAAU frame's dither offset: 0 without TAAU, in [0, 1) and spread over the range for consecutive frames.
+    /// V2-6: the Level Blend percent as the band end, and the variable's override.
+    #[test]
+    fn the_level_blend_percent_sets_the_band_end() {
+        assert_eq!(band_e_of(0, None), 1.0, "0 % = off");
+        assert!((band_e_of(10, None) - 1.1).abs() < 1e-6 && (band_e_of(25, None) - 1.25).abs() < 1e-6);
+        assert!((band_e_of(90, None) - 1.5).abs() < 1e-6, "capped at 50 %");
+        assert_eq!(band_e_of(10, Some("0")), 1.0);
+        assert!((band_e_of(0, Some("1.4")) - 1.4).abs() < 1e-5);
+        assert!((band_e_of(10, Some("x")) - 1.1).abs() < 1e-6);
+        assert!((cull::DITHER_E_MAX - band_e_of(10, None)).abs() < 1e-6, "the renderer's default is the slider's default");
+    }
+
+    #[test]
+    fn the_dither_offset_is_0_without_taau_and_spreads_over_frames() {
+        assert_eq!(dither_offset_of(None), 0.0);
+        let v: Vec<f32> = (0..64u64).map(|n| dither_offset_of(Some(n + 1_000_000_000))).collect();
+        assert!(v.iter().all(|x| (0.0..1.0).contains(x)), "{v:?}");
+        for k in 0..8 {
+            let lo = k as f32 / 8.0;
+            assert!(v.iter().any(|&x| x >= lo && x < lo + 0.125), "every eighth of (0, 1) is hit within 64 frames: {k}");
+        }
+    }
+
     /// CPU audit 1123 #9: the copied mask and quads are the bytes the word-at-a-time loops wrote.
     #[test]
     fn the_bulk_copies_write_the_bytes_of_the_word_loops() {
@@ -2196,12 +2271,12 @@ mod tests {
         let sl = |i: usize| f32::from_le_bytes(sb[SEAM_OFFSET + 4 * i..SEAM_OFFSET + 4 * i + 4].try_into().unwrap());
         assert_eq!([sl(0), sl(1), sl(2), sl(3)], [-32.0, -48.0, 96.0, 112.0]);
         assert_eq!(sb[..SEAM_OFFSET], b[..SEAM_OFFSET]);
-        // LOD-HAZE: off writes nothing; on writes the strength into dither.w only
+        // LOD-HAZE: off writes nothing; on writes the strength into ray0.w only
         let mut hb = b.clone();
         set_haze_lane(&mut hb, false);
         assert_eq!(hb, b, "haze off: the block is untouched");
         set_haze_lane(&mut hb, true);
-        let hat = UNIFORM_SIZE - ATMOS_BYTES - SEAM_BYTES - DITHER_BYTES + 12;
+        let hat = UNIFORM_SIZE - ATMOS_BYTES - SEAM_BYTES - DITHER_BYTES + 28;
         assert_eq!(f32::from_le_bytes(hb[hat..hat + 4].try_into().unwrap()), look::HAZE_STRENGTH);
         assert_eq!(hb[..hat], b[..hat]);
         assert_eq!(hb[hat + 4..], b[hat + 4..]);

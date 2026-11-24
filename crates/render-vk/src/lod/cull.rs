@@ -88,8 +88,19 @@ pub const ROLE_CHILD: u32 = 1;
 /// the children's band, so the two levels share every pixel of the band and the parent has all of it where it takes over.
 pub const ROLE_FADE: u32 = 2;
 /// V2 thin dither: where the band starts, a fraction of the switch distance `ds` (the children's level hands over to the parent's at `ds`, Euclidean: [`CullPass::accepted`]).
-/// `1 / 1.15` of LOD-TECH-HARDENED T1 ("residual dither, e in [1, 1.15]"), rounded: about 100 blocks deep at level 0 with 2 px at focal 771.
-pub const DITHER_START: f32 = 0.87;
+/// V2-6 (level crossfade, on by default): the band is the parent's error `e = ds / d` in `[1, DITHER_E_MAX]`, the parent's share `1 - smoothstep(1, DITHER_E_MAX, e)`
+/// (`look::dither_band`, `lod.wgsl` `dither_weight`); the start is `1 / DITHER_E_MAX` of `ds`.
+pub const DITHER_START: f32 = 1.0 / DITHER_E_MAX;
+/// V2-6: the band's far end in parent error (see [`DITHER_START`]).
+pub const DITHER_E_MAX: f32 = 1.1;
+
+/// `MC_LOD_BAND`'s value as the band's start: an `e` in (1, 4] gives `1 / e`, anything else [`DITHER_START`].
+pub fn band_start_of(v: Option<&str>) -> f32 {
+    match v.and_then(|v| v.trim().parse::<f32>().ok()) {
+        Some(e) if e > 1.0 && e <= 4.0 => 1.0 / e,
+        _ => DITHER_START,
+    }
+}
 /// LOD-FIX-D (birth fade): the section has no stand-in to complement it, so it only shows the share of its pixels `1 - w` ([`birth_code`]): it keeps a fragment
 /// whose threshold is at least `w`, like a child, but without the distance band's weight (nothing is drawn in the other pixels: the node fades in from the
 /// background). Only with a nonzero child code; a section drawn in [`ROLE_CHILD`] carries the same code.
@@ -394,8 +405,11 @@ pub struct Selection {
     pub cover: Option<[i32; 4]>,
     /// The plan's range: nodes beyond are never loaded.
     pub max_distance: f32,
-    /// V2 thin dither: the level hand-over cross-fades over [`DITHER_START`]..1 of the switch distance (opaque layer). The renderer clears it for `MC_LOD_DITHER=0`.
+    /// V2 thin dither: the level hand-over cross-fades over [`Selection::band_start`]..1 of the switch distance (opaque layer). The renderer clears it for
+    /// `MC_LOD_DITHER=0` and a Level Blend of 0.
     pub dither: bool,
+    /// V2-6: where the band starts, a fraction of the switch distance (`1 / e`, the `lod_fade_band` slider: `LodRenderer::set_level_blend`); [`DITHER_START`] by default.
+    pub band_start: f32,
     /// The zoom factor the applied plan was selected with (1: no view cone). Informational since LOD-FIX-C: the load-in `too_coarse` test no longer reads it (it
     /// judges with the base plan's focal, see [`Selection::zoomed`]).
     pub plan_factor: f32,
@@ -433,7 +447,7 @@ impl Selection {
 
 impl Default for Selection {
     fn default() -> Selection {
-        Selection { enabled: false, quality_px: 2.0, focal_px: 771.0, top_level: 5, cover: None, max_distance: 1280.0, dither: true, plan_factor: 1.0, too_coarse_focal_px: 0.0, birth_ms: 0, now_ms: 0 }
+        Selection { enabled: false, quality_px: 2.0, focal_px: 771.0, top_level: 5, cover: None, max_distance: 1280.0, dither: true, band_start: DITHER_START, plan_factor: 1.0, too_coarse_focal_px: 0.0, birth_ms: 0, now_ms: 0 }
     }
 }
 
@@ -473,7 +487,7 @@ impl CullPass {
         }
         let sel = &self.select;
         // (z: the thin dither's start, 0 = off; the water layer never dithers)
-        let dither = if sel.dither && self.layer == 0 { DITHER_START } else { 0.0 };
+        let dither = if sel.dither && self.layer == 0 { sel.band_start } else { 0.0 };
         // (w: the quality / focal ratio the load-in `too_coarse` test judges with: the plan's zoom factor, not the frame's)
         for v in [sel.quality_px / sel.focal_px.max(1.0), sel.max_distance, dither, sel.quality_px / sel.coarse_focal().max(1.0)] {
             put(v.to_bits());
@@ -508,8 +522,10 @@ impl CullPass {
 }
 
 
-/// Cells of the ready-node hash (a power of two; at most half are used).
-pub const NODE_CAP: usize = 1 << 15;
+/// Cells of the ready-node hash (a power of two; at most half are used: 32 768 nodes, one for each slot of the section table at the most). LOD-NODE-TABLE: was
+/// 1 << 15 (16 384 nodes): Fine at RD 32 / LOD 256 wants about 20 000, and the ~3 500 nodes past the cap never became ready. `lod_cull.wgsl` `NODE_MASK` is this
+/// minus one.
+pub const NODE_CAP: usize = 1 << 16;
 const OCC: u32 = 1 << 31;
 const TOMB: u32 = 1 << 30;
 /// Probes the GPU makes before it gives up (the CPU refuses an insert that would need more).
@@ -803,7 +819,7 @@ impl CullPass {
             return false;
         }
         let sel = self.select.quality_px / self.select.focal_px.max(1.0);
-        node_far(level, nx, nz, self.cam_floor, self.walk_frac()) > DITHER_START * (1u32 << level) as f32 / sel
+        node_far(level, nx, nz, self.cam_floor, self.walk_frac()) > self.select.band_start * (1u32 << level) as f32 / sel
             && self.cover_gap(level, nx, nz) > SEAM_L0 * (1u32 << (level - 1)) as f32
     }
 
@@ -1009,6 +1025,23 @@ pub fn segments(live: &[u32]) -> [[u32; 2]; MAX_LAYER_ARENAS] {
         base += n * CMDS_PER_SECTION as u32;
     }
     segs
+}
+
+#[cfg(test)]
+mod band_tests {
+    use super::*;
+
+    /// V2-6: `MC_LOD_BAND=<e>` sets the band's far end in parent error, anything else keeps the default.
+    #[test]
+    fn the_band_variable_sets_the_start_or_keeps_the_default() {
+        assert_eq!(band_start_of(None), DITHER_START);
+        assert_eq!(band_start_of(Some("1.4")), 1.0 / 1.4);
+        assert_eq!(band_start_of(Some(" 2 ")), 0.5);
+        for v in ["0", "1", "0.5", "9", "x", ""] {
+            assert_eq!(band_start_of(Some(v)), DITHER_START, "{v}");
+        }
+        assert!(DITHER_START > 0.0 && DITHER_START < 1.0 && (DITHER_START * DITHER_E_MAX - 1.0).abs() < 1e-6);
+    }
 }
 
 #[cfg(test)]
@@ -1937,8 +1970,8 @@ mod tests {
             }
             if dither {
                 assert!(mixed > 100, "the path crosses the bands: {mixed} mixed samples");
-                // (2 blocks a step through a band 0.13 * 385.5 = 50 blocks deep: at most 0.04; a pop is 1)
-                assert!(jump <= 0.06, "a level's share jumps by {jump} in one step");
+                // (2 blocks a step through a band 0.09 * 385.5 = 35 blocks deep, smoothstep in e: at most about 0.09; a pop is 1)
+                assert!(jump <= 0.1, "a level's share jumps by {jump} in one step");
             } else {
                 assert_eq!(mixed, 0);
                 assert_eq!(jump, 1.0, "without the dither the levels switch at once");
@@ -2274,5 +2307,12 @@ mod tests {
             }
         }
         assert!(hidden > 50, "{hidden} hidden nodes");
+    }
+
+    #[test]
+    fn the_shaders_node_mask_is_the_tables_size_minus_one() {
+        let src = include_str!("../../shaders/lod_cull.wgsl");
+        assert!(src.contains(&format!("const NODE_MASK: u32 = {}u;", NODE_CAP - 1)), "lod_cull.wgsl NODE_MASK must be {}", NODE_CAP - 1);
+        const { assert!(NODE_CAP / 2 >= MAX_SECTIONS, "a node for every slot of the section table fits") };
     }
 }

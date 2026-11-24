@@ -161,7 +161,12 @@ default by Q3. Lossless or dev-only paths get `MC_LOD_*` knobs, no row: `MC_LOD_
 ## User answers, round 5 (2026-11-21, playtest 0.7.18 note L-g)
 - **Leaf depth by distance.** Near LOD trees show see-through leaves (fancy-leaves style: gaps with real leaves behind them) N layers deep instead of the solid one-voxel leaf shell: **N = 4 at the nearest LOD level (level 0), then 3, 2 and 1 farther out** (levels 1, 2, 3 and up; level 3 and up stay the plain shell). Built in LOD-PT0718-B (`mc_lod::mesh::leaf_layers`, `lod.wgsl` `LEAF_OPEN_SCALE`).
 
-## User answers, round 6 (2026-11-24, lod-look-audit finding 5)
+## User answers, round 6 (2026-11-24, V2-6b level crossfade numbers)
+- **Level crossfade strength: "Have a slider".** Graphics > Distant Terrain > **Level Blend** (`lod_fade_band`, 0-30 % in steps of 5, default **10 %**, live): the band
+  ends at parent error e = 1 + percent / 100 (10 % = e 1.1, the light strength inside the ~0.1 ms budget; 25 % = e 1.25, about -27 % level pops for +0.3 ms
+  on the RTX 4060 Ti at RD 32). 0 % = the hard switch (pixel-identical to the walk without the band). Measurements: `docs/decisions/pending/lod-v2-6b.md`.
+
+## User answers, round 7 (2026-11-24, lod-look-audit finding 5)
 - **Distance haze (LOD-HAZE), in-game graphics option `lod_haze`, default OFF.** When on: a soft aerial-perspective haze starts at the edge of the real chunks and ramps outward toward the sky/fog
   colour (the fog colour lane already follows day/night/weather and the biome atmosphere), replacing the hard pale band at 75 % of the LOD distance; off = pixel-identical to before.
-  Formula: `0.8 * t^2`, t = blocks beyond the real edge / span to the fog end (about 20 % halfway; `lod/look.rs haze_amount`). Live, ~0 GPU (a few ALU in the LOD fragment).
+  Formula: `0.8 * t^2`, t = blocks beyond the real edge / span to the fog end (about 20 % halfway; `lod/look.rs haze_amount`). Uniform lane: `Frame.ray0.w` (`dither.w` is the Level Blend's TAAU threshold offset). Live, ~0 GPU (a few ALU in the LOD fragment).

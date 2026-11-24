@@ -62,5 +62,28 @@ class Scenes(unittest.TestCase):
             self.assertIn(f'"{scene}"', text)
 
 
+
+class Pops(unittest.TestCase):
+    def test_a_block_that_steps_and_stays_is_a_pop_a_fading_one_is_not(self):
+        w, h = 16, 8
+        a = bytes(GROUND) * (w * h)
+        b = bytearray(a)
+        for yy in range(8):
+            for xx in range(8):
+                i = (yy * w + xx) * 3
+                b[i:i + 3] = bytes(RED)
+        b = bytes(b)
+        ma, mb = rig.block_means(w, h, a), rig.block_means(w, h, b)
+        self.assertEqual(len(ma), 2)
+        self.assertEqual(rig.pop_blocks(ma, mb, mb, 6), 1, "a hard switch: the left block changes at once and stays")
+        self.assertEqual(rig.pop_blocks(ma, mb, ma, 6), 0, "a one-frame flash is not a pop")
+        self.assertEqual(rig.pop_blocks(ma, ma, ma, 6), 0)
+        # a dithered fade: one pixel of the 64 a frame
+        c = bytearray(a)
+        c[0:3] = bytes(RED)
+        mc = rig.block_means(w, h, bytes(c))
+        self.assertEqual(rig.pop_blocks(ma, mc, mc, 6), 0, "a dithered step moves the block mean by a 64th")
+        self.assertEqual(len(rig.block_means(w, h, a, rows_to=0.5)), 0, "the top half of an 8-row picture holds no whole block")
+
 if __name__ == "__main__":
     unittest.main()

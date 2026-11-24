@@ -1588,8 +1588,9 @@ impl Game {
                     target_count: render_world::chunk_count(target_key),
                     ring_chunks: ring_n,
                     // (LOD-VERTICAL-HOLES: up to the highest section of any band: a tall world's peak over y 256 lies in the high band, whose sections arrive and
-                    // compile after the core's; the core's top alone hid the distant terrain over a peak that was not drawn yet)
-                    meshed: &|cx, cz| renderer.column_meshed(cx, cz) && w.chunk(cx, cz).is_none_or(|c| mesh.column_compiled_to(cx, cz, c.highest_offset_all() >> 4)),
+                    // compile after the core's; the core's top alone hid the distant terrain over a peak that was not drawn yet; LOD-HIGH-PENDING: and while
+                    // the high band of a core that reaches y 255 has not arrived at all, the distant terrain stays: a column waits for what is coming)
+                    meshed: &|cx, cz| renderer.column_meshed(cx, cz) && w.chunk(cx, cz).is_none_or(|c| !c.high_pending && mesh.column_compiled_to(cx, cz, c.highest_offset_all() >> 4)),
                     meshed_gen: renderer.meshed_generation(),
                     complete: &|cx, cz| w.chunk(cx, cz).is_some_and(|c| mesh.column_compiled_to(cx, cz, c.highest_section_offset() >> 4)),
                     compile_gen: mesh.compile_generation(),
@@ -1602,6 +1603,7 @@ impl Game {
                     plants: p.plants,
                     fade_in: p.fade_in,
                     haze: p.haze,
+                    fade_band: p.fade_band,
                 });
             }
             for msg in l.remote_tick(now) {

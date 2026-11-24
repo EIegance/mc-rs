@@ -572,10 +572,11 @@ impl World {
         nav: &mut Navigation,
         ax: &mut AnimalCtx,
         target: (i32, i32, i32),
-        goto: (i32, i32, i32),
+        goto_out: &mut (i32, i32, i32),
         spot: &mut Option<(i32, i32, i32)>,
         timer: &mut i32,
     ) {
+        let goto = *goto_out;
         let Some(ri) = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a)) else { return };
         let (now, tod) = (self.time, (self.day_time % 24_000) as i32);
         let Some(vox) = self.vox.as_ref() else { return };
@@ -595,6 +596,12 @@ impl World {
                 *timer = 40;
                 // (P2-7: the walk to the show was given up: the event pick leaves this villager alone for the wait of `unreach::EVENT`)
                 if !self.vox_walk_to(e, l, nav, (bx as f64 + 0.5, by as f64, bz as f64 + 0.5), self.vox_pace(e, ax), ax.safe_fall) && self.vox_walk_gave_up(e.id) {
+                    // (review R6: a seat at the show another villager blocks costs that seat only: the goal walks on to another seat of the place)
+                    if let Some(c) = if seated { self.vox_walk_reseat(e) } else { None } {
+                        *goto_out = (c[0], c[1], c[2]);
+                        (*spot, *timer) = (None, 0);
+                        return;
+                    }
                     self.vox_unreach_set(e.id, super::walk::unreach::EVENT);
                 }
             }

@@ -478,6 +478,9 @@ pub struct Chunk {
     pub light_lit: bool,
     /// Not vanilla (`server-relight`): the chunk was read from storage; its lit neighbours' border light is checked when it is lit.
     pub light_edge_check: bool,
+    /// Not vanilla (CLIENT only, LOD-HIGH-PENDING): the high band of this column is expected (the core's top layer holds terrain, so a peak
+    /// may go on over y 256) and has not arrived. The LOD cover mask waits while it is set. Set by [`Chunk::refresh_high_pending`]. Not saved.
+    pub high_pending: bool,
     /// Not vanilla (extension `worldgen`, WG-A4): which world generation config (hash) and engine version made this chunk, saved as
     /// `MCRS.Gen`. `None` = no stamp = the vanilla config of engine version 1 (every chunk of a world that predates the extension).
     /// A chunk keeps its stamp for ever; it is never regenerated.
@@ -656,6 +659,7 @@ impl Chunk {
             next_border_light_check: 4096,
             light_lit: false,
             light_edge_check: false,
+            high_pending: false,
             gen_stamp: None,
             gen_blended: false,
             deep_cfg: None,
@@ -1069,6 +1073,23 @@ impl Chunk {
     pub fn highest_offset_all(&self) -> i32 {
         let core = self.highest_section_offset();
         self.ext.as_ref().and_then(|e| e.highest_high_offset()).map_or(core, |h| h.max(core))
+    }
+
+    /// LOD-HIGH-PENDING: is a high band expected for this column and not here yet? True in a world with bands when no high section is in memory
+    /// (not even a light-only one: the server sends those only where its window passed) and the core's top layer (y 255) holds a block: terrain
+    /// that reaches the core's ceiling goes on above it. A column whose terrain ends under y 255 has nothing coming, so nothing is waited for.
+    /// (A plateau exactly at y 255 with an empty band over it keeps waiting: the LOD stays under the real terrain there, which only costs a draw.)
+    pub fn high_band_expected(&self) -> bool {
+        let Some(ext) = self.ext.as_ref() else { return false };
+        if ext.sections().any(|(sy, _)| sy >= 16) {
+            return false;
+        }
+        (0..16).any(|x| (0..16).any(|z| self.get_block(x, 255, z) != 0))
+    }
+
+    /// Sets [`Chunk::high_pending`] from what the chunk holds now (the client calls it after each packet that changes the bands or the core).
+    pub fn refresh_high_pending(&mut self) {
+        self.high_pending = self.high_band_expected();
     }
 
     /// [`Chunk::populate_height_map`] for a chunk with bands: the same walk, from the top of the highest band down to the bottom of the
@@ -2044,6 +2065,27 @@ mod tests {
         assert_eq!(c.highest_section_offset(), 64, "the core band alone");
         assert_eq!(c.highest_offset_all(), 288, "the peak's section in the high band");
         assert_eq!(c.highest_offset_all() >> 4, 18);
+    }
+
+    /// LOD-HIGH-PENDING: a high band is waited for only where the core's top layer holds terrain; it stops being waited for when a high section
+    /// arrives (empty or not), and a vanilla chunk never waits.
+    #[test]
+    fn a_high_band_is_pending_only_where_terrain_reaches_the_core_ceiling() {
+        let mut c = Chunk::empty(0, 0);
+        c.set_block(1, 255, 2, 1, 0, true);
+        c.refresh_high_pending();
+        assert!(!c.high_pending, "vanilla bounds: no bands, nothing to wait for");
+        c.adopt_bounds(WorldBounds::TALL);
+        let mut flat = Chunk::empty(1, 0);
+        flat.adopt_bounds(WorldBounds::TALL);
+        flat.set_block(1, 70, 2, 1, 0, true);
+        flat.refresh_high_pending();
+        assert!(!flat.high_pending, "a column that ends under y 255 has an empty high band: not waiting");
+        c.refresh_high_pending();
+        assert!(c.high_pending, "terrain at y 255 and no high section yet: waiting");
+        c.set_block(1, 300, 2, 1, 0, true);
+        c.refresh_high_pending();
+        assert!(!c.high_pending, "the high band arrived: cleared");
     }
 
     /// Slice M0 (`MC_MEMSTAT`): the byte account of a section: the block array and the dense nibble arrays, nothing for the uniform ones.

@@ -46,7 +46,11 @@ cb, pb, s, bgproc = ss.cb, ss.pb, ss.s, ss.bgproc
 ROOT = Path(os.environ.get("MC_LOOK_OUT", "U:/mcwt/reports/lod-look"))
 SCENES = ss.SCENES
 V2_SCENES = list(sp.SPOT_RULES)  # OS, DS, FS, ZF, PL
-V2_DIAG = "8,9,1,3,11"
+V2_DIAG = "8,9,1,3,11,6"  # (6 = the distance picture the fixed level-step metric skips the fog with)
+# LOD-BORDER-METRIC: HC = a high camera over the spawn (200 up, pitch 12, looking +x) at lod_distance 256: with `--quality fast` the levels start at 386 / 771 / 1542 blocks and the
+# fog at 3072, so the L1|L2 and L2|L3 borders are drawn and unfogged. A scene of its own `lod_distance` goes through `scene_lod_distance`.
+HC_SCENES = {"HC": (-90.0, 12.0, 200.0)}
+SCENE_LOD_DISTANCE = {"HC": 256}
 SKY = {"daytime": 6000, "clear": 1}  # the pinned world time (noon) and clear weather of the V2 scenes
 
 
@@ -80,14 +84,30 @@ def pose(a, scene):
             env["MC_OPT_ZOOM_AMOUNT"] = str(a.zoom)
         return p["x"], p["y"], p["z"], p["yaw"], p["pitch"], extra, env
     x, z = cb.spawn()
-    yaw, pitch, y = SCENES[scene]
+    yaw, pitch, y = (HC_SCENES.get(scene) or SCENES[scene])
     return x, y, z, yaw, pitch, {}, {}
 
 
-def gfx_text(view, lod, n, plants=None):
+def scene_lod_distance(a, scene):
+    """`lod_distance` (chunks) of a scene's runs: `--lod-distance` when given, else the scene's own (HC: 256), else view + 24 (the rig's default)."""
+    return getattr(a, "lod_distance", None) or SCENE_LOD_DISTANCE.get(scene) or min(256, a.view + 24)
+
+
+def first_fogged_level(quality, fog_start):
+    """The first level that starts inside the fog (the debug-6 picture saturates at 1023 blocks, so the metric cannot see the fog of the far levels): `fast` quality starts level k
+    at 386 * 2^(k-1) blocks (select.rs `level_for_distance`, 4 px voxels); other qualities: None (D6 only)."""
+    if quality != "fast":
+        return None
+    k = 1
+    while 386.0 * 2 ** (k - 1) < fog_start:
+        k += 1
+    return k
+
+
+def gfx_text(view, lod, n, plants=None, quality="balanced", lod_distance=None):
     lines = ["renderer=vulkan", f"render_distance={view}", "client_relight=off", "terrain_path=native", "clouds=off"]
     if lod:
-        lines += ["lod=on", f"lod_distance={min(256, view + 24)}", "lod_quality=balanced", "lod_ring=on", f"lod_ring_chunks={n}"]
+        lines += ["lod=on", f"lod_distance={lod_distance or min(256, view + 24)}", f"lod_quality={quality}", "lod_ring=on", f"lod_ring_chunks={n}"]
         # (Distant Plants is on by default since slice 5; `--no-plants` is the A/B without them)
         lines.append("lod_plants=off" if plants is False else "lod_plants=on")
     return "\n".join(lines) + "\n"
@@ -107,7 +127,7 @@ def game_dir(tag, view):
 def run(a, tag, variant, scene, shots, lod, n, env_extra=None, fly=0):
     """One game run; `shots` is [(tick, file)]; returns the files made."""
     g = game_dir(tag, a.view)
-    (g / "rust-graphics.txt").write_text(gfx_text(a.view, lod, n, False if getattr(a, "no_plants", False) else None), encoding="utf-8")
+    (g / "rust-graphics.txt").write_text(gfx_text(a.view, lod, n, False if getattr(a, "no_plants", False) else None, getattr(a, "quality", "balanced"), scene_lod_distance(a, scene)), encoding="utf-8")
     x, y, z, yaw, pitch, extra, extra_env = pose(a, scene)
     spec = ss.WORK / f"spec-look-{tag}-{variant}-{scene}.txt"
     spec.write_text(ss.spec_text(x, y, z, a.warm, yaw, pitch, fly=fly, flyyaw=yaw + 90.0, extra=extra))
@@ -137,7 +157,8 @@ def take(a, tag, variant, scene, file, lod, n, env_extra=None):
 
 def paths(a, scene):
     t = ROOT / "truth"
-    return {"T": t / f"{scene}-rd{a.view}-w{a.warm}-T.png", "T2": t / f"{scene}-rd{a.view}-w{a.warm}-T2.png", "L": a.out / f"{scene}-L.png", "M": a.out / f"{scene}-M@10.png"}
+    tv = getattr(a, "truth_view", None) or a.view  # (the leaf probe runs a small view with the truth of a big one)
+    return {"T": t / f"{scene}-rd{tv}-w{a.warm}-T.png", "T2": t / f"{scene}-rd{tv}-w{a.warm}-T2.png", "L": a.out / f"{scene}-L.png", "M": a.out / f"{scene}-M@10.png"}
 
 
 def sheet(p, out):
@@ -161,8 +182,14 @@ def summary_line(slice_name, results):
         if not r:
             continue
         step = r.get("level_step", (None, None, 0))
+        step2 = r.get("level_step2")
         ttd = r.get("ttd", {}).get("sharp_s")
-        parts.append(f"{scene} streaks {r['streak']['L'][0]} blue {r['blue']['L'][0]} gaps {r['streak_terrain']['L'][0]} step " + (f"{step[0] - step[1]:+.1f}" if step[0] is not None else "-") + " ttd " + (f"{ttd:.0f}s" if ttd is not None else "-"))
+        if step2 is not None:
+            # (the fixed metric: top|top excess, and the signed coarse - fine step; the legacy number only counted face folds)
+            shown = f"{step2['across'] - step2['beside']:+.1f}/{step2['signed']:+.1f} n{step2['n']}" if step2["n"] else f"- n0"
+        else:
+            shown = f"{step[0] - step[1]:+.1f}" if step[0] is not None else "-"
+        parts.append(f"{scene} streaks {r['streak']['L'][0]} blue {r['blue']['L'][0]} gaps {r['streak_terrain']['L'][0]} step " + shown + " ttd " + (f"{ttd:.0f}s" if ttd is not None else "-"))
     return f"LOD-V2 rig {slice_name}: " + (" | ".join(parts) if parts else "no scene measured")
 
 
@@ -232,6 +259,19 @@ def measure_scene(a, scene, lines):
         step = lm.level_step(L, lm.Img.load(d1), codes)
         r["level_step"] = step
         lines.append(f"[{scene}] level step |dY| across / beside the edges of the drawn levels: " + (f"{step[0]:.2f} / {step[1]:.2f} ({step[2]} edge pixels): excess {step[0] - step[1]:+.2f}" if step[0] is not None else "no level edge in this picture"))
+    d6 = a.out / f"{scene}-D6@6.png"
+    if d1.exists():
+        # the fixed metric: top|top borders only, classified by the debug hue, not in the fog (fog from 75 % of the distant terrain's distance; needs the D6 picture)
+        fog_start = scene_lod_distance(a, scene) * 16 * 0.75
+        r2 = lm.level_step2(L, lm.Img.load(d1), codes, lm.Img.load(d6) if d6.exists() else None, fog_start, fog_level=first_fogged_level(getattr(a, "quality", "balanced"), fog_start))
+        r["level_step2"] = r2
+        lines.append(f"[{scene}] level step, fixed (lod_distance {scene_lod_distance(a, scene)}, fog from {fog_start:.0f} blocks" + ("" if d6.exists() else "; NO D6 picture: fog not filtered") + "): " + lm.format_step2(r2)[0])
+        lines.extend(lm.format_step2(r2)[1:])
+        # (the leaf lead: the same borders between foliage pixels only)
+        rf = lm.level_step2(L, lm.Img.load(d1), codes, lm.Img.load(d6) if d6.exists() else None, fog_start, fog_level=first_fogged_level(getattr(a, "quality", "balanced"), fog_start), only_class=1)
+        r["level_step2_foliage"] = rf
+        lines.append(f"[{scene}] level step, foliage pixels only: " + lm.format_step2(rf)[0])
+        lines.extend(lm.format_step2(rf)[1:])
     log = a.out / f"run-L-{scene}.log"
     if log.exists():
         px, _, pz, *_ = pose(a, scene)
@@ -298,6 +338,49 @@ def shots(a):
     print(line, flush=True)
 
 
+def leaf_probe(a):
+    """`leaf`: the brightness of foliage per forced level (`MC_LOD_DEBUG_LEVEL=k`: every distant voxel at level >= k), same camera, one run a level with the normal picture and the
+    mask: mean luminance of the foliage-class pixels per distance band. Levels 0..2 keep the hashed leaf holes (LEAF_OPEN_SCALE), levels >= 3 are opaque far leaves: the
+    step 2 -> 3 is the lead of the lod-border-step root-cause report (a forest 8-10 % brighter at level 3)."""
+    a.out = ROOT / a.slice
+    a.out.mkdir(parents=True, exist_ok=True)
+    scene = a.scenes_list[0]
+    g = ss.WORK / f"game-look-{a.tag}-{a.view}"
+    if not (g / "lodcache").exists():
+        print("priming the distant-terrain cache (one long run)...", flush=True)
+        keep = a.warm
+        a.warm = 2400
+        run(a, a.tag, "prime", scene, [(2300, str(a.out / "_prime.png"))], True, a.n)
+        a.warm = keep
+        (a.out / "_prime.png").unlink(missing_ok=True)
+    lines = [f"== leaf probe {a.slice} (tag {a.tag}, exe {a.exe}, scene {scene}, view {a.view}, quality {a.quality}) " + time.strftime("%Y-%m-%d %H:%M")]
+    table = {}
+    for k in a.levels_list:
+        fl, fm = a.out / f"{scene}-leaf{k}-L.png", a.out / f"{scene}-leaf{k}-M@10.png"
+        for f in (fl, fm):
+            f.unlink(missing_ok=True)
+        run(a, a.tag, f"leaf{k}", scene, [(a.warm - 14, str(fl)), (a.warm - 10, str(fm))], True, a.n, {"MC_LOD_DEBUG_LEVEL": k})
+        if not (fl.exists() and fm.exists()):
+            lines.append(f"level {k}: pictures missing")
+            continue
+        codes = lm.decode_mask(lm.Img.load(fm))
+        means = lm.class_band_means(lm.Img.load(fl), codes, 1)
+        table[k] = means
+        lines.append(f"forced level {k}: foliage mean Y per band (px) " + ", ".join(f"{lm.BANDS[b] if b < 3 else '512+'}: {v[0]:.1f} ({v[1]})" for b, v in means.items()))
+        tp = paths(a, scene)["T"]
+        if tp.exists():
+            # (the truth at the same pixels: the real chunks' foliage, to 512 blocks)
+            tm = lm.class_band_means(lm.Img.load(tp), codes, 1)
+            lines.append(f"   truth at those pixels: " + ", ".join(f"{lm.BANDS[b] if b < 3 else '512+'}: {v[0]:.1f}" for b, v in tm.items()) + "; L / truth: " + ", ".join(f"{lm.BANDS[b] if b < 3 else '512+'}: {means[b][0] / v[0]:.3f}" for b, v in tm.items() if b in means and v[0] > 0))
+    for k in a.levels_list:
+        k1 = str(int(k) + 1)
+        if k in table and k1 in table:
+            for b in sorted(set(table[k]) & set(table[k1])):
+                lines.append(f"level {k} -> {k1}, band {lm.BANDS[b] if b < 3 else '512+'}: {table[k1][b][0] / table[k][b][0] - 1:+.1%} (mean Y {table[k][b][0]:.1f} -> {table[k1][b][0]:.1f})")
+    print("\n".join(lines), flush=True)
+    (a.out / "leaf-numbers.txt").open("a", encoding="utf-8").write("\n".join(lines) + "\n")
+
+
 def pan(a, scene):
     """Nine pictures a block apart along a line (the camera flies), T once (kept) and L."""
     for variant, lod, fl in (("T", False, ROOT / "truth" / f"{scene}-rd{a.view}-pan-T-%d.png"), ("L", True, a.out / f"{scene}-pan-L-%d.png")):
@@ -326,11 +409,15 @@ def selftest_summary():
     r = {"streak": {"L": (2, 30, 900)}, "blue": {"L": (1, 9, 900)}, "streak_terrain": {"L": (3, 40, 900)}, "level_step": (9.0, 4.5, 10), "ttd": {"sharp_s": 38.0}}
     line = summary_line("self", {"OS": r, "DS": None, "FS": dict(r, ttd={"sharp_s": None}, level_step=(None, None, 0))})
     assert line == "LOD-V2 rig self: OS streaks 2 blue 1 gaps 3 step +4.5 ttd 38s | FS streaks 2 blue 1 gaps 3 step - ttd -", line
+    fixed = {"n": 120, "across": 7.0, "beside": 6.5, "signed": -0.8, "pairs": {}, "fogged": 3}
+    line = summary_line("self", {"HC": dict(r, level_step2=fixed), "DS": dict(r, level_step2={"n": 0, "across": None, "beside": None, "signed": None, "pairs": {}, "fogged": 9})})
+    assert line == "LOD-V2 rig self: HC streaks 2 blue 1 gaps 3 step +0.5/-0.8 n120 ttd 38s | DS streaks 2 blue 1 gaps 3 step - n0 ttd 38s", line
     assert summary_line("x", {}) == "LOD-V2 rig x: no scene measured"
     # the ring check: the join at the spawn column is fine, the later flips back to it are not
     spawn_line, cam_line = "[lod-ring] n 8 player (10, 16): 0 columns left", "[lod-ring] n 8 player (22, 25): 0 columns left"
     log = "\n".join([spawn_line] + [cam_line] * 3 + [spawn_line]) + "\n"
     assert ring_columns(log, 364.5, 407.5) == (3, 1, [(10, 16)]), ring_columns(log, 364.5, 407.5)
+    assert first_fogged_level("fast", 672.0) == 2 and first_fogged_level("fast", 3072.0) == 4 and first_fogged_level("balanced", 672.0) is None
     assert ring_columns(cam_line + "\n", 364.5, 407.5) == (1, 0, [])
     print("lod_look_shots selftest OK")
     return 0
@@ -342,21 +429,24 @@ def main():
     g = sub.add_parser("gen")
     g.add_argument("--exe", required=True)
     g.add_argument("--warm", type=int, default=2400)
-    for name in ("shots", "report"):
+    for name in ("shots", "report", "leaf"):
         r = sub.add_parser(name)
         r.add_argument("--exe", default="")
         r.add_argument("--slice", required=True)
         r.add_argument("--tag", default="base")
-        r.add_argument("--scenes", default="S,E,N,W")
+        r.add_argument("--scenes", default="FS" if name == "leaf" else "S,E,N,W")
         r.add_argument("--n", type=int, default=4)
         r.add_argument("--view", type=int, default=32)
-        r.add_argument("--levels", default="")
+        r.add_argument("--levels", default="2,3" if name == "leaf" else "")
         r.add_argument("--level-scenes", default="E")
         r.add_argument("--diag", default="")
         r.add_argument("--diag-scenes", default="E")
         r.add_argument("--pans", action="store_true")
         r.add_argument("--pan-scene", default="E")
         r.add_argument("--retake-truth", action="store_true")
+        r.add_argument("--quality", default="balanced", help="lod_quality of the L runs (fast = coarser levels nearer: more level borders in view)")
+        r.add_argument("--truth-view", type=int, default=None, help="the view distance of the kept truth pictures (leaf probe: --view 12 with the rd32 truth; the pictures must exist)")
+        r.add_argument("--lod-distance", type=int, default=None, help="lod_distance in chunks of every scene (default: view + 24, HC 256)")
         r.add_argument("--no-plants", action="store_true", help="lod_plants=off (the A/B without the real plants past the seam)")
         r.add_argument("--warm", type=int, default=2000)
         r.add_argument("--size", default="1920x1080")
@@ -389,6 +479,8 @@ def main():
     a.level_scenes_list = a.level_scenes.split(",")
     a.diag_list = [v for v in a.diag.split(",") if v]
     a.diag_scenes_list = a.diag_scenes.split(",")
+    if a.cmd == "leaf":
+        return leaf_probe(a)
     return shots(a) if a.cmd == "shots" else report(a)
 
 
