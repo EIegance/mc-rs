@@ -121,6 +121,8 @@ pub mod ab {
     /// VOX-FIGHT-POLISH: no path verdict from a guard off the ground (vanilla finds no path for a mob in the air: a knock-back or the spawn tick read as
     /// "unreachable", which dropped targets and made the board move guards).
     pub const AIR: u32 = 128;
+    /// VOX-FIGHT-POLISH: a monster on its way to a villager, just past the leash, is on the board (the guard waits for it).
+    pub const COMING: u32 = 256;
 
     #[cfg(test)]
     thread_local! {
@@ -421,6 +423,14 @@ impl World {
         // (each candidate has its own path verdict - one unreachable monster must not turn the reachable ones down - and a pick makes at most MAX_PATH_CHECKS searches)
         let mut searches = 0;
         for c in cands {
+            // (VOX-FIGHT-POLISH: the board's monster is still past the leash, on its way in: the guard waits for it rather than taking another first)
+            if c.assigned && ab::on(ab::COMING) && self.vox_hunts_folk(c.id) {
+                if let Some((tx, ty, tz, ..)) = self.target_body(c.id) {
+                    if !self.vox_goal_target_ok(ax, floor_d(tx), floor_d(ty), floor_d(tz)) {
+                        return None;
+                    }
+                }
+            }
             // (VOX-GUARD-DEFEND-2: a monster inside an infested house is known from the village's scan: no sight needed)
             // (VOX-FIGHT-RB23: the board's assignment needs no sight: the village's scan knows where it is. RB23B: unless this guard already found no way to it
             // where it stands: then, as before the board, it looks again once it sees it - a swordsman in cover from a ledge skeleton searched every 40 ticks)
@@ -478,6 +488,15 @@ impl World {
             }
         }
         ax.vil.is_valid_goal_target(x, y, z)
+    }
+
+    /// VOX-FIGHT-POLISH: monster `t` hunts a villager that is no guard (the board's `coming`).
+    fn vox_hunts_folk(&self, t: u64) -> bool {
+        let Some(Entity::PathMob(o)) = self.entity_map.get(&t) else { return false };
+        match o.mob.attack_target.and_then(|h| self.entity_map.get(&h)) {
+            Some(Entity::PathMob(v)) => v.kind == MobKind::Villager && v.vil.vox.as_deref().is_none_or(|x| x.prof != Prof::Guard),
+            _ => false,
+        }
     }
 
     /// VOX-FIGHT-POLISH: a path search of guard `e` now says something (it stands on the ground or swims: vanilla `canNavigate`).

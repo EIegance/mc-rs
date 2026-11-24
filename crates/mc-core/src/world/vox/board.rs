@@ -55,6 +55,9 @@ pub struct Threat {
     /// VOX-FIGHT-RB23B: blocks (flat) it stands beyond the guards' leash of a new target (`combat::HOME_MARGIN` past the village record's radius; 0 or less: within).
     /// The board gives no guard a threat its pick may not take (a siege wave still outside drew guards to it and off again); a kept one has `LEASH_SLACK` more.
     pub leash_out: f64,
+    /// VOX-FIGHT-POLISH: it hunts a villager of the village (it is on its way in): within `LEASH_SLACK` past the leash it is on the board already, so the guards
+    /// wait for it on their side instead of going to the far side first and turning back (A4).
+    pub coming: bool,
 }
 
 /// One guard of the village.
@@ -116,7 +119,7 @@ fn flat(a: [f64; 3], b: [f64; 3]) -> f64 {
 pub fn assign(threats: &[Threat], guards: &[BGuard], prev: &[(u64, u64)], unreach: impl Fn(u64, u64) -> bool) -> Vec<(u64, u64)> {
     let bow_need = |t: &Threat| t.kind == MobKind::Creeper || t.bow_only;
     let able = |g: &BGuard, t: &Threat| {
-        if t.leash_out > 0.0 {
+        if t.leash_out > 0.0 && !(t.coming && t.leash_out <= f64::from(LEASH_SLACK) && super::combat::ab::on(super::combat::ab::COMING)) {
             return false;
         }
         if bow_need(t) {
@@ -294,6 +297,7 @@ impl World {
                         bow_only,
                         // (the pick's leash reads the block the monster stands in)
                         leash_out: leash.map_or(0.0, |(c, lim)| (p[0].floor() - c.0).hypot(p[2].floor() - c.1) - lim),
+                        coming: hunts.is_some_and(|h| folk.iter().any(|(f, _, _)| *f == h)),
                     }
                 })
                 .collect();
@@ -348,7 +352,7 @@ mod tests {
     use super::*;
 
     fn t(id: u64, x: f64, vill_d: f64) -> Threat {
-        Threat { id, pos: [x, 61.0, 0.0], kind: MobKind::Zombie, hunts: None, near_villager: vill_d < 99.0, near_child: false, vill_d, bow_only: false, leash_out: 0.0 }
+        Threat { id, pos: [x, 61.0, 0.0], kind: MobKind::Zombie, hunts: None, near_villager: vill_d < 99.0, near_child: false, vill_d, bow_only: false, leash_out: 0.0, coming: false }
     }
 
     fn g(id: u64, x: f64) -> BGuard {

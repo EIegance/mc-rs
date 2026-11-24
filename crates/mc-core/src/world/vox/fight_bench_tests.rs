@@ -510,6 +510,9 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
         }
         if in_door >= 2 {
             out.door_jam += 1;
+            if sw_trace.len() < 24 {
+                sw_trace.push(format!("jam t{t}"));
+            }
         }
         // the villagers' cover
         let lg: Vec<&PathMob> = guards.iter().filter_map(|&g| live(&w, g)).collect();
@@ -844,6 +847,16 @@ fn voxfight_bench_table() {
         lines.push(row(*sc, a));
         for (mask, b) in b {
             lines.push(format!("{} (off {mask})", row(*sc, b)));
+        }
+    }
+    if rep == "3" {
+        // (per seed: clear, damage, switches, idle, jam, uncovered, kills)
+        let ps = |a: &Agg| a.runs.iter().map(|r| format!("{}/{:.0}/{}/{}/{}/{}/{}", r.clear, r.dmg_taken, r.switches, r.idle, r.door_jam, r.uncovered, r.kills)).collect::<Vec<_>>().join(" ");
+        for (sc, a, b) in &rows {
+            lines.push(format!("{sc:?} seeds: {}", ps(a)));
+            for (mask, b) in b {
+                lines.push(format!("{sc:?} (off {mask}) seeds: {}", ps(b)));
+            }
         }
     }
     if rep == "2" {
