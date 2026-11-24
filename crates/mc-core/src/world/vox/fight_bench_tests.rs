@@ -686,7 +686,7 @@ fn bands(scene: Scene) -> Vec<B> {
     let mut b = vec![B::Hi(M::SwordOnCreeper, 0.0), B::Hi(M::CreeperSwordTarget, 0.0), B::Hi(M::Sched, 0.0)];
     // (known-bad scenes: the band holds today's bad number; the goal of the rebuild is in COMBAT-BENCH.md)
     let extra: Vec<B> = match scene {
-        Scene::A1 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 110.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 7.0), B::Hi(M::Switches, 1.0), B::Hi(M::Idle, 20.0), B::Hi(M::FacingPct, 10.0)],
+        Scene::A1 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 95.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 5.5), B::Hi(M::Switches, 1.0), B::Hi(M::Idle, 20.0), B::Hi(M::FacingPct, 10.0)],
         Scene::A2 => vec![B::Lo(M::Kills, 8.0), B::Hi(M::GuardsDead, 5.0), B::Hi(M::DmgPerKill, 16.0), B::Lo(M::Uptime, 40.0), B::Hi(M::Switches, 12.0), B::Hi(M::FacingPct, 16.0)],
         Scene::A3 => vec![
             B::Lo(M::Kills, 38.0),
@@ -696,20 +696,20 @@ fn bands(scene: Scene) -> Vec<B> {
             B::Hi(M::GuardsDead, 0.0),
             B::Hi(M::DmgPerKill, 9.0),
             B::Lo(M::Uptime, 50.0),
-            B::Hi(M::Switches, 14.0),
+            B::Hi(M::Switches, 6.0),
             B::Hi(M::Idle, 60.0),
         ],
-        Scene::A4 => vec![B::Lo(M::Kills, 30.0), B::Lo(M::Cleared, 5.0), B::Hi(M::Clear, 300.0), B::Hi(M::FolkDead, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Uncovered, 200.0), B::Hi(M::Switches, 18.0), B::Hi(M::Idle, 40.0)],
+        Scene::A4 => vec![B::Lo(M::Kills, 30.0), B::Lo(M::Cleared, 5.0), B::Hi(M::Clear, 290.0), B::Hi(M::FolkDead, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Uncovered, 160.0), B::Hi(M::Switches, 6.0), B::Hi(M::Idle, 40.0)],
         Scene::A5 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::KillTime, 90.0), B::Hi(M::PathPerKill, 25.0), B::Hi(M::FacingPct, 10.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Booms, 0.0)],
         // (user decision 2026-11-23: on a lit fuse every guard steps out: nobody in the blast)
-        Scene::A6 => vec![B::Hi(M::GuardsDead, 0.0), B::Hi(M::InBlast, 0.0), B::Hi(M::Booms, 0.0), B::Hi(M::PathPerKill, 1500.0)],
-        Scene::A7 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 240.0), B::Hi(M::Booms, 0.0), B::Hi(M::InBlast, 0.0), B::Hi(M::GuardsDead, 0.0)],
-        Scene::A8a => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 530.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 2.0)],
+        Scene::A6 => vec![B::Hi(M::GuardsDead, 0.0), B::Hi(M::InBlast, 0.0), B::Hi(M::Booms, 0.0), B::Hi(M::PathPerKill, 1000.0)],
+        Scene::A7 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 240.0), B::Hi(M::Booms, 0.0), B::Hi(M::InBlast, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::FacingPct, 3.0)],
+        Scene::A8a => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 400.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 2.0)],
         Scene::A8b => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 760.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Idle, 4800.0)],
-        Scene::A8c => vec![B::Hi(M::GuardsDead, 0.0), B::Hi(M::Idle, 4800.0)],
+        Scene::A8c => vec![B::Hi(M::GuardsDead, 0.0), B::Hi(M::Idle, 100.0)],
         Scene::A9 => vec![B::Lo(M::Kills, 10.0), B::Hi(M::Clear, 165.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 8.0), B::Hi(M::Switches, 8.0), B::Hi(M::FacingPct, 16.0)],
-        Scene::A10 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 90.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DoorJam, 0.0), B::Hi(M::Idle, 60.0)],
-        Scene::A11 => vec![B::Lo(M::Kills, 28.0), B::Lo(M::Cleared, 5.0), B::Hi(M::Clear, 260.0), B::Hi(M::FolkDead, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Passive, 2.0)],
+        Scene::A10 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 90.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DoorJam, 0.0), B::Hi(M::Idle, 30.0)],
+        Scene::A11 => vec![B::Lo(M::Kills, 28.0), B::Lo(M::Cleared, 5.0), B::Hi(M::Clear, 260.0), B::Hi(M::FolkDead, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Passive, 2.0), B::Hi(M::Switches, 10.0)],
     };
     b.extend(extra);
     b
