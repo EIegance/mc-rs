@@ -100,6 +100,8 @@ pub struct VoxWalk {
     pub fails: u8,
     pub searched: i64,
     pub near_since: i64,
+    /// VOX-LIFE F10: the searches in a row that started with the walker at the end of its path and no closer to the target (each doubles the wait before the next).
+    pub stuck: u8,
     pub gave_up: bool,
     /// AI-1: a path of this walk is running (a walk keeps it until it ends or the walker stops moving), and where the walker stood at the last check.
     pub has_path: bool,

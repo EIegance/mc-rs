@@ -149,6 +149,11 @@ impl World {
                 }
                 if ok {
                     w.fails = 0;
+                    // (a search that starts with the walker at its path end and no closer than 20 ticks ago finds the same end again: the next waits longer, 20, 40, 80, 160)
+                    if now - w.since >= RETRY {
+                        w.stuck = w.stuck.saturating_add(1);
+                        w.retry = now + (RETRY << (w.stuck - 1).min(3));
+                    }
                 } else {
                     // (the wait doubles with every failed search in a row: 20, 40, 80, 160 ticks; the 4th failure gives the target up)
                     w.fails = w.fails.saturating_add(1);
@@ -474,8 +479,11 @@ impl World {
         } else if d2 + PROGRESS < w.best {
             w.best = d2;
             w.since = now;
+            w.stuck = 0;
         } else if now - w.since >= giveup {
             w.gave_up = true;
+            // (F10: the others walking to the same cell are not left to find that out one by one)
+            vox.rt.path_budget.mark_bad(cell, now);
         }
         let ok = !w.gave_up;
         // (at most once per tick: with more than KEEP walkers a prune per call would be quadratic)
