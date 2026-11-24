@@ -207,7 +207,9 @@ pub fn active() -> bool {
     FRAME.with(|f| f.get().is_some())
 }
 
-/// The index of the TAAU frame being drawn (the position in the jitter sequence); None outside a TAAU frame.
+/// The index of the TAAU frame being drawn (the position in the jitter sequence); None outside a TAAU frame. Read by the Vulkan terrain sink only (the LOD
+/// level crossfade's dither offset).
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
 pub fn frame_index() -> Option<u64> {
     FRAME.with(|f| f.get()).map(|f| f.index)
 }
