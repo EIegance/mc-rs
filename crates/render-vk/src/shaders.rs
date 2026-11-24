@@ -100,6 +100,11 @@ pub fn fxaa_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/fxaa.spv")))
 }
 
+/// The light shafts passes (ATM-7): entry points `vs_main`, `fs_blur` and `fs_compose` (`shafts.wgsl`).
+pub fn shafts_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/shafts.spv")))
+}
+
 /// The TAAU resolve pass (AA-2): entry points `vs_main` and `fs_main` (`taau_resolve.wgsl`).
 pub fn taau_resolve_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/taau_resolve.spv")))

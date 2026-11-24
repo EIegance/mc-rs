@@ -47,6 +47,7 @@ Every key of the settings registry: 347 rows on 9 pages, in registry order, one 
 | `biome_atmosphere` | Biome Atmosphere | `off` | on / off | `MC_GFX_BIOME_ATMOSPHERE` | Live | Low cost | A world's packs may bring drifting particles (Vulkan only) and haze for their biomes; off draws none. |
 | `atmos_particles` | Atmosphere Particles | `auto` | `auto` / `off` / `low` / `medium` / `high` | `MC_GFX_ATMOS_PARTICLES` | Live | Medium cost | The most atmosphere particles alive at once; Auto picks by your graphics card. |
 | `atmos_fog` | Atmosphere Fog | `auto` | `auto` / `off` / `simple` / `full` | `MC_GFX_ATMOS_FOG` | Live | No cost | A biome's haze: Simple tints the fog and brings it nearer; Full (Vulkan) is a drifting height fog. |
+| `light_shafts` | Light Shafts | `off` | on / off | `MC_GFX_LIGHT_SHAFTS` | Live | Low cost | Rays of sunlight and moonlight fan out from the sun or the moon past trees and hills (Vulkan only); a biome's haze colour tints them. |
 | **Distant Terrain** | | | | | | | |
 | `lod` | Distant Terrain | `off` | on / off | - | Live | Medium cost | Draws simplified terrain past the render distance, up to Terrain Distance and the server's limit; off changes nothing. |
 | `lod_distance` | Terrain Distance | `80` | 16..256 step 8 | - | Live | Medium cost | How many chunks away the distant terrain reaches; a server may allow less. |

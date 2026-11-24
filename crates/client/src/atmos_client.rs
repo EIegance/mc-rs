@@ -31,7 +31,7 @@ use crate::gfx_options::parse_bool;
 
 /// The keys in the order of the file.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const KEYS: &[&str] = &["biome_atmosphere", "atmos_particles", "atmos_fog"];
+pub const KEYS: &[&str] = &["biome_atmosphere", "atmos_particles", "atmos_fog", "light_shafts"];
 
 /// `atmos_particles`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -136,11 +136,13 @@ pub struct AtmosOptions {
     pub particles: ParticleSetting,
     /// `atmos_fog`: read only while the master is on.
     pub fog: FogSetting,
+    /// `light_shafts` (ATM-7, Vulkan only): screen-space shafts of the sun and the moon; independent of the master (a profile's haze colour only tints them).
+    pub shafts: bool,
 }
 
 impl Default for AtmosOptions {
     fn default() -> Self {
-        AtmosOptions { on: false, particles: ParticleSetting::Auto, fog: FogSetting::Auto }
+        AtmosOptions { on: false, particles: ParticleSetting::Auto, fog: FogSetting::Auto, shafts: false }
     }
 }
 
@@ -165,12 +167,18 @@ pub fn resolve(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String
             None => warnings.push(format!("atmos_fog '{v}' is not auto, off, simple or full, using auto")),
         }
     }
+    if let Some(v) = value("light_shafts") {
+        match parse_bool(&v) {
+            Some(b) => o.shafts = b,
+            None => warnings.push(format!("light_shafts '{v}' is not on or off, using off")),
+        }
+    }
     o
 }
 
 /// The file's text of every key, in the order of [`KEYS`].
 pub fn entries(o: &AtmosOptions) -> Vec<(String, String)> {
-    vec![("biome_atmosphere".into(), if o.on { "on" } else { "off" }.into()), ("atmos_particles".into(), o.particles.key().into()), ("atmos_fog".into(), o.fog.key().into())]
+    vec![("biome_atmosphere".into(), if o.on { "on" } else { "off" }.into()), ("atmos_particles".into(), o.particles.key().into()), ("atmos_fog".into(), o.fog.key().into()), ("light_shafts".into(), if o.shafts { "on" } else { "off" }.into())]
 }
 
 /// The coarse class of a Vulkan `device_type` string (`DISCRETE_GPU`, `IntegratedGpu`, ...).
@@ -783,6 +791,12 @@ impl AtmosClient {
             return Some(mc_content::atmos::fog::full_tint(&p, cam_y as f32, far));
         }
         Some(mc_content::atmos::fog::simple_tier(&p, cam_y as f32, far))
+    }
+
+    /// ATM-7: the haze colour of the profiles around the camera, between two ticks at `partial`, for tinting the light shafts. `None`: no profile fog here
+    /// (the master or `atmos_fog` off, no pack, no fog block at the camera).
+    pub fn shaft_tint(&self, partial: f32) -> Option<[f32; 3]> {
+        mc_content::atmos::fog::lerp_params(self.prev_fog_params.as_ref(), self.fog_params.as_ref(), partial).map(|p| p.color)
     }
 
     /// Whether the Full tier runs now (the renderer's block is worth building).

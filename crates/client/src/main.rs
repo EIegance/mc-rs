@@ -17,6 +17,7 @@ mod anim_lazy;
 mod animal_models;
 mod atlas;
 mod atmos_client;
+mod shafts;
 mod atlas_mip;
 mod bench;
 mod buf_pool;
@@ -3246,10 +3247,12 @@ impl App {
             let scaled = render_scale::active();
             let taau = render_scale::taau_active();
             let aa = if vk_backend::world_scale_available() && !taau { aa_options::current() } else { aa_options::AaOption::Off };
-            let bracket = scaled || aa.is_on() || taau;
+            // (ATM-7, not vanilla: light shafts, off by default; the world target is wanted only while the last frame had a light in view)
+            let shafts = vk_backend::world_scale_available() && !aa.is_msaa() && g.shafts_wanted();
+            let bracket = scaled || aa.is_on() || taau || shafts;
             let percent = if scaled { render_scale::get() } else { 100 };
             if bracket {
-                vk_backend::world_begin(percent, aa, taau);
+                vk_backend::world_begin(percent, aa, taau, shafts);
             }
             if taau {
                 taau::begin_frame((dw, dh), percent);

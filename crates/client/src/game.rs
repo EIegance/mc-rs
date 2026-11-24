@@ -503,6 +503,8 @@ pub struct Game {
     atmos_partial: Cell<f32>,
     /// ATM-4: the Vulkan renderer holds a Full-tier haze block now (so the next frame that has none clears it, and a game that never uses the tier never calls it).
     atmos_sent: Cell<bool>,
+    /// ATM-7: the last frame had a light (sun or moon) in view for the light shafts, so this frame's world goes through the world target for them.
+    shafts_seen: Cell<bool>,
     /// DEEP-FOG-EDGE: the share of the render-distance fog's distance the void clamp of a Deep world leaves, as the last frame eased it, and when.
     void_fog_ease: Cell<Option<(f32, std::time::Instant)>>,
     /// `GameRenderer.fogBrightness` / `lastFogBrightness` (smoothed per tick towards the camera cell's brightness).
@@ -945,6 +947,7 @@ impl Game {
             atmos_base_far: Cell::new(None),
             atmos_partial: Cell::new(1.0),
             atmos_sent: Cell::new(false),
+            shafts_seen: Cell::new(false),
             void_fog_ease: Cell::new(None),
             fog_state: Cell::new(crate::terrain_sink::FogState { kind: crate::terrain_sink::FogKind::Off, start: 0.0, end: 0.0, density: 0.0, color: [0.0; 3], radial: false }),
             fog_brightness: 0.0,
@@ -1667,6 +1670,27 @@ impl Game {
     /// drift), once, after the camera is set up and before anything is drawn. Under water or lava or with Blindness (the game's own fog takes over there), with
     /// the tier off, and with no profile fog at the camera, the renderer gets no block and every shader skips the haze. A game that never runs the tier makes
     /// one `Cell` read and one flag test here and nothing else.
+    /// ATM-7: whether the world should go through the world target for the light shafts (the option is on and the last frame had a light in view).
+    pub fn shafts_wanted(&self) -> bool {
+        self.shafts_seen.get() && crate::gfx_options::atmos().shafts
+    }
+
+    /// ATM-7 (not vanilla; `light_shafts`, default off): tells the renderer this frame's light (the sun or the moon, its colour and strength, tinted by the
+    /// biome atmosphere's haze colour where a profile has one) so it can draw the shafts on the finished world, and remembers whether the light shows (the next
+    /// frame's world is then brought into the world target). Nothing under water or lava, with Blindness, with the sky or the sun and moon switched off, or
+    /// in a dimension without a sun. With the option off: one flag test, and the flag is cleared.
+    fn shafts_frame(&self, ctx: &Ctx, env: &crate::sky::SkyEnv, cam: (f64, f64, f64), partial: f32) {
+        if !crate::gfx_options::atmos().shafts {
+            self.shafts_seen.set(false);
+            return;
+        }
+        let drawn = ctx.options.view_preset() < 2 && crate::gfx_options::sky() && crate::gfx_options::sun_moon() && self.blindness_ticks().is_none() && !matches!(self.liquid_inside(cam), 8..=11);
+        let light = if drawn { crate::shafts::light(env.dimension, env.sun_angle(partial), env.rain, self.atmos.shaft_tint(partial)) } else { None };
+        let view = light.and_then(|l| crate::cam_matrix::current().map(|(proj, mv)| (proj, mv, l)));
+        let shown = crate::vk_backend::shafts_frame(view.as_ref().map(|(proj, mv, l)| (proj, mv, l.dir, l.color, l.strength)));
+        self.shafts_seen.set(shown);
+    }
+
     fn atmos_full_frame(&self, cam: (f64, f64, f64), partial: f32) {
         let want = self.atmos.full_active();
         if !want && !self.atmos_sent.get() {
@@ -3627,6 +3651,8 @@ impl Game {
         }
         self.camera_offset.set(third.map_or((0.0, 0.0, 0.0), |d| self.third_person_offset(d)));
         crate::frame_log::lap("l_camera");
+        // ATM-7 (not vanilla): the frame's light shafts go to the renderer here; with the option off this is one flag test
+        self.shafts_frame(ctx, &env, cam, partial);
         // ATM-4 (not vanilla): the frame's Full-tier haze goes to the renderer here, before the first draw of the frame
         self.atmos_full_frame(cam, partial);
         self.sky_fog_end.set(None);

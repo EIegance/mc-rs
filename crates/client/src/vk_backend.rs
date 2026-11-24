@@ -471,9 +471,19 @@ mod real {
 
     /// Render Scale: the frame draws into the world target (`percent` per cent of the window) from this point of the GL stream until [`world_end`].
     /// `taau`: the temporal upscaler draws the world (AA-2; it replaces `aa`).
-    pub fn world_begin(percent: u8, aa: crate::aa_options::AaOption, taau: bool) {
+    /// `shafts` (ATM-7): the light shafts are drawn on the world when it ends, so the world target is in even at 100 % with no anti-aliasing.
+    pub fn world_begin(percent: u8, aa: crate::aa_options::AaOption, taau: bool, shafts: bool) {
         let mode = if taau { render_vk::post::AaMode::Taau } else { aa.mode() };
-        render_vk::emu::world_target::world_begin(u32::from(percent), mode);
+        render_vk::emu::world_target::world_begin_with(u32::from(percent), mode, shafts);
+    }
+
+    /// ATM-7 (not vanilla): the light shafts of the frame being drawn, queued at this point of the GL stream: `view` is the camera's projection and
+    /// model-view, the world direction of the light, its colour and its strength (0..1). Returns whether anything will be drawn (the light is in front of
+    /// the camera and near the picture, and not too faint); `None` or a light that does not show clears the frame's request.
+    pub fn shafts_frame(view: Option<(&[f32; 16], &[f32; 16], [f32; 3], [f32; 3], f32)>) -> bool {
+        let params = view.and_then(|(proj, mv, dir, color, strength)| render_vk::post::shafts::frame(proj, mv, dir, color, strength));
+        render_vk::emu::world_target::shafts_frame(params);
+        params.is_some()
     }
 
     /// TAAU: the jitter (in pixels of the world target) of frame `frame` at `percent` per cent of a `display`-sized window, and the same in clip space.
@@ -1308,7 +1318,12 @@ mod none {
         false
     }
 
-    pub fn world_begin(_percent: u8, _aa: crate::aa_options::AaOption, _taau: bool) {}
+    pub fn world_begin(_percent: u8, _aa: crate::aa_options::AaOption, _taau: bool, _shafts: bool) {}
+
+    /// No Vulkan in this build: no light shafts.
+    pub fn shafts_frame(_view: Option<(&[f32; 16], &[f32; 16], [f32; 3], [f32; 3], f32)>) -> bool {
+        false
+    }
 
     /// No Vulkan in this build: no TAAU, no jitter.
     pub fn taau_jitter(_frame: u64, _percent: u8, _display: (i32, i32)) -> ([f32; 2], [f32; 2]) {

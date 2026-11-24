@@ -44,6 +44,11 @@ impl AaOption {
         self != AaOption::Off
     }
 
+    /// Multisampling (its depth is not in the world target: the light shafts, ATM-7, are not drawn with it).
+    pub fn is_msaa(self) -> bool {
+        matches!(self, AaOption::Msaa2 | AaOption::Msaa4 | AaOption::Msaa8)
+    }
+
     /// The renderer's mode (the device clamps the sample count).
     #[cfg(feature = "vulkan")]
     pub fn mode(self) -> render_vk::post::AaMode {

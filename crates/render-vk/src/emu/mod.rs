@@ -211,6 +211,8 @@ pub struct Inner {
     pub taau: Option<Box<crate::post::taau::Taau>>,
     /// What the client said about the current TAAU frame (`Emu::taau_camera`); taken by the frame's `world_end`.
     pub taau_in: Option<taau::TaauFrame>,
+    /// ATM-7: the light shafts the client asked for the current frame (`Emu::shafts_frame`); taken by the frame's `world_end`.
+    pub shafts_in: Option<crate::post::shafts::ShaftParams>,
     /// SESSION-AUDIT 1115: frames in a row the TAAU history was not used (past [`TAAU_IDLE_FRAMES`] it is freed).
     pub taau_idle: u32,
     /// Frames in a row the render-scale targets ([`Inner::world`]) were not wanted (past [`TAAU_IDLE_FRAMES`] they are freed).
@@ -252,6 +254,7 @@ impl Inner {
             post: None,
             taau: None,
             taau_in: None,
+            shafts_in: None,
             taau_idle: 0,
             world_idle: 0,
             msaa_idle: 0,
@@ -369,6 +372,7 @@ impl Inner {
         self.post = None;
         self.taau = None;
         self.taau_in = None;
+        self.shafts_in = None;
         self.taau_idle = 0;
         self.world_idle = 0;
         self.msaa_idle = 0;
