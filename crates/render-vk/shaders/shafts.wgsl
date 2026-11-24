@@ -33,8 +33,8 @@ const SKY_DEPTH: f32 = 0.00003;
 const NEAR: f32 = 0.05;
 // each step toward the light counts a bit less than the one before
 const DECAY: f32 = 0.985;
-// the sum of the taps (up to about TAPS for a ray that stays in the glow) times this is the shaft's strength: ~0.5 right beside the light, fading with the distance
-const EXPOSURE: f32 = 0.014;
+// the sum of the taps (up to about TAPS for a ray that stays in the glow) times this is the shaft's strength: ~0.8 right beside the light, fading with the distance
+const EXPOSURE: f32 = 0.022;
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
