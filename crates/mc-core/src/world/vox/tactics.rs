@@ -527,6 +527,10 @@ impl World {
             if o.mob.attack_target != Some(e.id) || matches!(o.kind, MobKind::Skeleton | MobKind::Witch | MobKind::Creeper | MobKind::Blaze | MobKind::Ghast) {
                 return None;
             }
+            // (only for the blow that kills: in a trade of blows both land, but the one that kills first leaves the other none)
+            if f64::from(o.living.health) > l.attack_damage_value().unwrap_or(1.0) {
+                return None;
+            }
             let d = (o.base.x - e.x).hypot(o.base.z - e.z);
             let w = f64::from(e.width) * 2.0;
             let reach = (w * w + f64::from(o.base.width)).sqrt();
