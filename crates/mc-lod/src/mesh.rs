@@ -557,7 +557,7 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
         return out;
     }
     // (V2-4: surface-true tops and step walls where a fill plane is in reach; such a section is not morphed, the morph aims at the mip's rounded-up top)
-    let surf = crate::surf::enabled(s, n);
+    let surf = crate::surf::enabled(s, n, table);
     // (L-g: the real layers of a canopy at this level; 1 = the plain shell, also without leaf depths in the quads (the quad-count test))
     let leaf_layers = if leaf_depths { leaf_layers(s.key.level()) } else { 1 };
     let smooth = s.key.level() <= SMOOTH_LIGHT_MAX_LEVEL;
