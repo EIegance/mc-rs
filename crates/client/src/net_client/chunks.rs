@@ -79,6 +79,8 @@ pub fn update_chunk(chunk: &mut Chunk, data: &[u8], sections: i32, upper: i32, f
         }
     }
     populate_height_map_only(chunk);
+    // (LOD-HIGH-PENDING: a core that reaches y 255 expects its high band)
+    chunk.refresh_high_pending();
     // `for (BlockEntity be : blockEntities.values()) be.clearBlockCache()`: a chest looks at its neighbours again
     for k in chunk.block_entities.key_list() {
         if let Some(mc_core::block_entity::BlockEntity::Chest(c)) = chunk.block_entities.get_mut(&k) {
@@ -392,6 +394,7 @@ pub fn apply_bands(world: &mut World, p: &mc_net::proto2::BandSections) -> Resul
     // (WG-D6: the sections hold the server's light and the client's band engine may write to them: the deep band counts as made)
     ext.meta_mut(mc_core::chunk_bands::Band::Deep).generated = true;
     populate_height_map_only(chunk);
+    chunk.refresh_high_pending();
     Ok(ChunkEvent::Bands(cx, cz, mask))
 }
 
@@ -428,6 +431,7 @@ pub fn apply_band_unload(world: &mut World, p: &mc_net::proto2::BandUnload) -> C
         ext.remove_section(sy as i32);
     }
     populate_height_map_only(chunk);
+    chunk.refresh_high_pending();
     ChunkEvent::Bands(p.chunk_x, p.chunk_z, band_mask(p.sections.iter().map(|&sy| sy as i32)))
 }
 
@@ -537,6 +541,33 @@ mod tests {
         nether.set_bounds(mc_core::worldgen_ext::WorldBounds::TALL);
         nether.insert_chunk(Chunk::empty(0, 0));
         assert!(apply_bands(&mut nether, &good).is_err());
+    }
+
+    /// LOD-HIGH-PENDING: a core packet whose top layer holds terrain leaves the column waiting for its high band; the band packet (even a light-only
+    /// section) clears it; dropping the band sets it again.
+    #[test]
+    fn a_core_reaching_the_ceiling_waits_for_its_high_band_until_it_arrives() {
+        let mut w = World::new(true);
+        w.set_bounds(mc_core::worldgen_ext::WorldBounds::TALL);
+        w.insert_chunk(Chunk::empty(0, 0));
+        w.chunk_mut(0, 0).unwrap().set_block(3, 255, 3, 1, 0, true);
+        let mut sec = mc_core::chunk::Section::new(288, true);
+        sec.sky_light.as_mut().unwrap().fill(0x77);
+        let pkt = mc_net::proto2::BandSections::build(0, 0, &[(18, &sec)], true);
+        // a band packet for another section of the column (the deep one) does not satisfy the wait
+        let deep = mc_net::proto2::BandSections::build(0, 0, &[(-1, &mc_core::chunk::Section::new(-16, true))], true);
+        assert!(apply_bands(&mut w, &deep).is_ok());
+        assert!(w.chunk(0, 0).unwrap().high_pending, "no high section yet");
+        assert!(apply_bands(&mut w, &pkt).is_ok());
+        assert!(!w.chunk(0, 0).unwrap().high_pending, "the high band arrived");
+        let un = mc_net::proto2::BandUnload { chunk_x: 0, chunk_z: 0, sections: vec![18] };
+        apply_band_unload(&mut w, &un);
+        assert!(w.chunk(0, 0).unwrap().high_pending, "the band went with the player's window: expected again");
+        // an empty column and an unloaded one never wait
+        w.insert_chunk(Chunk::empty(1, 0));
+        let pkt1 = mc_net::proto2::BandSections::build(1, 0, &[(-1, &mc_core::chunk::Section::new(-16, true))], true);
+        assert!(apply_bands(&mut w, &pkt1).is_ok());
+        assert!(!w.chunk(1, 0).unwrap().high_pending);
     }
 
     /// A server world of 2 x 2 chunks: stone below 60, a grass line, a metadata pattern and some light.
