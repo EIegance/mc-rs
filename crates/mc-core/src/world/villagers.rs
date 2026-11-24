@@ -180,6 +180,8 @@ impl World {
                 }
             }
             Goal::VoxSchedule { .. } => self.vox_goal_can_start(e, goal, ax),
+            // VOX-FUSE-TRADE: a lit creeper within the flee range wins over the trade stop (it holds the move controls at the same priority as the flee: nobody is pinned in a blast)
+            Goal::StopFollowingCustomer if self.vox.is_some() && !self.vox_menace_flee_creepers(e, 8.0).is_empty() => false,
             Goal::StopFollowingCustomer => {
                 if !(l.is_alive(e)) || l.in_water || !e.on_ground || e.damaged {
                     return false;

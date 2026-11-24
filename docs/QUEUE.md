@@ -7,17 +7,20 @@ Open rows only (a row <= ~250 chars; details live in the plan / decision file). 
 are moved verbatim to `docs/history/queue-YYYY-MM.md` by `python -I tools/scripts/queue_archive.py` (run it after each land
 batch); find an old id with `grep -n ID docs/history/queue-*.md`. Edit this file with `Read offset/limit` around the grep'd row.
 
-## TOP OF QUEUE (2026-11-21; order: bugs > perf > LOD > features; open rows only, details in the plan / decision files)
-State: main 056395f5b (COMPAT 47). Build 0.7.18 shipped; VERSION 0.7.19. civo VM unreachable since 2026-11-21 07:40 UTC (gcp only). Ledger: `U:/mcwt/reports/coord-night-notes-1111.md`.
+## TOP OF QUEUE (2026-11-24; order: bugs > perf > LOD > features; open rows only, details in the plan / decision files)
+State: main 1139cc3b5 (COMPAT 52). 0.7.19 shipped; 0.7.20 build in progress (gate #3, then package_personal.py). VMs: civo, ovh (32 vCPU, default big), oracle + akamai (overflow). gcp closed, aws gone.
 | ID | Task | Size | Agent | Status |
 |---|---|---|---|---|
-| USER-QUESTIONS | Open user answers: biome tuning (Windcut, Maple, Basalt, Terraced); LOD detail by screen resolution; Alpine Tarns turquoise water (not applied) | S | user | open |
-| WORLDGEN-0005-RENAME | When the user installs 0.7.12+ and stops the server: rename MinecraftU worldgen/versions/0005-272c1bcb39b0a419.json back to 0005-206971192855eddd.json before its first start (user asked) | S | coordinator | open (user install; check if done) |
-| ORACLE-DISK | Oracle VM (193 GB) can't hold a full preland (~96 GB a target) - prelands there die ENOSPC; grow it or use it only for oracle captures (user call) | S | user | open |
+| BUILD-0720 | Build 0.7.20 gate #3 (`land.py --full`) with gate-0720-fix a0868aaa7, vox-fuse-trade 969d46a0f, bench-siege-cost 430b43bd0; then package_personal.py | M | coordinator | running (gate #3) |
+| FLAKE-LOGINNET | oracle_loginnet c06 eofdisc last field 0 vs 1 (socket timing) failed gates #1 and #2; make the check robust | S | Sonnet | running (flake-loginnet) |
+| VOX-PLACES-P34 | Places P3/P4 (ff50ddf52, PRELAND OK): festival on heart seats, attendance by need. Open: muster not on seats, 'sick' not implemented | M | Sonnet | ready; land after the 0.7.20 gate |
+| VOX-FIGHT-LEFTOVERS | Combat bench within bands but worse than fight-3: A3/A5 dmg/k (6.0-6.2), A4/A7/A8b idle (39/66/2005). Fix or accept | M | Opus | open |
+| VOX-PLACES-P5 | Places P5 (optional, `docs/extensions/villagers/PLACES.md`) | S | Sonnet | open (optional) |
+| USER-QUESTIONS | Open user answers: biome tuning (Windcut, Maple, Basalt, Terraced); LOD detail by screen resolution; Alpine Tarns turquoise water. Biome Size seams: handled by share_draw flag (1c5240a87) | S | user | open |
+| WORLDGEN-0005-RENAME | Before the user's first 0.7.12+ server start: rename MinecraftU worldgen/versions/0005-272c1bcb39b0a419.json to 0005-206971192855eddd.json (user asked) | S | coordinator | open (check if done) |
+| ORACLE-DISK | Oracle (193 GB) is overflow only now (11-23); a full preland there still hits ENOSPC. Keep it for captures or grow it (user call) | S | user | open |
 | HDR | HDR highlights (user 11-18): not worth it unless doable well in one evening | L | user | parked (later, low) |
-| VOX-GUARD-DEFEND-2 | creepers (bows shoot, melee back off; user 11-21), masons rebuild guard-fight explosions, zombie in a house | M | Sonnet | running |
-| LOD-PT0718-B | well blocks, near shading, LOD tall grass, leaf depth 4->1 (user 11-21) | M | Sonnet | running |
-| CIVO-DOWN | civo VM unreachable (ssh+ping) since 11-21 07:40 UTC; user to check the dashboard | S | user | open |
+| LOD-PT0718-B | partly: 22b013ad8, 7f38bd288, cb9dfa8c2 landed. Open: well blocks, near shading, leaf depth 4->1 (user 11-21) | M | Sonnet | partly |
 
 ## LOD V2 (docs/extensions/lod/V2-PLAN.md + answers rounds 1-3; tech: BEST-LOD-TECH.md, LOD-TECH-2-HORIZON.md, LOD-TECH-HARDENED.md; discrete GPUs only)
 Build order (HARDENED): rig -> seams + skirts -> fast refine + T7 -> format 4 bump -> T1 morph -> T4 -> T3 -> T2 GPU mesher -> zoom / population / T5 / gate. V2-0 rig landed (batch 12).

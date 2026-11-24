@@ -110,6 +110,21 @@ pub mod ab {
     pub const BOARD: u32 = 2;
     /// Slice 2: the strike in reach at every ready blow, in front of the guard (before: every 4th tick, all round).
     pub const STRIKE: u32 = 4;
+    /// VOX-FIGHT-POLISH: the `Receive` intent (a melee monster walks into the guard's blow).
+    pub const RECEIVE: u32 = 8;
+    /// VOX-FIGHT-POLISH: a walk away from a creeper faces it (strafe).
+    pub const STRAFE: u32 = 16;
+    /// VOX-FIGHT-POLISH: a creeper that hunts a guard with no bow kit is shaken off past its follow range.
+    pub const SHAKE: u32 = 32;
+    /// VOX-FIGHT-POLISH: a swordsman holds out of an unreachable skeleton's range on its way to the village (before: cover in its range).
+    pub const HOLD: u32 = 64;
+    /// VOX-FIGHT-POLISH: no path verdict from a guard off the ground (vanilla finds no path for a mob in the air: a knock-back or the spawn tick read as
+    /// "unreachable", which dropped targets and made the board move guards).
+    pub const AIR: u32 = 128;
+    /// VOX-FIGHT-POLISH: the board reads a guard's detection range from its record, not its follow range of the moment.
+    pub const RANGE: u32 = 512;
+    /// VOX-FIGHT-POLISH: a guard standing in a doorway (fighting there, so holding no claim) keeps it: the next one waits.
+    pub const DOORWAY: u32 = 2048;
 
     #[cfg(test)]
     thread_local! {
@@ -128,6 +143,29 @@ pub mod ab {
     pub fn on(_bit: u32) -> bool {
         true
     }
+
+    #[cfg(test)]
+    thread_local! {
+        /// The bench's debug log (`FIGHT_PICK`): lines the scene trace takes.
+        pub static LOG: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// A line for the bench's trace (tests only, with `FIGHT_PICK` set).
+    #[cfg(test)]
+    pub fn log(f: impl FnOnce() -> String) {
+        if std::env::var("FIGHT_PICK").is_ok() {
+            LOG.with(|l| {
+                let mut l = l.borrow_mut();
+                if l.len() < 40 {
+                    l.push(f());
+                }
+            });
+        }
+    }
+
+    #[cfg(not(test))]
+    #[inline(always)]
+    pub fn log(_f: impl FnOnce() -> String) {}
 }
 
 /// The detection range (blocks) of a guard of `level` on duty.
@@ -199,6 +237,8 @@ pub struct CombatRt {
     pub boards: Vec<super::board::Board>,
     /// The world time the boards were last built.
     pub boards_at: i64,
+    /// Board refreshes outside the menace scan so far (the tests read it).
+    pub refreshes: u64,
 }
 
 /// A monster in a guard's box: (id, position, kind, its own target).
@@ -373,7 +413,9 @@ impl World {
     ) -> Option<u64> {
         let kit = self.vox_menace_shoots_creepers(ax);
         // (VOX-FIGHT-RB23: a guard on no board yet - the monsters came since the last scan - has the boards built now, once a tick at most)
-        if ab::on(ab::BOARD) && self.vox_board_of(e.id).is_none() && self.vox.as_ref().is_some_and(|v| v.rt.combat.boards_at != self.time) {
+        // (review 1124 #1: only for a guard the build takes in - on duty or fighting, not out on patrol, not a follower, not a warden - and at most once a
+        // scan period: a quiet village's guards are on no board, and their picks had the whole world's boards rebuilt about every tick)
+        if ab::on(ab::BOARD) && self.vox_board_of(e.id).is_none() && self.vox_board_takes(e, m, ax) && self.vox.as_ref().is_some_and(|v| self.time - v.rt.combat.boards_at >= super::menace::SCAN_EVERY) {
             self.vox_board_refresh((e.id, l.follow_range()));
         }
         let mut cands = self.vox_guard_cands(e, l, kit)?;
@@ -397,8 +439,16 @@ impl World {
                     continue;
                 }
             }
+            // (review 1124 #2: the board's bow pull beyond this guard's range - user 2026-11-23, the nearest bow guard at any distance - is taken without a path
+            // search, which cannot reach that far: the vantage walk brings the guard over and the target goal keeps it while the board does)
+            if c.assigned && kit && c.dist > l.follow_range() {
+                self.vox_vantage_mark(e.id, c.id);
+                (*nav_flag, *nav_cooldown) = (1, 0);
+                return Some(c.id);
+            }
             let (mut flag, mut cooldown) = (0, 0);
             let ok = self.track_can_target(e, l, m, nav, ax, Some(c.id), false, Some((&mut flag, &mut cooldown)));
+            ab::log(|| format!("pick t{} g{} c{} d{:.1} as{} ok{ok} fl{flag}", self.time, e.id, c.id, c.dist, c.assigned));
             if ok {
                 (*nav_flag, *nav_cooldown) = (flag, cooldown);
                 return Some(c.id);
@@ -445,6 +495,17 @@ impl World {
         ax.vil.is_valid_goal_target(x, y, z)
     }
 
+    /// VOX-FIGHT-POLISH: a path search of guard `e` now says something (it stands on the ground or swims: vanilla `canNavigate`).
+    fn vox_may_search(&mut self, e: &EntityBase, l: &LivingBase, nav: &Navigation) -> bool {
+        !ab::on(ab::AIR) || self.nav_can_update(e, l, nav)
+    }
+
+    /// Review 1124 #1: guard `e` is one the board build takes in (`vox_board_build`: on duty or fighting, not out on patrol, no patrol assignment, no door warden).
+    fn vox_board_takes(&self, e: &EntityBase, m: &MobBase, ax: &AnimalCtx) -> bool {
+        let (Some(v), Some(vox)) = (ax.vil.vox.as_deref(), self.vox.as_ref()) else { return false };
+        (v.duty == crate::vox_ext::types::duty::ON || m.attack_target.is_some()) && !self.vox_out_on_patrol(&vox.cfg, v) && !vox.rt.assign.contains_key(&e.id) && !self.vox_is_warden(e.id)
+    }
+
     /// VOX-FIGHT-RB23B: guard `g` found no path to monster `t` within the last [`UNREACH_TRIED`] ticks, and `t` has not moved `UNREACH_MON_MOVE` since.
     fn vox_unreach_tried(&self, g: u64, t: u64) -> bool {
         let Some(Entity::PathMob(o)) = self.entity_map.get(&t) else { return false };
@@ -463,7 +524,8 @@ impl World {
         };
         let Some(v) = self.vox.as_mut() else { return };
         v.rt.combat.searches += 1;
-        if flag == 2 && dist >= UNREACH_MIN_DIST {
+        // (VOX-FIGHT-POLISH: off the ground no search finds a path - vanilla `canNavigate` - so a failed one says nothing about the way: no verdict)
+        if flag == 2 && dist >= UNREACH_MIN_DIST && (e.on_ground || !ab::on(ab::AIR)) {
             let u = &mut v.rt.combat.unreach;
             if u.len() > 256 {
                 u.retain(|_, c| c.0 > now);
@@ -657,7 +719,7 @@ impl World {
             return true;
         }
         // (P19-V1, review R1: a swordsman whose chase found no path to a target it cannot strike lets it go; the pick then takes one it can reach)
-        if !is_archer(l) && nav.path.is_none() && d > CONTACT && !self.vox_vantage_marked(e.id, t) {
+        if !is_archer(l) && nav.path.is_none() && d > CONTACT && !self.vox_vantage_marked(e.id, t) && self.vox_may_search(e, l, nav) {
             let (mut flag, mut cooldown) = (0, 0);
             if !self.track_can_target(e, l, m, nav, ax, Some(t), false, Some((&mut flag, &mut cooldown))) && flag == 2 {
                 self.vox_unreach_note(e, t, d, flag);
@@ -668,7 +730,8 @@ impl World {
         // knew this target: one taken since - a blow, the pick - waits for the next board)
         let board = self.vox_board_of(e.id).and_then(|b| b.assigned(e.id).map(|a| (a, b.guards.iter().find(|g| g.id == e.id).and_then(|g| g.target))));
         if let Some((a, known)) = board {
-            if a != t && known == Some(t) && self.entity_alive(a) {
+            // (review 1124 #5: and only to one the pick would take - not one this guard found no way to and cannot see: it dropped its fight every 20 ticks)
+            if a != t && known == Some(t) && self.entity_alive(a) && (!self.vox_unreach_tried(e.id, a) || self.mob_can_see_cached(e, l, a)) {
                 if let Some(v) = self.vox.as_mut() {
                     v.rt.combat.handovers += 1;
                 }
@@ -812,7 +875,7 @@ impl World {
     /// D1: whether the path search of the pick finds no way to `a` (one search per call; a hit is rare). A mob close by (within 4 blocks) always counts as reachable.
     fn vox_attacker_unreachable(&mut self, e: &EntityBase, l: &mut LivingBase, m: &MobBase, nav: &Navigation, ax: &AnimalCtx, a: u64) -> bool {
         let Some((tx, ty, tz, ..)) = self.target_body(a) else { return false };
-        if (tx - e.x).abs() < 4.0 && (tz - e.z).abs() < 4.0 && (ty - e.y).abs() < 3.0 {
+        if (tx - e.x).abs() < 4.0 && (tz - e.z).abs() < 4.0 && (ty - e.y).abs() < 3.0 || !self.vox_may_search(e, l, nav) {
             return false;
         }
         let (mut flag, mut cooldown) = (0, 0);
@@ -910,6 +973,8 @@ impl World {
             let to = (from + DOOR_LOOKAHEAD).min(p.length.max(0) as usize);
             p.nodes.get(from..to)?.iter().copied().find(|&(x, y, z)| self.vox_door_cell(x, y, z))
         });
+        // (VOX-FIGHT-POLISH: a fighting guard finds another guard standing in that doorway - it fights there, still, so its claim lapsed: A10's two in one door)
+        let taken = door.is_some_and(|d| ab::on(ab::DOORWAY) && ax.attack_target.is_some() && self.vox_doorway_taken(e.id, d));
         let Some(vox) = self.vox.as_mut() else { return false };
         let rt = &mut vox.rt.combat;
         if rt.doors.is_empty() && door.is_none() && rt.door_wait.is_empty() {
@@ -940,6 +1005,18 @@ impl World {
             return false;
         };
         let rank = ax.vil.vox.as_deref().and_then(|v| v.guard.as_ref()).map_or(0, |g| g.rank);
+        if taken {
+            let since = match rt.door_wait.get(&e.id) {
+                Some((c, s)) if *c == d => *s,
+                _ => {
+                    rt.door_wait.insert(e.id, (d, now));
+                    now
+                }
+            };
+            if now - since < DOOR_WAIT_MAX {
+                return true;
+            }
+        }
         match rt.doors.get(&d).copied() {
             None => {
                 rt.doors.insert(d, (e.id, now));
@@ -974,6 +1051,24 @@ impl World {
                 true
             }
         }
+    }
+
+    /// VOX-FIGHT-POLISH: a guard other than `me` stands in door cell `d`.
+    fn vox_doorway_taken(&self, me: u64, d: (i32, i32, i32)) -> bool {
+        let b = Aabb::new(f64::from(d.0), f64::from(d.1), f64::from(d.2), f64::from(d.0) + 1.0, f64::from(d.1) + 2.0, f64::from(d.2) + 1.0);
+        let mut taken = false;
+        self.for_each_in_box_of(&b, section_class::MOB, |id, en| {
+            if let Entity::PathMob(o) = en {
+                taken |= id != me
+                    && !o.base.removed
+                    && o.kind == MobKind::Villager
+                    && o.vil.vox.as_deref().is_some_and(|v| v.prof == Prof::Guard && !v.bandit)
+                    && floor_d(o.base.x) == d.0
+                    && floor_d(o.base.z) == d.2
+                    && (floor_d(o.base.y) - d.1).abs() <= 1;
+            }
+        });
+        taken
     }
 
     /// A wooden door (or a gate) at the cell.

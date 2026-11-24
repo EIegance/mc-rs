@@ -485,6 +485,9 @@ impl LodView {
         self.dirty = true;
         self.stale_nodes.remove(&n);
         if self.answered.insert(n) {
+            // (M2: the server answered the re-ask of an evicted node: its sections, if it has any, are in the cache and the next plan lists them; a node it
+            // has nothing for is empty for good and must not stay "not ready" for ever, as a hole in the coarse fallback)
+            self.evicted_nodes.remove(&n);
             self.land_seq += 1;
             self.landed.insert(n, self.land_seq);
             self.touched.insert(n);
@@ -1839,9 +1842,31 @@ mod tests {
         view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
         assert!(!rec.ready.contains(&origin), "no longer ready and empty");
         assert!(rec.unready.contains(&origin));
-        // the data is back: a plan lists it, the section is meshed and the node is ready again
+        // the data is back (the ingest reports the section as changed): a plan lists it, the section is meshed and the node is ready again
         put_ground(&ing, 0, 0, 0, 0, 0, 8);
-        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, r| r.ready.contains(&origin) && r.uploads.contains(&key) && v.evicted_nodes.is_empty());
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[key], |v, r| r.ready.contains(&origin) && r.uploads.contains(&key) && !v.evicted_nodes.contains(&origin));
+    }
+
+    /// M2, with a server filling the cache: the re-ask of an evicted node is answered with nothing (it is empty for good): the node is ready again, not a hole for ever.
+    #[test]
+    fn an_evicted_node_the_server_answers_with_nothing_is_ready_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        let mut view = LodView::new(ing.store_handle());
+        view.set_gated(true);
+        let mut rec = Rec::default();
+        let p = params(150.0, None);
+        let origin = Node { level: 0, x: 0, z: 0 };
+        let key = SectionKey::new(0, 0, 0, 0, 0);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, _| v.stats().wanted_nodes > 0);
+        view.node_landed(origin);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |_, r| r.ready.contains(&origin));
+        view.note_evicted(&[key.region()], 0);
+        view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
+        assert!(!rec.ready.contains(&origin), "evicted: not ready until the server answers again");
+        assert!(view.asks(&|_| false, 10_000).iter().any(|a| a.0 == origin), "asked for again");
+        view.node_landed(origin);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, r| r.ready.contains(&origin) && !v.evicted_nodes.contains(&origin));
     }
 
     #[test]

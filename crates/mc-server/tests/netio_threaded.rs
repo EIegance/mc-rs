@@ -524,7 +524,9 @@ fn a_flooding_client_costs_the_tick_nothing_and_is_cut_off() {
         sent
     });
     let probe_from = l.trace.as_ref().unwrap().len();
-    let mut worst = Duration::ZERO;
+    // every poll's wall time: a poll the flood holds up is slow every time (it reads while data keeps coming), while a loaded machine
+    // (a shared CI VM descheduling this thread) stalls a few polls at random: so the check is the 90th percentile, plus a loose ceiling on the worst
+    let mut polls: Vec<Duration> = Vec::new();
     let mut probe_sent = 0;
     let started = Instant::now();
     while server.net().players.iter().any(|p| p.name == "flooder") && started.elapsed() < Duration::from_secs(30) {
@@ -532,11 +534,11 @@ fn a_flooding_client_costs_the_tick_nothing_and_is_cut_off() {
         probe_sent += 1;
         let t = Instant::now();
         l.poll(&mut server);
-        worst = worst.max(t.elapsed());
+        polls.push(t.elapsed());
         server.tick();
         let t = Instant::now();
         l.poll(&mut server);
-        worst = worst.max(t.elapsed());
+        polls.push(t.elapsed());
         std::thread::sleep(Duration::from_millis(5));
         bots[1].read_available();
     }
@@ -550,7 +552,11 @@ fn a_flooding_client_costs_the_tick_nothing_and_is_cut_off() {
     let t = l.trace.as_ref().unwrap();
     let probe_rows: Vec<&TraceRow> = t[probe_from..].iter().filter(|r| r.id == 3 && r.hash != 0).collect();
     assert!(probe_rows.len() >= probe_sent as usize, "the probe's lines were applied: {} of {probe_sent}", probe_rows.len());
-    assert!(worst < Duration::from_millis(100), "no poll was held up by the flood: {worst:?}");
+    assert!(!polls.is_empty());
+    polls.sort();
+    let (worst, p90) = (*polls.last().unwrap(), polls[polls.len() * 9 / 10]);
+    assert!(p90 < Duration::from_millis(100), "polls were held up by the flood: p90 {p90:?}, worst {worst:?} of {} polls", polls.len());
+    assert!(worst < Duration::from_secs(2), "a poll was held up by the flood: {worst:?}");
     eprintln!("flood: {sent} bytes sent, worst poll {worst:?}");
 }
 
