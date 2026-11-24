@@ -89,7 +89,7 @@ pub(super) struct FeatureSet {
     cache: HashMap<Key, Option<Anchor>>,
     grids: Lru<Key, Arc<FeatureGrid>>,
     /// The density grid of a chunk `(cx, cz, rows)` (the ground of the surface-class verdicts).
-    grounds: Lru<(i32, i32, i32), (Arc<Vec<f64>>, usize)>,
+    grounds: GroundCache,
     probe_cfg: Option<Arc<GenConfig>>,
     probe: Option<Box<OverworldGenerator>>,
     /// The scratch generator's carved chunks by `(cx, cz, rows per column)`.
@@ -207,6 +207,9 @@ fn put(blocks: &mut [u8], meta: &mut Option<Vec<u8>>, idx: usize, b: u8, m: u8) 
     }
 }
 
+/// The density grids of chunks (by chunk and row count) with the number of cell layers that hold data in each (WG-PERF-C).
+type GroundCache = Lru<(i32, i32, i32), (Arc<Vec<f64>>, usize)>;
+
 /// The ground y of the density column `(i, j)` of a grid of `nrows` rows, `layers` of which hold data (the cells above are air: WG-PERF-C).
 pub(super) fn column_ground(grid: &[f64], nrows: usize, layers: usize, i: usize, j: usize) -> Option<i32> {
     let col = &grid[(i * 5 + j) * nrows..][..nrows];
@@ -284,7 +287,7 @@ impl OverworldGenerator {
 
     /// The ground y at a world column on the 4-block grid (`x` and `z` multiples of 4), reading the density grid of its chunk (shared by all
     /// the verdicts through the set's ground cache).
-    fn custom_ground(&mut self, grounds: &mut Lru<(i32, i32, i32), (Arc<Vec<f64>>, usize)>, x: i32, z: i32, rows: i32) -> Option<i32> {
+    fn custom_ground(&mut self, grounds: &mut GroundCache, x: i32, z: i32, rows: i32) -> Option<i32> {
         let (cx, cz) = (x >> 4, z >> 4);
         let g = match grounds.get(&(cx, cz, rows)) {
             Some(g) => g,
