@@ -213,6 +213,10 @@ pub struct Inner {
     pub taau_in: Option<taau::TaauFrame>,
     /// ATM-7: the light shafts the client asked for the current frame (`Emu::shafts_frame`); taken by the frame's `world_end`.
     pub shafts_in: Option<crate::post::shafts::ShaftParams>,
+    /// ATM-7: frames in a row the light shafts did not run (past [`TAAU_IDLE_FRAMES`] their images and pipelines are freed, and a failed build may be tried again).
+    pub shafts_idle: u32,
+    /// ATM-7: building the light shafts' passes failed: not tried again every frame (the latch opens after [`TAAU_IDLE_FRAMES`] frames without shafts).
+    pub shafts_failed: bool,
     /// SESSION-AUDIT 1115: frames in a row the TAAU history was not used (past [`TAAU_IDLE_FRAMES`] it is freed).
     pub taau_idle: u32,
     /// Frames in a row the render-scale targets ([`Inner::world`]) were not wanted (past [`TAAU_IDLE_FRAMES`] they are freed).
@@ -255,6 +259,8 @@ impl Inner {
             taau: None,
             taau_in: None,
             shafts_in: None,
+            shafts_idle: 0,
+            shafts_failed: false,
             taau_idle: 0,
             world_idle: 0,
             msaa_idle: 0,
@@ -373,6 +379,8 @@ impl Inner {
         self.taau = None;
         self.taau_in = None;
         self.shafts_in = None;
+        self.shafts_idle = 0;
+        self.shafts_failed = false;
         self.taau_idle = 0;
         self.world_idle = 0;
         self.msaa_idle = 0;

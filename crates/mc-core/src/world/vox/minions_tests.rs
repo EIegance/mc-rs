@@ -94,6 +94,25 @@ fn only_a_master_cleric_casts_and_only_with_the_switch_on() {
 }
 
 #[test]
+fn the_casting_arms_come_down_when_the_switch_goes_off_in_the_middle_of_a_cast() {
+    let (mut w, _g, c) = scene();
+    zombie_at(&mut w, 14.5, 0.5);
+    let casting = |w: &World| matches!(w.entity_map.get(&c), Some(Entity::PathMob(m)) if m.vil.vox.as_ref().is_some_and(|v| v.flags & flag::CASTING_NOW != 0));
+    let mut t = 0;
+    while !casting(&w) {
+        run(&mut w, t, 1);
+        t += 1;
+        assert!(t < 200, "the cleric never started to cast");
+    }
+    Arc::make_mut(&mut w.vox.as_mut().unwrap().cfg).parts.summon = false;
+    for _ in 0..3 {
+        run(&mut w, t, 1);
+        t += 1;
+    }
+    assert!(!casting(&w), "the arms are down");
+}
+
+#[test]
 fn a_master_cleric_conjures_spectral_minions_when_guards_fight() {
     let (mut w, g, c) = scene();
     let z = zombie_at(&mut w, 14.5, 0.5);

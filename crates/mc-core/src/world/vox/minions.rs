@@ -189,7 +189,7 @@ impl World {
     }
 
     /// The cast is over (done or broken off): the arms come down.
-    fn vox_cast_end(&mut self, e: &EntityBase, ax: &mut AnimalCtx) {
+    pub(in crate::world) fn vox_cast_end(&mut self, e: &EntityBase, ax: &mut AnimalCtx) {
         if let Some(v) = self.vox.as_mut() {
             v.rt.minions.casting.remove(&e.id);
         }

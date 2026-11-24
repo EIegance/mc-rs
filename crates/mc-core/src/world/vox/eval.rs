@@ -137,6 +137,9 @@ impl World {
         // VOX-CLERIC-SUMMON: a master cleric conjures minions in a village fight (`minions.rs`)
         if cfg.parts.summon && ax.vil.vox.as_ref().is_some_and(|v| v.prof == Prof::Cleric) {
             self.vox_cleric_summon_tick(&cfg, e, ax);
+        } else if ax.vil.vox.as_ref().is_some_and(|v| v.flags & flag::CASTING_NOW != 0) {
+            // (the switch went off or the profession changed in the middle of a cast: the arms come down)
+            self.vox_cast_end(e, ax);
         }
         if cfg.parts.village_life && self.time % 10 == 0 {
             if ax.age < 0 && cfg.parts.work {

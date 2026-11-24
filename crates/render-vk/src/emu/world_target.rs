@@ -530,6 +530,22 @@ fn idle_tick(idle: &mut u32, wanted: bool, present: bool, in_use: bool) -> bool 
     false
 }
 
+/// One frame of the light shafts' idle count (ATM-7): a frame they ran resets it; after [`crate::emu::TAAU_IDLE_FRAMES`] frames without them a present set
+/// is to be released (`true`) and a failure latch opens (a failed build is tried again at most that often).
+fn shafts_idle_step(idle: &mut u32, failed: &mut bool, ran: bool, present: bool) -> bool {
+    if ran {
+        *idle = 0;
+        return false;
+    }
+    *idle += 1;
+    if *idle >= crate::emu::TAAU_IDLE_FRAMES {
+        *idle = 0;
+        *failed = false;
+        return present;
+    }
+    false
+}
+
 /// Frees the render-scale and multisampled targets that were not wanted for a while (the setting is off: the memory goes back), once the frames
 /// that may still read them are done (`Device::retire`). Switching the feature on again just makes them again.
 #[allow(clippy::too_many_arguments)]
@@ -716,10 +732,17 @@ impl Inner {
     /// [`world_end`] on the state at hand.
     pub fn world_end(&mut self, upscaler: Upscaler) {
         self.flush_batches();
-        let Inner { gpu, frame, world, post, taau, taau_in, taau_idle, taau_rects, shafts_in, unsup, .. } = self;
+        let Inner { gpu, frame, world, post, taau, taau_in, taau_idle, taau_rects, shafts_in, shafts_idle, shafts_failed, unsup, .. } = self;
         let (Some(gpu), Some(frame)) = (gpu.as_ref(), frame.as_mut()) else { return };
         let device = Arc::clone(&gpu.device);
         let Some(scope) = frame.world else {
+            // (no scope: the shafts did not run; the option is off, or the frame has none)
+            shafts_in.take();
+            if shafts_idle_step(shafts_idle, shafts_failed, false, post.as_ref().is_some_and(|p| p.shafts.is_some())) {
+                if let Some(z) = post.as_mut().and_then(|p| p.shafts.take()) {
+                    device.retire(move |_| drop(z));
+                }
+            }
             if frame.msaa.is_some() {
                 // a multisampled world drawn straight into the frame: ending the scope resolves it
                 frame.end_rendering(&device);
@@ -764,10 +787,13 @@ impl Inner {
         let mut depth_readable = false;
         if let (true, Some(params)) = (scope.shafts, asked) {
             let p = post.get_or_insert_with(Post::default);
-            if p.shafts.is_none() {
+            if p.shafts.is_none() && !*shafts_failed {
                 match crate::post::shafts::Shafts::new(&device) {
                     Ok(z) => p.shafts = Some(z),
-                    Err(e) => unsup.error("the light shafts passes", &e),
+                    Err(e) => {
+                        *shafts_failed = true;
+                        unsup.error("the light shafts passes", &e);
+                    }
                 }
             }
             if let Some(z) = p.shafts.as_mut() {
@@ -776,6 +802,11 @@ impl Inner {
                     Ok(()) => depth_readable = true,
                     Err(e) => unsup.error("the light shafts", &e),
                 }
+            }
+        }
+        if shafts_idle_step(shafts_idle, shafts_failed, depth_readable, post.as_ref().is_some_and(|p| p.shafts.is_some())) {
+            if let Some(z) = post.as_mut().and_then(|p| p.shafts.take()) {
+                device.retire(move |_| drop(z));
             }
         }
         let (c, cs, cd) = image_barrier(
@@ -1142,6 +1173,27 @@ mod tests {
         let mut idle = crate::emu::TAAU_IDLE_FRAMES - 1;
         assert!(!idle_tick(&mut idle, false, true, true));
         assert!(idle_tick(&mut idle, false, true, false));
+    }
+
+    #[test]
+    fn the_light_shafts_are_freed_after_the_idle_frames_and_a_failed_build_is_tried_again_only_then() {
+        let (mut idle, mut failed) = (0, false);
+        // frames with shafts never free them
+        for _ in 0..1000 {
+            assert!(!shafts_idle_step(&mut idle, &mut failed, true, true));
+        }
+        // off: freed on the TAAU_IDLE_FRAMES-th frame, once
+        failed = true;
+        for i in 1..crate::emu::TAAU_IDLE_FRAMES {
+            assert!(!shafts_idle_step(&mut idle, &mut failed, false, true), "frame {i}");
+            assert!(failed, "the latch holds meanwhile");
+        }
+        assert!(shafts_idle_step(&mut idle, &mut failed, false, true));
+        assert!(!failed, "the latch opens with it");
+        // nothing present: nothing to free
+        for _ in 0..crate::emu::TAAU_IDLE_FRAMES {
+            assert!(!shafts_idle_step(&mut idle, &mut failed, false, false));
+        }
     }
 
     #[test]
