@@ -29,7 +29,7 @@ fn instructions() -> Option<u64> {
     thread_local! { static FD: Cell<Option<i32>> = const { Cell::new(None) }; static TRIED: Cell<bool> = const { Cell::new(false) }; }
     extern "C" {
         fn syscall(num: i64, ...) -> i64;
-        fn read(fd: i32, buf: *mut u8, n: usize) -> isize;
+        fn read(fd: i32, buf: *mut std::ffi::c_void, n: usize) -> isize;
     }
     if FD.with(|f| f.get()).is_none() && !TRIED.with(|t| t.replace(true)) {
         let mut attr = [0u64; 14];
