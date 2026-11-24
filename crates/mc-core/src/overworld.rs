@@ -122,6 +122,8 @@ pub struct OverworldGenerator {
     deep_tags: Option<Box<crate::deep_gen::DeepGenerator>>,
     /// WG-PERF-C: a caller that never reads the cells below y 0 (the LOD seed sampler: the Deep is not made there) skips the deep carve of `deep_tags`.
     skip_deep_tags: bool,
+    /// WG-PERF-C (tests, benches): the formations' and custom features' ground / water reads take the whole density grid of a chunk, as before.
+    full_ground_grids: bool,
     /// WG-REGION: the regions of the config (for the fields terrain graphs read and the river styles), the valley / canyon shaping and the widest
     /// ocean distance any terrain graph reads. `None` = nothing of it is ever computed.
     regions: Option<Box<regions::RegionSet>>,
@@ -283,6 +285,7 @@ impl OverworldGenerator {
             interior,
             deep_tags,
             skip_deep_tags: false,
+            full_ground_grids: false,
             regions,
             rivers,
             ocean_cap,
@@ -353,6 +356,12 @@ impl OverworldGenerator {
 
     pub fn top(&self) -> i32 {
         self.top
+    }
+
+    /// Tests and benches: the formations' and custom features' ground and water reads take the whole density grid of a chunk (the way they did before WG-PERF-C).
+    #[doc(hidden)]
+    pub fn set_full_ground_grids(&mut self, full: bool) {
+        self.full_ground_grids = full;
     }
 
     /// Whether the deep carvers' band biome cells (world y -128 up to -1) are left out of the chunk's biome cells. For a caller that reads only the rows
@@ -712,6 +721,13 @@ impl OverworldGenerator {
     /// any column of the chunk can still be solid in are not evaluated (WG-D7): the answer is how many cell layers hold data, the rows
     /// above are `-inf` and every cell from that layer on is air. Without it the whole grid is evaluated and the layer count is `rows - 1`.
     pub(crate) fn density_grid_rows(&mut self, chunk_x: i32, chunk_z: i32, rows: i32, early_out: bool) -> (Vec<f64>, usize) {
+        self.density_grid_capped(chunk_x, chunk_z, rows, early_out, rows)
+    }
+
+    /// [`density_grid_rows`](Self::density_grid_rows) that evaluates at most the first `cap` rows (WG-PERF-C: a caller that reads the cells below some height,
+    /// the sinkholes' water test, does not pay for the rows above). The rows it evaluates hold the numbers the whole grid has (a row's density reads nothing of the
+    /// rows above it), the rest are `-inf` as with `early_out`, and the answer counts the cell layers that hold data. `cap` is clamped to `2..=rows`.
+    pub(crate) fn density_grid_capped(&mut self, chunk_x: i32, chunk_z: i32, rows: i32, early_out: bool, cap: i32) -> (Vec<f64>, usize) {
         let cells = 4i32;
         let (sx, sz) = (cells + 1, cells + 1);
         // (a wide blend kernel needs more biome cells round the 5 x 5 columns than the vanilla 2)
@@ -724,7 +740,7 @@ impl OverworldGenerator {
         // (WG-INTERIOR) the interior distance of the 5 x 5 columns, if some biome rises with it
         let dist = self.interior.as_mut().map(|it| it.columns(&mut self.biome_source, chunk_x, chunk_z));
         let ex = self.extras(&noise_biomes, margin, chunk_x.wrapping_mul(cells), chunk_z.wrapping_mul(cells), sx, sz);
-        self.height_map(&noise_biomes, margin, chunk_x.wrapping_mul(cells), 0, chunk_z.wrapping_mul(cells), sx, rows, sz, early_out, dist.as_ref().map(|d| &d[..]), &ex)
+        self.height_map(&noise_biomes, margin, chunk_x.wrapping_mul(cells), 0, chunk_z.wrapping_mul(cells), sx, rows, sz, early_out, cap, dist.as_ref().map(|d| &d[..]), &ex)
     }
 
     /// WG-REGION: the ocean distance, region fields and river inputs of the 5 x 5 columns whose first cell is `(cx, cz)` (`noise_biomes`: the grid the
@@ -897,7 +913,7 @@ impl OverworldGenerator {
     /// noise is only evaluated up to the first row from which every column of the chunk is certainly air (see [`air_rows`]), and the
     /// answer says how many cell layers that is (the rows above are `-inf`). Without `early_out` it is `sy - 1`.
     #[allow(clippy::too_many_arguments)]
-    fn height_map(&self, biomes: &[i32], margin: i32, x: i32, y: i32, z: i32, sx: i32, sy: i32, sz: i32, early_out: bool, interior: Option<&[f32]>, ex: &Extras) -> (Vec<f64>, usize) {
+    fn height_map(&self, biomes: &[i32], margin: i32, x: i32, y: i32, z: i32, sx: i32, sy: i32, sz: i32, early_out: bool, cap: i32, interior: Option<&[f32]>, ex: &Extras) -> (Vec<f64>, usize) {
         let t = &self.config.terrain;
         let horizontal = t.horizontal_scale;
         let vertical = t.vertical_scale;
@@ -906,7 +922,7 @@ impl OverworldGenerator {
         let pivot = t.sea_level as f64 / 8.0;
         let (cols, shares) = self.shape_columns(biomes, margin, x, z, sx, sz, interior, ex, &depth);
         let warp = self.shaping.as_ref().is_some_and(|sh| sh.has_y_curve());
-        let rows_eval = if early_out && !warp { self.air_rows(&cols, pivot, sy) } else { sy };
+        let rows_eval = if early_out && !warp { self.air_rows(&cols, pivot, sy) } else { sy }.min(cap.max(2)).min(sy);
         let vertical = if t.height_scale != 1.0 { vertical / t.height_scale } else { vertical };
         let main = self.main.get_region(
             None,

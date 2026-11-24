@@ -89,7 +89,7 @@ pub(super) struct FeatureSet {
     cache: HashMap<Key, Option<Anchor>>,
     grids: Lru<Key, Arc<FeatureGrid>>,
     /// The density grid of a chunk `(cx, cz, rows)` (the ground of the surface-class verdicts).
-    grounds: Lru<(i32, i32, i32), Arc<Vec<f64>>>,
+    grounds: Lru<(i32, i32, i32), (Arc<Vec<f64>>, usize)>,
     probe_cfg: Option<Arc<GenConfig>>,
     probe: Option<Box<OverworldGenerator>>,
     /// The scratch generator's carved chunks by `(cx, cz, rows per column)`.
@@ -207,10 +207,10 @@ fn put(blocks: &mut [u8], meta: &mut Option<Vec<u8>>, idx: usize, b: u8, m: u8) 
     }
 }
 
-/// The ground y of the density column `(i, j)` of a grid of `nrows` rows.
-fn column_ground(grid: &[f64], nrows: usize, i: usize, j: usize) -> Option<i32> {
+/// The ground y of the density column `(i, j)` of a grid of `nrows` rows, `layers` of which hold data (the cells above are air: WG-PERF-C).
+pub(super) fn column_ground(grid: &[f64], nrows: usize, layers: usize, i: usize, j: usize) -> Option<i32> {
     let col = &grid[(i * 5 + j) * nrows..][..nrows];
-    (0..((nrows - 1) * 8) as i32).rev().find(|&y| {
+    (0..(layers * 8) as i32).rev().find(|&y| {
         let (k, s) = ((y / 8) as usize, (y % 8) as f64 / 8.0);
         col[k] + (col[k + 1] - col[k]) * s > 0.0
     })
@@ -284,17 +284,19 @@ impl OverworldGenerator {
 
     /// The ground y at a world column on the 4-block grid (`x` and `z` multiples of 4), reading the density grid of its chunk (shared by all
     /// the verdicts through the set's ground cache).
-    fn custom_ground(&mut self, grounds: &mut Lru<(i32, i32, i32), Arc<Vec<f64>>>, x: i32, z: i32, rows: i32) -> Option<i32> {
+    fn custom_ground(&mut self, grounds: &mut Lru<(i32, i32, i32), (Arc<Vec<f64>>, usize)>, x: i32, z: i32, rows: i32) -> Option<i32> {
         let (cx, cz) = (x >> 4, z >> 4);
         let g = match grounds.get(&(cx, cz, rows)) {
             Some(g) => g,
             None => {
-                let g = Arc::new(self.density_grid_rows(cx, cz, rows, false).0);
+                // (the rows above the ones any column can still be solid in are not evaluated; the cells there are air)
+                let (grid, layers) = self.density_grid_capped(cx, cz, rows, !self.full_ground_grids, rows);
+                let g = (Arc::new(grid), layers);
                 grounds.put((cx, cz, rows), g.clone());
                 g
             }
         };
-        column_ground(&g, rows as usize, ((x & 15) >> 2) as usize, ((z & 15) >> 2) as usize)
+        column_ground(&g.0, rows as usize, g.1, ((x & 15) >> 2) as usize, ((z & 15) >> 2) as usize)
     }
 
     fn custom_biome_ok(&mut self, pl: &Placement, x: i32, z: i32) -> bool {
