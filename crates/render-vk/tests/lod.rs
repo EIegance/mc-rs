@@ -1947,3 +1947,25 @@ fn a_lowered_top_is_drawn_at_its_fill_height_by_the_vertex_shader() {
     drop(r);
     e.finish();
 }
+
+/// LOD-NODE-TABLE: Fine at RD 32 / LOD 256 wants about 20 000 ready nodes (the table held 16 384, the rest never became ready: holes); every one of them is in now,
+/// the GPU finds them again (the walk's lookup uses the same size), and past the real limit a node is refused loudly (counted and logged), never silently.
+#[test]
+fn twenty_thousand_ready_nodes_fit_the_table() {
+    let Some(e) = env() else { return };
+    let r = rig(&e);
+    for i in 0..20_000 {
+        r.lod.set_node_ready(0, i % 200, i / 200, true);
+    }
+    let (_, nodes, _) = r.lod.debug_snapshot();
+    assert_eq!((nodes.len(), r.lod.stats().nodes_refused), (20_000, 0));
+    assert!((0..20_000).all(|i| nodes.contains(0, i % 200, i / 200)));
+    for i in 20_000..cull::NODE_CAP as i32 / 2 + 100 {
+        r.lod.set_node_ready(0, i % 200, i / 200, true);
+    }
+    let (_, nodes, _) = r.lod.debug_snapshot();
+    assert_eq!(nodes.len(), cull::NODE_CAP / 2, "the table is full");
+    assert_eq!(r.lod.stats().nodes_refused, 100, "the rest are refused, counted");
+    drop(r);
+    e.finish();
+}
