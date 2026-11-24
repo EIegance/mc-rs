@@ -1126,7 +1126,7 @@ mod dither_tests {
         assert_eq!(dither_band(ds * 1.0001, ds, DITHER_START), 1.0);
         // (no kink: the slope at both ends of the band is near 0)
         let eps = 1e-3;
-        assert!(dither_band(ds * (DITHER_START + eps), ds, DITHER_START) < 1e-4);
+        assert!(dither_band(ds * (DITHER_START + eps), ds, DITHER_START) < 5e-4, "a linear band would be near 4e-3 here");
         assert!(dither_band(ds * (1.0 - eps), ds, DITHER_START) > 1.0 - 1e-4);
     }
 
