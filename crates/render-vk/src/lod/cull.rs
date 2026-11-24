@@ -92,7 +92,7 @@ pub const ROLE_FADE: u32 = 2;
 /// (`look::dither_band`, `lod.wgsl` `dither_weight`); the start is `1 / DITHER_E_MAX` of `ds`.
 pub const DITHER_START: f32 = 1.0 / DITHER_E_MAX;
 /// V2-6: the band's far end in parent error (see [`DITHER_START`]).
-pub const DITHER_E_MAX: f32 = 1.25;
+pub const DITHER_E_MAX: f32 = 1.1;
 
 /// V2-6: the band's start the walk, the cull and the lanes use: [`DITHER_START`], or `1 / e` for `MC_LOD_BAND=<e>` with `e` in (1, 4] (the A/B of the look rig and
 /// the GPU bench on one build; `MC_LOD_BAND=0` switches the band off in the client, `lod_draw::dither_wanted`).
@@ -1972,8 +1972,8 @@ mod tests {
             }
             if dither {
                 assert!(mixed > 100, "the path crosses the bands: {mixed} mixed samples");
-                // (2 blocks a step through a band 0.13 * 385.5 = 50 blocks deep: at most 0.04; a pop is 1)
-                assert!(jump <= 0.06, "a level's share jumps by {jump} in one step");
+                // (2 blocks a step through a band 0.09 * 385.5 = 35 blocks deep, smoothstep in e: at most about 0.09; a pop is 1)
+                assert!(jump <= 0.1, "a level's share jumps by {jump} in one step");
             } else {
                 assert_eq!(mixed, 0);
                 assert_eq!(jump, 1.0, "without the dither the levels switch at once");
