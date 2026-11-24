@@ -365,6 +365,10 @@ impl World {
     /// VOX: the melee hit of a guard or a bandit (a villager with a melee goal): its ATTACK_DAMAGE attribute (1 for a villager loaded
     /// from a save without one) on the target, no enchantments, thorns or knockback.
     pub(super) fn vox_villager_try_damage(&mut self, e: &EntityBase, l: &mut LivingBase, target: u64) -> bool {
+        // (review 1124 #3, user rule 2026-11-21: never the sword on a creeper - whatever the hand holds when a creeper walks into reach)
+        if self.vox.is_some() && matches!(self.entity_map.get(&target), Some(Entity::PathMob(o)) if o.kind == MobKind::Creeper) {
+            return false;
+        }
         let amount = l.attack_damage_value().unwrap_or(1.0) as f32;
         let attacker = Attacker { id: e.id, x: e.x, y: e.y, z: e.z, player: false, living: true, looting: 0 };
         let hit = self.mob_deal_damage(attacker, target, amount);

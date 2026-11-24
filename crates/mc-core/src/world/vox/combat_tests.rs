@@ -370,7 +370,7 @@ fn voxcombat_guards_pass_a_door_in_single_file() {
     assert!(cleared.is_some(), "the guards got in and killed both zombies\n{trace}");
 }
 
-fn ctx(m: &crate::entity::PathMob) -> AnimalCtx {
+pub(super) fn ctx(m: &crate::entity::PathMob) -> AnimalCtx {
     AnimalCtx { kind: MobKind::Villager, age: m.age, in_love: 0, attack_target: None, safe_fall: 3, tame: m.tame.clone(), vil: m.vil.clone(), witch_aggressive: false, dmd: None, hunter: false, hunt_cd: std::cell::Cell::new(0) }
 }
 
@@ -416,7 +416,7 @@ fn voxcombat_a_guard_outside_the_village_lookup_keeps_its_watch_and_its_gear() {
 }
 
 /// A guard's live state for the single-rule tests: its body, living and mob parts, navigation and context.
-fn parts(w: &World, id: u64) -> (EntityBase, LivingBase, MobBase, Navigation, AnimalCtx) {
+pub(super) fn parts(w: &World, id: u64) -> (EntityBase, LivingBase, MobBase, Navigation, AnimalCtx) {
     let Some(Entity::PathMob(m)) = w.entity_map.get(&id) else { panic!("a mob") };
     // (on the ground: a path search from a guard that has not landed yet finds nothing)
     let mut base = m.base.clone();

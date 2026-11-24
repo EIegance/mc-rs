@@ -192,7 +192,8 @@ impl World {
         let range = l.follow_range();
         let (tx, ty, tz, ..) = self.target_body(t).expect("an alive target has a body");
         let (dx, dy, dz) = (e.x - tx, e.y - ty, e.z - tz);
-        if dx * dx + dy * dy + dz * dz > range * range {
+        // (VOX review 1124 #2: a guard keeps the threat its village's board pulls it to beyond its range; it was dropped and taken again every 3 ticks)
+        if dx * dx + dy * dy + dz * dz > range * range && !(self.vox.is_some() && self.vox_board_of(e.id).and_then(|b| b.assigned(e.id)) == Some(t)) {
             return false;
         }
         // Dynamic Mob Difficulty (design 4.2): a target of a tracking level is kept `tracking.memory-ticks` instead of 60 unseen ticks,

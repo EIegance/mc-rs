@@ -120,7 +120,8 @@ pub fn assign(threats: &[Threat], guards: &[BGuard], prev: &[(u64, u64)], unreac
             return false;
         }
         if bow_need(t) {
-            // (a creeper or a monster only a bow reaches: a guard with a kit, at any distance in the board, no path needed: the nearest is pulled)
+            // (a creeper or a monster only a bow reaches: a guard with a kit, at any distance in the board, no path needed: the nearest is pulled; review 1124 #2:
+            // the pick takes it beyond the guard's range without a search and the target goal keeps it while the board does)
             return g.kit;
         }
         flat(g.pos, t.pos) <= g.range && !unreach(g.id, t.id)
@@ -131,7 +132,11 @@ pub fn assign(threats: &[Threat], guards: &[BGuard], prev: &[(u64, u64)], unreac
     let mut on: Vec<Option<usize>> = guards
         .iter()
         .map(|g| {
-            let tgt = g.target.and_then(|t| threats.iter().position(|x| x.id == t)).filter(|&ti| g.kit || !bow_need(&threats[ti]));
+            // (review 1124 #7: a bow-only verdict is another guard's search: a swordsman that did not fail its own keeps its target; a creeper never)
+            let tgt = g.target.and_then(|t| threats.iter().position(|x| x.id == t)).filter(|&ti| {
+                let x = &threats[ti];
+                g.kit || x.kind != MobKind::Creeper && (!x.bow_only || !unreach(g.id, x.id))
+            });
             if tgt.is_some_and(|ti| at_feet(g, &threats[ti])) {
                 return tgt;
             }
@@ -242,9 +247,17 @@ impl World {
                         // (a guard on duty or fighting; one out on its patrol is its leader's)
                         if v.duty == duty::ON || o.mob.attack_target.is_some() {
                             let bow = o.living.equipment[0].as_ref().is_some_and(|s| s.id == super::fletcher::BOW);
-                            let range = match me {
-                                Some((m, r)) if m == id => r,
-                                _ => o.living.follow_range(),
+                            // (VOX-FIGHT-POLISH: the range the guard's tick sets - `vox_guard_range` - read from its record: a board built before that tick, as
+                            // the first one of a fresh guard, gave the vanilla 16 blocks and sent the guards to the near side first)
+                            let range = if !super::combat::ab::on(super::combat::ab::RANGE) {
+                                match me {
+                                    Some((m, r)) if m == id => r,
+                                    _ => o.living.follow_range(),
+                                }
+                            } else if super::duty::duty_applies(&cfg, v) && v.duty != duty::ON {
+                                super::guards::OFF_DUTY_RANGE
+                            } else {
+                                super::combat::detect_range(v.level)
                             };
                             cands.push((id, p, v.flags & flag::ARCHER != 0, bow, o.mob.attack_target, range, self.vox_out_on_patrol(&cfg, v)));
                         }
@@ -310,6 +323,13 @@ impl World {
     /// The boards built now, outside the menace scan (a guard's pick found itself on none): the same box per village, monsters only. `me`: the picking guard
     /// and its detection range.
     pub(in crate::world) fn vox_board_refresh(&mut self, me: (u64, f64)) {
+        // (review 1124 #6: no menace scan, no boards)
+        if !self.vox_menace_on() {
+            return;
+        }
+        if let Some(v) = self.vox.as_mut() {
+            v.rt.combat.refreshes += 1;
+        }
         let mut mons: Vec<VillageMons> = Vec::new();
         for &a in &self.villages.list {
             let v = &self.villages.arena[a];
@@ -339,7 +359,12 @@ impl World {
         if !super::combat::ab::on(super::combat::ab::BOARD) {
             return None;
         }
-        self.vox.as_ref()?.rt.combat.boards.iter().find(|b| b.guards.iter().any(|g| g.id == id))
+        let c = &self.vox.as_ref()?.rt.combat;
+        // (review 1124 #6: a board older than a scan period is no board: the scan stopped - the guards part switched off live)
+        if self.time - c.boards_at > super::menace::SCAN_EVERY {
+            return None;
+        }
+        c.boards.iter().find(|b| b.guards.iter().any(|g| g.id == id))
     }
 }
 
@@ -365,6 +390,19 @@ mod tests {
         assert_eq!((of(10), of(11), of(12)), (1, 1, 1), "one each: {a:?}");
         // the west zombie nearest the folk took the guard nearest to it
         assert_eq!(a.iter().find(|x| x.1 == 11).map(|x| x.0), Some(2));
+    }
+
+    #[test]
+    fn review_1124_a_swordsman_keeps_a_target_another_guards_search_called_bow_only() {
+        // (#7) the skeleton is bow-only from another guard's failed search; guard 1 reached it itself: it keeps it
+        let mut s = t(10, 3.0, 99.0);
+        s.kind = MobKind::Skeleton;
+        s.bow_only = true;
+        let mut a = g(1, 0.0);
+        a.target = Some(10);
+        assert_eq!(assign(&[s.clone()], &[a.clone()], &[], |_, _| false), vec![(1, 10)]);
+        // its own search failed: no longer its threat
+        assert!(assign(&[s], &[a], &[], |gg, tt| gg == 1 && tt == 10).is_empty());
     }
 
     #[test]

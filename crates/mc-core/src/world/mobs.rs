@@ -3624,6 +3624,10 @@ impl World {
             }
             self.vox_ensure_damage(l, ax);
             self.vox_guard_range(e, l, ax);
+            // (review 1124 #4: a guard with no target whose schedule goal does not run - no place free, a customer - still steps out of a lit fuse)
+            if ax.attack_target.is_none() && !g.active.iter().any(|&i| matches!(g.goals[i].1, Goal::VoxSchedule { .. })) {
+                self.vox_fuse_step_out(e, l, nav, ax);
+            }
             // VOX AI-7: a villager inside a fence keeps the gates (also in vanilla wander)
             let errand = ax.vil.vox_errand;
             self.vox_gate_pass_tick(e, nav, errand);
@@ -3654,7 +3658,12 @@ impl World {
             // AnimalEntity.mobAiTick
             ax.in_love = 0;
         }
+        let yaw0 = e.yaw;
         Self::move_control_tick(e, l, mv, l.speed_attribute(), &mut m.jump_active);
+        if ax.kind == MobKind::Villager && self.vox.is_some() {
+            // VOX-FIGHT-POLISH: a guard's walk out of a creeper's way faces the creeper (strafe); else no sideways speed, as vanilla never gives a villager one
+            self.vox_strafe(e, l, yaw0, (mv.x, mv.z));
+        }
         Self::look_control_tick(e, l, look, nav.is_done());
         l.jumping = m.jump_active;
         m.jump_active = false;
