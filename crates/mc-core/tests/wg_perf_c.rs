@@ -200,27 +200,6 @@ fn wg_perf_c_bench_on_request() {
             }
         }
 
-        // #7: the Deep's band cells of the overworld chunks (a deep carver with a band biome), carved for nothing by a caller that never reads y < 0
-        if want("7") {
-            use mc_worldgen_config::{ExtraCarver, ExtraKind};
-            for (name, kinds) in [("1-carver", vec![ExtraKind::Cheese]), ("8-carvers", vec![ExtraKind::Cheese, ExtraKind::Noodles, ExtraKind::Sheets, ExtraKind::Tubes, ExtraKind::Rifts, ExtraKind::Geode, ExtraKind::Recipe, ExtraKind::FluidZone])] {
-                let mut c = GenConfig::vanilla(BaseKind::VanillaDefault);
-                c.deep.enabled = true;
-                c.deep.carvers.extra = kinds
-                    .iter()
-                    .map(|&k| {
-                        let mut e = ExtraCarver::new(k, true);
-                        e.band_biome = Some(41);
-                        e
-                    })
-                    .collect();
-                let bounds = WorldBounds::TALL;
-                let (mut full, mut skip) = (gen_of(5, &c, bounds, false), gen_of(5, &c, bounds, false));
-                skip.set_skip_deep_tags(true);
-                ab(&format!("7 deep-tags {name}"), rounds, |r| chunks_hash(&mut full, 8 * r as i32), |r| chunks_hash(&mut skip, 8 * r as i32), ("with-deep-carve", "skipped"));
-            }
-        }
-
         // #8: chunks of the presets with formations, whole grids against early-out / capped grids
         if want("8") {
             let ids: Vec<&str> = mc_worldgen_config::preset_ids().chain(mc_worldgen_config::LEGACY_PRESET_IDS).collect();
