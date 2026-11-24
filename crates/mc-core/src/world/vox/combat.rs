@@ -123,6 +123,8 @@ pub mod ab {
     pub const AIR: u32 = 128;
     /// VOX-FIGHT-POLISH: a monster on its way to a villager, just past the leash, is on the board (the guard waits for it).
     pub const COMING: u32 = 256;
+    /// VOX-FIGHT-POLISH: the board reads a guard's detection range from its record, not its follow range of the moment.
+    pub const RANGE: u32 = 512;
 
     #[cfg(test)]
     thread_local! {

@@ -245,9 +245,17 @@ impl World {
                         // (a guard on duty or fighting; one out on its patrol is its leader's)
                         if v.duty == duty::ON || o.mob.attack_target.is_some() {
                             let bow = o.living.equipment[0].as_ref().is_some_and(|s| s.id == super::fletcher::BOW);
-                            let range = match me {
-                                Some((m, r)) if m == id => r,
-                                _ => o.living.follow_range(),
+                            // (VOX-FIGHT-POLISH: the range the guard's tick sets - `vox_guard_range` - read from its record: a board built before that tick, as
+                            // the first one of a fresh guard, gave the vanilla 16 blocks and sent the guards to the near side first)
+                            let range = if !super::combat::ab::on(super::combat::ab::RANGE) {
+                                match me {
+                                    Some((m, r)) if m == id => r,
+                                    _ => o.living.follow_range(),
+                                }
+                            } else if super::duty::duty_applies(&cfg, v) && v.duty != duty::ON {
+                                super::guards::OFF_DUTY_RANGE
+                            } else {
+                                super::combat::detect_range(v.level)
                             };
                             cands.push((id, p, v.flags & flag::ARCHER != 0, bow, o.mob.attack_target, range, self.vox_out_on_patrol(&cfg, v)));
                         }
