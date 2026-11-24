@@ -3393,19 +3393,7 @@ impl ChunkSource {
             big_oaks: HashMap::new(),
             decorating: std::collections::HashSet::new(),
             load_order: Vec::new(),
-            structures: [
-                crate::structure::StartKind::Mineshaft,
-                crate::structure::StartKind::Village,
-                crate::structure::StartKind::Stronghold,
-                crate::structure::StartKind::Temple,
-            ]
-            .into_iter()
-            .map(|k| {
-                let mut f = crate::structure::StructureFeature::from_config(k, &config.structures);
-                f.apply_custom_biomes(&config);
-                Some(f)
-            })
-            .collect(),
+            structures: Self::config_structures(&config),
             config,
             gen_stamp: None,
             pack_custom: None,
@@ -3423,6 +3411,29 @@ impl ChunkSource {
             #[cfg(feature = "perf-layer")]
             prefetch_last: None,
         }
+    }
+
+    /// The structure features a new source of `config` starts with (mineshaft, village, stronghold, temple; no start made yet).
+    fn config_structures(config: &crate::gen_config::GenConfig) -> Vec<Option<crate::structure::StructureFeature>> {
+        [
+            crate::structure::StartKind::Mineshaft,
+            crate::structure::StartKind::Village,
+            crate::structure::StartKind::Stronghold,
+            crate::structure::StartKind::Temple,
+        ]
+        .into_iter()
+        .map(|k| {
+            let mut f = crate::structure::StructureFeature::from_config(k, &config.structures);
+            f.apply_custom_biomes(config);
+            Some(f)
+        })
+        .collect()
+    }
+
+    /// Not vanilla (LOD V2-7, the populated near seed land): the structure state of a new source again: no start, no piece placed yet (a scratch world
+    /// that makes one region after another must not carry the starts, the settled village heights and the start map's order of an earlier region over).
+    pub(crate) fn reset_structures(&mut self) {
+        self.structures = Self::config_structures(&self.config);
     }
 
     /// ST-4: the custom structures of the world's content packs (`None` = vanilla). The village feature uses the village pieces among them; the
