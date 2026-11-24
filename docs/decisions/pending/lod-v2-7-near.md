@@ -10,7 +10,8 @@ Decisions (closest to the spec):
   (then every population that writes into a region chunk has ran), big-oak state (D31) cleared per region. A first version kept one walking window per
   worker: its output depended on the worker's history (a level-1 node disagreed with its own level-0 child, tests caught it). Regions are shared by all
   workers (process cache, 8 regions ~64 MB, LRU) and the worker that made one puts its other listed nodes at once (`Sampler::take_extras`).
-- **Setting `lod_seed_populate` "Accurate Near Trees"** (Distant Terrain, needs `lod_seed`, Live). **Default ON = coordinator default, user to confirm.**
+- **Setting `lod_seed_populate` "Accurate Near Trees"** (Distant Terrain in the game; in the launcher / Server Manager tree on a new sub-page
+  Distant Terrain > Terrain From Seed with `lod_seed` and `lod_seed_threads`, the page held twelve; needs `lod_seed`, Live). **Default ON = coordinator default, user to confirm.**
   Added because the cost is over the plan's 2 ms a chunk line: OVH VM 2.3-2.6 ms a chunk (region 147-156 ms: ores 33, caves 25, terrain 21-24, surface 13,
   springs 12, light 11, height map 10). Off = today's statistical near land (test `the_setting_off_is_the_statistical_near_land`). Live: the near
   levels (0-1) of the other setting carry their own stamp (`stamp ^ NEAR_STATS_STAMP` when off), the source restarts and the view asks the answered
