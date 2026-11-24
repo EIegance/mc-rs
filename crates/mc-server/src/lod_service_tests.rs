@@ -133,8 +133,22 @@ fn hello(s: &mut Stage, distance: u16) -> lc::ToClient {
     caps.unwrap()
 }
 
-/// Asks for nodes and collects everything the server answers until each node has its end or `Same`.
+/// Ticks until the service has imported the save: a node asked for while its region is still being read is answered from what the store has after
+/// `WAIT_TICKS` ticks (by design: a server tick is 50 ms), and these tests tick every 2 ms, so a loaded machine (a slow import) gets an empty
+/// column (`Same`) for a node whose sections are only a moment away. One tick first: the import is planned in the first tick after the Hello.
+fn settle(s: &mut Stage) {
+    tick(s);
+    assert!(tick_until(s, 90, |s| s.server.net().lod_idle()), "the import of the save finished");
+}
+
+/// [`ask_now`] once the save is imported.
 fn ask(s: &mut Stage, nodes: &[(lc::Node, u32)]) -> Vec<lc::ToClient> {
+    settle(s);
+    ask_now(s, nodes)
+}
+
+/// Asks for nodes and collects everything the server answers until each node has its end or `Same`.
+fn ask_now(s: &mut Stage, nodes: &[(lc::Node, u32)]) -> Vec<lc::ToClient> {
     say(s, lc::ToServer::Want { dim: 0, nodes: nodes.to_vec() });
     let want: HashSet<lc::Node> = nodes.iter().map(|n| n.0).collect();
     let mut seen: HashSet<lc::Node> = HashSet::new();
