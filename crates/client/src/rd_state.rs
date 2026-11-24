@@ -52,6 +52,17 @@ pub fn view_preset(preset: i32, custom: Option<i32>) -> i32 {
     custom.map_or(preset, crate::gfx_options::preset_of)
 }
 
+/// LOD-SKY: the preset the sky reads while the distant terrain reaches `lod_extent` blocks (`None`: no LOD drawn): the nearer-to-Far of the
+/// real render distance's preset and the one of the LOD's reach. `None` is `preset` itself, so nothing changes with the LOD off.
+pub fn lod_sky_preset(preset: i32, lod_extent: Option<f32>) -> i32 {
+    lod_extent.map_or(preset, |e| preset.min(crate::gfx_options::preset_of((e / 16.0) as i32)))
+}
+
+/// LOD-SKY: `vanilla` eased to `sky` by `ease` (0..1); at 0 exactly `vanilla`.
+pub fn blend_preset(vanilla: i32, sky: i32, ease: f32) -> f32 {
+    vanilla as f32 + (sky - vanilla) as f32 * ease.clamp(0.0, 1.0)
+}
+
 /// `GameOptions::render_distance_blocks`: `256 >> preset` blocks, or `16 *` the custom chunks.
 pub fn distance_blocks(preset: i32, custom: Option<i32>) -> i32 {
     custom.map_or(256 >> preset, |c| c * 16)
@@ -90,6 +101,30 @@ mod tests {
         let off = |x: i32, z: i32| (-3..=9).contains(&x) && (-8..=8).contains(&z);
         assert_eq!(axis_runs_min(off, 0, 0, 32), 3);
         assert_eq!(axis_runs_min(off, 2, 0, 32), 5);
+    }
+
+    #[test]
+    fn lod_sky_preset_is_far_over_the_distant_land_and_vanilla_without_it() {
+        // LOD off: every render distance keeps its own preset (vanilla parity)
+        for rd in 1..=32 {
+            let p = crate::gfx_options::preset_of(rd);
+            assert_eq!(lod_sky_preset(p, None), p, "rd {rd}, LOD off");
+        }
+        // LOD on, land out to 1024 blocks: rd 2-7 (Tiny, Short) and 8-15 (Normal) get Far; rd 16+ is Far already
+        for rd in [2, 3, 4, 5, 6, 7, 8, 12, 15, 16, 32] {
+            assert_eq!(lod_sky_preset(crate::gfx_options::preset_of(rd), Some(1024.0)), 0, "rd {rd}, LOD 1024");
+        }
+        // a short LOD reach never makes the sky farther than the land: 96 blocks (6 chunks) is Short, 130 is Normal, and a preset already
+        // nearer to Far than the reach stays
+        assert_eq!(lod_sky_preset(3, Some(96.0)), 2);
+        assert_eq!(lod_sky_preset(3, Some(130.0)), 1);
+        assert_eq!(lod_sky_preset(1, Some(96.0)), 1);
+        assert_eq!(lod_sky_preset(0, Some(96.0)), 0);
+        // the eased colour preset: exactly vanilla at 0, the sky preset at 1
+        assert_eq!(blend_preset(2, 0, 0.0), 2.0);
+        assert_eq!(blend_preset(2, 0, 1.0), 0.0);
+        assert_eq!(blend_preset(2, 0, 0.5), 1.0);
+        assert_eq!(blend_preset(1, 1, 0.7), 1.0);
     }
 
     #[test]
