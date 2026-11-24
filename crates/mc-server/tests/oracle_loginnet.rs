@@ -29,6 +29,31 @@ struct Bot {
     lost: bool,
 }
 
+/// The time a wait of the bot may still take (`LoginBot`'s milliseconds). A gap between two looks at the clock longer than a poll can take (the VM
+/// stopped the thread, a disk write of the server's tick stalled) is not counted beyond [`Budget::MAX_GAP`]: the server's own clocks (the 2 s of a
+/// close, `close_at`) run in wall time and only move on a poll, so a wait that a stall of seconds used up without a poll after the server's deadline
+/// read "the stream is still open" where the original's bot (which never stalls) saw it end (the flake of case c06).
+struct Budget {
+    left: Duration,
+    last: Instant,
+    polls_at: u64,
+}
+
+impl Budget {
+    const MAX_GAP: Duration = Duration::from_millis(200);
+
+    fn new(ms: u64, polls_at: u64) -> Budget {
+        Budget { left: Duration::from_millis(ms), last: Instant::now(), polls_at }
+    }
+
+    /// Takes the time since the last look off the budget (at most [`Self::MAX_GAP`] plus one `pace` sleep).
+    fn charge(&mut self, now: Instant, pace: u64) {
+        let gap = now.saturating_duration_since(self.last).min(Self::MAX_GAP + Duration::from_millis(pace));
+        self.left = self.left.saturating_sub(gap);
+        self.last = now;
+    }
+}
+
 struct Replay {
     run: common::Run,
     listener: Listener,
@@ -69,18 +94,18 @@ impl Replay {
         std::thread::sleep(Duration::from_millis(self.pace));
     }
 
-    /// Whether a wait that began at `polls_at` with deadline `end` is over. The login timeout of the server counts 600 polls, not time, and the
-    /// bot's waits are milliseconds: where a 1 ms sleep takes 15 ms (Windows) or the PC is busy, the time runs out before the polls are made. So a
-    /// wait lasts until the time is up and `MIN_POLLS` polls were made.
-    fn expired(&self, end: Instant, polls_at: u64) -> bool {
+    /// Whether a wait with the budget `b` is over: its time is used up and `MIN_POLLS` polls were made. The login timeout of the server counts 600
+    /// polls, not time, and the bot's waits are milliseconds: where a 1 ms sleep takes 15 ms (Windows) or the PC is busy, the time runs out before the
+    /// polls are made. So a wait lasts until the time is up and `MIN_POLLS` polls were made.
+    fn expired(&self, b: &mut Budget) -> bool {
         const MIN_POLLS: u64 = 700;
-        Instant::now() > end && self.polls - polls_at >= MIN_POLLS
+        b.charge(Instant::now(), self.pace);
+        b.left.is_zero() && self.polls - b.polls_at >= MIN_POLLS
     }
 
     /// Waits (polling the listener) until `n` bytes are buffered past `pos`, the stream ends or `ms` pass.
     fn need(&mut self, n: usize, ms: u64) -> bool {
-        let end = Instant::now() + Duration::from_millis(ms);
-        let polls_at = self.polls;
+        let mut budget = Budget::new(ms, self.polls);
         loop {
             {
                 let b = self.cur_bot();
@@ -103,7 +128,7 @@ impl Replay {
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                 Err(_) => b.eof = true,
             }
-            if self.expired(end, polls_at) {
+            if self.expired(&mut budget) {
                 let b = self.cur_bot();
                 return b.buf.len() >= b.pos + n;
             }
@@ -240,9 +265,8 @@ impl Replay {
 
     /// `LoginBot.expectEof`.
     fn expect_eof(&mut self, ms: u64) -> Vec<Token> {
-        let end = Instant::now() + Duration::from_millis(ms);
-        let polls_at = self.polls;
-        while !self.cur_bot().eof && !self.expired(end, polls_at) {
+        let mut budget = Budget::new(ms, self.polls);
+        while !self.cur_bot().eof && !self.expired(&mut budget) {
             self.pump();
             let b = self.cur_bot_mut();
             let mut tmp = [0u8; 4096];
@@ -258,10 +282,9 @@ impl Replay {
 
     /// `LoginBot.expectDisconnectIn`: reads until the stream ends; whether a disconnect packet with `reason` was among the bytes.
     fn expect_disconnect_in(&mut self, reason: &str, ms: u64) -> Vec<Token> {
-        let end = Instant::now() + Duration::from_millis(ms);
-        let polls_at = self.polls;
+        let mut budget = Budget::new(ms, self.polls);
         let mut all = self.cur_bot().buf.clone();
-        while !self.cur_bot().eof && !self.expired(end, polls_at) {
+        while !self.cur_bot().eof && !self.expired(&mut budget) {
             self.pump();
             let b = self.cur_bot_mut();
             let mut tmp = [0u8; 8192];
@@ -368,8 +391,15 @@ fn replay_golden(golden: &str) {
                 }
                 ("con", "count") => {
                     let want = r.v(2).i() as usize;
-                    let end = Instant::now() + Duration::from_secs(5);
-                    while rp.run.server.net().players.len() != want && Instant::now() < end {
+                    let mut budget = Budget::new(5000, rp.polls);
+                    loop {
+                        if rp.run.server.net().players.len() == want {
+                            break;
+                        }
+                        budget.charge(Instant::now(), rp.pace);
+                        if budget.left.is_zero() {
+                            break;
+                        }
                         rp.pump();
                     }
                     assert_eq!(rp.run.server.net().players.len(), want, "players in the game (line {})", r.line);
@@ -443,4 +473,22 @@ fn replay_golden(golden: &str) {
 
 fn listener_port(l: &Listener) -> u16 {
     l.local_port()
+}
+
+/// The wait budget does not count a stall (a thread the VM stopped for seconds) as time spent: the c06 flake of the 2 s close.
+#[test]
+fn a_stall_is_not_counted_as_waited_time() {
+    let t0 = Instant::now();
+    let mut b = Budget { left: Duration::from_millis(5000), last: t0, polls_at: 0 };
+    // an ordinary poll: its time is spent
+    b.charge(t0 + Duration::from_millis(2), 1);
+    assert_eq!(b.left, Duration::from_millis(4998));
+    // a stall of 4 s between two looks costs no more than a MAX_GAP and a pace sleep
+    b.charge(t0 + Duration::from_millis(4002), 1);
+    assert_eq!(b.left, Duration::from_millis(4998 - 201));
+    // the budget never goes below zero
+    for k in 0..100u64 {
+        b.charge(t0 + Duration::from_secs(10 + k), 1);
+    }
+    assert!(b.left.is_zero());
 }
