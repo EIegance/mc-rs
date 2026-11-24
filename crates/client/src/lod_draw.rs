@@ -95,7 +95,7 @@ mod real {
     }
 
     /// What the GPU walk reads of a plan.
-    /// V2-6 (user answer 6: the level crossfade always): the level hand-over is a dithered complementary crossfade, on with the Fade-In option (the renderer's gate).
+    /// V2-6 (user answer 6: the level crossfade always): the level hand-over is a dithered complementary crossfade, sized by the Level Blend slider alone (Terrain Fade-In is the birth fade only).
     /// `MC_LOD_DITHER=0` (the hard switch, no birth fade either) or `MC_LOD_BAND=0` (the band alone off) are the A/B of the look rig.
     fn dither_wanted() -> bool {
         static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

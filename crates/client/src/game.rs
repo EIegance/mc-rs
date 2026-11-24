@@ -4397,8 +4397,13 @@ impl Game {
                     match plan {
                         crate::fog_options::FogPlan::Vanilla => {
                             // (the distant terrain: the fog starts at 75 % of its distance, PLAN section 5 `lod_fog` Far)
-                            let start = if lod_fog.is_some() { var10 * (0.25 + 0.5 * lod_ease) } else { var10 * 0.25 };
-                            if mode >= 0 && !thick && var10 > 0.0 && crate::vk_backend::fog_curve_active() && crate::smooth_sky::enabled() {
+                            // (`lod_fog`: Far is that; Scaled keeps vanilla's start at a quarter of the distance, moved out with the end; Off moves the fog out of the world)
+                            let (start, end) = if lod_fog.is_some() { crate::lod_cfg::fog_range(crate::lod_cfg::params().fog, var10, lod_ease) } else { (var10 * 0.25, var10) };
+                            if end != var10 {
+                                gl::Fogf(gl::FOG_START, start);
+                                gl::Fogf(gl::FOG_END, end);
+                                rec = (crate::terrain_sink::FogKind::Linear, start, end, 0.0);
+                            } else if mode >= 0 && !thick && var10 > 0.0 && crate::vk_backend::fog_curve_active() && crate::smooth_sky::enabled() {
                                 // (SMOOTH-SKIES, not vanilla: vanilla's ramp, eased into full fog over its last part: no corner at the world's far edge)
                                 crate::smooth_sky::apply(start / var10);
                                 gl::Fogi(gl::FOG_MODE, crate::fog_options::GL_FOG_MODE_CURVE as i32);
