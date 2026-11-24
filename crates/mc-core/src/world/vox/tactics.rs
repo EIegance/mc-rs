@@ -79,6 +79,8 @@ pub const EVADE_HOLD: f64 = 3.0;
 /// monster is within this many blocks (flat) and out of reach, at most [`RECEIVE_MAX`] ticks in a row.
 pub const RECEIVE: f64 = 3.5;
 pub const RECEIVE_MAX: i64 = 30;
+/// Blocks a tick the monster must come on at the guard for the hold.
+pub const RECEIVE_CLOSING: f64 = 0.03;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Stance {
@@ -528,7 +530,9 @@ impl World {
             let d = (o.base.x - e.x).hypot(o.base.z - e.z);
             let w = f64::from(e.width) * 2.0;
             let reach = (w * w + f64::from(o.base.width)).sqrt();
-            (d > reach && d <= RECEIVE && (o.base.y - e.y).abs() < 1.0).then_some(())
+            // (it walks at the guard: its own motion, not the gap - a monster thrown back by a blow is followed up, not waited for)
+            let closing = d > 0.0 && (o.base.velocity_x * (e.x - o.base.x) + o.base.velocity_z * (e.z - o.base.z)) / d >= RECEIVE_CLOSING;
+            (d > reach && d <= RECEIVE && closing && (o.base.y - e.y).abs() < 1.0).then_some(())
         })()
         .is_some();
         let Some(f) = self.vox.as_mut().and_then(|v| v.rt.tactics.fights.get_mut(&e.id)) else { return false };
