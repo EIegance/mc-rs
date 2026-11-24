@@ -644,8 +644,47 @@ mod live {
         }
     }
 
+    /// The time the original server may still take to get ready, charged by the looks at the clock: a gap between two looks longer than a wait
+    /// can take (the VM stopped the thread while a build ran beside the test) counts at most [`Self::MAX_GAP`], so a stall of minutes does not
+    /// use the budget up (the flake of the land check: 180 s of wall time on a loaded VM). `HARD_CAP` is the wall time after which a server that
+    /// never says anything is given up on all the same.
+    struct Budget {
+        left: Duration,
+        last: Instant,
+    }
+
+    impl Budget {
+        const MAX_GAP: Duration = Duration::from_millis(400);
+        const HARD_CAP: Duration = Duration::from_secs(20 * 60);
+
+        fn charge(&mut self) {
+            let now = Instant::now();
+            self.left = self.left.saturating_sub(now.saturating_duration_since(self.last).min(Self::MAX_GAP));
+            self.last = now;
+        }
+    }
+
+    /// How a start of the original ended.
+    enum Started {
+        Ready(Original),
+        /// The port was taken before the server bound it (the test's `free_port` is free only until something else on the machine takes it).
+        PortTaken,
+    }
+
+    /// Starts the original on a free port, and again on another one when the port was taken (up to 5 times); the port it listens on.
+    fn start_original(dir: &Path) -> Option<(Original, u16)> {
+        for attempt in 1..=5 {
+            let port = free_port();
+            match start_original_on(dir, port)? {
+                Started::Ready(o) => return Some((o, port)),
+                Started::PortTaken => eprintln!("(the original could not bind port {port}, attempt {attempt}: another port)"),
+            }
+        }
+        panic!("the original server could not bind a port in 5 attempts");
+    }
+
     /// The original's dedicated server (`vendor-private/1.6.4/server.jar` on `tools/jdk/zulu8`), offline, flat, with the test's MOTD.
-    fn start_original(dir: &Path, port: u16) -> Option<Original> {
+    fn start_original_on(dir: &Path, port: u16) -> Option<Started> {
         let root = root();
         let jar = root.join("vendor-private/1.6.4/server.jar");
         let java = root.join("tools/jdk/zulu8/bin").join(if cfg!(windows) { "java.exe" } else { "java" });
@@ -680,24 +719,43 @@ mod live {
                 }
             });
         }
+        drop(tx);
         let o = Original(child, rx);
-        let t = Instant::now();
+        let start = Instant::now();
+        let mut budget = Budget { left: Duration::from_secs(180), last: start };
+        let mut seen: Vec<String> = Vec::new();
         loop {
             match o.1.recv_timeout(Duration::from_millis(200)) {
-                Ok(line) if line.contains("Done (") => break,
-                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(_) => panic!("the original server ended before it was ready"),
+                Ok(line) if line.contains("Done (") => return Some(Started::Ready(o)),
+                Ok(line) => {
+                    let taken = line.contains("FAILED TO BIND") || line.contains("already running on that port");
+                    seen.push(line);
+                    if taken {
+                        return Some(Started::PortTaken);
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                // (both output streams closed: the process ended; a bind failure is told above, in the lines that came before)
+                Err(_) => {
+                    if seen.iter().any(|l| l.contains("BIND") || l.contains("Address already in use")) {
+                        return Some(Started::PortTaken);
+                    }
+                    panic!("the original server ended before it was ready: {seen:?}");
+                }
             }
-            assert!(t.elapsed() < Duration::from_secs(180), "the original server did not get ready");
+            budget.charge();
+            assert!(
+                !budget.left.is_zero() && start.elapsed() < Budget::HARD_CAP,
+                "the original server did not get ready (last output: {:?})",
+                &seen[seen.len().saturating_sub(5)..]
+            );
         }
-        Some(o)
     }
 
     #[test]
     fn the_client_reads_the_original_server_and_mc_serve_alike() {
         let dir = tempfile::tempdir().unwrap();
-        let port = free_port();
-        let Some(_original) = start_original(dir.path(), port) else { return };
+        let Some((_original, port)) = start_original(dir.path()) else { return };
         let mut a = Fields::default();
         let t = Instant::now();
         poll(&format!("127.0.0.1:{port}"), &mut a, TIMEOUT).expect("the original answers");
