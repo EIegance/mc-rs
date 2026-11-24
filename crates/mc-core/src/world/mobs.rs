@@ -3624,6 +3624,10 @@ impl World {
             }
             self.vox_ensure_damage(l, ax);
             self.vox_guard_range(e, l, ax);
+            // (review 1124 #4: a guard with no target whose schedule goal does not run - no place free, a customer - still steps out of a lit fuse)
+            if ax.attack_target.is_none() && !g.active.iter().any(|&i| matches!(g.goals[i].1, Goal::VoxSchedule { .. })) {
+                self.vox_fuse_step_out(e, l, nav, ax);
+            }
             // VOX AI-7: a villager inside a fence keeps the gates (also in vanilla wander)
             let errand = ax.vil.vox_errand;
             self.vox_gate_pass_tick(e, nav, errand);

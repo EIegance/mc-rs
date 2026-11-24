@@ -237,6 +237,8 @@ pub struct CombatRt {
     pub boards: Vec<super::board::Board>,
     /// The world time the boards were last built.
     pub boards_at: i64,
+    /// Board refreshes outside the menace scan so far (the tests read it).
+    pub refreshes: u64,
 }
 
 /// A monster in a guard's box: (id, position, kind, its own target).
@@ -411,7 +413,9 @@ impl World {
     ) -> Option<u64> {
         let kit = self.vox_menace_shoots_creepers(ax);
         // (VOX-FIGHT-RB23: a guard on no board yet - the monsters came since the last scan - has the boards built now, once a tick at most)
-        if ab::on(ab::BOARD) && self.vox_board_of(e.id).is_none() && self.vox.as_ref().is_some_and(|v| v.rt.combat.boards_at != self.time) {
+        // (review 1124 #1: only for a guard the build takes in - on duty or fighting, not out on patrol, not a follower, not a warden - and at most once a
+        // scan period: a quiet village's guards are on no board, and their picks had the whole world's boards rebuilt about every tick)
+        if ab::on(ab::BOARD) && self.vox_board_of(e.id).is_none() && self.vox_board_takes(e, m, ax) && self.vox.as_ref().is_some_and(|v| self.time - v.rt.combat.boards_at >= super::menace::SCAN_EVERY) {
             self.vox_board_refresh((e.id, l.follow_range()));
         }
         let mut cands = self.vox_guard_cands(e, l, kit)?;
@@ -487,6 +491,12 @@ impl World {
     /// VOX-FIGHT-POLISH: a path search of guard `e` now says something (it stands on the ground or swims: vanilla `canNavigate`).
     fn vox_may_search(&mut self, e: &EntityBase, l: &LivingBase, nav: &Navigation) -> bool {
         !ab::on(ab::AIR) || self.nav_can_update(e, l, nav)
+    }
+
+    /// Review 1124 #1: guard `e` is one the board build takes in (`vox_board_build`: on duty or fighting, not out on patrol, no patrol assignment, no door warden).
+    fn vox_board_takes(&self, e: &EntityBase, m: &MobBase, ax: &AnimalCtx) -> bool {
+        let (Some(v), Some(vox)) = (ax.vil.vox.as_deref(), self.vox.as_ref()) else { return false };
+        (v.duty == crate::vox_ext::types::duty::ON || m.attack_target.is_some()) && !self.vox_out_on_patrol(&vox.cfg, v) && !vox.rt.assign.contains_key(&e.id) && !self.vox_is_warden(e.id)
     }
 
     /// VOX-FIGHT-RB23B: guard `g` found no path to monster `t` within the last [`UNREACH_TRIED`] ticks, and `t` has not moved `UNREACH_MON_MOVE` since.
@@ -713,7 +723,8 @@ impl World {
         // knew this target: one taken since - a blow, the pick - waits for the next board)
         let board = self.vox_board_of(e.id).and_then(|b| b.assigned(e.id).map(|a| (a, b.guards.iter().find(|g| g.id == e.id).and_then(|g| g.target))));
         if let Some((a, known)) = board {
-            if a != t && known == Some(t) && self.entity_alive(a) {
+            // (review 1124 #5: and only to one the pick would take - not one this guard found no way to and cannot see: it dropped its fight every 20 ticks)
+            if a != t && known == Some(t) && self.entity_alive(a) && (!self.vox_unreach_tried(e.id, a) || self.mob_can_see_cached(e, l, a)) {
                 if let Some(v) = self.vox.as_mut() {
                     v.rt.combat.handovers += 1;
                 }

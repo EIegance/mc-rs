@@ -654,6 +654,15 @@ impl World {
         true
     }
 
+    /// Review 1124 #4: the step out of a lit fuse for a guard whose schedule goal does not run (`mobs.rs`, the villager hooks): `vox_fight_idle_tick` runs only
+    /// at the top of that goal's tick.
+    pub(in crate::world) fn vox_fuse_step_out(&mut self, e: &EntityBase, l: &LivingBase, nav: &mut Navigation, ax: &AnimalCtx) -> bool {
+        if self.vox.is_none() || !super::combat::is_guard(ax) {
+            return false;
+        }
+        self.vox_menace_backoff(e, l, nav, ax, true).is_some()
+    }
+
     /// The cell a guard watches from after a fight (`vox_fight_idle_tick`), while its watch runs.
     pub(in crate::world) fn vox_tactics_watch_cell(&self, id: u64) -> Option<(i32, i32, i32)> {
         let t = self.vox.as_ref()?.rt.tactics.fights.get(&id)?;

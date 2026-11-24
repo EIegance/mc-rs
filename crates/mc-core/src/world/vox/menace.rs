@@ -175,7 +175,14 @@ impl World {
     /// The scan (`vox_tick`, every `SCAN_EVERY` ticks): the creepers in the villages, the infested houses and their alerts.
     pub(in crate::world) fn vox_menace_tick(&mut self) {
         let now = self.time;
-        if now % SCAN_EVERY != 0 || !self.vox_menace_on() {
+        if now % SCAN_EVERY != 0 {
+            return;
+        }
+        if !self.vox_menace_on() {
+            // (review 1124 #6: no scan, no boards)
+            if let Some(v) = self.vox.as_mut() {
+                v.rt.combat.boards.clear();
+            }
             return;
         }
         let mut creepers: Vec<Creeper> = Vec::new();

@@ -120,8 +120,9 @@ pub fn assign(threats: &[Threat], guards: &[BGuard], prev: &[(u64, u64)], unreac
             return false;
         }
         if bow_need(t) {
-            // (a creeper or a monster only a bow reaches: a guard with a kit, at any distance in the board, no path needed: the nearest is pulled)
-            return g.kit;
+            // (a creeper or a monster only a bow reaches: a guard with a kit, no path needed: the nearest is pulled. Review 1124 #2: within its detection range -
+            // beyond it the pick took it and the target goal dropped it again every 3 ticks, a path search each time)
+            return g.kit && flat(g.pos, t.pos) <= g.range;
         }
         flat(g.pos, t.pos) <= g.range && !unreach(g.id, t.id)
     };
@@ -131,7 +132,11 @@ pub fn assign(threats: &[Threat], guards: &[BGuard], prev: &[(u64, u64)], unreac
     let mut on: Vec<Option<usize>> = guards
         .iter()
         .map(|g| {
-            let tgt = g.target.and_then(|t| threats.iter().position(|x| x.id == t)).filter(|&ti| g.kit || !bow_need(&threats[ti]));
+            // (review 1124 #7: a bow-only verdict is another guard's search: a swordsman that did not fail its own keeps its target; a creeper never)
+            let tgt = g.target.and_then(|t| threats.iter().position(|x| x.id == t)).filter(|&ti| {
+                let x = &threats[ti];
+                g.kit || x.kind != MobKind::Creeper && (!x.bow_only || !unreach(g.id, x.id))
+            });
             if tgt.is_some_and(|ti| at_feet(g, &threats[ti])) {
                 return tgt;
             }
@@ -318,6 +323,13 @@ impl World {
     /// The boards built now, outside the menace scan (a guard's pick found itself on none): the same box per village, monsters only. `me`: the picking guard
     /// and its detection range.
     pub(in crate::world) fn vox_board_refresh(&mut self, me: (u64, f64)) {
+        // (review 1124 #6: no menace scan, no boards)
+        if !self.vox_menace_on() {
+            return;
+        }
+        if let Some(v) = self.vox.as_mut() {
+            v.rt.combat.refreshes += 1;
+        }
         let mut mons: Vec<VillageMons> = Vec::new();
         for &a in &self.villages.list {
             let v = &self.villages.arena[a];
@@ -347,7 +359,12 @@ impl World {
         if !super::combat::ab::on(super::combat::ab::BOARD) {
             return None;
         }
-        self.vox.as_ref()?.rt.combat.boards.iter().find(|b| b.guards.iter().any(|g| g.id == id))
+        let c = &self.vox.as_ref()?.rt.combat;
+        // (review 1124 #6: a board older than a scan period is no board: the scan stopped - the guards part switched off live)
+        if self.time - c.boards_at > super::menace::SCAN_EVERY {
+            return None;
+        }
+        c.boards.iter().find(|b| b.guards.iter().any(|g| g.id == id))
     }
 }
 
@@ -373,6 +390,31 @@ mod tests {
         assert_eq!((of(10), of(11), of(12)), (1, 1, 1), "one each: {a:?}");
         // the west zombie nearest the folk took the guard nearest to it
         assert_eq!(a.iter().find(|x| x.1 == 11).map(|x| x.0), Some(2));
+    }
+
+    #[test]
+    fn review_1124_a_creeper_goes_to_a_kit_guard_only_within_its_range() {
+        // (#2) a creeper 50 blocks from the only bow guard (range 44): nobody, not a take-and-drop every 3 ticks
+        let mut c = t(10, 50.0, 99.0);
+        c.kind = MobKind::Creeper;
+        let mut bow = g(1, 0.0);
+        bow.kit = true;
+        assert!(assign(&[c.clone()], &[bow.clone()], &[], |_, _| false).is_empty());
+        bow.pos[0] = 10.0;
+        assert_eq!(assign(&[c], &[bow], &[], |_, _| false), vec![(1, 10)]);
+    }
+
+    #[test]
+    fn review_1124_a_swordsman_keeps_a_target_another_guards_search_called_bow_only() {
+        // (#7) the skeleton is bow-only from another guard's failed search; guard 1 reached it itself: it keeps it
+        let mut s = t(10, 3.0, 99.0);
+        s.kind = MobKind::Skeleton;
+        s.bow_only = true;
+        let mut a = g(1, 0.0);
+        a.target = Some(10);
+        assert_eq!(assign(&[s.clone()], &[a.clone()], &[], |_, _| false), vec![(1, 10)]);
+        // its own search failed: no longer its threat
+        assert!(assign(&[s], &[a], &[], |gg, tt| gg == 1 && tt == 10).is_empty());
     }
 
     #[test]
