@@ -54,6 +54,8 @@ pub enum PageId {
     Fixes,
     /// Distant Terrain (LOD; a hub page, Video > Fog, Sky & Clouds is full and so is Video): the switch, the distance, the detail, the fade, the fog and the cache.
     DistantTerrain,
+    /// Distant Terrain > Terrain From Seed (V2-7: the page held twelve): the seed switch, its threads and Accurate Near Trees.
+    DistantSeed,
     /// Shine (SHINE, `docs/extensions/shine/PLAN.md`): the emissive glow, the coloured block light and the masked bloom.
     Shine,
     /// Atmosphere (ATM, `docs/extensions/studio/BIOME-ATMOSPHERE-PLAN.md`): the master switch, the particles and the fog of a world's biome profiles (Particles holds twelve).

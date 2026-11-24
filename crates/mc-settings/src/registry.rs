@@ -36,6 +36,7 @@ pub static PAGES: &[Page] = &[
     page(Details, "Details", Some(Video), "Details..."),
     page(Fixes, "Fixes", Some(Video), "Fixes..."),
     page(DistantTerrain, "Distant Terrain", None, "Distant Terrain..."),
+    page(DistantSeed, "Terrain From Seed", Some(DistantTerrain), "Terrain From Seed..."),
     page(Shine, "Shine", None, "Shine..."),
     page(Atmosphere, "Atmosphere", None, "Atmosphere..."),
     // (Frame Rate is a button of the hub, two clicks from Options: the cap, the limiter and the Video Settings slider)
@@ -936,24 +937,24 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Disk space for the distant terrain you have seen; the oldest regions are dropped when it is full.")
         .at(U::Performance, "Chunk Loading").cost(C::NoCost),
     // SEEDGEN-LOD (docs/extensions/lod/SEEDGEN-LOD-PLAN.md): the client makes the distant terrain it has no real data for from the world's seed
-    tog("lod_seed", DistantTerrain, "Terrain From Seed", "on", Live)
+    tog("lod_seed", DistantSeed, "Terrain From Seed", "on", Live)
         .store()
         .vk()
         .needs("lod")
         .hint("Makes distant unvisited terrain from the world's seed on spare processor threads; off shows only land you have seen.")
         .at(U::Graphics, "Distant Terrain").cost(C::MediumCost),
-    ends(slider("lod_seed_threads", DistantTerrain, "Seed Terrain Threads", 1, 16, 1, "", "0", Live), Some(End::Auto), None)
+    ends(slider("lod_seed_threads", DistantSeed, "Seed Terrain Threads", 1, 16, 1, "", "0", Live), Some(End::Auto), None)
         .store()
         .vk()
         .needs("lod_seed")
         .hint("Processor threads that make distant terrain from the seed; Auto uses a quarter of your cores, from 1 to 6.")
         .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
     // LOD v2 V2-7 (docs/decisions/pending/lod-v2-7-near.md): the near seed land from the world's own population (coordinator default on, user to confirm)
-    tog("lod_seed_populate", DistantTerrain, "Accurate Near Trees", "on", Live)
+    tog("lod_seed_populate", DistantSeed, "Accurate Near Trees", "on", Live)
         .store()
         .vk()
         .needs("lod_seed")
-        .hint("Grows the trees, ponds and villages of unvisited land near you where the world will really have them; uses more processor time. Off places them by chance.")
+        .hint("Grows the trees, ponds and villages of unseen land near you where the world will have them; off places them by chance.")
         .at(U::Graphics, "Distant Terrain").cost(C::MediumCost),
     // ---- Shine (docs/extensions/shine/PLAN.md): emissive glow, coloured light and masked bloom; slice 1 is the glow ----
     tog("shine_emissive", Shine, "Emissive Glow", "off", Live)
