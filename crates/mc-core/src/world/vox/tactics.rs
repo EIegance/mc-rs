@@ -81,6 +81,8 @@ pub const RECEIVE: f64 = 3.5;
 pub const RECEIVE_MAX: i64 = 30;
 /// Blocks a tick the monster must come on at the guard for the hold.
 pub const RECEIVE_CLOSING: f64 = 0.03;
+/// No hold with another monster of the board within this many blocks of the guard.
+pub const RECEIVE_CROWD: f64 = 5.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Stance {
@@ -529,6 +531,10 @@ impl World {
             }
             // (only for the blow that kills: in a trade of blows both land, but the one that kills first leaves the other none)
             if f64::from(o.living.health) > l.attack_damage_value().unwrap_or(1.0) {
+                return None;
+            }
+            // (alone with it: in a crowd, standing still is standing among the others' blows)
+            if self.vox_board_of(e.id).is_some_and(|b| b.threats.iter().any(|x| x.id != t && (x.pos[0] - e.x).hypot(x.pos[2] - e.z) <= RECEIVE_CROWD)) {
                 return None;
             }
             let d = (o.base.x - e.x).hypot(o.base.z - e.z);
