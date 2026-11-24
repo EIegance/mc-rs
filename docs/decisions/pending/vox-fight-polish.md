@@ -22,6 +22,15 @@ prints per-seed lines, `FIGHT_HIT` / `FIGHT_FAC` / `FIGHT_PICK` / `FIGHT_FROM` /
 7. **A doorway with a guard in it is taken** (DOORWAY): a guard fighting in a doorway holds no claim (it is not walking); the next one waited for nobody
    (A10 jam 4 with 5.). The next guard waits (`DOOR_WAIT_MAX` still caps it).
 
+Post-land review fixes (`U:/mcwt/reports/review-combat-rebuild-1124.md`; tests `fight_polish_tests.rs`, `board.rs` review_1124_*):
+#1 the pick's board refresh only for a guard the build takes in (on duty/fighting, no patrol, no follower, no warden), once a scan period (counter `refreshes`);
+#2 the review's option (b), not (a): the user rule pulls the nearest bow guard at any distance, so the pick takes an assigned bow-need threat beyond the
+guard's range without a path search (vantage walk) and `track_should_continue` keeps a board-assigned target past the follow range; #3 no villager blow on
+a creeper (`vox_villager_try_damage`); #4 a target-less guard whose schedule goal does not run steps out of a lit fuse (`vox_fuse_step_out`, villager hooks);
+#5 the handover goes only to an assigned threat the pick would take (not unreach-tried and unseen); #6 boards cleared when the scan stops, a board older
+than a scan period is none, no refresh with the scan off; #7 a swordsman keeps a target another guard's search called bow-only unless its own failed.
+Not done: review #8-#10 (low).
+
 Tried and dropped: a "coming" rule (monsters just past the leash on the board): no effect once 6. was in.
 Still worse than the pre-rebuild table: A3 dmg/k 5.6 -> 6.2; A4 idle 3 -> 39; A5 dmg/k 5.6 -> 6.0; A7 idle 30 -> 66 (the shake hold); A8b idle 1517 -> 2005
 (the swordsman's near cover); A11 clear 210 (rb23b) -> 227 (fight-3: 253). Not attributed further.
