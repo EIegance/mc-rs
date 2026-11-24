@@ -214,29 +214,35 @@ fn placesfix_r3_chest_cells_keep_off_a_hanging_bell() {
     }
 }
 
-/// R4: a villager whose work goal runs on through the gather hour (its commitment) takes no seat of the heart with the pick that runs every 10 ticks, and keeps the seat
-/// of its station.
+/// R4: a villager whose work goal runs on through the gather hour (its commitment) takes no seat of the gathering (the heart's, or the ring's of a village with no
+/// area) with the pick that runs every 10 ticks, and keeps the seat of its station.
 #[test]
-fn placesfix_r4_a_pick_the_running_goal_overrides_takes_no_heart_seat() {
-    let (mut w, ids) = town(6, Prof::Unemployed, |i| (-6.5 + i as f64 * 2.5, 12.5));
-    let id = ids[0];
-    let job = (12, 61, -12);
-    put(&mut w, job.0, job.1, job.2, 58, 0);
-    edit(&mut w, id, |v| {
-        v.prof = Prof::Librarian;
-        v.job = Some([job.0, job.1, job.2]);
-    });
-    set_time(&mut w, 24_000 + 9_300);
-    let (e, v) = base_of(&w, id);
-    let ax = ctx(&w, id, v);
-    let seat = w.vox_goto(&e, &ax, PHASE_WORK, job).expect("a cell beside the station");
-    assert_eq!(w.place_of(id).map(|h| h.0.kind), Some(Kind::Station));
-    for k in 0..6 {
-        set_time(&mut w, 24_000 + 9_300 + 10 * k);
-        let goal = Goal::VoxSchedule { phase: PHASE_WORK, target: job, goto: seat, repath: 0, crop: None, task: 10 + 10 * k as i32 };
-        let keep = w.vox_goal_continue(&e, &goal, &ax);
-        assert!(keep, "the work goal runs on (its commitment)");
-        assert_eq!(w.place_of(id).map(|h| h.0.kind), Some(Kind::Station), "pick {k}: the running goal's seat is kept, no heart seat is taken");
+fn placesfix_r4_a_pick_the_running_goal_overrides_takes_no_gathering_seat() {
+    for work in [false, true] {
+        let (mut w, ids) = town(6, Prof::Unemployed, |i| (-6.5 + i as f64 * 2.5, 12.5));
+        let mut cfg = (*w.vox.as_ref().unwrap().cfg).clone();
+        cfg.parts.work = work;
+        w.vox.as_mut().unwrap().cfg = std::sync::Arc::new(cfg);
+        let id = ids[0];
+        let job = (12, 61, -12);
+        put(&mut w, job.0, job.1, job.2, 58, 0);
+        edit(&mut w, id, |v| {
+            v.prof = Prof::Librarian;
+            v.job = Some([job.0, job.1, job.2]);
+        });
+        let t0 = 24_000 + 10_000;
+        set_time(&mut w, t0);
+        let (e, v) = base_of(&w, id);
+        let ax = ctx(&w, id, v);
+        let seat = w.vox_goto(&e, &ax, PHASE_WORK, job).expect("a cell beside the station");
+        assert_eq!(w.place_of(id).map(|h| h.0.kind), Some(Kind::Station));
+        for k in 0..6 {
+            set_time(&mut w, t0 + 10 * k);
+            let goal = Goal::VoxSchedule { phase: PHASE_WORK, target: job, goto: seat, repath: 0, crop: None, task: 10 + 10 * k as i32 };
+            let keep = w.vox_goal_continue(&e, &goal, &ax);
+            assert!(keep, "work {work}: the work goal runs on (its commitment)");
+            assert_eq!(w.place_of(id).map(|h| h.0.kind), Some(Kind::Station), "work {work}, pick {k}: the running goal's seat is kept, no gathering seat is taken");
+        }
     }
 }
 
