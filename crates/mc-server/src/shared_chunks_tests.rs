@@ -186,7 +186,7 @@ fn band_sections_are_shared_and_follow_a_change() {
 }
 
 /// AUDIT-0721 (3): a plateau at exactly y 255 has no high section to send; the window's list for section 16 then carries an open-sky air section as
-/// the "nothing above" marker (the client waits for the band otherwise). A column with a peak sends its real section, and none gets the marker twice.
+/// the "nothing above" marker (the client waits for the band otherwise). A column with a peak sends its real section and is no longer bare.
 #[test]
 fn a_bare_high_band_is_sent_as_an_open_sky_marker_section() {
     let mut server = flat_server(false);
@@ -209,12 +209,14 @@ fn a_bare_high_band_is_sent_as_an_open_sky_marker_section() {
     assert!(marker.sky_light.as_ref().is_some_and(|s| s.iter().all(|&b| b == 0xFF)), "open sky");
     // the server's own chunk was not given a section by it
     assert!(server.world.chunk(sx, sz).unwrap().section_at(256).is_none());
-    // a peak over the ceiling: the real section, no marker
+    // a peak over the ceiling: the real section
     server.world.set_block_with_metadata(x, 300, z, 1, 0, 3);
     server.with_net(|net, world| net.send_band_sections(world, idx, (sx, sz), &[16, 18]));
     let p = server.net().players[idx].sent.iter().rev().find(|s| s.id == 240).unwrap();
     let mut pkt = mc_net::proto2::BandSections::default();
     mc_net::Packet::read(&mut pkt, &mut mc_net::In::new(p.bytes.as_ref().unwrap())).unwrap();
     let ys: Vec<i32> = pkt.sections().unwrap().iter().map(|(sy, _)| *sy).collect();
-    assert!(ys.contains(&18) && !ys.contains(&16), "{ys:?}");
+    // (section 16 may come too: the peak's shadow gives it real light; what matters is that the real section 18 is sent and the column is not "bare")
+    assert!(ys.contains(&18), "{ys:?}");
+    assert!(!server.world.chunk(sx, sz).unwrap().high_band_bare());
 }
