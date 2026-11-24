@@ -18,7 +18,8 @@ A metric passes at <= 1.5 x its noise floor (T against T2).
 LOD-V2 V2-0 adds the seam-fault metrics (docs/extensions/lod/V2-PLAN.md section 3) and the refine clock:
            blue    thin light-blue runs on the water side of a water / terrain border (`blue_outline`: the pale outline round shallows, fault 2)
            gaps    = `streak_terrain`: dark 1-3 px lines on terrain (fault 3: the slits at sand terraces); water streaks = fault 1
-           level step  mean |dY| across the edges between two drawn levels (`level_step`, from the debug-view-1 picture) / beside them (the tier steps, L6)
+           level step  mean |dY| across the edges between two drawn levels (`level_step`, from the debug-view-1 picture) / beside them (the tier steps, L6): LEGACY, ~95 % of it
+                       is top-vs-side face shading inside one level; `level_step2` classifies by hue, counts top|top pairs only, skips the fog (needs the debug-6 picture)
            ttd     seconds from joining until the drawn detail stops changing (`ttd_from_log`, the `[lod-ttd]` lines of MC_LOD_LOG)
 """
 import math
@@ -321,6 +322,97 @@ def level_step(L, D1, codes, thresh=24):
     return (across / n, beside / n, n) if n else (None, None, 0)
 
 
+# the debug-1 colours of lod.wgsl `level_color` and the face shades of `shade_of` (top, sides 0.8 / 0.6, bottom)
+LEVEL_COLORS = [(0.2, 0.8, 0.2), (0.9, 0.9, 0.1), (1.0, 0.5, 0.1), (0.9, 0.1, 0.1), (0.8, 0.2, 0.8), (0.2, 0.4, 1.0), (0.1, 0.9, 0.9), (1.0, 1.0, 1.0)]
+FACE_SHADES = (1.0, 0.8, 0.6, 0.5)
+_CLASS_CACHE = {}
+
+
+def classify_level(rgb, tol=10):
+    """(level, shade index) of a debug-1 pixel, or None: the nearest `level colour x face shade` (the debug view multiplies the level colour by the face shade, so
+    the HUE names the level and the brightness ratio the face: shade index 0 = a top face). A pixel further than `tol` per channel from every pair (an anti-aliased
+    edge, sky, a real chunk) is None."""
+    if rgb in _CLASS_CACHE:
+        return _CLASS_CACHE[rgb]
+    best, best_err = None, tol + 1
+    for lv, c in enumerate(LEVEL_COLORS):
+        for si, sh in enumerate(FACE_SHADES):
+            err = max(abs(rgb[k] - c[k] * sh * 255.0) for k in range(3))
+            if err < best_err:
+                best, best_err = (lv, si), err
+    _CLASS_CACHE[rgb] = best
+    return best
+
+
+def level_step2(L, D1, codes, D6=None, fog_start=None, tol=10):
+    """The level-border step, fixed (LOD-BORDER-METRIC; the old `level_step` counted face folds inside one level: the debug-1 colour is level x face shade).
+    A border is a pair of neighbouring pixels of two different levels that are BOTH top faces (shade 1.0), the sample either side of it is that level's top too, all six
+    samples (x-4d .. x+5d) lie in the distant-terrain mask and, when `D6` (the debug-6 distance picture) and `fog_start` (blocks) are given, none of the four nearest is in
+    the fog ramp (distance >= fog_start). Per pair of levels (fine, coarse): n, mean |dY| across / beside, the signed mean (coarse - fine) dY across it.
+    Returns {'pairs': {(fine, coarse): (n, across, beside, signed)}, 'n', 'across', 'beside', 'signed', 'fogged' (candidate pairs skipped for fog)};
+    across / beside / signed None without a border."""
+    yr = L.y_rows()
+    w, h = L.w, L.h
+    cls = []
+    rgb = D1.rgb
+    for y in range(h):
+        row = rgb[y * w * 3:(y + 1) * w * 3]
+        crow = codes[y]
+        cls.append([classify_level((row[3 * x], row[3 * x + 1], row[3 * x + 2])) if crow[x] != NONE else None for x in range(w)])
+    dist = None
+    if D6 is not None and fog_start is not None:
+        d6 = D6.rgb
+
+        def dist(x, y):
+            o = (y * w + x) * 3
+            return ((d6[o] << 8) | d6[o + 1]) / 64.0
+    acc = {}
+    fogged = 0
+    for y in range(8, h - 8):
+        for x in range(8, w - 8):
+            a = cls[y][x]
+            if a is None or a[1] != 0:
+                continue
+            for dx, dy in ((1, 0), (0, 1)):
+                b = cls[y + dy][x + dx]
+                if b is None or b[1] != 0 or b[0] == a[0]:
+                    continue
+                s_in, s_out = cls[y - dy][x - dx], cls[y + 2 * dy][x + 2 * dx]
+                if s_in is None or s_in != a or s_out is None or s_out != b:
+                    continue
+                if any(codes[y + k * dy][x + k * dx] == NONE for k in (-4, 5)):
+                    continue
+                if dist is not None and max(dist(x + k * dx, y + k * dy) for k in (-1, 0, 1, 2)) >= fog_start:
+                    fogged += 1
+                    continue
+                fine_is_a = a[0] < b[0]
+                yin, yout = yr[y - dy][x - dx], yr[y + 2 * dy][x + 2 * dx]
+                y_fine, y_coarse = (yin, yout) if fine_is_a else (yout, yin)
+                across = abs(yout - yin)
+                beside = (abs(yin - yr[y - 4 * dy][x - 4 * dx]) + abs(yr[y + 5 * dy][x + 5 * dx] - yout)) / 2
+                r = acc.setdefault((min(a[0], b[0]), max(a[0], b[0])), [0, 0.0, 0.0, 0.0])
+                r[0] += 1
+                r[1] += across
+                r[2] += beside
+                r[3] += y_coarse - y_fine
+    pairs = {k: (v[0], v[1] / v[0], v[2] / v[0], v[3] / v[0]) for k, v in sorted(acc.items())}
+    n = sum(v[0] for v in pairs.values())
+    if not n:
+        return {"pairs": pairs, "n": 0, "across": None, "beside": None, "signed": None, "fogged": fogged}
+    return {"pairs": pairs, "n": n, "across": sum(v[0] * v[1] for v in pairs.values()) / n, "beside": sum(v[0] * v[2] for v in pairs.values()) / n,
+            "signed": sum(v[0] * v[3] for v in pairs.values()) / n, "fogged": fogged}
+
+
+def format_step2(r):
+    """The report lines of a `level_step2` result (one overall, one per level pair)."""
+    if not r["n"]:
+        return ["no unfogged top-to-top level border in this picture" + (f" ({r['fogged']} candidate pairs in the fog)" if r["fogged"] else "")]
+    out = [f"top|top level borders (unfogged): {r['n']} pairs, |dY| across / beside {r['across']:.2f} / {r['beside']:.2f}: excess {r['across'] - r['beside']:+.2f}, signed (coarse - fine) {r['signed']:+.2f} ({r['fogged']} more skipped in the fog)"]
+    for (f, c), (n, a, b, sg) in r["pairs"].items():
+        out.append(f"    L{f}|L{c}: {n} pairs, across / beside {a:.2f} / {b:.2f}: excess {a - b:+.2f}, signed {sg:+.2f}")
+    return out
+
+
 def ttd_from_log(text, settle=3, hz=20.0):
     """The time-until-sharp from the `[lod-ttd] age A bt B wanted W waiting N queued Q resident R uploads U` lines of a run with MC_LOD_LOG (one a second):
     the age (seconds after joining) of the first line from which the plan has nothing left to wait for (waiting 0, queued 0, nodes wanted) and the upload
@@ -563,6 +655,46 @@ def selftest():
     assert n == h - 16 and across > 40 and beside < 1, (across, beside, n)
     assert level_step(_solid(w, h, (90, 90, 90)), Img(w, h, bytes(d1)), cds)[0] == 0
     assert level_step(Img(w, h, bytes(jump)), _solid(w, h, (200, 40, 40)), cds)[2] == 0, "no level edge, no step"
+    # level step 2 (LOD-BORDER-METRIC): synthetic debug-1 pictures. Left half level 0, right half level 1; a top|top border with a luminance jump of 30 is a step, face folds
+    # inside ONE level (top 1.0 against side 0.8: the old metric's 95 %) and a top|side level pair are not; a fogged border is skipped.
+    def lvl_px(lv, sh):
+        return tuple(int(round(c * sh * 255)) for c in LEVEL_COLORS[lv])
+
+    assert classify_level(lvl_px(0, 1.0)) == (0, 0) and classify_level(lvl_px(1, 0.8)) == (1, 1) and classify_level(lvl_px(3, 0.6)) == (3, 2)
+    assert classify_level((120, 130, 140)) is None, "not a level colour"
+    sw, sh_ = 64, 40
+    scd = decode_mask(_mask(sw, sh_, 0))
+
+    def pic(fn):
+        b = bytearray(sw * sh_ * 3)
+        for y in range(sh_):
+            for x in range(sw):
+                o = (y * sw + x) * 3
+                b[o:o + 3] = bytes(fn(x, y))
+        return Img(sw, sh_, bytes(b))
+
+    lum_jump = pic(lambda x, y: (100,) * 3 if x < 32 else (130,) * 3)
+    both_top = pic(lambda x, y: lvl_px(0, 1.0) if x < 32 else lvl_px(1, 1.0))
+    r = level_step2(lum_jump, both_top, scd)
+    assert r["n"] == sh_ - 16 and r["pairs"][(0, 1)][0] == r["n"] and abs(r["across"] - 30) < 1e-9 and r["beside"] == 0 and r["signed"] == 30, r
+    # swapped sides: the coarse level on the left, the signed step is still coarse - fine (here the coarse side is the darker one)
+    r = level_step2(lum_jump, pic(lambda x, y: lvl_px(1, 1.0) if x < 32 else lvl_px(0, 1.0)), scd)
+    assert r["signed"] == -30 and r["pairs"][(0, 1)][0] == r["n"], r
+    # face folds inside one level (a terrace riser: top | side of level 0, luminance jump 40) make no step at all
+    fold_l, fold_d1 = pic(lambda x, y: (100,) * 3 if x < 32 else (60,) * 3), pic(lambda x, y: lvl_px(0, 1.0) if x < 32 else lvl_px(0, 0.8))
+    assert level_step2(fold_l, fold_d1, scd)["n"] == 0
+    # a top | side pair of two DIFFERENT levels is a silhouette, not a top|top border
+    assert level_step2(lum_jump, pic(lambda x, y: lvl_px(0, 1.0) if x < 32 else lvl_px(1, 0.8)), scd)["n"] == 0
+    # the old metric calls the same fold an edge (its 95 %)
+    assert level_step(fold_l, fold_d1, scd)[2] > 0
+    # fog: debug-6 distance (blocks x 64 in R / G); the border at 500 blocks counts with fog from 672, not with fog from 400
+    d6 = pic(lambda x, y: ((500 * 64) >> 8, (500 * 64) & 255, 0))
+    assert level_step2(lum_jump, both_top, scd, d6, 672.0)["n"] == sh_ - 16
+    rf = level_step2(lum_jump, both_top, scd, d6, 400.0)
+    assert rf["n"] == 0 and rf["across"] is None and rf["fogged"] == sh_ - 16, rf
+    # a border with an anti-aliased (unclassifiable) sample beside it is dropped
+    assert level_step2(lum_jump, pic(lambda x, y: lvl_px(0, 1.0) if x < 31 else ((120, 130, 140) if x == 31 else lvl_px(1, 1.0))), scd)["n"] == 0
+    assert format_step2(level_step2(lum_jump, both_top, scd))[1].startswith("    L0|L1:")
     # the refine clock: waiting nodes fall to 0, the uploads stop at 40 from age 200 on
     log = "noise\n" + "".join(f"[lod-ttd] age {a} bt 0 wanted 50 waiting {max(0, 9 - a // 40)} queued {max(0, 5 - a // 60)} resident 40 uploads {min(a, 200) // 5}\n" for a in range(0, 401, 20))
     t = ttd_from_log(log)

@@ -46,7 +46,11 @@ cb, pb, s, bgproc = ss.cb, ss.pb, ss.s, ss.bgproc
 ROOT = Path(os.environ.get("MC_LOOK_OUT", "U:/mcwt/reports/lod-look"))
 SCENES = ss.SCENES
 V2_SCENES = list(sp.SPOT_RULES)  # OS, DS, FS, ZF, PL
-V2_DIAG = "8,9,1,3,11"
+V2_DIAG = "8,9,1,3,11,6"  # (6 = the distance picture the fixed level-step metric skips the fog with)
+# LOD-BORDER-METRIC: HC = a high camera over the spawn (200 up, pitch 12, looking +x) at lod_distance 256: with `--quality fast` the levels start at 386 / 771 / 1542 blocks and the
+# fog at 3072, so the L1|L2 and L2|L3 borders are drawn and unfogged. A scene of its own `lod_distance` goes through `scene_lod_distance`.
+HC_SCENES = {"HC": (-90.0, 12.0, 200.0)}
+SCENE_LOD_DISTANCE = {"HC": 256}
 SKY = {"daytime": 6000, "clear": 1}  # the pinned world time (noon) and clear weather of the V2 scenes
 
 
@@ -80,14 +84,19 @@ def pose(a, scene):
             env["MC_OPT_ZOOM_AMOUNT"] = str(a.zoom)
         return p["x"], p["y"], p["z"], p["yaw"], p["pitch"], extra, env
     x, z = cb.spawn()
-    yaw, pitch, y = SCENES[scene]
+    yaw, pitch, y = (HC_SCENES.get(scene) or SCENES[scene])
     return x, y, z, yaw, pitch, {}, {}
 
 
-def gfx_text(view, lod, n, plants=None):
+def scene_lod_distance(a, scene):
+    """`lod_distance` (chunks) of a scene's runs: `--lod-distance` when given, else the scene's own (HC: 256), else view + 24 (the rig's default)."""
+    return getattr(a, "lod_distance", None) or SCENE_LOD_DISTANCE.get(scene) or min(256, a.view + 24)
+
+
+def gfx_text(view, lod, n, plants=None, quality="balanced", lod_distance=None):
     lines = ["renderer=vulkan", f"render_distance={view}", "client_relight=off", "terrain_path=native", "clouds=off"]
     if lod:
-        lines += ["lod=on", f"lod_distance={min(256, view + 24)}", "lod_quality=balanced", "lod_ring=on", f"lod_ring_chunks={n}"]
+        lines += ["lod=on", f"lod_distance={lod_distance or min(256, view + 24)}", f"lod_quality={quality}", "lod_ring=on", f"lod_ring_chunks={n}"]
         # (Distant Plants is on by default since slice 5; `--no-plants` is the A/B without them)
         lines.append("lod_plants=off" if plants is False else "lod_plants=on")
     return "\n".join(lines) + "\n"
@@ -107,7 +116,7 @@ def game_dir(tag, view):
 def run(a, tag, variant, scene, shots, lod, n, env_extra=None, fly=0):
     """One game run; `shots` is [(tick, file)]; returns the files made."""
     g = game_dir(tag, a.view)
-    (g / "rust-graphics.txt").write_text(gfx_text(a.view, lod, n, False if getattr(a, "no_plants", False) else None), encoding="utf-8")
+    (g / "rust-graphics.txt").write_text(gfx_text(a.view, lod, n, False if getattr(a, "no_plants", False) else None, getattr(a, "quality", "balanced"), scene_lod_distance(a, scene)), encoding="utf-8")
     x, y, z, yaw, pitch, extra, extra_env = pose(a, scene)
     spec = ss.WORK / f"spec-look-{tag}-{variant}-{scene}.txt"
     spec.write_text(ss.spec_text(x, y, z, a.warm, yaw, pitch, fly=fly, flyyaw=yaw + 90.0, extra=extra))
@@ -161,8 +170,14 @@ def summary_line(slice_name, results):
         if not r:
             continue
         step = r.get("level_step", (None, None, 0))
+        step2 = r.get("level_step2")
         ttd = r.get("ttd", {}).get("sharp_s")
-        parts.append(f"{scene} streaks {r['streak']['L'][0]} blue {r['blue']['L'][0]} gaps {r['streak_terrain']['L'][0]} step " + (f"{step[0] - step[1]:+.1f}" if step[0] is not None else "-") + " ttd " + (f"{ttd:.0f}s" if ttd is not None else "-"))
+        if step2 is not None:
+            # (the fixed metric: top|top excess, and the signed coarse - fine step; the legacy number only counted face folds)
+            shown = f"{step2['across'] - step2['beside']:+.1f}/{step2['signed']:+.1f} n{step2['n']}" if step2["n"] else f"- n0"
+        else:
+            shown = f"{step[0] - step[1]:+.1f}" if step[0] is not None else "-"
+        parts.append(f"{scene} streaks {r['streak']['L'][0]} blue {r['blue']['L'][0]} gaps {r['streak_terrain']['L'][0]} step " + shown + " ttd " + (f"{ttd:.0f}s" if ttd is not None else "-"))
     return f"LOD-V2 rig {slice_name}: " + (" | ".join(parts) if parts else "no scene measured")
 
 
@@ -232,6 +247,14 @@ def measure_scene(a, scene, lines):
         step = lm.level_step(L, lm.Img.load(d1), codes)
         r["level_step"] = step
         lines.append(f"[{scene}] level step |dY| across / beside the edges of the drawn levels: " + (f"{step[0]:.2f} / {step[1]:.2f} ({step[2]} edge pixels): excess {step[0] - step[1]:+.2f}" if step[0] is not None else "no level edge in this picture"))
+    d6 = a.out / f"{scene}-D6@6.png"
+    if d1.exists():
+        # the fixed metric: top|top borders only, classified by the debug hue, not in the fog (fog from 75 % of the distant terrain's distance; needs the D6 picture)
+        fog_start = scene_lod_distance(a, scene) * 16 * 0.75
+        r2 = lm.level_step2(L, lm.Img.load(d1), codes, lm.Img.load(d6) if d6.exists() else None, fog_start)
+        r["level_step2"] = r2
+        lines.append(f"[{scene}] level step, fixed (lod_distance {scene_lod_distance(a, scene)}, fog from {fog_start:.0f} blocks" + ("" if d6.exists() else "; NO D6 picture: fog not filtered") + "): " + lm.format_step2(r2)[0])
+        lines.extend(lm.format_step2(r2)[1:])
     log = a.out / f"run-L-{scene}.log"
     if log.exists():
         px, _, pz, *_ = pose(a, scene)
@@ -326,6 +349,9 @@ def selftest_summary():
     r = {"streak": {"L": (2, 30, 900)}, "blue": {"L": (1, 9, 900)}, "streak_terrain": {"L": (3, 40, 900)}, "level_step": (9.0, 4.5, 10), "ttd": {"sharp_s": 38.0}}
     line = summary_line("self", {"OS": r, "DS": None, "FS": dict(r, ttd={"sharp_s": None}, level_step=(None, None, 0))})
     assert line == "LOD-V2 rig self: OS streaks 2 blue 1 gaps 3 step +4.5 ttd 38s | FS streaks 2 blue 1 gaps 3 step - ttd -", line
+    fixed = {"n": 120, "across": 7.0, "beside": 6.5, "signed": -0.8, "pairs": {}, "fogged": 3}
+    line = summary_line("self", {"HC": dict(r, level_step2=fixed), "DS": dict(r, level_step2={"n": 0, "across": None, "beside": None, "signed": None, "pairs": {}, "fogged": 9})})
+    assert line == "LOD-V2 rig self: HC streaks 2 blue 1 gaps 3 step +0.5/-0.8 n120 ttd 38s | DS streaks 2 blue 1 gaps 3 step - n0 ttd 38s", line
     assert summary_line("x", {}) == "LOD-V2 rig x: no scene measured"
     # the ring check: the join at the spawn column is fine, the later flips back to it are not
     spawn_line, cam_line = "[lod-ring] n 8 player (10, 16): 0 columns left", "[lod-ring] n 8 player (22, 25): 0 columns left"
@@ -357,6 +383,8 @@ def main():
         r.add_argument("--pans", action="store_true")
         r.add_argument("--pan-scene", default="E")
         r.add_argument("--retake-truth", action="store_true")
+        r.add_argument("--quality", default="balanced", help="lod_quality of the L runs (fast = coarser levels nearer: more level borders in view)")
+        r.add_argument("--lod-distance", type=int, default=None, help="lod_distance in chunks of every scene (default: view + 24, HC 256)")
         r.add_argument("--no-plants", action="store_true", help="lod_plants=off (the A/B without the real plants past the seam)")
         r.add_argument("--warm", type=int, default=2000)
         r.add_argument("--size", default="1920x1080")
