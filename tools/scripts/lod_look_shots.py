@@ -157,7 +157,8 @@ def take(a, tag, variant, scene, file, lod, n, env_extra=None):
 
 def paths(a, scene):
     t = ROOT / "truth"
-    return {"T": t / f"{scene}-rd{a.view}-w{a.warm}-T.png", "T2": t / f"{scene}-rd{a.view}-w{a.warm}-T2.png", "L": a.out / f"{scene}-L.png", "M": a.out / f"{scene}-M@10.png"}
+    tv = getattr(a, "truth_view", None) or a.view  # (the leaf probe runs a small view with the truth of a big one)
+    return {"T": t / f"{scene}-rd{tv}-w{a.warm}-T.png", "T2": t / f"{scene}-rd{tv}-w{a.warm}-T2.png", "L": a.out / f"{scene}-L.png", "M": a.out / f"{scene}-M@10.png"}
 
 
 def sheet(p, out):
@@ -266,6 +267,11 @@ def measure_scene(a, scene, lines):
         r["level_step2"] = r2
         lines.append(f"[{scene}] level step, fixed (lod_distance {scene_lod_distance(a, scene)}, fog from {fog_start:.0f} blocks" + ("" if d6.exists() else "; NO D6 picture: fog not filtered") + "): " + lm.format_step2(r2)[0])
         lines.extend(lm.format_step2(r2)[1:])
+        # (the leaf lead: the same borders between foliage pixels only)
+        rf = lm.level_step2(L, lm.Img.load(d1), codes, lm.Img.load(d6) if d6.exists() else None, fog_start, fog_level=first_fogged_level(getattr(a, "quality", "balanced"), fog_start), only_class=1)
+        r["level_step2_foliage"] = rf
+        lines.append(f"[{scene}] level step, foliage pixels only: " + lm.format_step2(rf)[0])
+        lines.extend(lm.format_step2(rf)[1:])
     log = a.out / f"run-L-{scene}.log"
     if log.exists():
         px, _, pz, *_ = pose(a, scene)
@@ -439,6 +445,7 @@ def main():
         r.add_argument("--pan-scene", default="E")
         r.add_argument("--retake-truth", action="store_true")
         r.add_argument("--quality", default="balanced", help="lod_quality of the L runs (fast = coarser levels nearer: more level borders in view)")
+        r.add_argument("--truth-view", type=int, default=None, help="the view distance of the kept truth pictures (leaf probe: --view 12 with the rd32 truth; the pictures must exist)")
         r.add_argument("--lod-distance", type=int, default=None, help="lod_distance in chunks of every scene (default: view + 24, HC 256)")
         r.add_argument("--no-plants", action="store_true", help="lod_plants=off (the A/B without the real plants past the seam)")
         r.add_argument("--warm", type=int, default=2000)
