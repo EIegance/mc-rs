@@ -121,12 +121,10 @@ pub mod ab {
     /// VOX-FIGHT-POLISH: no path verdict from a guard off the ground (vanilla finds no path for a mob in the air: a knock-back or the spawn tick read as
     /// "unreachable", which dropped targets and made the board move guards).
     pub const AIR: u32 = 128;
-    /// VOX-FIGHT-POLISH: a monster on its way to a villager, just past the leash, is on the board (the guard waits for it).
-    pub const COMING: u32 = 256;
     /// VOX-FIGHT-POLISH: the board reads a guard's detection range from its record, not its follow range of the moment.
     pub const RANGE: u32 = 512;
-    /// VOX-FIGHT-POLISH: the keep's re-search and the revenge check need the guard on the ground too (the `AIR` rule of the drops).
-    pub const AIR_KEEP: u32 = 1024;
+    /// VOX-FIGHT-POLISH: a guard standing in a doorway (fighting there, so holding no claim) keeps it: the next one waits.
+    pub const DOORWAY: u32 = 2048;
 
     #[cfg(test)]
     thread_local! {
@@ -427,14 +425,6 @@ impl World {
         // (each candidate has its own path verdict - one unreachable monster must not turn the reachable ones down - and a pick makes at most MAX_PATH_CHECKS searches)
         let mut searches = 0;
         for c in cands {
-            // (VOX-FIGHT-POLISH: the board's monster is still past the leash, on its way in: the guard waits for it rather than taking another first)
-            if c.assigned && ab::on(ab::COMING) && self.vox_hunts_folk(c.id) {
-                if let Some((tx, ty, tz, ..)) = self.target_body(c.id) {
-                    if !self.vox_goal_target_ok(ax, floor_d(tx), floor_d(ty), floor_d(tz)) {
-                        return None;
-                    }
-                }
-            }
             // (VOX-GUARD-DEFEND-2: a monster inside an infested house is known from the village's scan: no sight needed)
             // (VOX-FIGHT-RB23: the board's assignment needs no sight: the village's scan knows where it is. RB23B: unless this guard already found no way to it
             // where it stands: then, as before the board, it looks again once it sees it - a swordsman in cover from a ledge skeleton searched every 40 ticks)
@@ -494,18 +484,9 @@ impl World {
         ax.vil.is_valid_goal_target(x, y, z)
     }
 
-    /// VOX-FIGHT-POLISH: monster `t` hunts a villager (a guard too; no bandit): the board's `coming`.
-    fn vox_hunts_folk(&self, t: u64) -> bool {
-        let Some(Entity::PathMob(o)) = self.entity_map.get(&t) else { return false };
-        match o.mob.attack_target.and_then(|h| self.entity_map.get(&h)) {
-            Some(Entity::PathMob(v)) => v.kind == MobKind::Villager && v.vil.vox.as_deref().is_none_or(|x| !x.bandit),
-            _ => false,
-        }
-    }
-
     /// VOX-FIGHT-POLISH: a path search of guard `e` now says something (it stands on the ground or swims: vanilla `canNavigate`).
     fn vox_may_search(&mut self, e: &EntityBase, l: &LivingBase, nav: &Navigation) -> bool {
-        !ab::on(ab::AIR_KEEP) || self.nav_can_update(e, l, nav)
+        !ab::on(ab::AIR) || self.nav_can_update(e, l, nav)
     }
 
     /// VOX-FIGHT-RB23B: guard `g` found no path to monster `t` within the last [`UNREACH_TRIED`] ticks, and `t` has not moved `UNREACH_MON_MOVE` since.
@@ -974,6 +955,8 @@ impl World {
             let to = (from + DOOR_LOOKAHEAD).min(p.length.max(0) as usize);
             p.nodes.get(from..to)?.iter().copied().find(|&(x, y, z)| self.vox_door_cell(x, y, z))
         });
+        // (VOX-FIGHT-POLISH: another guard stands in that doorway - it fights there, still, so its claim lapsed: A10's two in one door)
+        let taken = door.is_some_and(|d| ab::on(ab::DOORWAY) && self.vox_doorway_taken(e.id, d));
         let Some(vox) = self.vox.as_mut() else { return false };
         let rt = &mut vox.rt.combat;
         if rt.doors.is_empty() && door.is_none() && rt.door_wait.is_empty() {
@@ -1004,6 +987,18 @@ impl World {
             return false;
         };
         let rank = ax.vil.vox.as_deref().and_then(|v| v.guard.as_ref()).map_or(0, |g| g.rank);
+        if taken {
+            let since = match rt.door_wait.get(&e.id) {
+                Some((c, s)) if *c == d => *s,
+                _ => {
+                    rt.door_wait.insert(e.id, (d, now));
+                    now
+                }
+            };
+            if now - since < DOOR_WAIT_MAX {
+                return true;
+            }
+        }
         match rt.doors.get(&d).copied() {
             None => {
                 rt.doors.insert(d, (e.id, now));
@@ -1038,6 +1033,24 @@ impl World {
                 true
             }
         }
+    }
+
+    /// VOX-FIGHT-POLISH: a guard other than `me` stands in door cell `d`.
+    fn vox_doorway_taken(&self, me: u64, d: (i32, i32, i32)) -> bool {
+        let b = Aabb::new(f64::from(d.0), f64::from(d.1), f64::from(d.2), f64::from(d.0) + 1.0, f64::from(d.1) + 2.0, f64::from(d.2) + 1.0);
+        let mut taken = false;
+        self.for_each_in_box_of(&b, section_class::MOB, |id, en| {
+            if let Entity::PathMob(o) = en {
+                taken |= id != me
+                    && !o.base.removed
+                    && o.kind == MobKind::Villager
+                    && o.vil.vox.as_deref().is_some_and(|v| v.prof == Prof::Guard && !v.bandit)
+                    && floor_d(o.base.x) == d.0
+                    && floor_d(o.base.z) == d.2
+                    && (floor_d(o.base.y) - d.1).abs() <= 1;
+            }
+        });
+        taken
     }
 
     /// A wooden door (or a gate) at the cell.

@@ -55,9 +55,6 @@ pub struct Threat {
     /// VOX-FIGHT-RB23B: blocks (flat) it stands beyond the guards' leash of a new target (`combat::HOME_MARGIN` past the village record's radius; 0 or less: within).
     /// The board gives no guard a threat its pick may not take (a siege wave still outside drew guards to it and off again); a kept one has `LEASH_SLACK` more.
     pub leash_out: f64,
-    /// VOX-FIGHT-POLISH: it hunts a villager or a guard of the village (it is on its way in): within `LEASH_SLACK` past the leash it is on the board already, so the guards
-    /// wait for it on their side instead of going to the far side first and turning back (A4).
-    pub coming: bool,
 }
 
 /// One guard of the village.
@@ -119,7 +116,7 @@ fn flat(a: [f64; 3], b: [f64; 3]) -> f64 {
 pub fn assign(threats: &[Threat], guards: &[BGuard], prev: &[(u64, u64)], unreach: impl Fn(u64, u64) -> bool) -> Vec<(u64, u64)> {
     let bow_need = |t: &Threat| t.kind == MobKind::Creeper || t.bow_only;
     let able = |g: &BGuard, t: &Threat| {
-        if t.leash_out > 0.0 && !(t.coming && t.leash_out <= f64::from(LEASH_SLACK) && super::combat::ab::on(super::combat::ab::COMING)) {
+        if t.leash_out > 0.0 {
             return false;
         }
         if bow_need(t) {
@@ -305,7 +302,6 @@ impl World {
                         bow_only,
                         // (the pick's leash reads the block the monster stands in)
                         leash_out: leash.map_or(0.0, |(c, lim)| (p[0].floor() - c.0).hypot(p[2].floor() - c.1) - lim),
-                        coming: hunts.is_some_and(|h| folk.iter().any(|(f, _, _)| *f == h) || guards.iter().any(|g| g.id == h)),
                     }
                 })
                 .collect();
@@ -360,7 +356,7 @@ mod tests {
     use super::*;
 
     fn t(id: u64, x: f64, vill_d: f64) -> Threat {
-        Threat { id, pos: [x, 61.0, 0.0], kind: MobKind::Zombie, hunts: None, near_villager: vill_d < 99.0, near_child: false, vill_d, bow_only: false, leash_out: 0.0, coming: false }
+        Threat { id, pos: [x, 61.0, 0.0], kind: MobKind::Zombie, hunts: None, near_villager: vill_d < 99.0, near_child: false, vill_d, bow_only: false, leash_out: 0.0 }
     }
 
     fn g(id: u64, x: f64) -> BGuard {
@@ -377,22 +373,6 @@ mod tests {
         assert_eq!((of(10), of(11), of(12)), (1, 1, 1), "one each: {a:?}");
         // the west zombie nearest the folk took the guard nearest to it
         assert_eq!(a.iter().find(|x| x.1 == 11).map(|x| x.0), Some(2));
-    }
-
-    #[test]
-    fn a_monster_on_its_way_in_just_past_the_leash_is_on_the_board_one_further_or_idle_is_not() {
-        // (VOX-FIGHT-POLISH) the west zombie nearest the folk is 2 blocks past the leash, hunting a villager: it takes the first guard already
-        let mut west = t(11, -21.5, 13.0);
-        west.leash_out = 2.0;
-        west.coming = true;
-        let threats = [t(10, 21.5, 30.0), west.clone()];
-        let guards = [g(1, 6.5)];
-        assert_eq!(assign(&threats, &guards, &[], |_, _| false), vec![(1, 11)]);
-        // idle out there, or further than the slack: nobody yet
-        let idle = Threat { coming: false, ..west.clone() };
-        assert_eq!(assign(&[threats[0].clone(), idle], &guards, &[], |_, _| false), vec![(1, 10)]);
-        let far = Threat { leash_out: f64::from(LEASH_SLACK) + 1.0, ..west };
-        assert_eq!(assign(&[threats[0].clone(), far], &guards, &[], |_, _| false), vec![(1, 10)]);
     }
 
     #[test]

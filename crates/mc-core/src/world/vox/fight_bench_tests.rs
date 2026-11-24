@@ -527,7 +527,7 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
         }
         if t == 4 || t == 12 || t == 32 {
             let v = w.vox.as_ref().unwrap();
-            let bs: Vec<String> = v.rt.combat.boards.iter().map(|b| format!("rec{} g{:?} a{:?} t{:?}", b.rec, b.guards.iter().map(|g| (g.id, g.target, g.range as i32)).collect::<Vec<_>>(), b.assign, b.threats.iter().map(|x| (x.id, x.vill_d.min(999.0) as i32, x.leash_out as i32, x.coming)).collect::<Vec<_>>())).collect();
+            let bs: Vec<String> = v.rt.combat.boards.iter().map(|b| format!("rec{} g{:?} a{:?} t{:?}", b.rec, b.guards.iter().map(|g| (g.id, g.target, g.range as i32)).collect::<Vec<_>>(), b.assign, b.threats.iter().map(|x| (x.id, x.vill_d.min(999.0) as i32, x.leash_out as i32)).collect::<Vec<_>>())).collect();
             trace.push(format!("t{t} boards[{}] patrol{:?}", bs.join(" "), v.rt.assign));
         }
         // (`FIGHT_EVERY=<ticks>`: the trace's step, default 100)
