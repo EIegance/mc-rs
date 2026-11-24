@@ -63,10 +63,12 @@ pub fn skirt_drop(byte: u8) -> f32 {
 }
 
 /// Whether sections of this mesh get surface-true tops and step walls: level >= 1 and the section or one of its neighbours holds a fill plane, or level 0 and it or a neighbour holds a snow layer.
-pub fn enabled(s: &Section, n: &Neighbors<'_>) -> bool {
+pub fn enabled(s: &Section, n: &Neighbors<'_>, table: &ClassTable) -> bool {
     if s.key.level() == 0 {
-        // (LOD-PT0718-A: a level-0 section has no plane; a snow layer in it or beside it is a thin top, 1 to 8 eighths of its block: [`crate::section::derived_fill_l0`])
-        return s.has_block(crate::section::SNOW_LAYER) || n.sides.iter().flatten().any(|o| o.key.level() == 0 && o.has_block(crate::section::SNOW_LAYER));
+        // (LOD-PT0718-A: a level-0 section has no plane; a snow layer in it or beside it is a thin top, 1 to 8 eighths of its block: [`crate::section::derived_fill_l0`];
+        // LOD-SHAPES: so is a slab or a stair)
+        let any = |o: &Section| o.has_block(crate::section::SNOW_LAYER) || o.has_shaped(table);
+        return any(s) || n.sides.iter().flatten().any(|o| o.key.level() == 0 && any(o));
     }
     s.fill().is_some() || n.sides.iter().flatten().any(|o| o.fill().is_some())
 }
@@ -149,7 +151,7 @@ mod tests {
     }
 
     use crate::key::SectionKey;
-    use crate::mesh::{is_skirt, mesh_section_cut, unpack_quad, SectionMesh, FACE_UP, FACE_WEST};
+    use crate::mesh::{is_skirt, mesh_section_cut, unpack_quad, SectionMesh, FACE_NORTH, FACE_UP, FACE_WEST};
     use crate::section::Source;
     use crate::testutil::{table, v, STONE};
     use crate::voxel::{index, pack};
@@ -293,7 +295,7 @@ mod tests {
         let t = table();
         let vox: Vec<_> = (0..crate::SECTION_VOLUME).map(|i| if (i >> 10) < 6 { v(STONE) } else { pack(0, 1, 0xF0) }).collect();
         let s = Section::from_voxels(key(), Source::Real, 1, vox, &t);
-        assert!(!enabled(&s, &Neighbors::default()));
+        assert!(!enabled(&s, &Neighbors::default(), &table()));
         let m = mesh(&s, &Neighbors::default());
         assert!(m.solid.iter().all(|q| q[0] & FLAG_SURF == 0));
         assert_eq!(drawn_top(&m, 4, 4), Some(6.0));
@@ -308,7 +310,7 @@ mod tests {
         let east = Section::from_voxels(SectionKey::new(0, 1, 1, 0, 0), Source::Real, 1, vox, &t);
         let mut n = Neighbors::default();
         n.sides[crate::mesh::FACE_WEST as usize] = Some(&west);
-        assert!(enabled(&east, &n));
+        assert!(enabled(&east, &n, &table()));
         let m = mesh(&east, &n);
         let w: Vec<_> = m.solid.iter().filter(|q| {
             let u = unpack_quad(**q);
@@ -487,7 +489,7 @@ mod tests {
             assert_eq!(s.fill_at(index(9, 2, 0), &t), 128);
             assert_eq!(s.fill_at(index(20, 2, 0), &t), 255);
             assert_eq!(s.fill_at(index(0, 0, 0), &t), 255, "stone is full");
-            assert!(enabled(&s, &Neighbors::default()));
+            assert!(enabled(&s, &Neighbors::default(), &table()));
             let m = snow_mesh(&s, &Neighbors::default());
             // (the highest top face over a column: under the leaves the stone's top is drawn too, through the see-through leaves)
             let top = |x: u32, z: u32| {
@@ -505,6 +507,92 @@ mod tests {
         }
     }
 
+    /// LOD-SHAPES: a table with slab (44) and stair (67) ids.
+    fn shape_table() -> ClassTable {
+        let mut t = table();
+        t.set(44, crate::voxel::Class::Opaque, false);
+        t.set_shape(44, crate::voxel::Shape::Slab);
+        t.set(67, crate::voxel::Class::Opaque, false);
+        t.set_shape(67, crate::voxel::Shape::Stair);
+        t
+    }
+
+    /// Level-0 stone floor (row 0) with a row-1 block per column: columns x 0..8 a lower slab, 8..16 an upper slab, 16..24 an upright stair, 24..32 an upside-down stair;
+    /// z 0..16 as it is, z 16..32 a full stone block (the reference).
+    fn shaped_ground() -> Section {
+        let t = shape_table();
+        let mut vox = vec![pack(0, 1, 0xF0); crate::SECTION_VOLUME];
+        for z in 0..32 {
+            for x in 0..32 {
+                vox[index(x, 0, z)] = v(STONE);
+                vox[index(x, 1, z)] = if z >= 16 {
+                    v(STONE)
+                } else {
+                    match x / 8 {
+                        0 => pack(44 << 4, 1, 0xF0),
+                        1 => pack(44 << 4 | 8, 1, 0xF0),
+                        2 => pack(67 << 4 | 1, 1, 0xF0),
+                        _ => pack(67 << 4 | 5, 1, 0xF0),
+                    }
+                };
+            }
+        }
+        Section::from_voxels(SectionKey::new(0, 0, 0, 0, 0), Source::Real, 1, vox, &t)
+    }
+
+    /// The top of the highest up face over column `(x, z)` in blocks of the section.
+    fn top_over(m: &SectionMesh, x: u32, z: u32) -> f32 {
+        m.solid
+            .iter()
+            .filter_map(|q| {
+                let (qx, qy, qz, w, h, face, ..) = unpack_quad(*q);
+                (face == FACE_UP && (qx..qx + w).contains(&x) && (qz..qz + h).contains(&z)).then(|| qy as f32 + 1.0 - quad_surf(q).map_or(0, |d| d.0) as f32 / 16.0)
+            })
+            .fold(f32::MIN, f32::max)
+    }
+
+    #[test]
+    fn a_lower_slab_is_half_a_block_high_a_stair_three_quarters_and_the_flipped_ones_full() {
+        let t = shape_table();
+        let s = shaped_ground();
+        assert_eq!(s.fill_at(index(2, 1, 2), &t), crate::voxel::SLAB_FILL);
+        assert_eq!(s.fill_at(index(10, 1, 2), &t), 255);
+        assert_eq!(s.fill_at(index(18, 1, 2), &t), crate::voxel::STAIR_FILL);
+        assert_eq!(s.fill_at(index(26, 1, 2), &t), 255);
+        assert!(enabled(&s, &Neighbors::default(), &t));
+        let m = mesh_section_cut(&s, &Neighbors::default(), &t, &|_, _| false);
+        assert_eq!(top_over(&m, 2, 2), 1.0 + 8.0 / 16.0, "lower slab");
+        assert_eq!(top_over(&m, 10, 2), 2.0, "upper slab");
+        assert_eq!(top_over(&m, 18, 2), 1.0 + 12.0 / 16.0, "stair");
+        assert_eq!(top_over(&m, 26, 2), 2.0, "upside-down stair");
+        assert_eq!(top_over(&m, 2, 20), 2.0, "stone");
+        // the full stone beside a lowered slab shows its wall above the slab (the step wall): a side face facing -Z of the stone at z 16, from the slab's top up
+        let wall = m.solid.iter().any(|q| {
+            let (qx, qy, qz, w, _, face, ..) = unpack_quad(*q);
+            face == FACE_NORTH && qz == 16 && qy == 1 && (qx..qx + w).contains(&2) && quad_surf(q).is_some_and(|(drop, lift)| drop == 0 && lift == 8)
+        });
+        assert!(wall, "the stone block above the lowered slab keeps its wall");
+    }
+
+    #[test]
+    fn a_section_of_plain_blocks_has_no_shapes_and_a_shaped_neighbour_turns_them_on() {
+        let t = shape_table();
+        let mut vox = vec![pack(0, 1, 0xF0); crate::SECTION_VOLUME];
+        for z in 0..32 {
+            for x in 0..32 {
+                vox[index(x, 0, z)] = v(STONE);
+            }
+        }
+        let plain = Section::from_voxels(SectionKey::new(0, 0, 0, 0, 0), Source::Real, 1, vox, &t);
+        assert!(!enabled(&plain, &Neighbors::default(), &t));
+        let shaped = shaped_ground();
+        let mut n = Neighbors::default();
+        n.sides[crate::mesh::FACE_WEST as usize] = Some(&shaped);
+        assert!(enabled(&plain, &n, &t), "a slab next door");
+        // a table without the shape bits (a hand-made one) leaves the old mesh
+        assert!(!enabled(&shaped, &Neighbors::default(), &table()));
+    }
+
     #[test]
     fn a_section_without_snow_is_the_old_mesh_and_a_neighbours_snow_turns_the_step_walls_on() {
         let t = table();
@@ -515,12 +603,12 @@ mod tests {
             }
         }
         let plain = Section::from_voxels(SectionKey::new(0, 0, 0, 0, 0), Source::Real, 1, vox, &t);
-        assert!(!enabled(&plain, &Neighbors::default()));
+        assert!(!enabled(&plain, &Neighbors::default(), &table()));
         let snowy = snow_ground(|_, _| 0, false);
         let mut n = Neighbors::default();
         n.sides[crate::mesh::FACE_EAST as usize] = Some(&snowy);
-        assert!(enabled(&plain, &n), "a snow layer next door");
+        assert!(enabled(&plain, &n, &table()), "a snow layer next door");
         // (a section of a coarser level never counts its neighbour's level-0 snow)
-        assert!(!enabled(&Section::empty(SectionKey::new(0, 1, 0, 0, 0), Source::Real, 1), &n));
+        assert!(!enabled(&Section::empty(SectionKey::new(0, 1, 0, 0, 0), Source::Real, 1), &n, &table()));
     }
 }

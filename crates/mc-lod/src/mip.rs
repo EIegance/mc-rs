@@ -441,6 +441,24 @@ mod tests {
         }
     }
 
+    /// LOD-SHAPES: a coarse voxel over a lower slab is as high as the mean of its blocks (the level 1 parent of a slab roof lies lower than a cube).
+    #[test]
+    fn the_parent_of_a_slab_over_stone_has_the_mean_fill() {
+        let mut t = table();
+        t.set(44, crate::voxel::Class::Opaque, false);
+        t.set_shape(44, crate::voxel::Shape::Slab);
+        let child = filled(SectionKey::new(0, 0, 0, 0, 0), Source::Real, 1, |x, y, z| if x < 2 && z < 2 && y == 0 { v(STONE) } else if x < 2 && z < 2 && y == 1 { pack(44 << 4, 1, 0xF0) } else { 0 }, &t);
+        let p = downsample(SectionKey::new(0, 1, 0, 0, 0), &[Some(&child), None, None, None, None, None, None, None], &t);
+        assert!(t.is_opaque(p.get(0, 0, 0)));
+        assert_eq!(p.fill_at(crate::voxel::index(0, 0, 0), &t), ((4 * 255 + 4 * 128 + 4) / 8) as u8);
+        // without the shape the same blocks are a cube
+        let mut plain = table();
+        plain.set(44, crate::voxel::Class::Opaque, false);
+        let child = filled(SectionKey::new(0, 0, 0, 0, 0), Source::Real, 1, |x, y, z| if x < 2 && z < 2 && y <= 1 { if y == 0 { v(STONE) } else { pack(44 << 4, 1, 0xF0) } } else { 0 }, &plain);
+        let p = downsample(SectionKey::new(0, 1, 0, 0, 0), &[Some(&child), None, None, None, None, None, None, None], &plain);
+        assert_eq!(p.fill_at(crate::voxel::index(0, 0, 0), &plain), 255);
+    }
+
     /// lod-fix3 L7: the snow at the bottom row of an upper child sits on the top row of the lower child (a canopy that crosses the child boundary).
     #[test]
     fn a_snow_layer_at_the_bottom_row_of_a_child_over_leaves_in_the_lower_child_is_dropped_too() {
