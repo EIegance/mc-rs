@@ -55,7 +55,7 @@ pub struct Threat {
     /// VOX-FIGHT-RB23B: blocks (flat) it stands beyond the guards' leash of a new target (`combat::HOME_MARGIN` past the village record's radius; 0 or less: within).
     /// The board gives no guard a threat its pick may not take (a siege wave still outside drew guards to it and off again); a kept one has `LEASH_SLACK` more.
     pub leash_out: f64,
-    /// VOX-FIGHT-POLISH: it hunts a villager of the village (it is on its way in): within `LEASH_SLACK` past the leash it is on the board already, so the guards
+    /// VOX-FIGHT-POLISH: it hunts a villager or a guard of the village (it is on its way in): within `LEASH_SLACK` past the leash it is on the board already, so the guards
     /// wait for it on their side instead of going to the far side first and turning back (A4).
     pub coming: bool,
 }
@@ -297,7 +297,7 @@ impl World {
                         bow_only,
                         // (the pick's leash reads the block the monster stands in)
                         leash_out: leash.map_or(0.0, |(c, lim)| (p[0].floor() - c.0).hypot(p[2].floor() - c.1) - lim),
-                        coming: hunts.is_some_and(|h| folk.iter().any(|(f, _, _)| *f == h)),
+                        coming: hunts.is_some_and(|h| folk.iter().any(|(f, _, _)| *f == h) || guards.iter().any(|g| g.id == h)),
                     }
                 })
                 .collect();

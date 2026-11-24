@@ -490,11 +490,11 @@ impl World {
         ax.vil.is_valid_goal_target(x, y, z)
     }
 
-    /// VOX-FIGHT-POLISH: monster `t` hunts a villager that is no guard (the board's `coming`).
+    /// VOX-FIGHT-POLISH: monster `t` hunts a villager (a guard too; no bandit): the board's `coming`.
     fn vox_hunts_folk(&self, t: u64) -> bool {
         let Some(Entity::PathMob(o)) = self.entity_map.get(&t) else { return false };
         match o.mob.attack_target.and_then(|h| self.entity_map.get(&h)) {
-            Some(Entity::PathMob(v)) => v.kind == MobKind::Villager && v.vil.vox.as_deref().is_none_or(|x| x.prof != Prof::Guard),
+            Some(Entity::PathMob(v)) => v.kind == MobKind::Villager && v.vil.vox.as_deref().is_none_or(|x| !x.bandit),
             _ => false,
         }
     }
