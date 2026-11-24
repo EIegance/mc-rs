@@ -955,8 +955,8 @@ impl World {
             let to = (from + DOOR_LOOKAHEAD).min(p.length.max(0) as usize);
             p.nodes.get(from..to)?.iter().copied().find(|&(x, y, z)| self.vox_door_cell(x, y, z))
         });
-        // (VOX-FIGHT-POLISH: another guard stands in that doorway - it fights there, still, so its claim lapsed: A10's two in one door)
-        let taken = door.is_some_and(|d| ab::on(ab::DOORWAY) && self.vox_doorway_taken(e.id, d));
+        // (VOX-FIGHT-POLISH: a fighting guard finds another guard standing in that doorway - it fights there, still, so its claim lapsed: A10's two in one door)
+        let taken = door.is_some_and(|d| ab::on(ab::DOORWAY) && ax.attack_target.is_some() && self.vox_doorway_taken(e.id, d));
         let Some(vox) = self.vox.as_mut() else { return false };
         let rt = &mut vox.rt.combat;
         if rt.doors.is_empty() && door.is_none() && rt.door_wait.is_empty() {

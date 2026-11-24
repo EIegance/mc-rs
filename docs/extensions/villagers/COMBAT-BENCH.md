@@ -154,6 +154,34 @@ Worse than main, inside their bands: A4 sw 11 -> 12 and idle 3 -> 25 (the far-si
 picks, which a failed early search had bunched). `voxcombat_siege` switches/s 0.087 / 0.048 / 0.035 / 0.030 (rb1 0.067 / 0.059 / 0.087 / 0.066; limit 0.1).
 Bands tightened: A2 dmg/k <= 16; A3 clear <= 250, sw <= 14; A4 clear <= 300, uncov <= 200; A11 clear <= 260.
 
+## After vox-fight-polish (2026-11-23; `docs/decisions/pending/vox-fight-polish.md`)
+
+The killing blow received, the strafe out of a creeper's way, a hunting creeper shaken off past its follow range, the hold out of a ledge skeleton's range,
+no path verdict off the ground, the board's range from the record, a taken doorway. `FIGHT_BENCH=3` prints per-seed lines.
+
+```
+scn  what                         kills clr clear  kill vd gd dmg/k up% path/k sw  idle fac% blast  swC swCt uncov pas jam sch
+A1   1 guard, 1 zombie             5/5  5/5    77    77  0  0   4.3  122   10.4   0     0    1  0/0    0    0     0  0    0   0
+A2   1 guard, crowd of 5           9/25 0/5  1200  1200  0  5  14.4   90   18.1   0     0    5  0/0    0    0     0  0    0   0
+A3   4 guards, 8 zombies one side 40/40 5/5   204   204  0  0   6.2   79   16.8   0    18    2  0/0    0    0     0  0    0   0
+A4   3+3 zombies, folk far side   30/30 5/5   235   235  0  0   4.5   87   28.7   2    39    1  0/0    0    0   120  0    0   0
+A5   zombie + idle creeper 5 off   5/10 0/5   600    69  0  0   6.0  108   15.0   0  2359    0  0/0    0    0     0  0    0   0
+A6   creeper hunts, no archer      0/5  0/5  1200     0  0  0   0.0    0  766.4   0    59    0  0/0    0    0     0  0    0   0
+A7   creeper hunts, 1 archer       5/5  5/5   192     0  0  0   0.0  471   62.9   0    66    0  0/0    0    0     0  0    0   0
+A8a  ledge skeleton, archer near   5/5  5/5   269   269  0  0   0.0    0    8.2   0   746    0  0/0    0    0     0  0    0   0
+A8b  ledge skeleton, archer away   5/5  5/5   603   603  0  0   0.0    0   36.7   0  2005    0  0/0    0    0     0  0    0   0
+A8c  ledge skeleton, no archer     0/5  0/5  1200  1200  0  0   0.0    0   39.4   0     0    0  0/0    0    0     0  0    0   0
+A9   hit from behind              10/10 5/5   134   134  0  0   5.2  102    8.2   5     0    7  0/0    0    0     0  0    0   0
+A10  6 guards, door, zombie in     5/5  5/5    69    69  0  0   4.3   93   37.6   0    16    0  0/0    0    0     0  0    0   0
+A11  siege: spiders+witch         30/30 5/5   227   227  0  0   3.1   81   22.8   6    14    4  0/0    0    0     0  0    0   0
+```
+
+Against the pre-rebuild table (vox-guard-fight-3): A1 dmg/k 5.2 -> 4.3, clear 88 -> 77; A4 sw 11 -> 2, uncov 437 -> 120, clear 276 -> 235; A6 path 1314 -> 766;
+A7 fac% 2 -> 0; A8a clear 501 -> 269; A8c idle 4286 -> 0; A9 dmg/k 5.6 -> 5.2; A10 clear 88 -> 69, idle 71 -> 16; A11 sw 14 -> 6, clear 253 -> 227; A3 sw 17 -> 0.
+Kept from rb23b: A2 9 kills, A3/A10/A11 clear under fight-3's. Still worse: A3 dmg/k 5.6 -> 6.2, A4 idle 3 -> 39, A5 dmg/k 5.6 -> 6.0, A7 idle 30 -> 66,
+A8b idle 1517 -> 2005 (and A11 clear against rb23b's 210). Bands tightened: A1 clear <= 95, dmg/k <= 5.5; A3 sw <= 6; A4 clear <= 290, uncov <= 160, sw <= 6;
+A6 path/k <= 1000; A7 fac% <= 3; A8a clear <= 400; A8c idle <= 100; A10 idle <= 30; A11 sw <= 10.
+
 ## Threat board (spec of slice 3, vox-fight-rb23; review 4.1 / 4.2)
 
 - **Data** (`combat.rs` `CombatRt.boards`, code `board.rs`): one `Board` per loaded village with a monster in its box: `threats` (id, place, kind, its own
