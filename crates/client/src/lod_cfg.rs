@@ -231,7 +231,7 @@ mod tests {
         // LOD-HAZE (user 2026-11-24): off by default, follows `lod`
         assert_eq!(mc_settings::setting("lod_haze").unwrap().default_value(true, false), Some("off"));
         assert!(!p.haze);
-        assert!(Params::from_words(&|k| (k == "lod_haze").then(|| "on".to_string())).haze);
+        assert!(Params::from_words(&|k| matches!(k, "lod" | "lod_haze").then(|| "on".to_string())).haze);
         assert!(!Params::from_words(&|k| matches!(k, "lod_haze" | "lod").then(|| if k == "lod" { "off" } else { "on" }.to_string())).haze);
         // V2-7: Accurate Near Trees, coordinator default on (user to confirm)
         assert_eq!(mc_settings::setting("lod_seed_populate").unwrap().default_value(true, false), Some("on"));

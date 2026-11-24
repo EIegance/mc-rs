@@ -909,7 +909,7 @@ pub static SETTINGS: &[Setting] = &[
         .store()
         .vk()
         .needs("lod")
-        .hint("Distant terrain fades gently toward the sky colour from the edge of the nearby chunks outward, so far land and sea are softer instead of ending in a pale band.")
+        .hint("A soft haze toward the sky colour grows from the nearby chunks outward, so far land and sea blend into the horizon.")
         .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
     // GP-1 R1 (docs/extensions/perf/GPU-PLAN.md): real chunk meshes out to N chunks, the distant terrain's finest level beyond (default off until the seam is accepted)
     tog("lod_ring", DistantTerrain, "Full Detail Ring", "off", Live)
