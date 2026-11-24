@@ -69,33 +69,39 @@ pub fn main() {
             println!("L{level}     {n:>4}  {:>7}  {per_node:>8.2}  {:>9.4}   ({cols})", if forests { "on" } else { "off" }, per_node / cols);
         }
         if level <= 1 {
-            // V2-7: the populated near land, a sampler walking the same nodes (its window kept between them, as a worker's is); `cold` = a new sampler per node
-            for cold in [false, true] {
-                let mut p = Sampler::new(&info).expect("supported");
-                p.populate = true;
-                let _ = p.node(0, -40, -40);
-                let t0 = Instant::now();
-                for k in 0..n {
-                    if cold {
-                        p = Sampler::new(&info).expect("supported");
-                        p.populate = true;
-                    }
-                    let _ = p.node(level, 11 + 3 * k, -9 + 2 * k);
-                }
-                let per_node = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
-                println!("L{level}     {n:>4}  {:>7}  {per_node:>8.2}  {:>9.4}   ({cols})", if cold { "popcold" } else { "pop" }, per_node / cols);
-            }
-            // walking: the nodes of a row side by side (the reuse a worker gets on a ring)
+            // V2-7: the populated near land, made a region (8 x 8 chunks) at a time and cached: `popnode` = the nodes of a region one after the other (the first
+            // pays for the region; ms/column = the region's cost per chunk), each run in a region no earlier run made (regions are shared by every sampler)
             let mut p = Sampler::new(&info).expect("supported");
             p.populate = true;
+            let per_region = if level == 0 { 16 } else { 4 };
+            let regions = if quick { 2 } else { 4 };
             let t0 = Instant::now();
-            let walk = if quick { 6 } else { 16 };
-            for k in 0..walk {
-                let _ = p.node(level, 30 + k, 5);
+            for r in 0..regions {
+                let (rx, rz) = (20 + 7 * r + 3 * level as i32, -13 + 5 * r);
+                let side = 4 >> level;
+                for k in 0..per_region {
+                    let _ = p.node(level, rx * side + k % side, rz * side + k / side);
+                }
             }
-            let per_node = t0.elapsed().as_secs_f64() * 1000.0 / walk as f64;
-            println!("L{level}     {walk:>4}  {:>7}  {per_node:>8.2}  {:>9.4}   ({cols})", "popwalk", per_node / cols);
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let nodes = (regions * per_region) as f64;
+            println!("L{level}     {:>4}  {:>7}  {:>8.2}  {:>9.4}   ({cols})", regions * per_region, "popnode", ms / nodes, ms / nodes / cols);
         }
+    }
+    // V2-7: where a region's time goes (the gen_timing stages, exclusive ms)
+    {
+        let mut p = Sampler::new(&info).expect("supported");
+        p.populate = true;
+        mc_core::gen_timing::set_enabled(true);
+        let _ = mc_core::gen_timing::take();
+        let t0 = Instant::now();
+        let _ = p.node(0, -400, 360);
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let t = mc_core::gen_timing::take();
+        mc_core::gen_timing::set_enabled(false);
+        let parts: Vec<String> = mc_core::gen_timing::STAGES.iter().enumerate().filter(|(i, _)| t.nanos[*i] > 0).map(|(i, st)| format!("{} {:.1}", st.name(), t.nanos[i] as f64 / 1e6)).collect();
+        println!("
+region profile: {ms:.1} ms (64 chunks, 100 generated): {}", parts.join(", "));
     }
     // the worst node: the slowest of a spread of nodes per level, forests on against off (a forest-heavy biome stands out by its ratio)
     println!("\nlevel  spread  slowest on (ms)  same node off (ms)  ratio");
