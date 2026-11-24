@@ -70,6 +70,14 @@ pub fn stage_of(idle: i64, giveup: i64) -> u8 {
 const PATH_BUDGET: u8 = 2;
 /// Ticks a refused walker stays in the queue without asking again.
 const QUEUE_STALE: i64 = 10;
+/// VOX-LIFE F10: failed path searches in a row after which a walk gives its target up; how long (ticks) a given-up target stays unreachable for the other walkers;
+/// the distance (blocks) within which a walker at its path end waits instead of searching again, and how long (ticks) it waits before it gives the target up.
+const FAILS_GIVEUP: u8 = 4;
+const BAD_TTL: i64 = 400;
+const NEAR: f64 = 2.0;
+const NEAR_GIVEUP: i64 = 200;
+/// VOX-LIFE F10: the stuck back-off applies within this many blocks of the target only (farther, a stuck walker takes the detour of `detour.rs`, which needs its searches).
+const STUCK_NEAR: f64 = 8.0;
 
 /// The path budget of one village: the tick, the searches granted in it and the refused walkers (entity id, tick of the last ask) in the order of the first refusal.
 #[derive(Clone, Debug, Default)]
@@ -85,6 +93,17 @@ pub struct PathBudgets {
     by_village: std::collections::HashMap<i32, VillageBudget>,
     /// AI-1: the path searches the VOX walks started (a counter for the benches and tests).
     pub searches: u64,
+    /// VOX-LIFE F10: the target cells a walk gave up after failed searches, with the world time until which a new walk to them gives up at once.
+    bad: std::collections::HashMap<(i32, i32, i32), i64>,
+}
+
+impl PathBudgets {
+    fn mark_bad(&mut self, cell: (i32, i32, i32), now: i64) {
+        if self.bad.len() > 256 {
+            self.bad.retain(|_, until| *until > now);
+        }
+        self.bad.insert(cell, now + BAD_TTL);
+    }
 }
 
 impl World {
@@ -112,19 +131,70 @@ impl World {
         if self.vox.as_ref().and_then(|v| v.rt.walks.get(&e.id)).is_some_and(|w| self.time < w.retry) {
             return false;
         }
+        // VOX-LIFE F10: a target another walker found unreachable a moment ago, and a walker waiting at the end of a path that stopped short of its cell, search no more
+        if let Some(r) = self.vox_walk_backoff(e.id, nav, to, d2) {
+            return r;
+        }
         if !self.vox_walk_grant(e.id, e.x, e.z) {
             return false;
         }
         let ok = self.vox_walk_path(e, l, nav, to, d2, speed, safe_fall);
         let now = self.time;
-        if let Some(w) = self.vox.as_mut().and_then(|v| v.rt.walks.get_mut(&e.id)) {
-            w.has_path = ok;
-            w.at = (e.x, e.z);
-            if !ok {
-                w.retry = now + RETRY;
+        let cell = (floor_d(to.0), floor_d(to.1), floor_d(to.2));
+        if let Some(vox) = self.vox.as_mut() {
+            if let Some(w) = vox.rt.walks.get_mut(&e.id) {
+                w.has_path = ok;
+                w.at = (e.x, e.z);
+                w.searched = now;
+                if d2 > NEAR * NEAR {
+                    w.near_since = 0;
+                }
+                if ok {
+                    w.fails = 0;
+                    // (a search that starts with the walker at its path end, within 8 blocks of the target and no closer than 20 ticks ago finds the same end again: the next waits longer, 20, 40, 80, 160)
+                    if now - w.since >= RETRY && d2 <= STUCK_NEAR * STUCK_NEAR {
+                        w.stuck = w.stuck.saturating_add(1);
+                        w.retry = now + (RETRY << (w.stuck - 1).min(3));
+                    }
+                } else {
+                    // (the wait doubles with every failed search in a row: 20, 40, 80, 160 ticks; the 4th failure gives the target up)
+                    w.fails = w.fails.saturating_add(1);
+                    w.retry = now + (RETRY << (w.fails - 1).min(3));
+                    if w.fails >= FAILS_GIVEUP {
+                        w.gave_up = true;
+                        vox.rt.path_budget.mark_bad(cell, now);
+                    }
+                }
             }
         }
         ok
+    }
+
+    /// VOX-LIFE F10: `Some(answer)` when this call must not start a search. (1) A fresh walk to a cell that a walker of the village gave up on within `BAD_TTL` ticks is given
+    /// up at once (the others of a blob do not each learn it again). (2) A walker at the end of its path, within `NEAR` blocks of the target but not on it, that searched less
+    /// than `RETRY` ticks ago waits (the cell is taken, or the way ends short of it); after `NEAR_GIVEUP` ticks of that the target is given up, the caller takes another
+    /// seat, and the cell is remembered as in (1).
+    fn vox_walk_backoff(&mut self, id: u64, nav: &Navigation, to: (f64, f64, f64), d2: f64) -> Option<bool> {
+        let now = self.time;
+        let vox = self.vox.as_mut()?;
+        let cell = (floor_d(to.0), floor_d(to.1), floor_d(to.2));
+        let w = vox.rt.walks.get_mut(&id)?;
+        if !w.has_path && w.searched == 0 && vox.rt.path_budget.bad.get(&cell).is_some_and(|&until| until > now) {
+            w.gave_up = true;
+            return Some(false);
+        }
+        if w.has_path && nav.is_done() && d2 <= NEAR * NEAR && now - w.searched < RETRY {
+            if w.near_since == 0 {
+                w.near_since = now;
+            }
+            if now - w.near_since > NEAR_GIVEUP {
+                w.gave_up = true;
+                vox.rt.path_budget.mark_bad(cell, now);
+                return Some(false);
+            }
+            return Some(true);
+        }
+        None
     }
 
     /// AI-3: the villager's last walk went to `goto` and was seen a moment ago with a path running (a goal that replaced the walking one keeps it).
@@ -411,8 +481,11 @@ impl World {
         } else if d2 + PROGRESS < w.best {
             w.best = d2;
             w.since = now;
+            w.stuck = 0;
         } else if now - w.since >= giveup {
             w.gave_up = true;
+            // (F10: the others walking to the same cell are not left to find that out one by one)
+            vox.rt.path_budget.mark_bad(cell, now);
         }
         let ok = !w.gave_up;
         // (at most once per tick: with more than KEEP walkers a prune per call would be quadratic)

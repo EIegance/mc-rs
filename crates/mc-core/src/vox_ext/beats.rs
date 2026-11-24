@@ -46,6 +46,47 @@ pub struct Pair {
     pub home: Option<[i32; 3]>,
 }
 
+/// A friend of a villager: its id, the pair hash of the day, its uuid hash and its bed.
+pub type FriendOf = (u64, u64, u64, Option<[i32; 3]>);
+
+/// VOX-LIFE F12: the friendships of one bell on one day, a matching (each villager has at most one friend and the friend names it back). Built once a day from the
+/// villagers the bell has (`match_friends`); a villager that was not there yet (it was not loaded) is matched later among the newcomers only, so a pair that has
+/// been seen never changes during the day.
+#[derive(Clone, Debug, Default)]
+pub struct Friendships {
+    pub day: i64,
+    /// Every villager the matching has looked at (matched or not).
+    pub seen: std::collections::HashSet<u64>,
+    /// The friend of a matched villager: its id, the pair hash of the day and the friend's uuid hash and bed.
+    pub friend: HashMap<u64, FriendOf>,
+}
+
+/// VOX-LIFE F12: the stable pairing of a bell's villagers for `day`. `cands` are (id, uuid hash, bed). A pair is a candidate when its pair hash of the day rolls under
+/// `chance` percent; candidates are taken greedily from the lowest hash (ties by the ids), a villager once. So the result is mutual, bounded to one friend each, and
+/// does not depend on the order of `cands`. Returns (pair hash, id a, id b) with `a` before `b`.
+pub fn match_friends(cands: &[(u64, u64)], day: i64, chance: i32) -> Vec<(u64, u64, u64)> {
+    let mut pairs: Vec<(u64, u64, u64)> = Vec::new();
+    for (i, &(ia, ua)) in cands.iter().enumerate() {
+        for &(ib, ub) in &cands[i + 1..] {
+            let ph = mix(pair_hash(ua, ub), day as u64);
+            if (ph >> 7) % 100 < chance as u64 {
+                pairs.push((ph, ia.min(ib), ia.max(ib)));
+            }
+        }
+    }
+    pairs.sort_unstable();
+    let mut used = std::collections::HashSet::new();
+    pairs.retain(|&(_, a, b)| {
+        if used.contains(&a) || used.contains(&b) {
+            return false;
+        }
+        used.insert(a);
+        used.insert(b);
+        true
+    });
+    pairs
+}
+
 /// A workstation: its block id and position.
 pub type Station = (u16, [i32; 3]);
 
@@ -70,6 +111,8 @@ pub struct BeatRt {
     pub friends: HashMap<u64, (i64, Option<[i32; 3]>)>,
     /// The friend pair of each villager that has one today (A4-4).
     pub pairs: HashMap<u64, Pair>,
+    /// VOX-LIFE F12: the friendships of the villagers of each bell today.
+    pub matches: HashMap<[i32; 3], Friendships>,
     /// Whether the village of a bell has a patrol that marches out tonight: (day, yes). One entity query a day.
     pub watch: HashMap<[i32; 3], (i64, bool)>,
 }
@@ -91,6 +134,9 @@ impl BeatRt {
         }
         if self.pairs.len() > KEEP {
             self.pairs.clear();
+        }
+        if self.matches.len() > KEEP {
+            self.matches.clear();
         }
         if self.watch.len() > KEEP {
             self.watch.clear();
