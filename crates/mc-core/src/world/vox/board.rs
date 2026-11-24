@@ -372,6 +372,22 @@ mod tests {
     }
 
     #[test]
+    fn a_monster_on_its_way_in_just_past_the_leash_is_on_the_board_one_further_or_idle_is_not() {
+        // (VOX-FIGHT-POLISH) the west zombie nearest the folk is 2 blocks past the leash, hunting a villager: it takes the first guard already
+        let mut west = t(11, -21.5, 13.0);
+        west.leash_out = 2.0;
+        west.coming = true;
+        let threats = [t(10, 21.5, 30.0), west.clone()];
+        let guards = [g(1, 6.5)];
+        assert_eq!(assign(&threats, &guards, &[], |_, _| false), vec![(1, 11)]);
+        // idle out there, or further than the slack: nobody yet
+        let idle = Threat { coming: false, ..west.clone() };
+        assert_eq!(assign(&[threats[0].clone(), idle], &guards, &[], |_, _| false), vec![(1, 10)]);
+        let far = Threat { leash_out: f64::from(LEASH_SLACK) + 1.0, ..west };
+        assert_eq!(assign(&[threats[0].clone(), far], &guards, &[], |_, _| false), vec![(1, 10)]);
+    }
+
+    #[test]
     fn a_guard_keeps_its_target_and_only_a_threat_with_nobody_takes_one_from_a_pair_or_from_afar() {
         let threats = [t(10, 3.0, 99.0), t(11, -10.0, 99.0)];
         let mut a1 = g(1, 0.0);
