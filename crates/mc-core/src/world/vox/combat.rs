@@ -125,6 +125,10 @@ pub mod ab {
     pub const RANGE: u32 = 512;
     /// VOX-FIGHT-POLISH: a guard standing in a doorway (fighting there, so holding no claim) keeps it: the next one waits.
     pub const DOORWAY: u32 = 2048;
+    /// VOX-FIGHT-POLISH2: the hold out of an unreachable skeleton's range also with a bow guard on the board (before: cover within its range).
+    pub const HOLD_KIT: u32 = 4096;
+    /// VOX-FIGHT-POLISH2: a creeper is no crowd for the `Receive` intent (it strikes no blow; the guard keeps out of its range anyway).
+    pub const CROWD_MELEE: u32 = 8192;
 
     #[cfg(test)]
     thread_local! {

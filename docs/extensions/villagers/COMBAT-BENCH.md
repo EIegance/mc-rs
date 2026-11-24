@@ -182,6 +182,21 @@ Kept from rb23b: A2 9 kills, A3/A10/A11 clear under fight-3's. Still worse: A3 d
 A8b idle 1517 -> 2005 (and A11 clear against rb23b's 210). Bands tightened: A1 clear <= 95, dmg/k <= 5.5; A3 sw <= 6; A4 clear <= 290, uncov <= 160, sw <= 6;
 A6 path/k <= 1000; A7 fac% <= 3; A8a clear <= 400; A8c idle <= 100; A10 idle <= 30; A11 sw <= 10.
 
+## After vox-fight-polish2 (2026-11-23; `docs/decisions/pending/vox-fight-polish2.md`)
+
+The hold out of a ledge skeleton's range for every swordsman (also with a bow guard on the board), and a creeper is no crowd for the `Receive` intent. Changed
+rows only (the rest as the table above):
+
+```
+scn  what                         kills clr clear  kill vd gd dmg/k up% path/k sw  idle fac% blast  swC swCt uncov pas jam sch
+A5   zombie + idle creeper 5 off   5/10 0/5   600    74  0  0   4.3  105   12.7   0  2367    0  0/0    0    0     0  0    0   0
+A8a  ledge skeleton, archer near   5/5  5/5   269   269  0  0   0.0    0    9.0   0    15    0  0/0    0    0     0  0    0   0
+A8b  ledge skeleton, archer away   5/5  5/5   603   603  0  0   0.0    0   30.8   0     0    0  0/0    0    0     0  0    0   0
+```
+
+Against fight-3: A5 dmg/k 5.6 -> 4.3 (kill 69 -> 74), A8b idle 1517 -> 0, A8a idle 1389 -> 15. Still worse than fight-3, causes in the decision note:
+A3 dmg/k 6.2 (5.6), A4 idle 39 (3), A7 idle 66 (30). Bands: A5 dmg/k <= 5.5, A8a idle <= 100, A8b idle <= 100.
+
 ## Threat board (spec of slice 3, vox-fight-rb23; review 4.1 / 4.2)
 
 - **Data** (`combat.rs` `CombatRt.boards`, code `board.rs`): one `Board` per loaded village with a monster in its box: `threats` (id, place, kind, its own
