@@ -58,6 +58,9 @@ mod tests {
     }
 }
 
+/// ATM-7: the camera's projection and model-view, the world direction of the light, its colour and its strength (`shafts_frame`).
+pub type ShaftView<'a> = (&'a [f32; 16], &'a [f32; 16], [f32; 3], [f32; 3], f32);
+
 #[cfg(feature = "vulkan")]
 mod real {
     use super::*;
@@ -471,9 +474,19 @@ mod real {
 
     /// Render Scale: the frame draws into the world target (`percent` per cent of the window) from this point of the GL stream until [`world_end`].
     /// `taau`: the temporal upscaler draws the world (AA-2; it replaces `aa`).
-    pub fn world_begin(percent: u8, aa: crate::aa_options::AaOption, taau: bool) {
+    /// `shafts` (ATM-7): the light shafts are drawn on the world when it ends, so the world target is in even at 100 % with no anti-aliasing.
+    pub fn world_begin(percent: u8, aa: crate::aa_options::AaOption, taau: bool, shafts: bool) {
         let mode = if taau { render_vk::post::AaMode::Taau } else { aa.mode() };
-        render_vk::emu::world_target::world_begin(u32::from(percent), mode);
+        render_vk::emu::world_target::world_begin_with(u32::from(percent), mode, shafts);
+    }
+
+    /// ATM-7 (not vanilla): the light shafts of the frame being drawn, queued at this point of the GL stream: `view` is the camera's projection and
+    /// model-view, the world direction of the light, its colour and its strength (0..1). Returns whether anything will be drawn (the light is in front of
+    /// the camera and near the picture, and not too faint); `None` or a light that does not show clears the frame's request.
+    pub fn shafts_frame(view: Option<super::ShaftView<'_>>) -> bool {
+        let params = view.and_then(|(proj, mv, dir, color, strength)| render_vk::post::shafts::frame(proj, mv, dir, color, strength));
+        render_vk::emu::world_target::shafts_frame(params);
+        params.is_some()
     }
 
     /// TAAU: the jitter (in pixels of the world target) of frame `frame` at `percent` per cent of a `display`-sized window, and the same in clip space.
@@ -1210,7 +1223,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, emu_active, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, set_chunk_audit, set_pipeline_cache, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_share_op_list_now, share_op_list_counts, set_model_walk_now, set_gpu_pose_now, gpu_pose_counts, set_entity_indirect_now, apply_fog_curve, set_atmos, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_handle, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_pass_calls, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use real::{shafts_frame, taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, emu_active, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, set_chunk_audit, set_pipeline_cache, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_share_op_list_now, share_op_list_counts, set_model_walk_now, set_gpu_pose_now, gpu_pose_counts, set_entity_indirect_now, apply_fog_curve, set_atmos, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_handle, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_pass_calls, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -1308,7 +1321,12 @@ mod none {
         false
     }
 
-    pub fn world_begin(_percent: u8, _aa: crate::aa_options::AaOption, _taau: bool) {}
+    pub fn world_begin(_percent: u8, _aa: crate::aa_options::AaOption, _taau: bool, _shafts: bool) {}
+
+    /// No Vulkan in this build: no light shafts.
+    pub fn shafts_frame(_view: Option<super::ShaftView<'_>>) -> bool {
+        false
+    }
 
     /// No Vulkan in this build: no TAAU, no jitter.
     pub fn taau_jitter(_frame: u64, _percent: u8, _display: (i32, i32)) -> ([f32; 2], [f32; 2]) {
@@ -1534,7 +1552,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, emu_active, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, set_chunk_audit, set_pipeline_cache, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_share_op_list_now, share_op_list_counts, set_model_walk_now, set_gpu_pose_now, gpu_pose_counts, set_entity_indirect_now, apply_fog_curve, set_atmos, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_pass_calls, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use none::{shafts_frame, taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, emu_active, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, set_chunk_audit, set_pipeline_cache, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_share_op_list_now, share_op_list_counts, set_model_walk_now, set_gpu_pose_now, gpu_pose_counts, set_entity_indirect_now, apply_fog_curve, set_atmos, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_pass_calls, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;

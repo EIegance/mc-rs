@@ -88,15 +88,16 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
 fn the_atmosphere_is_off_by_default_and_reads_its_two_keys() {
     let none = |_: &str| None;
     let mut w = Vec::new();
-    assert_eq!(resolve(&none, &mut w), AtmosOptions { on: false, particles: ParticleSetting::Auto, fog: FogSetting::Auto });
+    assert_eq!(resolve(&none, &mut w), AtmosOptions { on: false, particles: ParticleSetting::Auto, fog: FogSetting::Auto, shafts: false });
     assert!(w.is_empty());
     let file = |k: &str| match k {
         "biome_atmosphere" => Some("on".to_string()),
         "atmos_particles" => Some("High".to_string()),
         "atmos_fog" => Some("Simple".to_string()),
+        "light_shafts" => Some("on".to_string()),
         _ => None,
     };
-    assert_eq!(resolve(&file, &mut w), AtmosOptions { on: true, particles: ParticleSetting::High, fog: FogSetting::Simple });
+    assert_eq!(resolve(&file, &mut w), AtmosOptions { on: true, particles: ParticleSetting::High, fog: FogSetting::Simple, shafts: true });
     // a bad value warns and keeps the default
     let bad = |k: &str| (k == "atmos_particles").then(|| "lots".to_string());
     assert_eq!(resolve(&bad, &mut w).particles, ParticleSetting::Auto);
@@ -104,9 +105,12 @@ fn the_atmosphere_is_off_by_default_and_reads_its_two_keys() {
     let bad = |k: &str| (k == "atmos_fog").then(|| "thick".to_string());
     assert_eq!(resolve(&bad, &mut w).fog, FogSetting::Auto);
     assert_eq!(w.len(), 2);
-    let e = entries(&AtmosOptions { on: true, particles: ParticleSetting::Low, fog: FogSetting::Off });
+    let bad = |k: &str| (k == "light_shafts").then(|| "bright".to_string());
+    assert!(!resolve(&bad, &mut w).shafts);
+    assert_eq!(w.len(), 3);
+    let e = entries(&AtmosOptions { on: true, particles: ParticleSetting::Low, fog: FogSetting::Off, shafts: true });
     assert_eq!(e.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), KEYS);
-    assert_eq!((e[1].1.as_str(), e[2].1.as_str()), ("low", "off"));
+    assert_eq!((e[1].1.as_str(), e[2].1.as_str(), e[3].1.as_str()), ("low", "off", "on"));
     assert!(FogSetting::Auto.simple() && FogSetting::Simple.simple() && !FogSetting::Off.simple());
 }
 
@@ -535,7 +539,7 @@ fn the_full_setting_resolves_by_renderer_and_device() {
     assert_eq!(FogSetting::Auto.tier(true, "CPU"), FogTier::Simple);
     assert_eq!(FogSetting::Auto.tier(true, ""), FogTier::Simple);
     // the value is written back as it was read
-    assert_eq!(entries(&AtmosOptions { on: true, particles: ParticleSetting::Auto, fog: FogSetting::Full })[2].1, "full");
+    assert_eq!(entries(&AtmosOptions { on: true, particles: ParticleSetting::Auto, fog: FogSetting::Full, shafts: false })[2].1, "full");
 }
 
 #[test]

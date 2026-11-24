@@ -95,6 +95,8 @@ pub struct WorldScope {
     pub percent: u32,
     /// The post-process pass the world goes through when it ends (`Off` and `Msaa` have none); `Taau` is the temporal upscaler.
     pub post: AaMode,
+    /// ATM-7: the light shafts' passes run on the world before it goes on (the client asked for them when the scope began).
+    pub shafts: bool,
 }
 
 const PUSH_BYTES: u32 = 24;
@@ -555,8 +557,8 @@ fn release_idle_targets(
 
 impl Inner {
     /// [`world_begin`] on the state at hand.
-    pub fn world_begin(&mut self, percent: u32, aa: AaMode) {
-        if percent >= 100 && aa == AaMode::Off {
+    pub fn world_begin(&mut self, percent: u32, aa: AaMode, shafts: bool) {
+        if percent >= 100 && aa == AaMode::Off && !shafts {
             if self.world.is_some() || self.msaa.is_some() {
                 let Inner { gpu, frame, world, msaa, world_idle, msaa_idle, .. } = self;
                 if let Some(gpu) = gpu.as_ref() {
@@ -578,7 +580,9 @@ impl Inner {
         let post = aa.is_post();
         let temporal = aa.is_temporal();
         let samples = if let AaMode::Msaa(n) = aa { n } else { 0 };
-        let swap = percent < 100 || post || temporal;
+        // (ATM-7: light shafts read the world's depth and add to its colour: not with multisampling, whose depth is not in the world target)
+        let shafts = shafts && samples == 0;
+        let swap = percent < 100 || post || temporal || shafts;
         // (only the one that is switched off goes: MSAA on at 100 % scale frees the scale targets and the other way round)
         release_idle_targets(&device, world, msaa, world_idle, msaa_idle, swap, samples > 0, frame.world_used);
         if !swap && samples == 0 {
@@ -600,12 +604,12 @@ impl Inner {
                 }
             }
             let Some(t) = world.as_mut() else { return };
-            if used_before && !t.is_current(size, post && percent < 100, temporal) {
+            if used_before && !t.is_current(size, post && percent < 100, temporal || shafts) {
                 // (a second scope in a frame whose command buffer already uses the images: the targets are made again by the next frame's)
                 return;
             }
             let before = t.size;
-            if let Err(e) = t.resize(size, post && percent < 100, temporal) {
+            if let Err(e) = t.resize(size, post && percent < 100, temporal || shafts) {
                 t.size = (0, 0);
                 unsup.error("the render scale targets", &e);
                 return;
@@ -644,7 +648,7 @@ impl Inner {
                 device.raw().cmd_pipeline_barrier(ctx.cmd, ds, dd, vk::DependencyFlags::empty(), &[], &[], &[dp]);
             }
             frame.world_used = true;
-            frame.world = Some(WorldScope { saved: ctx, percent, post: if post || temporal { aa } else { AaMode::Off } });
+            frame.world = Some(WorldScope { saved: ctx, percent, post: if post || temporal { aa } else { AaMode::Off }, shafts });
             frame.ctx.extent = vk::Extent2D { width: size.0, height: size.1 };
             frame.ctx.color_view = slot.color.view;
             frame.ctx.color_image = slot.color.image;
@@ -712,7 +716,7 @@ impl Inner {
     /// [`world_end`] on the state at hand.
     pub fn world_end(&mut self, upscaler: Upscaler) {
         self.flush_batches();
-        let Inner { gpu, frame, world, post, taau, taau_in, taau_idle, taau_rects, unsup, .. } = self;
+        let Inner { gpu, frame, world, post, taau, taau_in, taau_idle, taau_rects, shafts_in, unsup, .. } = self;
         let (Some(gpu), Some(frame)) = (gpu.as_ref(), frame.as_mut()) else { return };
         let device = Arc::clone(&gpu.device);
         let Some(scope) = frame.world else {
@@ -754,6 +758,26 @@ impl Inner {
         // (ending the scope resolves a multisampled world into the world target)
         frame.end_rendering(&device);
         frame.msaa = None;
+        // ATM-7: the light shafts, added to the world's colour (and the depth left readable for the passes below); a frame the client sent none for, or a scope
+        // that was not made for them, records nothing
+        let asked = shafts_in.take();
+        let mut depth_readable = false;
+        if let (true, Some(params)) = (scope.shafts, asked) {
+            let p = post.get_or_insert_with(Post::default);
+            if p.shafts.is_none() {
+                match crate::post::shafts::Shafts::new(&device) {
+                    Ok(z) => p.shafts = Some(z),
+                    Err(e) => unsup.error("the light shafts passes", &e),
+                }
+            }
+            if let Some(z) = p.shafts.as_mut() {
+                let run = z.record(scope.saved.cmd, scope.saved.slot, scope.saved.color_format, world_ctx.color_view, world_ctx.depth_image, world_ctx.depth_view, world_ctx.extent, &params);
+                match run {
+                    Ok(()) => depth_readable = true,
+                    Err(e) => unsup.error("the light shafts", &e),
+                }
+            }
+        }
         let (c, cs, cd) = image_barrier(
             world_ctx.color_image,
             vk::ImageAspectFlags::COLOR,
@@ -788,8 +812,10 @@ impl Inner {
                 (vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS, vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE),
                 (vk::PipelineStageFlags::FRAGMENT_SHADER, vk::AccessFlags::SHADER_READ),
             );
-            // SAFETY: `cmd` is recording outside a rendering scope; the image is the slot's own
-            unsafe { device.raw().cmd_pipeline_barrier(cmd, bs, bd, vk::DependencyFlags::empty(), &[], &[], &[b]) };
+            // SAFETY: `cmd` is recording outside a rendering scope; the image is the slot's own (the light shafts' barrier already made it readable)
+            if !depth_readable {
+                unsafe { device.raw().cmd_pipeline_barrier(cmd, bs, bd, vk::DependencyFlags::empty(), &[], &[], &[b]) };
+            }
             match taau_in.take() {
                 Some(tf) => {
                     *taau_idle = 0;
@@ -889,7 +915,7 @@ impl Inner {
             frame.reset_bound();
             return;
         }
-        if scope.percent >= 100 && !scope.post.is_temporal() {
+        if scope.percent >= 100 && !scope.post.is_temporal() && (scope.post.is_post() || !scope.shafts) {
             // the world is in the frame's image (the filter wrote it); the GUI draws on it and clears the depth itself
             frame.begin_rendering_ops(&device, vk::AttachmentLoadOp::LOAD, vk::AttachmentLoadOp::CLEAR);
             return;
@@ -977,7 +1003,8 @@ impl Inner {
             raw.cmd_set_viewport(cmd, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: ext.width as f32, height: ext.height as f32, min_depth: 0.0, max_depth: 1.0 }]);
             raw.cmd_set_scissor(cmd, 0, &[vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent: ext }]);
             raw.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, t.layout, 0, &[upscale_set], &[]);
-            let (mode, con) = upscaler.mode();
+            // (ATM-7: light shafts at 100 %: the world target is copied over the frame 1:1, nearest, no sharpening)
+            let (mode, con) = if scope.percent >= 100 { (0, 0.0) } else { upscaler.mode() };
             let pc = push_bytes(t.size, (ext.width, ext.height), mode, con);
             raw.cmd_push_constants(cmd, t.layout, vk::ShaderStageFlags::FRAGMENT, 0, &pc);
             raw.cmd_draw(cmd, 3, 1, 0, 0);
@@ -1020,9 +1047,20 @@ impl super::Emu {
     /// Switches the frame to the world target (`percent` per cent of the window, 25 to 99) and/or the anti-aliasing targets of `aa` at this
     /// point of the GL stream: everything drawn until [`super::Emu::world_end`] goes to them. A no-op at 100 with `AaMode::Off`.
     pub fn world_begin(&self, percent: u32, aa: AaMode) {
-        if percent < 100 || aa != AaMode::Off {
-            self.in_stream(move |inner| inner.world_begin(percent, aa));
+        self.world_begin_with(percent, aa, false);
+    }
+
+    /// [`Emu::world_begin`] with the light shafts (ATM-7) too: `shafts` brings the world target in at 100 % with `AaMode::Off`, and the frame's
+    /// [`Emu::shafts_frame`] is drawn on the world when it ends. A no-op at 100 with `AaMode::Off` and no shafts.
+    pub fn world_begin_with(&self, percent: u32, aa: AaMode, shafts: bool) {
+        if percent < 100 || aa != AaMode::Off || shafts {
+            self.in_stream(move |inner| inner.world_begin(percent, aa, shafts));
         }
+    }
+
+    /// ATM-7: the light shafts of the frame about to end, at this point of the GL stream (`None`: none this frame); taken by the frame's `world_end`.
+    pub fn shafts_frame(&self, frame: Option<crate::post::shafts::ShaftParams>) {
+        self.in_stream(move |inner| inner.shafts_in = frame);
     }
 
     /// Ends the world scope at this point of the GL stream: the world target is filtered (FXAA) and stretched over the frame (`upscaler`), the
@@ -1036,6 +1074,20 @@ impl super::Emu {
 pub fn world_begin(percent: u32, aa: AaMode) {
     if let Some(emu) = super::active() {
         emu.world_begin(percent, aa);
+    }
+}
+
+/// [`super::Emu::world_begin_with`] on the registered emulator (nothing without one).
+pub fn world_begin_with(percent: u32, aa: AaMode, shafts: bool) {
+    if let Some(emu) = super::active() {
+        emu.world_begin_with(percent, aa, shafts);
+    }
+}
+
+/// [`super::Emu::shafts_frame`] on the registered emulator (nothing without one).
+pub fn shafts_frame(frame: Option<crate::post::shafts::ShaftParams>) {
+    if let Some(emu) = super::active() {
+        emu.shafts_frame(frame);
     }
 }
 

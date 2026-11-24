@@ -15,6 +15,7 @@
 //! The modes are an open enum on purpose: SMAA (F3) and TAA (F4) need the same world target and the same bracket.
 
 pub mod fxaa;
+pub mod shafts;
 pub mod smaa;
 pub mod taau;
 
@@ -180,6 +181,8 @@ impl Drop for MsaaTargets {
 pub struct Post {
     pub fxaa: Option<fxaa::Fxaa>,
     pub smaa: Option<smaa::Smaa>,
+    /// ATM-7: the light shafts' passes, made when the first frame that draws them ends.
+    pub shafts: Option<shafts::Shafts>,
 }
 
 impl Post {

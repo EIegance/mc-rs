@@ -120,6 +120,8 @@
 //!   Applies at once.
 //! - `atmos_fog=auto|off|simple|full` (ATM-3, ATM-4, default auto): the profiles' haze, read while `biome_atmosphere` is on. Simple tints and shortens the game's own
 //!   fog (both renderers); Full is the Vulkan shaders' height fog with noise (`render-vk` `parts/atmos.wgsl`); Auto is Full on a Vulkan GPU, else Simple; Full on OpenGL is Simple.
+//! - `light_shafts=on|off` (ATM-7, `shafts.rs`, default off, Vulkan only, live): screen-space light shafts of the sun and the moon on the finished world (`render-vk` `post/shafts.rs`);
+//!   a biome atmosphere's haze colour tints them. Off records no pass and brings no world target in.
 //! - `biome_atmosphere=on|off` (ATM-2, `atmos_client.rs`, default off) and `atmos_particles=auto|off|low|medium|high` (default auto): the particles
 //!   (and later the haze) the world's packs bring for a biome; Vulkan only. Applies at once.
 //! - `light_overlay=on|off`, `light_overlay_mode`, `light_overlay_radius`, `light_overlay_red`, `light_overlay_source`, `light_overlay_hide_safe`
