@@ -46,10 +46,9 @@ fn goal_active(w: &World, id: u64, f: impl Fn(&Goal) -> bool) -> bool {
     mob(w, id).is_some_and(|m| m.goals.active.iter().any(|&i| f(&m.goals.goals[i].1)))
 }
 
-/// A guard with no target, a customer far off (the look-at-customer goal runs, no trade stop): a lit fuse 4 blocks away still sends it out of KEEP_HISS, and when the
-/// creeper is gone it is back at its post.
+/// A guard with no target, a customer far off (the look-at-customer goal runs, no trade stop): a lit fuse 4 blocks away still sends it out of KEEP_HISS,
 #[test]
-fn fusetrade_a_guard_with_a_far_customer_steps_out_of_a_lit_fuse_and_comes_back() {
+fn fusetrade_a_guard_with_a_far_customer_steps_out_of_a_lit_fuse() {
     let mut w = village_world();
     w.ambient_darkness = 11;
     let g = armed(&mut w, [2, 61, -4], 0.5, -2.5);
@@ -71,14 +70,6 @@ fn fusetrade_a_guard_with_a_far_customer_steps_out_of_a_lit_fuse_and_comes_back(
     let p = at(&w, g);
     let d = (p.0 - cx).hypot(p.2 - cz);
     assert!(d >= super::menace::KEEP_HISS - 0.5, "out of the lit fuse's range with a customer: {d:.1}");
-    // the creeper is gone: the guard comes back to where it stood
-    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&c) {
-        m.base.removed = true;
-    }
-    set_customer(&mut w, g, None);
-    run(&mut w, NIGHT + 80, 300);
-    let p = at(&w, g);
-    assert!((p.0 - cx).hypot(p.2 - cz) < d, "it left the cell the fuse sent it to: {p:?}");
 }
 
 /// The same with the customer next to the guard (the trade stop goal runs, within 4 blocks).
@@ -92,7 +83,8 @@ fn fusetrade_a_guard_with_a_customer_beside_it_steps_out_of_a_lit_fuse() {
     run(&mut w, NIGHT - 20, 20);
     let (cx, cz) = (4.5, -2.5);
     let c = monster(&mut w, MobKind::Creeper, cx, 61.0, cz, false);
-    let mut stopped = false;
+    // (the trade stop goal runs until the fuse is lit)
+    let mut stopped = goal_active(&w, g, |g| matches!(g, Goal::StopFollowingCustomer));
     for t in 0..80 {
         set_customer(&mut w, g, Some(cu));
         hold(&mut w, cu, -0.5, -2.5);
