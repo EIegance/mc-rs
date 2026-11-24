@@ -76,6 +76,8 @@ const FAILS_GIVEUP: u8 = 4;
 const BAD_TTL: i64 = 400;
 const NEAR: f64 = 2.0;
 const NEAR_GIVEUP: i64 = 200;
+/// VOX-LIFE F10: the stuck back-off applies within this many blocks of the target only (farther, a stuck walker takes the detour of `detour.rs`, which needs its searches).
+const STUCK_NEAR: f64 = 8.0;
 
 /// The path budget of one village: the tick, the searches granted in it and the refused walkers (entity id, tick of the last ask) in the order of the first refusal.
 #[derive(Clone, Debug, Default)]
@@ -149,8 +151,8 @@ impl World {
                 }
                 if ok {
                     w.fails = 0;
-                    // (a search that starts with the walker at its path end and no closer than 20 ticks ago finds the same end again: the next waits longer, 20, 40, 80, 160)
-                    if now - w.since >= RETRY {
+                    // (a search that starts with the walker at its path end, within 8 blocks of the target and no closer than 20 ticks ago finds the same end again: the next waits longer, 20, 40, 80, 160)
+                    if now - w.since >= RETRY && d2 <= STUCK_NEAR * STUCK_NEAR {
                         w.stuck = w.stuck.saturating_add(1);
                         w.retry = now + (RETRY << (w.stuck - 1).min(3));
                     }
