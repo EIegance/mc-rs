@@ -34,9 +34,10 @@ struct State {
     /// `zoom=1`: the zoom key counts as held from path tick `zoom_at` on (the zoom amount is the option's).
     zoom: bool,
     zoom_at: i32,
-    /// LOD-SEAM-HOLD (a teleport): from path tick `jump_at` on (0: never) the whole path is shifted by `jump_dx` / `jump_dz` blocks.
+    /// LOD-SEAM-HOLD (a teleport): from path tick `jump_at` on (0: never) the whole path is shifted by `jump_dx` / `jump_dy` / `jump_dz` blocks
+    /// (LOD-VERTICAL-HOLES: `jump_dy`, a vertical teleport).
     jump_at: i32,
-    jump: (f64, f64),
+    jump: (f64, f64, f64),
     /// LOD-FIX-B (the handover rigs): `vamp` blocks of vertical triangle wave during the flight at `vspeed` blocks a tick (0: level), P19-6's vertical-only move.
     vamp: f64,
     vspeed: f64,
@@ -87,7 +88,7 @@ fn parse(text: &str) -> State {
         zoom: get("zoom", 0.0) != 0.0,
         zoom_at: get("zoom_at", 0.0) as i32,
         jump_at: get("jump_at", 0.0) as i32,
-        jump: (get("jump_dx", 0.0), get("jump_dz", 0.0)),
+        jump: (get("jump_dx", 0.0), get("jump_dz", 0.0), get("jump_dy", 0.0)),
         vamp: get("vamp", 0.0),
         vspeed: get("vspeed", 0.5),
         rd_at: get("rd_at", 0.0) as i32,
@@ -135,6 +136,7 @@ fn pose_at(s: &State, bt: i32) -> Pose {
     if s.jump_at > 0 && bt >= s.jump_at {
         x += s.jump.0;
         z += s.jump.1;
+        y += s.jump.2;
     }
     Pose { x, y, z, yaw, pitch }
 }
