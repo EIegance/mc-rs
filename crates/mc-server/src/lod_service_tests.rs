@@ -372,7 +372,7 @@ fn the_budget_caps_what_a_tick_sends_and_the_brake_stops_it() {
         s.server.net().far_brake.tick(400.0);
     }
     let reads = s.server.net().lod_stats().unwrap().nodes_read;
-    say(&mut s, lc::ToServer::Want { dim: 0, nodes: vec![((0, cx + 40, cz), 0)] });
+    say(&mut s, lc::ToServer::Want { dim: 0, nodes: vec![((0, cx + 4, cz), 0)] });
     for _ in 0..20 {
         s.server.tick();
         std::thread::sleep(Duration::from_millis(1));
@@ -394,18 +394,19 @@ fn a_flood_of_wants_in_one_tick_is_cut_and_asking_again_is_cheap_and_bounded() {
     // let what the Hello started settle: nothing is wanted yet
     assert_eq!(queued(&mut s), 0);
     // 40 messages of one new node each in the same tick: only the first MAX_WANTS_PER_TICK count
+    let (cx, cz) = (s.center.0.div_euclid(2), s.center.1.div_euclid(2));
     for i in 0..40 {
-        say(&mut s, lc::ToServer::Want { dim: 0, nodes: vec![((0, 1000 + i, 0), 0)] });
+        say(&mut s, lc::ToServer::Want { dim: 0, nodes: vec![((0, cx - 10 + i, cz), 0)] });
     }
     assert_eq!(queued(&mut s), crate::lod_service::MAX_WANTS_PER_TICK as usize);
     // the next tick has its own allowance
     s.server.tick();
-    say(&mut s, lc::ToServer::Want { dim: 0, nodes: vec![((0, 5000, 0), 0)] });
+    say(&mut s, lc::ToServer::Want { dim: 0, nodes: vec![((0, cx, cz + 10), 0)] });
     assert!(queued(&mut s) >= 1);
     // one message that lists one node 1024 times: one entry (the older one answers it), and the scan of the list is bounded
     let before = queued(&mut s);
     s.server.tick();
-    let dup = vec![((0, 7000, 7000), 0); lc::MAX_NODES];
+    let dup = vec![((0, cx + 12, cz + 12), 0); lc::MAX_NODES];
     say(&mut s, lc::ToServer::Want { dim: 0, nodes: dup });
     assert!(queued(&mut s) <= before + 1, "{} -> {}", before, queued(&mut s));
 }
@@ -419,7 +420,134 @@ fn a_node_at_i32_min_is_not_queued() {
     say(&mut s, lc::ToServer::Want { dim: 0, nodes: vec![((0, i32::MIN, 0), 0), ((0, 0, i32::MIN), 0), ((0, 1 << 20, 0), 0), ((0, -(1 << 20), 0), 0)] });
     assert_eq!(queued(&mut s), 0, "outside the section key's range");
     say(&mut s, lc::ToServer::Want { dim: 0, nodes: vec![((0, (1 << 20) - 1, -((1 << 20) - 1)), 0)] });
-    assert_eq!(queued(&mut s), 1, "the last node inside is");
+    // (the last node inside the key's range is far from the player: not taken either, see `a_want_far_from_the_player_is_not_taken`)
+    say(&mut s, lc::ToServer::Want { dim: 0, nodes: vec![((0, (1 << 20) - 1, -((1 << 20) - 1)), 0)] });
+    assert_eq!(queued(&mut s), 0);
+    let (cx, cz) = (s.center.0.div_euclid(2), s.center.1.div_euclid(2));
+    say(&mut s, lc::ToServer::Want { dim: 0, nodes: vec![((0, cx, cz), 0)] });
+    assert_eq!(queued(&mut s), 1, "a node over the player is");
+}
+
+#[test]
+fn a_want_far_from_the_player_is_not_taken() {
+    let tmp = Temp::new("far");
+    save_world(&tmp.0, 4);
+    let mut s = stage(&tmp.0, 12, true);
+    hello(&mut s, 12);
+    let (cx, cz) = (s.center.0.div_euclid(2), s.center.1.div_euclid(2));
+    // 12 chunks of LOD distance + HELD_MARGIN: 28 chunks = 14 nodes
+    say(&mut s, lc::ToServer::Want { dim: 0, nodes: vec![((0, cx + 40, cz), 0), ((0, cx, cz - 500), 0), ((3, 9000, 9000), 0)] });
+    assert_eq!(queued(&mut s), 0);
+    say(&mut s, lc::ToServer::Want { dim: 0, nodes: vec![((0, cx + 12, cz), 0), ((0, cx - 12, cz), 0)] });
+    assert_eq!(queued(&mut s), 2);
+}
+
+#[test]
+fn asking_again_keeps_the_tick_of_the_first_ask() {
+    let tmp = Temp::new("reask");
+    save_world(&tmp.0, 4);
+    let mut s = stage(&tmp.0, 12, true);
+    hello(&mut s, 12);
+    let (cx, cz) = (s.center.0.div_euclid(2), s.center.1.div_euclid(2));
+    let node = (0u8, cx + 5, cz);
+    // (the braked server reads nothing: the node stays in the queue)
+    for _ in 0..120 {
+        s.server.net().far_brake.tick(400.0);
+    }
+    say(&mut s, lc::ToServer::Want { dim: 0, nodes: vec![(node, 1)] });
+    let first = s.server.net().players[s.idx].lod.queue_ticks();
+    assert_eq!(first.len(), 1);
+    for _ in 0..5 {
+        s.server.tick();
+    }
+    say(&mut s, lc::ToServer::Want { dim: 0, nodes: vec![(node, 2)] });
+    let again = s.server.net().players[s.idx].lod.queue_ticks();
+    assert_eq!(again.len(), 1, "one entry");
+    assert_eq!(again[0].1, first[0].1, "the first ask's tick stays");
+    assert!(s.server.net().ticks > first[0].1);
+}
+
+/// The nodes of a 7x7 square round the player (level 0), asked for with nothing held.
+fn square_wants(s: &Stage) -> Vec<(lc::Node, u32)> {
+    let (cx, cz) = (s.center.0.div_euclid(2), s.center.1.div_euclid(2));
+    (-3..=3).flat_map(|dx| (-3..=3).map(move |dz| ((0u8, cx + dx, cz + dz), 0))).collect()
+}
+
+fn reads_pending(s: &mut Stage) -> usize {
+    let idx = s.idx;
+    s.server.net().players[idx].lod.reads_pending()
+}
+
+/// Ticks (no brake reset) until every node has its end or `Same`.
+fn collect_answers(s: &mut Stage, want: &HashSet<lc::Node>) -> bool {
+    let mut seen: HashSet<lc::Node> = HashSet::new();
+    tick_until(s, 60, |s| {
+        for m in lod_sent(s) {
+            match m {
+                lc::ToClient::ColumnEnd { node, .. } => {
+                    seen.insert(node);
+                }
+                lc::ToClient::Same { nodes, .. } => seen.extend(nodes),
+                _ => {}
+            }
+        }
+        seen.is_superset(want)
+    })
+}
+
+#[test]
+fn a_respawn_in_the_same_dimension_does_not_lose_the_reads_under_way() {
+    let tmp = Temp::new("respawn");
+    save_world(&tmp.0, 8);
+    let mut s = stage(&tmp.0, 14, true);
+    hello(&mut s, 14);
+    settle(&mut s);
+    let nodes = square_wants(&s);
+    assert!(nodes.len() > crate::lod_service::MAX_INFLIGHT);
+    say(&mut s, lc::ToServer::Want { dim: 0, nodes: nodes.clone() });
+    assert!(tick_until(&mut s, 30, |s| reads_pending(s) > 0 || s.server.net().lod_stats().is_some_and(|t| t.nodes_read > 0)));
+    // the player dies and respawns in the same dimension (a new entity id) in the very next tick
+    let (idx, eid) = (s.idx, s.server.net().players[s.idx].eid);
+    let t = s.server.net().ticks + 1;
+    assert!(s.server.damage_player_at(idx, t, mc_core::world::mining::PlayerDamage::OutOfWorld, 100.0));
+    s.server.queue_incoming(idx, t, vec![205, 1]);
+    tick(&mut s);
+    assert_ne!(s.server.net().players[idx].eid, eid, "the respawn gave a new entity id");
+    let want: HashSet<lc::Node> = nodes.iter().map(|n| n.0).collect();
+    assert!(collect_answers(&mut s, &want), "every node is answered after the respawn");
+    assert_eq!(reads_pending(&mut s), 0, "no read slot is held for good");
+}
+
+#[test]
+fn reads_finished_while_the_brake_is_high_are_claimed_and_the_player_keeps_its_slots() {
+    let tmp = Temp::new("brakeclaim");
+    save_world(&tmp.0, 8);
+    let mut s = stage(&tmp.0, 14, true);
+    hello(&mut s, 14);
+    settle(&mut s);
+    let nodes = square_wants(&s);
+    say(&mut s, lc::ToServer::Want { dim: 0, nodes: nodes.clone() });
+    assert!(tick_until(&mut s, 30, |s| reads_pending(s) > 0));
+    // the server lags from now on: the reads under way finish, and nothing new is started or sent
+    for _ in 0..120 {
+        s.server.net().far_brake.tick(400.0);
+    }
+    let reads = s.server.net().lod_stats().unwrap().nodes_read;
+    let mut claimed = false;
+    for _ in 0..200 {
+        s.server.tick();
+        std::thread::sleep(Duration::from_millis(2));
+        if reads_pending(&mut s) == 0 {
+            claimed = true;
+            break;
+        }
+    }
+    assert!(claimed, "the finished reads were taken in the braked ticks");
+    assert_eq!(s.server.net().lod_stats().unwrap().nodes_read, reads, "and nothing new was started");
+    // the brake is over: the rest is read and everything arrives
+    s.server.net().far_brake = Default::default();
+    let want: HashSet<lc::Node> = nodes.iter().map(|n| n.0).collect();
+    assert!(collect_answers(&mut s, &want));
 }
 
 /// The channel's VERSION must move with the codec FORMAT (the sections go out as the store's own bytes): a peer of another codec

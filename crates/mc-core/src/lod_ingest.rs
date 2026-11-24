@@ -246,6 +246,9 @@ impl Core {
         if !force && !self.pyramid_due() {
             return;
         }
+        // (the lock first, then the keys: a flush that finds the keys gone must find their mips built. Taking the keys first let a forced flush of the
+        // import return at once while the live worker, which had the keys, still waited for the lock: the region was marked ready before its mips existed)
+        let _g = lock(&self.commit);
         let keys: Vec<SectionKey> = {
             let mut p = lock(&self.pyr);
             p.first = None;
@@ -254,7 +257,6 @@ impl Core {
         if keys.is_empty() {
             return;
         }
-        let _g = lock(&self.commit);
         let t0 = Instant::now();
         let r = update_pyramid_reach(&self.store, &keys, lod_vox::class_table(), self.top_level);
         self.stats.mips_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -1329,6 +1331,35 @@ mod tests {
         assert!(deep.iter().any(|e| e.0.level() > 0));
         eprintln!("[lod-mem-d] mesh jobs for one deep edit flush: {} now, {old_path} before", jobs(&deep));
         assert!(jobs(&deep) < old_path, "mesh jobs per flush: {} now, {old_path} before: {deep:?}", jobs(&deep));
+    }
+
+    #[test]
+    fn a_forced_flush_waits_for_the_one_in_progress_and_returns_after_the_mips_exist() {
+        // (audit M4: the live worker's rebuild had taken the keys and waited for the commit lock; the import's forced flush found no keys and returned, and the
+        // region was marked ready with its mips missing)
+        let d = tempfile::tempdir().unwrap();
+        let ing = open(d.path());
+        ing.submit_chunks(0, true, 1, vec![snap(&floor(0, 0))]);
+        let t0 = Instant::now();
+        while ing.stats().l0_written == 0 && t0.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(ing.stats().l0_written, 8);
+        let core = ing.core.clone();
+        let guard = lock(&core.commit);
+        let c1 = core.clone();
+        let live = std::thread::spawn(move || c1.flush_pyramid(true));
+        std::thread::sleep(Duration::from_millis(150));
+        let c2 = core.clone();
+        let import = std::thread::spawn(move || c2.flush_pyramid(true));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!import.is_finished(), "the second flush returned while the first one had not built the mips");
+        assert!(ing.store().get(SectionKey::new(0, 5, 0, 0, 0)).unwrap().is_none());
+        drop(guard);
+        live.join().unwrap();
+        import.join().unwrap();
+        assert_eq!(ing.stats().pyramid_flushes, 1, "the mips were built once");
+        assert!(ing.store().get(SectionKey::new(0, 5, 0, 0, 0)).unwrap().is_some());
     }
 
     #[test]
