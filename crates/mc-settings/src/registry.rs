@@ -929,7 +929,7 @@ pub static SETTINGS: &[Setting] = &[
         .store()
         .vk()
         .needs("lod")
-        .hint("How far distant detail levels blend into each other where they meet; 0% switches them at once. More costs some GPU time.")
+        .hint("How much distant detail levels blend where they meet (more costs GPU time); 0% switches them at once.")
         .at(U::Graphics, "Distant Terrain").cost(C::LowCost),
     slider("lod_cache_mb", DistantTerrain, "Terrain Cache", 256, 16384, 256, " MB", "2048", Live)
         .store()

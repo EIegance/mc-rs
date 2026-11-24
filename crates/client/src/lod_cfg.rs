@@ -231,8 +231,13 @@ mod tests {
         // V2-6 (user 2026-11-24: "Have a slider"): Level Blend, default 10 % (e 1.1), 0 = the hard switch
         assert_eq!(mc_settings::setting("lod_fade_band").unwrap().default_value(true, false), Some("10"));
         assert!(p.fade_band == 10 || !p.enabled);
-        assert_eq!(Params::from_words(&|k| (k == "lod_fade_band").then(|| "0".to_string())).fade_band, 0);
-        assert_eq!(Params::from_words(&|k| (k == "lod_fade_band").then(|| "25".to_string())).fade_band, 25);
+        let band = |v: &'static str| Params::from_words(&move |k| match k {
+            "lod" => Some("on".to_string()),
+            "lod_fade_band" => Some(v.to_string()),
+            _ => None,
+        });
+        assert_eq!(band("0").fade_band, 0);
+        assert_eq!(band("25").fade_band, 25);
         assert_eq!(no_lod.fade_band, 0);
         // V2-7: Accurate Near Trees, coordinator default on (user to confirm)
         assert_eq!(mc_settings::setting("lod_seed_populate").unwrap().default_value(true, false), Some("on"));
