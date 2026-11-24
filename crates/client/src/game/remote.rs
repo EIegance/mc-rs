@@ -1596,6 +1596,7 @@ impl Game {
                     fancy: self.fancy,
                     smooth_lighting: self.ao != 0,
                     plants: p.plants,
+                    fade_in: p.fade_in,
                 });
             }
             for msg in l.remote_tick(now) {

@@ -90,12 +90,45 @@ pub const ROLE_FADE: u32 = 2;
 /// V2 thin dither: where the band starts, a fraction of the switch distance `ds` (the children's level hands over to the parent's at `ds`, Euclidean: [`CullPass::accepted`]).
 /// `1 / 1.15` of LOD-TECH-HARDENED T1 ("residual dither, e in [1, 1.15]"), rounded: about 100 blocks deep at level 0 with 2 px at focal 771.
 pub const DITHER_START: f32 = 0.87;
-/// Vertex indices a table slot spans in `firstVertex` (see [`first_vertex`]).
-pub const SLOT_VERTICES: u32 = 32;
+/// LOD-FIX-D (birth fade): the section has no stand-in to complement it, so it only shows the share of its pixels `1 - w` ([`birth_code`]): it keeps a fragment
+/// whose threshold is at least `w`, like a child, but without the distance band's weight (nothing is drawn in the other pixels: the node fades in from the
+/// background). Only with a nonzero child code; a section drawn in [`ROLE_CHILD`] carries the same code.
+pub const ROLE_BIRTH: u32 = 4;
+/// LOD-FIX-D: the role word is the role bits (0..2), the section's own birth code (bits 3..6, the share it is still hidden as a newcomer) and the birth code of its children
+/// (bits 7..10, the share the section still covers as the stand-in of children that fade in). 11 bits.
+pub const ROLE_CODE_C: u32 = 3;
+pub const ROLE_CODE_F: u32 = 7;
+pub const ROLE_BITS: u32 = 11;
+pub const ROLE_MASK: u32 = (1 << ROLE_BITS) - 1;
+/// LOD-FIX-D: steps of a birth code (0 = grown in, 15 = just born).
+pub const BIRTH_STEPS: u32 = 15;
+/// LOD-FIX-D: how long a node group takes to fade in (ms), unless `MC_LOD_BIRTH=<ms>` says otherwise (0 = off).
+pub const BIRTH_MS: u32 = 400;
 
-/// The `firstVertex` of a section's command: `lod.wgsl` `vs_indirect` reads the slot from bits 5.., the dither role from bits 3..4 and the corner from bits 0..2.
+/// The role word of [`ROLE_CHILD`] / [`ROLE_FADE`] / [`ROLE_BIRTH`] bits and the two birth codes.
+pub const fn pack_role(bits: u32, code_c: u32, code_f: u32) -> u32 {
+    (bits & 7) | (code_c & 15) << ROLE_CODE_C | (code_f & 15) << ROLE_CODE_F
+}
+
+/// LOD-FIX-D: the birth code of a node group born at `born` (ms) at `now`: `ceil(15 * (1 - age / fade_ms))`, 0 once the fade is over (or with it off). The group's
+/// share of the pixels that still belong to the stand-in is `code / 15`.
+pub const fn birth_code(fade_ms: u32, now: u32, born: u32) -> u32 {
+    if fade_ms == 0 {
+        return 0;
+    }
+    let age = now.saturating_sub(born);
+    if age >= fade_ms {
+        return 0;
+    }
+    (BIRTH_STEPS * (fade_ms - age)).div_ceil(fade_ms)
+}
+
+/// Vertex indices a table slot spans in `firstVertex` (see [`first_vertex`]): 3 bits of corner, [`ROLE_BITS`] of role word.
+pub const SLOT_VERTICES: u32 = 8 << ROLE_BITS;
+
+/// The `firstVertex` of a section's command: `lod.wgsl` `vs_indirect` reads the slot from bits 14.., the role word from bits 3..13 and the corner from bits 0..2.
 pub const fn first_vertex(slot: u32, role: u32) -> u32 {
-    slot * SLOT_VERTICES + (role & 3) * 8
+    slot * SLOT_VERTICES + (role & ROLE_MASK) * 8
 }
 /// Commands a section can need: runs of contiguous visible parts among eleven (six faces, the plant cards LK-6, four skirt sides V2-1) are at most six.
 pub const CMDS_PER_SECTION: usize = 6;
@@ -368,6 +401,9 @@ pub struct Selection {
     pub plan_factor: f32,
     /// The focal length the `too_coarse` test runs with (0 = `focal_px`). Set by [`Selection::zoomed`] to the base plan's focal (LOD-FIX-C / P19-8).
     pub too_coarse_focal_px: f32,
+    /// LOD-FIX-D: the birth fade of a node group in ms (0 = off) and the clock (ms) the nodes' birth stamps ([`NodeSet::insert_at`]) are read against.
+    pub birth_ms: u32,
+    pub now_ms: u32,
 }
 
 impl Selection {
@@ -397,7 +433,7 @@ impl Selection {
 
 impl Default for Selection {
     fn default() -> Selection {
-        Selection { enabled: false, quality_px: 2.0, focal_px: 771.0, top_level: 5, cover: None, max_distance: 1280.0, dither: true, plan_factor: 1.0, too_coarse_focal_px: 0.0 }
+        Selection { enabled: false, quality_px: 2.0, focal_px: 771.0, top_level: 5, cover: None, max_distance: 1280.0, dither: true, plan_factor: 1.0, too_coarse_focal_px: 0.0, birth_ms: 0, now_ms: 0 }
     }
 }
 
@@ -448,11 +484,13 @@ impl CullPass {
         for v in sel.cover.unwrap_or([0; 4]) {
             put(v as u32);
         }
-        for s in &self.segs {
+        // (the pad words of the first arena's segment carry the birth fade's length and the clock, in ms: `lod_cull.wgsl` `birth_ms`, `now_ms`; the water layer has none)
+        let birth = if self.layer == 0 { sel.birth_ms } else { 0 };
+        for (i, s) in self.segs.iter().enumerate() {
             put(s[0]);
             put(s[1]);
-            put(0);
-            put(0);
+            put(if i == 0 { birth } else { 0 });
+            put(if i == 0 { sel.now_ms } else { 0 });
         }
         let h = &self.hiz;
         for v in [h.phase, u32::from(h.retest), u32::from(h.cut), u32::from(h.retest_boxes)] {
@@ -494,7 +532,7 @@ fn node_key(level: u32, x: i32, z: i32) -> [u32; 2] {
 /// `level` << 24 | occupied; a removed cell keeps probes going). The changes since the last copy are tracked as dirty cells.
 #[derive(Clone, Debug)]
 pub struct NodeSet {
-    cells: Vec<[u32; 2]>,
+    cells: Vec<[u32; 3]>,
     live: usize,
     tombs: usize,
     dirty: Vec<u32>,
@@ -503,7 +541,7 @@ pub struct NodeSet {
 
 impl Default for NodeSet {
     fn default() -> NodeSet {
-        NodeSet { cells: vec![[0; 2]; NODE_CAP], live: 0, tombs: 0, dirty: Vec::new(), is_dirty: vec![false; NODE_CAP] }
+        NodeSet { cells: vec![[0; 3]; NODE_CAP], live: 0, tombs: 0, dirty: Vec::new(), is_dirty: vec![false; NODE_CAP] }
     }
 }
 
@@ -528,7 +566,7 @@ impl NodeSet {
         let mut i = node_hash(level, x, z) as usize;
         for _ in 0..MAX_PROBES {
             let c = self.cells[i];
-            if c == key {
+            if c[0] == key[0] && c[1] == key[1] {
                 return Some(i);
             }
             if c[1] == 0 {
@@ -543,8 +581,18 @@ impl NodeSet {
         self.find(level, x, z).is_some()
     }
 
-    /// False when the set is full (the node is not added; the section stays out of the hierarchy).
+    /// The time (ms) the node was added (LOD-FIX-D, the birth fade's clock).
+    pub fn born(&self, level: u32, x: i32, z: i32) -> Option<u32> {
+        self.find(level, x, z).map(|i| self.cells[i][2])
+    }
+
+    /// False when the set is full (the node is not added; the section stays out of the hierarchy). Born at 0 (long ago for a clock that has run).
     pub fn insert(&mut self, level: u32, x: i32, z: i32) -> bool {
+        self.insert_at(level, x, z, 0)
+    }
+
+    /// [`NodeSet::insert`] with the node's birth time (ms); a node that is in the set keeps its stamp.
+    pub fn insert_at(&mut self, level: u32, x: i32, z: i32, born: u32) -> bool {
         if self.contains(level, x, z) {
             return true;
         }
@@ -561,7 +609,8 @@ impl NodeSet {
                 if c[1] & TOMB != 0 {
                     self.tombs -= 1;
                 }
-                self.cells[i] = node_key(level, x, z);
+                let k = node_key(level, x, z);
+                self.cells[i] = [k[0], k[1], born];
                 self.live += 1;
                 self.touch(i);
                 return true;
@@ -573,7 +622,7 @@ impl NodeSet {
 
     pub fn remove(&mut self, level: u32, x: i32, z: i32) {
         if let Some(i) = self.find(level, x, z) {
-            self.cells[i] = [0, TOMB];
+            self.cells[i] = [0, TOMB, 0];
             self.live -= 1;
             self.tombs += 1;
             self.touch(i);
@@ -582,8 +631,8 @@ impl NodeSet {
 
     pub fn clear(&mut self) {
         for i in 0..NODE_CAP {
-            if self.cells[i] != [0, 0] {
-                self.cells[i] = [0, 0];
+            if self.cells[i] != [0, 0, 0] {
+                self.cells[i] = [0, 0, 0];
                 self.touch(i);
             }
         }
@@ -593,7 +642,7 @@ impl NodeSet {
 
     /// Re-inserts the live nodes into clean cells (the removed cells are gone); every cell is dirty afterwards.
     fn rebuild(&mut self) {
-        let old = std::mem::replace(&mut self.cells, vec![[0; 2]; NODE_CAP]);
+        let old = std::mem::replace(&mut self.cells, vec![[0; 3]; NODE_CAP]);
         self.live = 0;
         self.tombs = 0;
         for c in old.iter().filter(|c| c[1] & OCC != 0) {
@@ -611,7 +660,7 @@ impl NodeSet {
     }
 
     /// The cells changed since the last call (sorted), with their contents; they are clean afterwards.
-    pub fn take_dirty(&mut self) -> Vec<(u32, [u32; 2])> {
+    pub fn take_dirty(&mut self) -> Vec<(u32, [u32; 3])> {
         let mut d = std::mem::take(&mut self.dirty);
         d.sort_unstable();
         d.into_iter()
@@ -758,10 +807,25 @@ impl CullPass {
             && self.cover_gap(level, nx, nz) > SEAM_L0 * (1u32 << (level - 1)) as f32
     }
 
-    /// V2 thin dither: the node is drawn in the fade role: ready, refined (its children are drawn), every ancestor refined, and in its children's band.
+    /// LOD-FIX-D: the birth code of the group of the four children of the node (`level`, `nx`, `nz`; the group's age is its youngest child's, so the four fade in
+    /// together, whenever the last one arrived). 0 without the fade, on the water layer, for level 0, a group of no ready child, and for a node that was never
+    /// visible as a stand-in ([`CullPass::too_coarse`]: the near ring's "hidden until detailed" rule is unchanged: nothing appears for the fade).
+    pub fn children_code(&self, nodes: &NodeSet, level: u32, nx: i32, nz: i32) -> u32 {
+        if self.select.birth_ms == 0 || self.layer != 0 || level == 0 || level > self.select.top_level || self.too_coarse(level, nx, nz) {
+            return 0;
+        }
+        let youngest = (0..4).filter_map(|c| nodes.born(level - 1, nx * 2 + (c & 1), nz * 2 + (c >> 1))).max();
+        youngest.map_or(0, |b| birth_code(self.select.birth_ms, self.select.now_ms, b))
+    }
+
+    /// V2 thin dither: the node is drawn in the fade role: ready, refined (its children are drawn), every ancestor refined, and in its children's band, or its
+    /// children are still fading in (LOD-FIX-D: the stand-in stays until they have).
     pub fn fades_node(&self, nodes: &NodeSet, level: u32, nx: i32, nz: i32) -> bool {
         // (the fade partner needs its children really drawn: the children's readiness, not the `too_coarse` shortcut of `refines`)
-        if !self.fade_band(level, nx, nz) || !nodes.contains(level, nx, nz) || self.accepted(level, nx, nz) || !self.children_ready(nodes, level, nx, nz) {
+        if !nodes.contains(level, nx, nz) || self.accepted(level, nx, nz) || !self.children_ready(nodes, level, nx, nz) {
+            return false;
+        }
+        if !self.fade_band(level, nx, nz) && self.children_code(nodes, level, nx, nz) == 0 {
             return false;
         }
         let (mut l, mut x, mut z) = (level, nx, nz);
@@ -785,10 +849,24 @@ impl CullPass {
         } else {
             return None;
         };
+        let mut code_f = 0;
+        if role & ROLE_FADE != 0 {
+            code_f = self.children_code(nodes, level, nx, nz);
+        }
+        // (the parent stands in while the group of the node and its siblings fades in: the node takes the group's code; with no stand-in (the parent is not ready, hides as
+        // too coarse, lacks a sibling of the group, or there is none: the top level) the node fades in from the background by its own age)
+        let mut code_c = 0;
         if level < self.select.top_level && self.fades_node(nodes, level + 1, nx >> 1, nz >> 1) {
             role |= ROLE_CHILD;
+            code_c = self.children_code(nodes, level + 1, nx >> 1, nz >> 1);
+        } else if self.select.birth_ms > 0 && self.layer == 0 && role & ROLE_FADE == 0 {
+            // (a stand-in never fades in itself: it covers what its descendants drew before, so it starts whole)
+            code_c = nodes.born(level, nx, nz).map_or(0, |b| birth_code(self.select.birth_ms, self.select.now_ms, b));
+            if code_c > 0 {
+                role |= ROLE_BIRTH;
+            }
         }
-        Some(role)
+        Some(pack_role(role, code_c, code_f))
     }
 }
 
@@ -1152,7 +1230,7 @@ mod tests {
         set.remove(0, 2, 1);
         let d = set.take_dirty();
         assert_eq!(d.len(), 1);
-        assert_eq!(d[0].1, [0, TOMB], "a removed cell keeps the probe going");
+        assert_eq!(d[0].1, [0, TOMB, 0], "a removed cell keeps the probe going");
     }
 
     /// A pass with an open frustum and range, looking at nothing in particular: only the hierarchy walk decides.
@@ -1930,5 +2008,271 @@ mod tests {
             }
         }
         assert!(changed > 0, "the dither does change nodes further out");
+    }
+
+
+    // ---- LOD-FIX-D: the birth fade of node groups
+
+    const FADE: u32 = 400;
+
+    fn set_born(nodes: &[(u32, i32, i32)], born: impl Fn(u32, i32, i32) -> u32) -> NodeSet {
+        let mut set = NodeSet::default();
+        for &(l, x, z) in nodes {
+            assert!(set.insert_at(l, x, z, born(l, x, z)));
+        }
+        set
+    }
+
+    /// The share of the ground at world (x, z) the levels draw together with the birth codes, the distance band off: a newcomer keeps the pixels whose threshold is
+    /// at least `code_c / 15`, a stand-in those below `code_f / 15` (`lod.wgsl` `dither_keep`), so with thresholds spread evenly a node's share is the length of that range.
+    fn birth_total(p: &CullPass, set: &NodeSet, x: f32, z: f32) -> f32 {
+        (0..=5u32)
+            .filter_map(|l| {
+                let r = p.draw_role(set, l, (x.floor() as i32) >> (5 + l), (z.floor() as i32) >> (5 + l))?;
+                let lower = if r & (ROLE_CHILD | ROLE_BIRTH) != 0 { ((r >> ROLE_CODE_C) & 15) as f32 / 15.0 } else { 0.0 };
+                let upper = if r & ROLE_FADE != 0 { ((r >> ROLE_CODE_F) & 15) as f32 / 15.0 } else { 1.0 };
+                Some((upper - lower).max(0.0))
+            })
+            .sum()
+    }
+
+    fn birth_pass(cam: [f32; 2], quality: f32, now: u32) -> CullPass {
+        let mut p = walk_pass(cam, quality, 1e9, None);
+        p.select.birth_ms = FADE;
+        p.select.now_ms = now;
+        p
+    }
+
+    /// The world position a few blocks inside a node's square.
+    fn inside(n: (u32, i32, i32)) -> (f32, f32) {
+        (((n.1 << 5) << n.0) as f32 + 3.0, ((n.2 << 5) << n.0) as f32 + 3.0)
+    }
+
+    #[test]
+    fn the_birth_code_runs_from_fifteen_to_zero_over_the_fade_and_is_off_without_it() {
+        assert_eq!(birth_code(FADE, 1000, 1000), 15, "just born");
+        assert_eq!(birth_code(FADE, 1001, 1000), 15, "the code rounds up: a group never shows early");
+        assert_eq!(birth_code(FADE, 1000 + FADE - 1, 1000), 1);
+        assert_eq!(birth_code(FADE, 1000 + FADE, 1000), 0, "grown in");
+        assert_eq!(birth_code(FADE, 5_000_000, 1000), 0);
+        assert_eq!(birth_code(FADE, 900, 1000), 15, "a stamp from the future (a clock step) counts as just born");
+        assert_eq!(birth_code(0, 1000, 1000), 0, "off");
+        let codes: Vec<u32> = (0..=FADE + 50).map(|age| birth_code(FADE, 1000 + age, 1000)).collect();
+        assert!(codes.windows(2).all(|w| w[1] <= w[0]), "never grows back");
+        assert_eq!(codes.iter().filter(|&&c| c > 0).count() as u32, FADE);
+        assert_eq!(pack_role(ROLE_FADE | ROLE_CHILD, 9, 14) & 7, 3);
+        assert_eq!((pack_role(ROLE_BIRTH, 9, 14) >> ROLE_CODE_C) & 15, 9);
+        assert_eq!((pack_role(ROLE_BIRTH, 9, 14) >> ROLE_CODE_F) & 15, 14);
+    }
+
+    #[test]
+    fn the_node_set_keeps_the_stamp_of_a_node_that_is_in_it_and_the_stamp_travels_with_the_cell() {
+        let mut set = NodeSet::default();
+        assert!(set.insert_at(3, -4, 9, 1234));
+        assert!(set.insert_at(3, -4, 9, 9999), "again: still in");
+        assert_eq!(set.born(3, -4, 9), Some(1234));
+        assert_eq!(set.born(3, -4, 10), None);
+        let d = set.take_dirty();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].1[2], 1234, "the third word of the cell");
+        set.remove(3, -4, 9);
+        assert_eq!(set.born(3, -4, 9), None);
+        // a rebuild (after many removals) keeps the stamps
+        for i in 0..6000 {
+            set.insert_at(1, i, 0, i as u32);
+        }
+        for i in 0..5000 {
+            set.remove(1, i, 0);
+        }
+        set.insert_at(2, 1, 1, 77);
+        assert_eq!(set.born(1, 5500, 0), Some(5500));
+        assert_eq!(set.born(2, 1, 1), Some(77));
+    }
+
+    /// Finds a level 3 or 4 node P that stands in (kept) while its four children are not ready, and the same camera's set with the children ready (they are then kept).
+    type StandingIn = (CullPass, Vec<(u32, i32, i32)>, (u32, i32, i32), Vec<(u32, i32, i32)>);
+
+    fn standing_in() -> StandingIn {
+        let nodes = all_nodes(0, 0, 5);
+        for cam in [[60.25f32, 290.75], [500.5, 500.5], [10.0, 1000.0], [333.3, 77.7], [700.5, 40.5]] {
+            let p = birth_pass(cam, 4.0, 0);
+            let full = ready(&nodes);
+            for &(l, x, z) in nodes.iter().filter(|n| n.0 == 3 || n.0 == 4) {
+                let kids: Vec<(u32, i32, i32)> = (0..4).map(|c| (l - 1, x * 2 + (c & 1), z * 2 + (c >> 1))).collect();
+                if p.keeps_node(&full, l, x, z) || !kids.iter().all(|&(kl, kx, kz)| p.keeps_node(&full, kl, kx, kz)) {
+                    continue;
+                }
+                let without: Vec<(u32, i32, i32)> = nodes.iter().copied().filter(|n| !kids.contains(n)).collect();
+                if p.keeps_node(&ready(&without), l, x, z) {
+                    return (p, nodes, (l, x, z), kids);
+                }
+            }
+        }
+        panic!("no node stands in for ready children in the sample cameras");
+    }
+
+    #[test]
+    fn a_group_that_becomes_ready_fades_in_over_its_stand_in_and_the_stand_in_stays_until_the_group_has_grown_in() {
+        let (p0, nodes, (pl, px, pz), kids) = standing_in();
+        let t0 = 10_000;
+        let (mut last_parent, mut last_child) = (1.0f32, 0.0f32);
+        let mut saw_fade = 0;
+        for age in (0..=FADE + 100).step_by(5) {
+            let mut p = p0.clone();
+            p.select.now_ms = t0 + age;
+            let set = set_born(&nodes, |l, x, z| if kids.contains(&(l, x, z)) { t0 } else { 0 });
+            let parent = p.draw_role(&set, pl, px, pz);
+            let child_roles: Vec<Option<u32>> = kids.iter().map(|&(l, x, z)| p.draw_role(&set, l, x, z)).collect();
+            let code = birth_code(FADE, t0 + age, t0);
+            let (parent_share, child_share) = if age < FADE {
+                saw_fade += 1;
+                let r = parent.unwrap_or_else(|| panic!("age {age}: the stand-in is gone while the group is still fading in"));
+                assert!(r & ROLE_FADE != 0 && (r >> ROLE_CODE_F) & 15 == code, "age {age}: the stand-in draws the share the group has not taken: {r:#x}");
+                for c in &child_roles {
+                    let c = c.unwrap_or_else(|| panic!("age {age}: a child is not drawn"));
+                    assert!(c & ROLE_CHILD != 0 && (c >> ROLE_CODE_C) & 15 == code, "age {age}: the child carries the group's code: {c:#x}");
+                }
+                (code as f32 / 15.0, 1.0 - code as f32 / 15.0)
+            } else {
+                assert_eq!(parent, None, "age {age}: the stand-in is dropped once the group has grown in");
+                assert!(child_roles.iter().all(|r| *r == Some(0)), "age {age}: grown in: plain nodes");
+                (0.0, 1.0)
+            };
+            // (the two together always make the whole ground: neither side is ever hidden alone)
+            assert!((parent_share + child_share - 1.0).abs() < 1e-6);
+            let (cx, cz) = inside(kids[0]);
+            assert!((birth_total(&p, &set, cx, cz) - 1.0).abs() < 1e-5, "age {age}: the ground over the group is covered exactly once");
+            assert!(parent_share <= last_parent + 1e-6 && child_share >= last_child - 1e-6, "age {age}: the shares move one way");
+            (last_parent, last_child) = (parent_share, child_share);
+        }
+        assert!(saw_fade > 50);
+        assert_eq!((last_parent, last_child), (0.0, 1.0));
+    }
+
+    #[test]
+    fn a_node_with_nothing_to_stand_in_for_it_fades_in_from_the_background_by_its_own_age() {
+        let (p0, nodes, (pl, px, pz), kids) = standing_in();
+        // the stand-in is not there at all (a plan that never made it ready): the children appear on their own
+        let t0 = 5_000;
+        let mut last = -1.0f32;
+        let without: Vec<(u32, i32, i32)> = nodes.iter().copied().filter(|&n| n != (pl, px, pz)).collect();
+        for age in (0..=FADE + 20).step_by(10) {
+            let mut p = p0.clone();
+            p.select.now_ms = t0 + age;
+            let set = set_born(&without, |l, x, z| if kids.contains(&(l, x, z)) { t0 } else { 0 });
+            assert_eq!(p.draw_role(&set, pl, px, pz), None, "the missing stand-in is not drawn");
+            let code = birth_code(FADE, t0 + age, t0);
+            for &(l, x, z) in &kids {
+                let r = p.draw_role(&set, l, x, z).expect("a child draws");
+                assert_eq!(r & 7, if age < FADE { ROLE_BIRTH } else { 0 }, "age {age}");
+                assert_eq!((r >> ROLE_CODE_C) & 15, code);
+            }
+            let (cx, cz) = inside(kids[0]);
+            let share = birth_total(&p, &set, cx, cz);
+            assert!((share - (1.0 - code as f32 / 15.0)).abs() < 1e-5, "age {age}: share {share}");
+            assert!(share >= last, "it only grows");
+            last = share;
+        }
+        assert_eq!(last, 1.0);
+    }
+
+    #[test]
+    fn a_node_that_is_old_is_not_dimmed_by_a_young_sibling_when_nothing_stands_in_for_the_group() {
+        let (p0, nodes, (pl, px, pz), kids) = standing_in();
+        let young = kids[2];
+        let without: Vec<(u32, i32, i32)> = nodes.iter().copied().filter(|&n| n != (pl, px, pz)).collect();
+        let set = set_born(&without, |l, x, z| if (l, x, z) == young { 9_900 } else { 0 });
+        let mut p = p0;
+        p.select.now_ms = 10_000;
+        for &k in &kids {
+            let r = p.draw_role(&set, k.0, k.1, k.2).expect("a child draws");
+            if k == young {
+                assert_eq!(r & 7, ROLE_BIRTH, "the newcomer fades in by itself");
+            } else {
+                assert_eq!(r, 0, "the old sibling keeps all its pixels: {r:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_that_was_drawn_before_a_birth_is_covered_less_while_the_births_fade_in_for_random_cameras_and_ages() {
+        let nodes: Vec<(u32, i32, i32)> = all_nodes(0, 0, 5).into_iter().chain(all_nodes(1, 0, 5)).chain(all_nodes(0, 1, 5)).collect();
+        let mut rng = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        let now = 100_000u32;
+        let mut compared = 0;
+        for trial in 0..80 {
+            let cam = [(next() % 2048) as f32 + 0.25, (next() % 1024) as f32 + 0.75];
+            let quality = [2.0, 3.0, 4.0, 6.0][(next() % 4) as usize];
+            // every node a random age: a half grown in (old), the rest 0 to 500 ms
+            let borns: Vec<u32> = nodes.iter().map(|_| if next() % 2 == 0 { 0 } else { now - (next() % 500) as u32 }).collect();
+            let at = |l: u32, x: i32, z: i32| borns[nodes.iter().position(|&n| n == (l, x, z)).unwrap()];
+            let full = set_born(&nodes, at);
+            let grown: Vec<(u32, i32, i32)> = nodes.iter().copied().filter(|&(l, x, z)| now.saturating_sub(at(l, x, z)) >= FADE).collect();
+            let old = ready(&grown);
+            let p = birth_pass(cam, quality, now);
+            let mut p_old = p.clone();
+            p_old.select.birth_ms = 0;
+            for _ in 0..40 {
+                let (x, z) = ((next() % 2048) as f32 + 0.5, (next() % 1024) as f32 + 0.5);
+                let before = birth_total(&p_old, &old, x, z);
+                let after = birth_total(&p, &full, x, z);
+                if before > 0.0 {
+                    compared += 1;
+                    let dump = |p: &CullPass, set: &NodeSet| (0..=5u32).map(|l| { let (nx, nz) = ((x.floor() as i32) >> (5 + l), (z.floor() as i32) >> (5 + l)); (l, set.born(l, nx, nz).map(|b| now.saturating_sub(b)), p.draw_role(set, l, nx, nz)) }).collect::<Vec<_>>();
+                    assert!(after >= before - 1e-5, "trial {trial} cam {cam:?} q {quality} at ({x}, {z}): {before} drawn before the births, {after} while they fade in; full {:?}; old {:?}", dump(&p, &full), dump(&p_old, &old));
+                }
+            }
+        }
+        assert!(compared > 300, "{compared} compared points");
+    }
+
+    #[test]
+    fn the_birth_fade_is_off_without_a_length_and_on_the_water_layer_and_the_block_carries_the_length_and_the_clock() {
+        let (p0, nodes, ..) = standing_in();
+        let set = set_born(&nodes, |_, _, _| 9_999);
+        let mut p = p0.clone();
+        p.select.now_ms = 10_000;
+        let coded = |p: &CullPass| nodes.iter().filter(|&&(l, x, z)| p.draw_role(&set, l, x, z).is_some_and(|r| r >> ROLE_CODE_C != 0 || r & ROLE_BIRTH != 0)).count();
+        assert!(coded(&p) > 0, "with every node just born the codes are set");
+        let mut off = p.clone();
+        off.select.birth_ms = 0;
+        assert_eq!(coded(&off), 0, "no length: the old walk");
+        let mut water = p.clone();
+        water.layer = 1;
+        assert_eq!(coded(&water), 0, "the water layer keeps the hard switch");
+        // the uniform block carries the length and the clock in the pad words of the first arena's segment (`lod_cull.wgsl` `birth_ms`)
+        let has = |c: &CullPass| {
+            let b = c.to_bytes();
+            let w = |i: usize| u32::from_le_bytes(b[4 * i..4 * i + 4].try_into().unwrap());
+            (0..b.len() / 4 - 1).any(|i| w(i) == FADE && w(i + 1) == 10_000)
+        };
+        assert!(has(&p) && !has(&water) && !has(&off));
+    }
+
+    #[test]
+    fn a_node_that_was_never_visible_as_a_stand_in_does_not_appear_for_the_fade() {
+        // the near ring's rule (`too_coarse`: a node too coarse for its distance is hidden until its children are ready) stays: with every node just born nothing
+        // that is hidden is drawn as the stand-in of its fading children
+        let nodes = all_nodes(0, 0, 5);
+        let set = set_born(&nodes, |_, _, _| 9_999);
+        let mut hidden = 0;
+        for cam in [[5.5f32, 5.5], [60.25, 290.75], [500.5, 500.5]] {
+            let mut p = birth_pass(cam, 2.0, 10_000);
+            p.select.cover = None;
+            for &(l, x, z) in &nodes {
+                if p.too_coarse(l, x, z) {
+                    hidden += 1;
+                    assert!(p.draw_role(&set, l, x, z).is_none_or(|r| r & ROLE_FADE == 0), "hidden node {l} {x} {z} is drawn as a stand-in");
+                    assert_eq!(p.children_code(&set, l, x, z), 0);
+                }
+            }
+        }
+        assert!(hidden > 50, "{hidden} hidden nodes");
     }
 }
