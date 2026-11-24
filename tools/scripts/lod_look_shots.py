@@ -321,6 +321,43 @@ def shots(a):
     print(line, flush=True)
 
 
+def leaf_probe(a):
+    """`leaf`: the brightness of foliage per forced level (`MC_LOD_DEBUG_LEVEL=k`: every distant voxel at level >= k), same camera, one run a level with the normal picture and the
+    mask: mean luminance of the foliage-class pixels per distance band. Levels 0..2 keep the hashed leaf holes (LEAF_OPEN_SCALE), levels >= 3 are opaque far leaves: the
+    step 2 -> 3 is the lead of the lod-border-step root-cause report (a forest 8-10 % brighter at level 3)."""
+    a.out = ROOT / a.slice
+    a.out.mkdir(parents=True, exist_ok=True)
+    scene = a.scenes_list[0]
+    g = ss.WORK / f"game-look-{a.tag}-{a.view}"
+    if not (g / "lodcache").exists():
+        print("priming the distant-terrain cache (one long run)...", flush=True)
+        keep = a.warm
+        a.warm = 2400
+        run(a, a.tag, "prime", scene, [(2300, str(a.out / "_prime.png"))], True, a.n)
+        a.warm = keep
+        (a.out / "_prime.png").unlink(missing_ok=True)
+    lines = [f"== leaf probe {a.slice} (tag {a.tag}, exe {a.exe}, scene {scene}, view {a.view}, quality {a.quality}) " + time.strftime("%Y-%m-%d %H:%M")]
+    table = {}
+    for k in a.levels_list:
+        fl, fm = a.out / f"{scene}-leaf{k}-L.png", a.out / f"{scene}-leaf{k}-M@10.png"
+        for f in (fl, fm):
+            f.unlink(missing_ok=True)
+        run(a, a.tag, f"leaf{k}", scene, [(a.warm - 14, str(fl)), (a.warm - 10, str(fm))], True, a.n, {"MC_LOD_DEBUG_LEVEL": k})
+        if not (fl.exists() and fm.exists()):
+            lines.append(f"level {k}: pictures missing")
+            continue
+        means = lm.class_band_means(lm.Img.load(fl), lm.decode_mask(lm.Img.load(fm)), 1)
+        table[k] = means
+        lines.append(f"forced level {k}: foliage mean Y per band (px) " + ", ".join(f"{lm.BANDS[b] if b < 3 else '512+'}: {v[0]:.1f} ({v[1]})" for b, v in means.items()))
+    for k in a.levels_list:
+        k1 = str(int(k) + 1)
+        if k in table and k1 in table:
+            for b in sorted(set(table[k]) & set(table[k1])):
+                lines.append(f"level {k} -> {k1}, band {lm.BANDS[b] if b < 3 else '512+'}: {table[k1][b][0] / table[k][b][0] - 1:+.1%} (mean Y {table[k][b][0]:.1f} -> {table[k1][b][0]:.1f})")
+    print("\n".join(lines), flush=True)
+    (a.out / "leaf-numbers.txt").open("a", encoding="utf-8").write("\n".join(lines) + "\n")
+
+
 def pan(a, scene):
     """Nine pictures a block apart along a line (the camera flies), T once (kept) and L."""
     for variant, lod, fl in (("T", False, ROOT / "truth" / f"{scene}-rd{a.view}-pan-T-%d.png"), ("L", True, a.out / f"{scene}-pan-L-%d.png")):
@@ -368,15 +405,15 @@ def main():
     g = sub.add_parser("gen")
     g.add_argument("--exe", required=True)
     g.add_argument("--warm", type=int, default=2400)
-    for name in ("shots", "report"):
+    for name in ("shots", "report", "leaf"):
         r = sub.add_parser(name)
         r.add_argument("--exe", default="")
         r.add_argument("--slice", required=True)
         r.add_argument("--tag", default="base")
-        r.add_argument("--scenes", default="S,E,N,W")
+        r.add_argument("--scenes", default="FS" if name == "leaf" else "S,E,N,W")
         r.add_argument("--n", type=int, default=4)
         r.add_argument("--view", type=int, default=32)
-        r.add_argument("--levels", default="")
+        r.add_argument("--levels", default="2,3" if name == "leaf" else "")
         r.add_argument("--level-scenes", default="E")
         r.add_argument("--diag", default="")
         r.add_argument("--diag-scenes", default="E")
@@ -417,6 +454,8 @@ def main():
     a.level_scenes_list = a.level_scenes.split(",")
     a.diag_list = [v for v in a.diag.split(",") if v]
     a.diag_scenes_list = a.diag_scenes.split(",")
+    if a.cmd == "leaf":
+        return leaf_probe(a)
     return shots(a) if a.cmd == "shots" else report(a)
 
 

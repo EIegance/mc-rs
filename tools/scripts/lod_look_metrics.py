@@ -413,6 +413,22 @@ def format_step2(r):
     return out
 
 
+def class_band_means(L, codes, cls=1):
+    """The leaf probe (LOD-BORDER-METRIC): per distance band (0 = under 128 blocks .. 3 = beyond 512) the mean luminance and the pixel count of the distant-terrain pixels of
+    class `cls` (1 = foliage) in `L`, by `codes` (the mask of the SAME picture). Returns {band: (mean Y, pixels)}."""
+    yr = L.y_rows()
+    acc = {}
+    for y in range(L.h):
+        row, crow = yr[y], codes[y]
+        for x in range(L.w):
+            c = crow[x]
+            if c != NONE and c // 4 == cls:
+                a = acc.setdefault(c % 4, [0, 0])
+                a[0] += row[x]
+                a[1] += 1
+    return {b: (v[0] / v[1], v[1]) for b, v in sorted(acc.items())}
+
+
 def ttd_from_log(text, settle=3, hz=20.0):
     """The time-until-sharp from the `[lod-ttd] age A bt B wanted W waiting N queued Q resident R uploads U` lines of a run with MC_LOD_LOG (one a second):
     the age (seconds after joining) of the first line from which the plan has nothing left to wait for (waiting 0, queued 0, nodes wanted) and the upload
@@ -695,6 +711,10 @@ def selftest():
     # a border with an anti-aliased (unclassifiable) sample beside it is dropped
     assert level_step2(lum_jump, pic(lambda x, y: lvl_px(0, 1.0) if x < 31 else ((120, 130, 140) if x == 31 else lvl_px(1, 1.0))), scd)["n"] == 0
     assert format_step2(level_step2(lum_jump, both_top, scd))[1].startswith("    L0|L1:")
+    # class_band_means: foliage of band 1 is 100, of band 2 is 140; terrain is ignored
+    cb_codes = decode_mask(_mask(sw, sh_, 5, (0, 0, 32, sh_)))  # class 1, band 1 on the left half
+    assert class_band_means(lum_jump, cb_codes) == {1: (100.0, 32 * sh_)}, class_band_means(lum_jump, cb_codes)
+    assert class_band_means(lum_jump, decode_mask(_mask(sw, sh_, 0))) == {}
     # the refine clock: waiting nodes fall to 0, the uploads stop at 40 from age 200 on
     log = "noise\n" + "".join(f"[lod-ttd] age {a} bt 0 wanted 50 waiting {max(0, 9 - a // 40)} queued {max(0, 5 - a // 60)} resident 40 uploads {min(a, 200) // 5}\n" for a in range(0, 401, 20))
     t = ttd_from_log(log)
