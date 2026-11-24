@@ -448,3 +448,32 @@ fn the_pace_rises_on_the_alarm_and_in_the_rain() {
 fn the_stuck_ladder_has_three_stages() {
     assert_eq!([0, 99, 100, 249, 250, 599].map(|i| walk::stage_of(i, 600)), [0, 0, 1, 1, 2, 2]);
 }
+
+/// Walls the bed (12, 0) in: a box of stone 3 high, no way in.
+fn seal_bed_box(w: &mut World) {
+    for x in 9..=15 {
+        for z in -4..=3 {
+            if x == 9 || x == 15 || z == -4 || z == 3 {
+                for y in 61..=63 {
+                    put(w, x, y, z, 1, 0);
+                }
+            }
+        }
+    }
+}
+
+/// VOX-LIFE F10: a blob of villagers walking to one unreachable cell (a sealed bed) re-searched every 20 ticks each until the give-up and used up the village's
+/// 2 searches per tick. A failing target now backs off (20, 40, 80, 160 ticks), is given up after 4 failed searches and is remembered for the others.
+#[test]
+fn a_blob_walking_to_a_sealed_cell_does_not_burn_the_path_searches() {
+    let mut w = flat(VoxConfig { schedule_offset: 0, ..Default::default() });
+    w.vox.as_mut().expect("VOX").villages.push(crate::vox_ext::VoxVillage { id: 1, center: (0, 61, 0), radius: 30, ..Default::default() });
+    bed(&mut w, 12, 0);
+    seal_bed_box(&mut w);
+    for i in 0..12 {
+        spawn(&mut w, -6.5 + f64::from(i % 4), -6.5 + f64::from(i / 4), with_bed(12, 0));
+    }
+    run(&mut w, 12000, 1200);
+    let searches = w.vox.as_ref().expect("VOX").rt.path_budget.searches;
+    assert_eq!(searches, 0, "path searches in the minute: {searches}");
+}
