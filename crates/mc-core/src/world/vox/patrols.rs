@@ -555,7 +555,7 @@ impl World {
     /// One step of a guard of a patrol (every 20 ticks, staggered by the entity id; the rest of the time it keeps walking): retreat when hurt, else the leader
     /// hunts (the patrol's sector) or waits at the bell while the others hold their slots behind it.
     #[allow(clippy::too_many_arguments)]
-    fn vox_group_tick(&mut self, cfg: &VoxConfig, e: &EntityBase, l: &mut LivingBase, nav: &mut Navigation, ax: &mut AnimalCtx, centre: (i32, i32, i32), muster: bool, spot: &mut Option<(i32, i32, i32)>, timer: &mut i32) {
+    fn vox_group_tick(&mut self, cfg: &VoxConfig, e: &EntityBase, l: &mut LivingBase, nav: &mut Navigation, ax: &mut AnimalCtx, centre: (i32, i32, i32), muster: bool, seat: (i32, i32, i32), spot: &mut Option<(i32, i32, i32)>, timer: &mut i32) {
         if !muster && ax.vil.vox.as_ref().is_some_and(|v| v.flags & flag::SLEPT == 0) {
             // a guard that patrols the night has not slept: the night counts as its rest
             vox_mut(ax).flags |= flag::SLEPT;
@@ -611,6 +611,14 @@ impl World {
             *spot = None;
             *timer = 0;
         }
+        // (VOX places P6: a muster with a seat of the heart: every member stands on its own seat, the Centurion too; nobody walks into the bell's cell)
+        if muster && seat != centre {
+            let (dx, dz) = (e.x - (f64::from(seat.0) + 0.5), e.z - (f64::from(seat.2) + 0.5));
+            if dx * dx + dz * dz > 1.0 && nav.is_done() {
+                self.vox_walk_to(e, l, nav, (f64::from(seat.0) + 0.5, f64::from(seat.1), f64::from(seat.2) + 0.5), 0.6, ax.safe_fall);
+            }
+            return;
+        }
         if sq.leader_is_me {
             if muster {
                 let (dx, dz) = (e.x - (f64::from(centre.0) + 0.5), e.z - (f64::from(centre.2) + 0.5));
@@ -642,15 +650,15 @@ impl World {
 
     /// The goal tick of `PHASE_MUSTER` (walk to the bell, line up behind the Centurion; `spot` and `timer` are the goal's scratch fields).
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::world) fn vox_muster_tick(&mut self, cfg: &VoxConfig, e: &EntityBase, l: &mut LivingBase, nav: &mut Navigation, ax: &mut AnimalCtx, target: (i32, i32, i32), spot: &mut Option<(i32, i32, i32)>, timer: &mut i32) {
-        self.vox_group_tick(cfg, e, l, nav, ax, target, true, spot, timer);
+    pub(in crate::world) fn vox_muster_tick(&mut self, cfg: &VoxConfig, e: &EntityBase, l: &mut LivingBase, nav: &mut Navigation, ax: &mut AnimalCtx, target: (i32, i32, i32), goto: (i32, i32, i32), spot: &mut Option<(i32, i32, i32)>, timer: &mut i32) {
+        self.vox_group_tick(cfg, e, l, nav, ax, target, true, goto, spot, timer);
     }
 
     /// The patrol of a guard of a group (plan 1.8 with GUARDS B): only the leader hunts; see [`Self::vox_group_tick`]. A guard in no patrol patrols alone (alpha 1).
     #[allow(clippy::too_many_arguments)]
     pub(in crate::world) fn vox_patrol_tick(&mut self, cfg: &VoxConfig, e: &EntityBase, l: &mut LivingBase, nav: &mut Navigation, ax: &mut AnimalCtx, center: (i32, i32, i32), spot: &mut Option<(i32, i32, i32)>, timer: &mut i32) {
         if cfg.parts.patrols_on() && ax.vil.vox.as_ref().and_then(|v| v.guard.as_ref()).is_some_and(|g| g.patrol != 0) {
-            self.vox_group_tick(cfg, e, l, nav, ax, center, false, spot, timer);
+            self.vox_group_tick(cfg, e, l, nav, ax, center, false, center, spot, timer);
             return;
         }
         if ax.vil.vox.as_ref().is_some_and(|v| v.flags & flag::SLEPT == 0) {

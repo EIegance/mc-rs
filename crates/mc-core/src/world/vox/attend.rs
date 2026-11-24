@@ -10,6 +10,8 @@
 //!   its catch: it stays at its work. (The meal is eaten at the plaza from the pocket or the station's store, `vox_meal`, so work keeps nobody from it: a villager that
 //!   never reached the meal would never get its `ATE` flag.)
 //!
+//! VOX places P6: outside the gatherings a hurt villager rests at its bed through the work hours too (`vox_sick_pick`).
+//!
 //! (A mason on its scaffold and a carrier are picked before any gathering by their own overrides, `schedule.rs` `vox_override_pick`; the CARRY rule of the gather stays in
 //! `vox_meet_pick`.)
 
@@ -59,6 +61,20 @@ impl World {
             Prof::Fisherman if cfg.parts.work && self.vox_fish_landing(e.id) => Some(Away::Busy),
             _ => None,
         }
+    }
+
+    /// VOX places P6, the "sick" need (PLACES.md section 6 rule 4: "hurt or sick: it goes home (bed)"): a hurt villager (`HURT_NOW`, below half its health) does not work through its work
+    /// hours: it rests at its bed (`PHASE_EVENT` to the bed, the walk-and-stand the gathering's `Away::Home` uses). Its healing is NOT touched (the rate is an open user question):
+    /// the rest only ends when the health does (a cleric's splash, a potion) or the work hours do. A guard on duty and a villager with no bed or whose walk home was given up keep their day.
+    pub(in crate::world) fn vox_sick_pick(&self, cfg: &VoxConfig, v: &VoxVillager, act: super::rules::Activity, blocked: u8) -> Option<(u8, (i32, i32, i32))> {
+        if !cfg.parts.village_life || v.bandit || v.flags & flag::HURT_NOW == 0 || act != super::rules::Activity::Work {
+            return None;
+        }
+        if v.prof == Prof::Guard && v.duty != duty::OFF {
+            return None;
+        }
+        let b = v.bed?;
+        (blocked & super::walk::unreach::bit(super::walk::unreach::EVENT) == 0).then_some((super::schedule::PHASE_EVENT, (b[0], b[1], b[2])))
     }
 
     /// The `HURT_NOW` bit of the villager (every 20 ticks, `eval.rs`): below half its health.

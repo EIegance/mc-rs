@@ -13,7 +13,7 @@ use crate::vox_ext::types::{duty, flag};
 
 const BELL: [i32; 3] = [0, 61, 0];
 
-fn player(w: &mut World) {
+pub(super) fn player(w: &mut World) {
     let mut p = w.new_server_player("shows", (0, 60, 0), 0, 0);
     World::set_position_and_angles(&mut p.base, &mut p.living, 0.5, 61.0, 14.5, 0.0, 0.0);
     p.base.on_ground = true;
@@ -51,20 +51,20 @@ fn town_at(mut w: World, n: usize, pos: impl Fn(usize) -> (f64, f64)) -> (World,
     (w, ids)
 }
 
-fn town(n: usize) -> (World, Vec<u64>) {
+pub(super) fn town(n: usize) -> (World, Vec<u64>) {
     let mut w = flat(cfg0());
     bell(&mut w);
     town_in(w, n)
 }
 
-fn ctx(w: &World, id: u64, v: VoxVillager, age: i32) -> AnimalCtx {
+pub(super) fn ctx(w: &World, id: u64, v: VoxVillager, age: i32) -> AnimalCtx {
     let Entity::PathMob(m) = &w.entity_map[&id] else { panic!() };
     let mut vil = m.vil.clone();
     vil.vox = Some(super::super::share(v));
     AnimalCtx { kind: MobKind::Villager, age, in_love: 0, attack_target: None, safe_fall: 3, tame: m.tame.clone(), vil, witch_aggressive: false, dmd: None, hunter: false, hunt_cd: std::cell::Cell::new(0) }
 }
 
-fn set_time(w: &mut World, t: i64) {
+pub(super) fn set_time(w: &mut World, t: i64) {
     w.time = t;
     w.day_time = t;
 }
@@ -88,12 +88,12 @@ fn held(w: &World, id: u64) -> Option<(Kind, [i32; 3])> {
     }
 }
 
-fn floor_of(w: &mut World) -> [i32; 3] {
+pub(super) fn floor_of(w: &mut World) -> [i32; 3] {
     let f = w.vox_bell_floor((0, 61, 0));
     [f.0, f.1, f.2]
 }
 
-fn d_bell(c: [i32; 3]) -> f64 {
+pub(super) fn d_bell(c: [i32; 3]) -> f64 {
     f64::from(c[0]).hypot(f64::from(c[2]))
 }
 
