@@ -692,27 +692,40 @@ mod live {
         out
     }
 
+    /// How long (charged time) a JVM may print nothing before it is taken for a hung start.
+    const SILENCE: Duration = Duration::from_secs(90);
+
     /// How a start of the original ended.
     enum Started {
         Ready(Original),
         /// The port was taken before the server bound it (the test's `free_port` is free only until something else on the machine takes it).
         PortTaken,
+        /// The JVM printed nothing at all for [`SILENCE`] (a start that hung: the thread dump of it is in the test's output); a new one is started.
+        Silent,
     }
 
     /// Starts the original on a free port, and again on another one when the port was taken (up to 5 times); the port it listens on.
+    ///
+    /// A JVM that printed nothing at all for [`SILENCE`] of charged time is killed and started again (twice; the third one is waited for to the
+    /// end of the budget): the land check that failed with "last output: []" had a JVM that never wrote a line in 195 s while 12 others ran.
     fn start_original(dir: &Path) -> Option<(Original, u16)> {
-        for attempt in 1..=5 {
+        let mut silent = 0;
+        for attempt in 1..=7 {
             let port = free_port();
-            match start_original_on(dir, port)? {
+            match start_original_on(dir, port, silent < 2)? {
                 Started::Ready(o) => return Some((o, port)),
                 Started::PortTaken => eprintln!("(the original could not bind port {port}, attempt {attempt}: another port)"),
+                Started::Silent => {
+                    silent += 1;
+                    eprintln!("(the original printed nothing in {SILENCE:?} on port {port}, attempt {attempt}: started again)");
+                }
             }
         }
-        panic!("the original server could not bind a port in 5 attempts");
+        panic!("the original server could not be started in 7 attempts");
     }
 
     /// The original's dedicated server (`vendor-private/1.6.4/server.jar` on `tools/jdk/zulu8`), offline, flat, with the test's MOTD.
-    fn start_original_on(dir: &Path, port: u16) -> Option<Started> {
+    fn start_original_on(dir: &Path, port: u16, may_restart: bool) -> Option<Started> {
         let root = root();
         let jar = root.join("vendor-private/1.6.4/server.jar");
         let java = root.join("tools/jdk/zulu8/bin").join(if cfg!(windows) { "java.exe" } else { "java" });
@@ -750,7 +763,7 @@ mod live {
         drop(tx);
         let o = Original(child, rx);
         let start = Instant::now();
-        let mut budget = Budget { left: Duration::from_secs(180), last: start };
+        let mut budget = Budget { left: Duration::from_secs(240), last: start };
         let mut seen: Vec<String> = Vec::new();
         loop {
             match o.1.recv_timeout(Duration::from_millis(200)) {
@@ -772,6 +785,11 @@ mod live {
                 }
             }
             budget.charge();
+            if may_restart && seen.is_empty() && Duration::from_secs(240) - budget.left >= SILENCE {
+                let why = diagnose(&mut { o }, &mut seen);
+                eprintln!("{why}");
+                return Some(Started::Silent);
+            }
             if budget.left.is_zero() || start.elapsed() >= Budget::HARD_CAP {
                 let mut o = o;
                 let why = diagnose(&mut o, &mut seen);
