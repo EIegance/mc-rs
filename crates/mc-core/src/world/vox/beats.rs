@@ -763,7 +763,7 @@ impl World {
     /// VOX-LIFE F12 (audit): the friend of `e` today. The friendships of a bell are a matching (`b::match_friends`: mutual, one friend each, the lowest pair hashes first),
     /// built the first time a villager of the bell asks and extended among the newcomers when a later one was not there yet. A villager the matching leaves without a
     /// friend (an odd one out, a failed roll) has none today.
-    fn beat_friend_of(&mut self, cfg: &VoxConfig, e: &EntityBase, bell: [i32; 3], day: i64, own_bed: Option<[i32; 3]>) -> Option<(u64, u64, u64, Option<[i32; 3]>)> {
+    fn beat_friend_of(&mut self, cfg: &VoxConfig, e: &EntityBase, bell: [i32; 3], day: i64, own_bed: Option<[i32; 3]>) -> Option<b::FriendOf> {
         let uh = b::uuid_hash(super::rules::vox_key(e));
         let known = self.vox.as_ref().and_then(|w| w.rt.beats.matches.get(&bell)).is_some_and(|m| m.day == day && m.seen.contains(&e.id));
         if !known {

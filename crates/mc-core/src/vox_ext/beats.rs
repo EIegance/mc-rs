@@ -46,6 +46,9 @@ pub struct Pair {
     pub home: Option<[i32; 3]>,
 }
 
+/// A friend of a villager: its id, the pair hash of the day, its uuid hash and its bed.
+pub type FriendOf = (u64, u64, u64, Option<[i32; 3]>);
+
 /// VOX-LIFE F12: the friendships of one bell on one day, a matching (each villager has at most one friend and the friend names it back). Built once a day from the
 /// villagers the bell has (`match_friends`); a villager that was not there yet (it was not loaded) is matched later among the newcomers only, so a pair that has
 /// been seen never changes during the day.
@@ -55,7 +58,7 @@ pub struct Friendships {
     /// Every villager the matching has looked at (matched or not).
     pub seen: std::collections::HashSet<u64>,
     /// The friend of a matched villager: its id, the pair hash of the day and the friend's uuid hash and bed.
-    pub friend: HashMap<u64, (u64, u64, u64, Option<[i32; 3]>)>,
+    pub friend: HashMap<u64, FriendOf>,
 }
 
 /// VOX-LIFE F12: the stable pairing of a bell's villagers for `day`. `cands` are (id, uuid hash, bed). A pair is a candidate when its pair hash of the day rolls under
