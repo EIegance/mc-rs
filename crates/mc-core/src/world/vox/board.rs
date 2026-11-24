@@ -120,9 +120,9 @@ pub fn assign(threats: &[Threat], guards: &[BGuard], prev: &[(u64, u64)], unreac
             return false;
         }
         if bow_need(t) {
-            // (a creeper or a monster only a bow reaches: a guard with a kit, no path needed: the nearest is pulled. Review 1124 #2: within its detection range -
-            // beyond it the pick took it and the target goal dropped it again every 3 ticks, a path search each time)
-            return g.kit && flat(g.pos, t.pos) <= g.range;
+            // (a creeper or a monster only a bow reaches: a guard with a kit, at any distance in the board, no path needed: the nearest is pulled; review 1124 #2:
+            // the pick takes it beyond the guard's range without a search and the target goal keeps it while the board does)
+            return g.kit;
         }
         flat(g.pos, t.pos) <= g.range && !unreach(g.id, t.id)
     };
@@ -390,18 +390,6 @@ mod tests {
         assert_eq!((of(10), of(11), of(12)), (1, 1, 1), "one each: {a:?}");
         // the west zombie nearest the folk took the guard nearest to it
         assert_eq!(a.iter().find(|x| x.1 == 11).map(|x| x.0), Some(2));
-    }
-
-    #[test]
-    fn review_1124_a_creeper_goes_to_a_kit_guard_only_within_its_range() {
-        // (#2) a creeper 50 blocks from the only bow guard (range 44): nobody, not a take-and-drop every 3 ticks
-        let mut c = t(10, 50.0, 99.0);
-        c.kind = MobKind::Creeper;
-        let mut bow = g(1, 0.0);
-        bow.kit = true;
-        assert!(assign(&[c.clone()], &[bow.clone()], &[], |_, _| false).is_empty());
-        bow.pos[0] = 10.0;
-        assert_eq!(assign(&[c], &[bow], &[], |_, _| false), vec![(1, 10)]);
     }
 
     #[test]

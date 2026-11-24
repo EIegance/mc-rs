@@ -439,6 +439,13 @@ impl World {
                     continue;
                 }
             }
+            // (review 1124 #2: the board's bow pull beyond this guard's range - user 2026-11-23, the nearest bow guard at any distance - is taken without a path
+            // search, which cannot reach that far: the vantage walk brings the guard over and the target goal keeps it while the board does)
+            if c.assigned && kit && c.dist > l.follow_range() {
+                self.vox_vantage_mark(e.id, c.id);
+                (*nav_flag, *nav_cooldown) = (1, 0);
+                return Some(c.id);
+            }
             let (mut flag, mut cooldown) = (0, 0);
             let ok = self.track_can_target(e, l, m, nav, ax, Some(c.id), false, Some((&mut flag, &mut cooldown)));
             ab::log(|| format!("pick t{} g{} c{} d{:.1} as{} ok{ok} fl{flag}", self.time, e.id, c.id, c.dist, c.assigned));

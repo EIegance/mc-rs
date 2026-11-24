@@ -96,3 +96,33 @@ fn polish_boards_go_when_the_scan_stops() {
     run(&mut w, NIGHT + 21, 20);
     assert!(w.vox.as_ref().unwrap().rt.combat.boards.is_empty(), "no scan, no boards");
 }
+
+/// #2: a bow guard the board pulls to a creeper beyond its detection range (user 2026-11-23: the nearest bow guard at any distance) takes it once and keeps it
+/// (it was taken and dropped every 3 ticks, a path search each time).
+#[test]
+fn polish_a_bow_guard_pulled_beyond_its_range_keeps_the_creeper() {
+    use super::fletcher::{ARROW, BOW};
+    let mut w = village_world();
+    let post = [-30, 61, -24];
+    let g = armed(&mut w, post, -30.5, 0.5);
+    {
+        let v = w.vox.as_mut().unwrap();
+        v.store_put(post, Prof::Guard.id(), &ItemStack::new(BOW, 1, 0));
+        v.store_put(post, Prof::Guard.id(), &ItemStack::new(ARROW, 64, 0));
+    }
+    let c = creeper_at(&mut w, 15.5, 0.5);
+    run(&mut w, NIGHT, 40);
+    let tgt = |w: &World| match w.entity_map.get(&g) {
+        Some(Entity::PathMob(m)) => m.mob.attack_target,
+        _ => None,
+    };
+    let s0 = w.vox.as_ref().unwrap().rt.combat.searches;
+    let mut kept = 0;
+    for t in 40..100 {
+        run(&mut w, NIGHT + t, 1);
+        kept += i32::from(tgt(&w) == Some(c));
+    }
+    let s = w.vox.as_ref().unwrap().rt.combat.searches - s0;
+    assert!(kept >= 58, "the creeper stays its target: {kept} of 60 ticks");
+    assert!(s <= 2, "no search loop: {s} searches in 60 ticks");
+}
