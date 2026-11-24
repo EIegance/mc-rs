@@ -93,6 +93,17 @@ def scene_lod_distance(a, scene):
     return getattr(a, "lod_distance", None) or SCENE_LOD_DISTANCE.get(scene) or min(256, a.view + 24)
 
 
+def first_fogged_level(quality, fog_start):
+    """The first level that starts inside the fog (the debug-6 picture saturates at 1023 blocks, so the metric cannot see the fog of the far levels): `fast` quality starts level k
+    at 386 * 2^(k-1) blocks (select.rs `level_for_distance`, 4 px voxels); other qualities: None (D6 only)."""
+    if quality != "fast":
+        return None
+    k = 1
+    while 386.0 * 2 ** (k - 1) < fog_start:
+        k += 1
+    return k
+
+
 def gfx_text(view, lod, n, plants=None, quality="balanced", lod_distance=None):
     lines = ["renderer=vulkan", f"render_distance={view}", "client_relight=off", "terrain_path=native", "clouds=off"]
     if lod:
@@ -251,7 +262,7 @@ def measure_scene(a, scene, lines):
     if d1.exists():
         # the fixed metric: top|top borders only, classified by the debug hue, not in the fog (fog from 75 % of the distant terrain's distance; needs the D6 picture)
         fog_start = scene_lod_distance(a, scene) * 16 * 0.75
-        r2 = lm.level_step2(L, lm.Img.load(d1), codes, lm.Img.load(d6) if d6.exists() else None, fog_start)
+        r2 = lm.level_step2(L, lm.Img.load(d1), codes, lm.Img.load(d6) if d6.exists() else None, fog_start, fog_level=first_fogged_level(getattr(a, "quality", "balanced"), fog_start))
         r["level_step2"] = r2
         lines.append(f"[{scene}] level step, fixed (lod_distance {scene_lod_distance(a, scene)}, fog from {fog_start:.0f} blocks" + ("" if d6.exists() else "; NO D6 picture: fog not filtered") + "): " + lm.format_step2(r2)[0])
         lines.extend(lm.format_step2(r2)[1:])
@@ -346,9 +357,15 @@ def leaf_probe(a):
         if not (fl.exists() and fm.exists()):
             lines.append(f"level {k}: pictures missing")
             continue
-        means = lm.class_band_means(lm.Img.load(fl), lm.decode_mask(lm.Img.load(fm)), 1)
+        codes = lm.decode_mask(lm.Img.load(fm))
+        means = lm.class_band_means(lm.Img.load(fl), codes, 1)
         table[k] = means
         lines.append(f"forced level {k}: foliage mean Y per band (px) " + ", ".join(f"{lm.BANDS[b] if b < 3 else '512+'}: {v[0]:.1f} ({v[1]})" for b, v in means.items()))
+        tp = paths(a, scene)["T"]
+        if tp.exists():
+            # (the truth at the same pixels: the real chunks' foliage, to 512 blocks)
+            tm = lm.class_band_means(lm.Img.load(tp), codes, 1)
+            lines.append(f"   truth at those pixels: " + ", ".join(f"{lm.BANDS[b] if b < 3 else '512+'}: {v[0]:.1f}" for b, v in tm.items()) + "; L / truth: " + ", ".join(f"{lm.BANDS[b] if b < 3 else '512+'}: {means[b][0] / v[0]:.3f}" for b, v in tm.items() if b in means and v[0] > 0))
     for k in a.levels_list:
         k1 = str(int(k) + 1)
         if k in table and k1 in table:
@@ -394,6 +411,7 @@ def selftest_summary():
     spawn_line, cam_line = "[lod-ring] n 8 player (10, 16): 0 columns left", "[lod-ring] n 8 player (22, 25): 0 columns left"
     log = "\n".join([spawn_line] + [cam_line] * 3 + [spawn_line]) + "\n"
     assert ring_columns(log, 364.5, 407.5) == (3, 1, [(10, 16)]), ring_columns(log, 364.5, 407.5)
+    assert first_fogged_level("fast", 672.0) == 2 and first_fogged_level("fast", 3072.0) == 4 and first_fogged_level("balanced", 672.0) is None
     assert ring_columns(cam_line + "\n", 364.5, 407.5) == (1, 0, [])
     print("lod_look_shots selftest OK")
     return 0

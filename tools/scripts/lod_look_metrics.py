@@ -344,11 +344,12 @@ def classify_level(rgb, tol=10):
     return best
 
 
-def level_step2(L, D1, codes, D6=None, fog_start=None, tol=10):
+def level_step2(L, D1, codes, D6=None, fog_start=None, tol=10, fog_level=None):
     """The level-border step, fixed (LOD-BORDER-METRIC; the old `level_step` counted face folds inside one level: the debug-1 colour is level x face shade).
     A border is a pair of neighbouring pixels of two different levels that are BOTH top faces (shade 1.0), the sample either side of it is that level's top too, all six
     samples (x-4d .. x+5d) lie in the distant-terrain mask and, when `D6` (the debug-6 distance picture) and `fog_start` (blocks) are given, none of the four nearest is in
-    the fog ramp (distance >= fog_start). Per pair of levels (fine, coarse): n, mean |dY| across / beside, the signed mean (coarse - fine) dY across it.
+    the fog ramp (distance >= fog_start; the debug-6 picture saturates at 1023 blocks, so `fog_level` also skips every pair whose coarse level is >= it: the levels that start
+    beyond the fog start). Per pair of levels (fine, coarse): n, mean |dY| across / beside, the signed mean (coarse - fine) dY across it.
     Returns {'pairs': {(fine, coarse): (n, across, beside, signed)}, 'n', 'across', 'beside', 'signed', 'fogged' (candidate pairs skipped for fog)};
     across / beside / signed None without a border."""
     yr = L.y_rows()
@@ -382,7 +383,7 @@ def level_step2(L, D1, codes, D6=None, fog_start=None, tol=10):
                     continue
                 if any(codes[y + k * dy][x + k * dx] == NONE for k in (-4, 5)):
                     continue
-                if dist is not None and max(dist(x + k * dx, y + k * dy) for k in (-1, 0, 1, 2)) >= fog_start:
+                if (fog_level is not None and max(a[0], b[0]) >= fog_level) or (dist is not None and max(dist(x + k * dx, y + k * dy) for k in (-1, 0, 1, 2)) >= fog_start):
                     fogged += 1
                     continue
                 fine_is_a = a[0] < b[0]
@@ -710,6 +711,8 @@ def selftest():
     assert rf["n"] == 0 and rf["across"] is None and rf["fogged"] == sh_ - 16, rf
     # a border with an anti-aliased (unclassifiable) sample beside it is dropped
     assert level_step2(lum_jump, pic(lambda x, y: lvl_px(0, 1.0) if x < 31 else ((120, 130, 140) if x == 31 else lvl_px(1, 1.0))), scd)["n"] == 0
+    # fog_level: the coarse level 1 is in the fog from level 1 on: skipped
+    assert level_step2(lum_jump, both_top, scd, fog_level=1)["n"] == 0 and level_step2(lum_jump, both_top, scd, fog_level=2)["n"] == sh_ - 16
     assert format_step2(level_step2(lum_jump, both_top, scd))[1].startswith("    L0|L1:")
     # class_band_means: foliage of band 1 is 100, of band 2 is 140; terrain is ignored
     cb_codes = decode_mask(_mask(sw, sh_, 5, (0, 0, 32, sh_)))  # class 1, band 1 on the left half
