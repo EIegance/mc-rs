@@ -16,6 +16,10 @@
 //! **Forests** (LOD v2, `docs/extensions/lod/FORESTS.md`, [`forest`]): the biome's trees stand on the seed land of every level: logs and leaves in the raw
 //! chunk at levels 0 and 1, the same trees rasterized into leaf voxels at levels 2 and 3, canopy statistics from level 4 up ([`Sampler::forests`]).
 //!
+//! **Populated near land** (LOD v2 V2-7, D5 near part; [`populate`], [`Sampler::populate`], on in play): levels 0 and 1 are instead the chunks of a scratch
+//! world generated and populated by the server's own code (caves, ores, lakes, trees, plants, snow, structures: the 1.6.4 populate order and Random draws), so a
+//! tree of the near LOD stands where the real tree will grow. Levels 2 and up keep the statistics above.
+//!
 //! The sampler holds a generator (`!Send`): make one per worker thread from the [`SeedInfo`], which is `Send`.
 
 use crate::block;
@@ -35,7 +39,7 @@ use std::sync::Arc;
 pub const MAX_WIRE_CONFIG: usize = 16 << 20;
 
 /// Bumped when the sampler's output changes (it is part of the stamp of every section it makes).
-pub const SAMPLER_VERSION: u32 = 7;
+pub const SAMPLER_VERSION: u32 = 8;
 
 /// The sampler version the stamp is made from: [`SAMPLER_VERSION`], plus the number in `MC_LOD_SAMPLER_BUMP` when set (a test hook: it makes a build act like one with a
 /// newer sampler, to measure how a cache of the old stamp is replaced; unset in play).
@@ -62,6 +66,7 @@ const FILLER_DEPTH: i32 = 3;
 pub const FOREST_STATS_LEVEL: u8 = 4;
 
 pub mod forest;
+pub mod populate;
 
 /// What the sampler needs to know of a world: all of it `Send`, and all of it what the server sends the client in `GenInfo` (slice S3).
 #[derive(Clone, Debug)]
@@ -371,6 +376,11 @@ pub struct Sampler {
     pub freeze: bool,
     /// The biome's trees on the seed land ([`forest`]; on, off in this crate's unit tests, whose older cases compare the sampler with the generator's stages alone).
     pub forests: bool,
+    /// V2-7: levels 0 and 1 from the populated chunks of a scratch world ([`populate::PopWindow`]; on, off in this crate's unit tests, whose older cases
+    /// compare the sampler with the generator's stages alone). Off: the raw chunk with [`Sampler::forests`]' trees and grass, as before.
+    pub populate: bool,
+    /// The scratch world of [`Sampler::populate`], made at the first populated chunk.
+    pop: Option<populate::PopWindow>,
     /// The forest biome (the biome of the middle column) of the chunks the trees of a neighbour reach, by chunk.
     forest_biomes: HashMap<(i32, i32), u8>,
     /// LOD load-in: the 3D biome cells (band biomes, WG-E1) of the chunk `raw` made last, for the freeze: the population asks `biome_at(x, y, z)`, so a cold band
@@ -391,7 +401,7 @@ impl Sampler {
         gen.set_top(info.bounds.max_y);
         let beta = info.config.beta.as_ref().map(|_| Arc::new(crate::beta::BetaGenerator::new(info.seed)));
         let height = if beta.is_some() { BETA_HEIGHT } else { gen.column_height() };
-        Some(Sampler { info: info.clone(), gen, beta, stamp: info.stamp(), height, buf: Vec::new(), stats: SamplerStats::default(), freeze: true, forests: !cfg!(test), forest_biomes: HashMap::new(), cells: None })
+        Some(Sampler { info: info.clone(), gen, beta, stamp: info.stamp(), height, buf: Vec::new(), stats: SamplerStats::default(), freeze: true, forests: !cfg!(test), populate: !cfg!(test), pop: None, forest_biomes: HashMap::new(), cells: None })
     }
 
     pub fn stamp(&self) -> u32 {
@@ -750,9 +760,20 @@ impl Sampler {
         }
     }
 
-    /// The level-0 column of a chunk with the population's freeze: what the distant terrain shows of it.
+    /// The level-0 column of a chunk: the populated chunk ([`Sampler::populate`]), else the raw chunk with the seed forests and the population's freeze: what
+    /// the distant terrain shows of it.
     pub fn column(&mut self, cx: i32, cz: i32) -> ChunkColumn {
+        if self.populate {
+            self.stats.chunks += 1;
+            let stamp = self.stamp;
+            return self.pop.get_or_insert_with(|| populate::PopWindow::new(&self.info)).column(cx, cz, stamp);
+        }
         self.column_with(cx, cz, self.freeze)
+    }
+
+    /// The scratch world of [`Sampler::populate`] (`None` before the first populated chunk).
+    pub fn pop_window(&self) -> Option<&populate::PopWindow> {
+        self.pop.as_ref()
     }
 
     fn l0_node(&mut self, x: i32, z: i32) -> BTreeMap<i32, Section> {

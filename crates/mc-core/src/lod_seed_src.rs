@@ -129,7 +129,8 @@ impl SeedSource {
         let workers = (0..threads)
             .map(|i| {
                 let sh = shared.clone();
-                std::thread::Builder::new().name(format!("lod-seed-{i}")).spawn(move || worker(sh, i)).expect("spawn lod-seed worker")
+                // (V2-7: the populated near land runs the server's population, which recurses: a server thread's stack size, reserved, not committed)
+                std::thread::Builder::new().name(format!("lod-seed-{i}")).stack_size(256 << 20).spawn(move || worker(sh, i)).expect("spawn lod-seed worker")
             })
             .collect();
         Some(SeedSource { shared, workers })

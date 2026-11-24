@@ -52,6 +52,8 @@ pub fn main() {
 
     // ms per chunk column by level (a warm sampler: the biome layers and noise caches are built by the first node)
     let mut s = Sampler::new(&info).expect("supported");
+    // (V2-7: the rows below are the statistical near land; the populated one has its own rows, `pop`)
+    s.populate = false;
     let _ = s.node(2, 7, 7);
     println!("\nlevel  nodes  forests  ms/node   ms/column   (columns per node)");
     for level in 0..=5u8 {
@@ -65,6 +67,34 @@ pub fn main() {
             }
             let per_node = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
             println!("L{level}     {n:>4}  {:>7}  {per_node:>8.2}  {:>9.4}   ({cols})", if forests { "on" } else { "off" }, per_node / cols);
+        }
+        if level <= 1 {
+            // V2-7: the populated near land, a sampler walking the same nodes (its window kept between them, as a worker's is); `cold` = a new sampler per node
+            for cold in [false, true] {
+                let mut p = Sampler::new(&info).expect("supported");
+                p.populate = true;
+                let _ = p.node(0, -40, -40);
+                let t0 = Instant::now();
+                for k in 0..n {
+                    if cold {
+                        p = Sampler::new(&info).expect("supported");
+                        p.populate = true;
+                    }
+                    let _ = p.node(level, 11 + 3 * k, -9 + 2 * k);
+                }
+                let per_node = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+                println!("L{level}     {n:>4}  {:>7}  {per_node:>8.2}  {:>9.4}   ({cols})", if cold { "popcold" } else { "pop" }, per_node / cols);
+            }
+            // walking: the nodes of a row side by side (the reuse a worker gets on a ring)
+            let mut p = Sampler::new(&info).expect("supported");
+            p.populate = true;
+            let t0 = Instant::now();
+            let walk = if quick { 6 } else { 16 };
+            for k in 0..walk {
+                let _ = p.node(level, 30 + k, 5);
+            }
+            let per_node = t0.elapsed().as_secs_f64() * 1000.0 / walk as f64;
+            println!("L{level}     {walk:>4}  {:>7}  {per_node:>8.2}  {:>9.4}   ({cols})", "popwalk", per_node / cols);
         }
     }
     // the worst node: the slowest of a spread of nodes per level, forests on against off (a forest-heavy biome stands out by its ratio)
@@ -89,6 +119,7 @@ pub fn main() {
         println!("L{level}     {n:>5}  {:>14.2}  {:>18.2}  {:>5.2}", worst.0, worst.1, worst.0 / worst.1.max(1e-9));
     }
     s.forests = true;
+    s.populate = true;
     // a forced jungle (50 tries a chunk): the tree list of a level-3 node's 256 chunks, and the leaves of those trees counted
     let t0 = Instant::now();
     let (mut trees, mut leaves) = (0usize, 0u64);
