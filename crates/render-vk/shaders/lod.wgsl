@@ -170,7 +170,7 @@ struct VsOut {
     @location(10) @interpolate(flat) side_off: u32,
     // LK-6: 0 a face, 1 the first plant card, 2 the second
     @location(11) @interpolate(flat) card: u32,
-    // V2 thin dither: the section's role (ROLE_CHILD | ROLE_FADE, 0 = no dither)
+    // V2 thin dither: the section's role word (ROLE_CHILD | ROLE_FADE | ROLE_BIRTH, the two birth codes above them; 0 = no dither)
     @location(12) @interpolate(flat) role: u32,
 }
 
@@ -179,16 +179,16 @@ fn vs_main(@builtin(vertex_index) vi: u32, @location(0) q: vec2<u32>) -> VsOut {
     return place(vi, q, pc.origin.xyz, pc.origin.w, pc.info.z, pc.info.w);
 }
 
-// The indirect path: `firstVertex` of the draw is the section's table slot * 32 + its V2 thin dither role * 8 (cull.rs `first_vertex`), so the vertex index is
-// slot * 32 + role * 8 + the corner (0..5).
+// The indirect path: `firstVertex` of the draw is the section's table slot * 16384 + its role word * 8 (cull.rs `first_vertex`: the V2 thin dither role and the two
+// LOD-FIX-D birth codes, 11 bits), so the vertex index is slot * 16384 + role word * 8 + the corner (0..5).
 @vertex
 fn vs_indirect(@builtin(vertex_index) vi: u32, @location(0) q: vec2<u32>) -> VsOut {
-    let slot = vi >> 5u;
+    let slot = vi >> 14u;
     let h = slot * 16u;
     let o = vec3<i32>(bitcast<i32>(sections[h]), bitcast<i32>(sections[h + 1u]), bitcast<i32>(sections[h + 2u]));
     let origin = vec3<f32>(o - frame.cami.xyz) - frame.camf.xyz;
     let scale = f32(1u << (sections[h + 3u] & 15u));
-    return place(vi & 7u, q, origin, scale, sections[h + 13u], (vi >> 3u) & 3u);
+    return place(vi & 7u, q, origin, scale, sections[h + 13u], (vi >> 3u) & 0x7FFu);
 }
 
 // V2 level morph (T1; docs/extensions/lod/MORPH.md; the CPU mirror is `lod/look.rs` `morph_weight`): how far a column top of this level has moved toward the top its
@@ -221,6 +221,12 @@ fn morph_weight(h: vec2<f32>, scale: f32) -> f32 {
 // instead of sliding the land through a screen-fixed pattern. Within MORPH_GUARD0 blocks of the real chunks w = 0: nothing changes at the seam.
 const ROLE_CHILD: u32 = 1u;
 const ROLE_FADE: u32 = 2u;
+// LOD-FIX-D (birth fade, cull.rs `children_code`): a node group that has just become ready fades in over BIRTH_MS (400 ms) instead of appearing at once. The role word
+// (11 bits, cull.rs `pack_role`) carries the role bits (0..2), the section's own birth code (bits 3..6: 15 = just born ... 0 = grown in) and the code of its children
+// (bits 7..10). A newcomer (ROLE_CHILD with a stand-in, ROLE_BIRTH without one) keeps the pixels whose threshold is at least max(code_c / 15, the distance band's
+// weight); the stand-in (ROLE_FADE) keeps the pixels below max(code_f / 15, the band's weight of its children): the same threshold on both sides, so the pair splits
+// every pixel and the old node stays until the new one has grown in. A newcomer without a stand-in (ROLE_BIRTH) shows what is behind it in the other pixels.
+const ROLE_BIRTH: u32 = 4u;
 
 // the 8 x 8 ordered-dither threshold, in (0, 1) (terrain.wgsl `bayer8`)
 fn dither_bayer8(p: vec2<u32>) -> f32 {
@@ -243,6 +249,10 @@ fn dither_threshold(pix: vec2<f32>) -> f32 {
 
 // the parent level's share of the band at the camera-relative horizontal position `h`; `scale` the blocks a voxel of the child level spans
 fn dither_weight(h: vec2<f32>, scale: f32) -> f32 {
+    // (the band is shelved unless asked for: a start of 0 leaves the pattern to the birth fade)
+    if (frame.dither.y <= 0.0) {
+        return 0.0;
+    }
     let ds = 2.0 * scale / frame.dither.x;
     let band = clamp((length(h) / ds - frame.dither.y) / (1.0 - frame.dither.y), 0.0, 1.0);
     let gap = max(max(frame.cover.x - h.x, h.x - frame.cover.z), max(frame.cover.y - h.y, h.y - frame.cover.w));
@@ -251,21 +261,26 @@ fn dither_weight(h: vec2<f32>, scale: f32) -> f32 {
 }
 
 // whether a fragment of a section drawn in `role` keeps its pixel; `scale` the blocks a voxel of the section's own level spans
-fn dither_keep(role: u32, h: vec2<f32>, scale: f32, pix: vec2<f32>) -> bool {
-    if (role == 0u) {
+fn dither_keep(word: u32, h: vec2<f32>, scale: f32, pix: vec2<f32>) -> bool {
+    if (word == 0u) {
         return true;
     }
-    // (no lanes while the cull marks roles: the hard switch, the fade copy never shows)
-    if (frame.dither.y <= 0.0) {
+    let role = word & 7u;
+    // (no pattern lanes while the cull marks roles: the hard switch, the fade copy never shows)
+    if (frame.dither.z <= 0.0) {
         return (role & ROLE_FADE) == 0u;
     }
     let t = dither_threshold(pix);
     var keep = true;
-    if ((role & ROLE_CHILD) != 0u) {
-        keep = t >= dither_weight(h, scale);
+    if ((role & (ROLE_CHILD | ROLE_BIRTH)) != 0u) {
+        var w = f32((word >> 3u) & 15u) * (1.0 / 15.0);
+        if ((role & ROLE_CHILD) != 0u) {
+            w = max(w, dither_weight(h, scale));
+        }
+        keep = t >= w;
     }
     if ((role & ROLE_FADE) != 0u) {
-        keep = keep && t < dither_weight(h, 0.5 * scale);
+        keep = keep && t < max(f32((word >> 7u) & 15u) * (1.0 / 15.0), dither_weight(h, 0.5 * scale));
     }
     return keep;
 }

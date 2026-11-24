@@ -9,7 +9,8 @@
 // offset (lod.wgsl); cards (LK-6) = where the plant cards start (= the end of the faces when none), they end where the skirts begin: drawn as one more run, when the
 // section is within `u.range.z` blocks (Chebyshev, the plants' band; 0 = no cards).
 // V2-1: word 15 holds the skirt counts (8 bits a side: -Z, +Z, -X, +X), the last quads of the solid part (after the faces and the cards, which end at count - the skirts).
-// binof[slot] = NONE, or key | run mask << 16 (bits 0..5 the faces, 6 the cards, 7..10 the skirt sides) | dither role << 27.
+// binof[slot] = NONE, or key (10 bits) | run mask << 10 (bits 0..5 the faces, 6 the cards, 7..10 the skirt sides) | role word << 21 (cull.rs `pack_role`: the V2 dither role,
+// LOD-FIX-D the section's own and its children's birth codes).
 // V2 thin dither (docs/extensions/lod/MORPH.md, "Thin dither"; cull.rs `draw_role` is this file's rule in Rust): u.sel.z = the band's start (0 = off). A node that
 // refines but lies in its children's band is drawn as well (ROLE_FADE), its drawn children carry ROLE_CHILD; lod.wgsl splits the band's pixels between them. The
 // role travels in `firstVertex` = slot * 32 + role * 8 (the corner in bits 0..2).
@@ -63,7 +64,7 @@ struct Box {
 @group(0) @binding(2) var<storage, read_write> ctl: array<atomic<u32>>;
 @group(0) @binding(3) var<storage, read_write> cmds: array<u32>;
 @group(0) @binding(4) var<uniform> u: CullU;
-// the ready-node hash (lod/cull.rs NodeSet): two words a cell
+// the ready-node hash (lod/cull.rs NodeSet): three words a cell (x, z | level | flags, the birth time in ms: LOD-FIX-D)
 @group(0) @binding(5) var<storage, read> nodes: array<u32>;
 // LOD-G1: the flags of the slots drawn last time, the candidates the boxes lit, the candidates' boxes and the retest boxes
 @group(0) @binding(6) var<storage, read_write> seen: array<u32>;
@@ -89,7 +90,36 @@ const SKIRT_WORD: u32 = 15u;
 // V2 thin dither: the roles (cull.rs ROLE_CHILD, ROLE_FADE) and the vertex indices a slot spans (cull.rs SLOT_VERTICES)
 const ROLE_CHILD: u32 = 1u;
 const ROLE_FADE: u32 = 2u;
-const SLOT_VERTICES: u32 = 32u;
+// LOD-FIX-D: a newcomer with no stand-in (cull.rs ROLE_BIRTH), the places of the two birth codes in the role word and the slot's span of vertex indices
+const ROLE_BIRTH: u32 = 4u;
+const ROLE_CODE_C: u32 = 3u;
+const ROLE_CODE_F: u32 = 7u;
+const SLOT_VERTICES: u32 = 16384u;
+
+// LOD-FIX-D: the birth fade's length and the clock (ms), in the pad words of the first arena's segment (cull.rs `to_bytes`); 0 = no birth fade
+fn birth_ms() -> u32 {
+    return u.segs[0].z;
+}
+
+// cull.rs `birth_code`: ceil(15 * (1 - age / fade)) of a group born at `born`, 0 when it has grown in
+fn birth_code(born: u32) -> u32 {
+    let fade = birth_ms();
+    if (fade == 0u) {
+        return 0u;
+    }
+    let now = u.segs[0].w;
+    var age = 0u;
+    if (now > born) {
+        age = now - born;
+    }
+    if (age >= fade) {
+        return 0u;
+    }
+    return (15u * (fade - age) + fade - 1u) / fade;
+}
+
+// the birth time (ms) of the node the last successful `node_has` found
+var<private> probe_born: u32;
 
 fn node_hash(level: u32, x: i32, z: i32) -> u32 {
     var h = (bitcast<u32>(x) * 0x9E3779B1u) ^ (bitcast<u32>(z) * 0x85EBCA77u) ^ (level * 0xC2B2AE3Du);
@@ -105,9 +135,10 @@ fn node_has(level: u32, x: i32, z: i32) -> bool {
     var i = node_hash(level, x, z);
     var found = false;
     for (var n = 0u; n < MAX_PROBES; n++) {
-        let c1 = nodes[i * 2u + 1u];
-        if (c1 == k1 && nodes[i * 2u] == k0) {
+        let c1 = nodes[i * 3u + 1u];
+        if (c1 == k1 && nodes[i * 3u] == k0) {
             found = true;
+            probe_born = nodes[i * 3u + 2u];
             break;
         }
         if (c1 == 0u) {
@@ -213,9 +244,25 @@ fn exempt(level: u32, nx: i32, nz: i32) -> bool {
 // for the quality at its nearest point and its four children are ready or not needed. Written as one loop with one probe of the hash per step (the
 // section itself, then the four children of the section, then of each ancestor) so the shader holds a single copy of the probe loop.
 // Returns 1 for a kept node, 2 for a node that is ready and refines while every ancestor refines (V2 thin dither: a fade candidate), 0 otherwise.
+// LOD-FIX-D (cull.rs `children_code`): the youngest birth time among the node's own children (g_kids_*, when it refines) and among its siblings, the group of
+// the node itself (g_sib_*; g_sib_all: every sibling is ready or not needed), for the birth codes.
+var<private> g_kids_born: u32;
+var<private> g_kids_any: bool;
+var<private> g_sib_born: u32;
+var<private> g_sib_any: bool;
+var<private> g_sib_all: bool;
+var<private> g_own_born: u32;
+
 fn node_state(level: u32, nx: i32, nz: i32) -> u32 {
     var ok = true;
     var split0 = false;
+    let birth = birth_ms() > 0u;
+    g_kids_born = 0u;
+    g_kids_any = false;
+    g_sib_born = 0u;
+    g_sib_any = false;
+    g_sib_all = true;
+    g_own_born = 0u;
     var l = level;
     var x = nx;
     var z = nz;
@@ -235,8 +282,10 @@ fn node_state(level: u32, nx: i32, nz: i32) -> u32 {
             tc = too_coarse(l, x, z);
         }
         var own = true;
+        // (the siblings' group is probed on the load-in path too: their readiness decides whether the parent can stand in)
+        let sib = here && m == 1u && tc && splits;
         for (var q = 0u; q < 5u; q++) {
-            if (here && ((q < 4u && splits && (!tc || m == 0u)) || (q == 4u && m == 0u))) {
+            if (here && ((q < 4u && splits && (!tc || m == 0u || sib)) || (q == 4u && m == 0u))) {
                 var ql = l - 1u;
                 var qx = x * 2 + i32(q & 1u);
                 var qz = z * 2 + i32(q >> 1u);
@@ -248,8 +297,23 @@ fn node_state(level: u32, nx: i32, nz: i32) -> u32 {
                 let have = node_has(ql, qx, qz);
                 if (q == 4u) {
                     own = have;
-                } else if (splits) {
-                    splits = have || exempt(ql, qx, qz);
+                    g_own_born = probe_born;
+                } else {
+                    if (have && m == 0u) {
+                        g_kids_born = select(max(g_kids_born, probe_born), probe_born, !g_kids_any);
+                        g_kids_any = true;
+                    }
+                    if (have && m == 1u) {
+                        g_sib_born = select(max(g_sib_born, probe_born), probe_born, !g_sib_any);
+                        g_sib_any = true;
+                    }
+                    let ready = have || exempt(ql, qx, qz);
+                    if (m == 1u) {
+                        g_sib_all = g_sib_all && ready;
+                    }
+                    if (!sib) {
+                        splits = ready;
+                    }
                 }
             }
         }
@@ -259,7 +323,7 @@ fn node_state(level: u32, nx: i32, nz: i32) -> u32 {
                 ok = own && (splits || !tc);
                 split0 = splits;
                 // (a refined node is drawn only as a thin-dither fade candidate: with the dither off the ancestors need no walk, the node is dropped either way)
-                if (splits && u.sel.z <= 0.0) {
+                if (splits && u.sel.z <= 0.0 && !birth) {
                     return 0u;
                 }
             } else {
@@ -452,16 +516,37 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         let nz = origin.z >> (5u + lv);
         let st = node_state(lv, nx, nz);
         let dither = u.misc.y == 0u && u.sel.z > 0.0;
-        if (st == 2u && dither && fade_band(lv, nx, nz)) {
+        // LOD-FIX-D: the birth codes: the share of the pixels the node's children (code_f) and the node itself (code_c, a newcomer) are still to take over
+        let birth = u.misc.y == 0u && birth_ms() > 0u;
+        var code_f = 0u;
+        if (birth && st == 2u && g_kids_any && !too_coarse(lv, nx, nz)) {
+            code_f = birth_code(g_kids_born);
+        }
+        if (st == 2u && ((dither && fade_band(lv, nx, nz)) || code_f > 0u)) {
             role = ROLE_FADE;
         } else if (st != 1u) {
             binof[i] = NONE;
             return;
         }
         // (the parent refines and so do its ancestors: the node itself is kept or a fade candidate)
-        if (dither && lv < u.selu.y && fade_band(lv + 1u, nx >> 1u, nz >> 1u) && node_has(lv + 1u, nx >> 1u, nz >> 1u)) {
-            role |= ROLE_CHILD;
+        // (the parent stands in while the group of the node and its siblings fades in: the node takes the group's code; with no stand-in (the parent is not ready, hides
+        // as too coarse, lacks a sibling of the group, or there is none: the top level) the node fades in from the background by its own age)
+        var code_c = 0u;
+        var code_g = 0u;
+        if (birth && lv < u.selu.y && g_sib_any && !too_coarse(lv + 1u, nx >> 1u, nz >> 1u)) {
+            code_g = birth_code(g_sib_born);
         }
+        if (lv < u.selu.y && g_sib_all && (code_g > 0u || (dither && fade_band(lv + 1u, nx >> 1u, nz >> 1u))) && node_has(lv + 1u, nx >> 1u, nz >> 1u)) {
+            role |= ROLE_CHILD;
+            code_c = code_g;
+        } else if (birth && (role & ROLE_FADE) == 0u) {
+            // (a stand-in never fades in itself: it covers what its descendants drew before, so it starts whole)
+            code_c = birth_code(g_own_born);
+            if (code_c > 0u) {
+                role |= ROLE_BIRTH;
+            }
+        }
+        role |= (code_c << ROLE_CODE_C) | (code_f << ROLE_CODE_F);
     }
     if (phase == 1u) {
         // the box and its projection
@@ -513,7 +598,7 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         bin = BINS - 1u - bin;
     }
     let key = min(arena, ARENAS - 1u) * BINS + bin;
-    binof[i] = key | (mask << 16u) | (role << 27u);
+    binof[i] = key | (mask << 10u) | (role << 21u);
     atomicAdd(&ctl[key], runs.n);
     atomicAdd(&ctl[STATS + 1u], 1u);
     atomicAdd(&ctl[STATS + 2u], runs.total);
@@ -576,9 +661,9 @@ fn cs_scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (raw == NONE) {
         return;
     }
-    let key = raw & 0xFFFFu;
-    let mask = (raw >> 16u) & 0x7FFu;
-    let role = (raw >> 27u) & 3u;
+    let key = raw & 0x3FFu;
+    let mask = (raw >> 10u) & 0x7FFu;
+    let role = raw >> 21u;
     let a = key / BINS;
     let h = i * ENTRY;
     var first = table[h + 4u];

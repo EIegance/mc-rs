@@ -260,7 +260,8 @@ pub const DITHER_CELL_PX: f32 = 1.0;
 /// The four lanes of the pass' uniform block (`Frame.dither`, `Frame.ray0`, `Frame.rayx`, `Frame.rayy`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DitherLanes {
-    /// x: quality / focal (the cull's `sel.x`), y: the band's start ([`super::cull::DITHER_START`]; 0 = off), z: the angle of a pattern cell (radians), w: 0.
+    /// x: quality / focal (the cull's `sel.x`), y: the band's start ([`super::cull::DITHER_START`]; 0 = no band, the birth fade only), z: the angle of a pattern cell
+    /// (radians; 0 = no pattern), w: 0.
     pub sel: [f32; 4],
     /// The view ray through framebuffer point (0, 0) (camera-relative world axes, the length of the centre's ray 1), and its change per pixel along x and y.
     pub ray0: [f32; 4],
@@ -417,21 +418,30 @@ pub fn dither_threshold(pix: [f32; 2], l: &DitherLanes) -> f32 {
 
 /// The shader's `dither_keep`: whether a fragment of a section drawn in `role` ([`super::cull::ROLE_CHILD`] | [`super::cull::ROLE_FADE`]) keeps its pixel; `scale`
 /// the blocks a voxel of the section's **own** level spans (a fade copy weighs with its children's band: half its voxel).
-pub fn dither_keep(role: u32, h: [f32; 2], scale: f32, pix: [f32; 2], l: &DitherLanes, cover: &[f32; 4]) -> bool {
-    use super::cull::{ROLE_CHILD, ROLE_FADE};
-    if role == 0 {
+///
+/// LOD-FIX-D: `word` is the role word ([`super::cull::pack_role`]): the role bits and the two birth codes. A newcomer ([`super::cull::ROLE_CHILD`], or
+/// [`super::cull::ROLE_BIRTH`] where nothing stands in for it) keeps the pixels whose threshold is at least `max(code_c / 15, the band's weight)` (the band's only
+/// with [`super::cull::ROLE_CHILD`]), the stand-in ([`super::cull::ROLE_FADE`]) those below `max(code_f / 15, its children's band weight)`.
+pub fn dither_keep(word: u32, h: [f32; 2], scale: f32, pix: [f32; 2], l: &DitherLanes, cover: &[f32; 4]) -> bool {
+    use super::cull::{ROLE_BIRTH, ROLE_CHILD, ROLE_CODE_C, ROLE_CODE_F, ROLE_FADE};
+    if word == 0 {
         return true;
     }
-    if l.sel[1] <= 0.0 {
+    let role = word & 7;
+    if l.sel[2] <= 0.0 {
         return role & ROLE_FADE == 0;
     }
     let t = dither_threshold(pix, l);
     let mut keep = true;
-    if role & ROLE_CHILD != 0 {
-        keep = t >= dither_weight(h, scale, l, cover);
+    if role & (ROLE_CHILD | ROLE_BIRTH) != 0 {
+        let mut w = ((word >> ROLE_CODE_C) & 15) as f32 * (1.0 / 15.0);
+        if role & ROLE_CHILD != 0 {
+            w = w.max(dither_weight(h, scale, l, cover));
+        }
+        keep = t >= w;
     }
     if role & ROLE_FADE != 0 {
-        keep = keep && t < dither_weight(h, 0.5 * scale, l, cover);
+        keep = keep && t < (((word >> ROLE_CODE_F) & 15) as f32 * (1.0 / 15.0)).max(dither_weight(h, 0.5 * scale, l, cover));
     }
     keep
 }
@@ -908,7 +918,7 @@ mod morph_tests {
 
 #[cfg(test)]
 mod dither_tests {
-    use super::super::cull::{first_vertex, DITHER_START, ROLE_CHILD, ROLE_FADE, SLOT_VERTICES};
+    use super::super::cull::{first_vertex, pack_role, DITHER_START, ROLE_BIRTH, ROLE_BITS, ROLE_CHILD, ROLE_CODE_C, ROLE_CODE_F, ROLE_FADE, ROLE_MASK, SLOT_VERTICES};
     use super::*;
 
     fn text(name: &str) -> String {
@@ -972,20 +982,26 @@ mod dither_tests {
         assert!(s.contains(&format!("const ROLE_CHILD: u32 = {ROLE_CHILD}u;")) && s.contains(&format!("const ROLE_FADE: u32 = {ROLE_FADE}u;")));
         assert!(s.contains("let ds = 2.0 * scale / frame.dither.x;"));
         assert!(s.contains("let band = clamp((length(h) / ds - frame.dither.y) / (1.0 - frame.dither.y), 0.0, 1.0);"));
-        assert!(s.contains("keep = t >= dither_weight(h, scale);") && s.contains("keep = keep && t < dither_weight(h, 0.5 * scale);"));
+        assert!(s.contains("w = max(w, dither_weight(h, scale));") && s.contains("keep = t >= w;") && s.contains("max(f32((word >> 7u) & 15u) * (1.0 / 15.0), dither_weight(h, 0.5 * scale))"));
+        assert!(s.contains("var w = f32((word >> 3u) & 15u) * (1.0 / 15.0);") && s.contains(&format!("const ROLE_BIRTH: u32 = {ROLE_BIRTH}u;")));
+        assert_eq!((ROLE_CODE_C, ROLE_CODE_F, ROLE_BITS), (3, 7, 11), "the shader reads the codes at bits 3 and 7 of the 11-bit word");
         assert!(s.contains("let a = vec2<f32>(atan2(d.x, d.z), atan2(d.y, length(d.xz)));"));
         assert!(s.contains("return (f32(v) + 0.5) * (1.0 / 64.0);"));
-        assert!(s.contains("let slot = vi >> 5u;") && s.contains("place(vi & 7u, q, origin, scale, sections[h + 13u], (vi >> 3u) & 3u)"));
+        assert!(s.contains("let slot = vi >> 14u;") && s.contains("place(vi & 7u, q, origin, scale, sections[h + 13u], (vi >> 3u) & 0x7FFu)"));
+        assert_eq!(SLOT_VERTICES, 1 << 14);
         let c = text("lod_cull.wgsl");
         assert!(c.contains(&format!("const ROLE_CHILD: u32 = {ROLE_CHILD}u;")) && c.contains(&format!("const ROLE_FADE: u32 = {ROLE_FADE}u;")));
         assert!(c.contains(&format!("const SLOT_VERTICES: u32 = {SLOT_VERTICES}u;")));
-        assert!(c.contains("binof[i] = key | (mask << 16u) | (role << 27u);") && c.contains("cmds[w + 2u] = i * SLOT_VERTICES + role * 8u;"));
+        assert!(c.contains("binof[i] = key | (mask << 10u) | (role << 21u);") && c.contains("cmds[w + 2u] = i * SLOT_VERTICES + role * 8u;"));
+        assert!(c.contains("let key = raw & 0x3FFu;") && c.contains("let mask = (raw >> 10u) & 0x7FFu;") && c.contains("let role = raw >> 21u;"));
+        assert!(c.contains(&format!("const ROLE_BIRTH: u32 = {ROLE_BIRTH}u;")) && c.contains("return (15u * (fade - age) + fade - 1u) / fade;"));
         assert!(c.contains("return node_far(level, nx, nz) > u.sel.z * f32(1u << level) / u.sel.x && cover_gap(level, nx, nz) > 32.0 * f32(1u << (level - 1u));"));
-        // the vertex index of a command: corner in bits 0..2, role in 3..4, slot above
-        for (slot, role, corner) in [(0u32, 0u32, 0u32), (1000, 3, 5), (32767, ROLE_FADE, 2), (7, ROLE_CHILD, 4)] {
+        // the vertex index of a command: corner in bits 0..2, the role word (role bits and both birth codes) in 3..13, slot above
+        for (slot, role, corner) in [(0u32, 0u32, 0u32), (1000, 3, 5), (32767, pack_role(ROLE_FADE | ROLE_CHILD, 15, 15), 2), (7, pack_role(ROLE_BIRTH, 9, 0), 4), (7, ROLE_CHILD, 4)] {
             let v = first_vertex(slot, role) + corner;
-            assert_eq!((v >> 5, (v >> 3) & 3, v & 7), (slot, role, corner));
+            assert_eq!((v >> 14, (v >> 3) & 0x7FF, v & 7), (slot, role, corner));
         }
+        assert_eq!(u64::from(first_vertex(32767, ROLE_MASK)) + 5, u64::from(32767u32 * SLOT_VERTICES + ROLE_MASK * 8 + 5), "the largest firstVertex fits a u32");
     }
 
     #[test]

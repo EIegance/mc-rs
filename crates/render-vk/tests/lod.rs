@@ -907,6 +907,126 @@ fn the_gpu_walk_draws_the_references_fade_copies_and_child_roles() {
     e.finish();
 }
 
+/// LOD-FIX-D: a node group that has just become ready is drawn with its birth codes: the GPU walk (the codes in `firstVertex`, the stamps in the node cells) draws the
+/// reference's commands, stand-ins included, and the CPU path pushes the same role words.
+#[test]
+fn the_gpu_walk_gives_young_node_groups_their_birth_codes_and_keeps_the_stand_ins() {
+    use mc_lod::select::{pyramid, select, SelectParams};
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    if !r.lod.gpu_driven() {
+        eprintln!("SKIPPED: the device has no drawIndirectCount, the CPU path is the only one");
+        drop(r);
+        e.finish();
+        return;
+    }
+    r.lod.set_gpu_readback(true).unwrap();
+    let lm = [0xFFFF_FFFFu32; 256];
+    let cam = (8.0f64, 30.0f64, 8.0f64);
+    let q = 6.0;
+    let sp = SelectParams::new(cam.0, cam.2, None, 700.0, q);
+    let all = pyramid(&select(&sp), sp.top_level);
+    // the nodes become ready at three different times, so groups of every age are on show
+    for (i, n) in all.iter().enumerate() {
+        let s = ground_section(SectionKey::new(0, n.level, n.x, 0, n.z), 4, 4);
+        assert!(r.lod.upload(s.key.raw(), s.key.origin(), s.key.level(), &mesh(&s).solid, &mesh(&s).water));
+        r.lod.set_test_clock(Some(1000 + 120 * (i as u32 % 3)));
+        r.lod.set_node_ready(n.level, n.x, n.z, true);
+    }
+    r.lod.set_test_clock(Some(1200));
+    let sel = Selection { enabled: true, quality_px: q as f32, focal_px: sp.focal_px as f32, top_level: sp.top_level as u32, cover: None, max_distance: 700.0, dither: false, birth_ms: cull::BIRTH_MS, now_ms: 1200, ..Selection::default() };
+    r.lod.set_selection(sel);
+    let mut p = params(cam, [1.0, -0.15, 0.4], &lm);
+    p.max_distance = 700.0;
+    p.proj = perspective(70.0, W as f32 / H as f32, 0.05, 2000.0);
+    let (f_gpu, stats) = r.render(SKY, &p).unwrap();
+    save("birth_walk_gpu.png", &f_gpu);
+    let (pass, table, nodes) = pass_of(&r, &p, sel, 1);
+    let reference = cull::reference(&table, &pass, &nodes);
+    let roles: Vec<u32> = reference.per_arena[0].iter().map(|s| s.4).collect();
+    let coded = |bit: u32| roles.iter().filter(|&&x| x & bit != 0).count();
+    assert!(coded(cull::ROLE_FADE) > 0 && coded(cull::ROLE_CHILD) > 0, "the view shows stand-ins and their children: {roles:?}");
+    assert!(roles.iter().any(|&x| (x >> cull::ROLE_CODE_F) & 15 != 0) && roles.iter().any(|&x| (x >> cull::ROLE_CODE_C) & 15 != 0), "codes are set: {roles:?}");
+    assert!((stats[0].drawn as i64 - reference.visible as i64).abs() <= 3, "gpu {} sections, reference {}", stats[0].drawn, reference.visible);
+    let (ctl, cmds) = r.lod.gpu_pass(0, 0).expect("readback");
+    let off: u32 = ctl[cull::CTL_COUNTS..cull::CTL_COUNTS + cull::KEYS].iter().zip(&reference.counts).map(|(a, b)| a.abs_diff(*b)).sum();
+    assert!(off <= 6, "{off} sections are in other bins than the reference puts them");
+    let n0 = ctl[cull::CTL_TOTALS] as usize;
+    for c in &cmds[..n0] {
+        let slot = (c[2] / cull::SLOT_VERTICES) as usize;
+        assert!(c[2] % 8 == 0 && slot < table.len(), "firstVertex = slot * SLOT_VERTICES + role word * 8: {c:?}");
+    }
+    if off == 0 {
+        let mut gpu: Vec<[u32; 4]> = cmds[..n0].to_vec();
+        let mut want = cull::reference_commands(&reference, 0);
+        gpu.sort();
+        want.sort();
+        assert_eq!(gpu, want, "the GPU's commands, birth codes included, are the reference's");
+    }
+    // the CPU path pushes the same role words
+    r.lod.set_gpu_driven(false);
+    let (f_cpu, cpu_stats) = r.render(SKY, &p).unwrap();
+    save("birth_walk_cpu.png", &f_cpu);
+    assert!((cpu_stats[0].drawn as i64 - stats[0].drawn as i64).abs() <= 3, "cpu {} gpu {}", cpu_stats[0].drawn, stats[0].drawn);
+    let differing = f_gpu.rgba.chunks(4).zip(f_cpu.rgba.chunks(4)).filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 6)).count();
+    assert!(differing * 200 < (W * H) as usize, "{differing} of {} pixels differ between the GPU and the CPU path", W * H);
+    // later the groups have grown in: the stand-ins are gone
+    r.lod.set_test_clock(Some(1000 + 400 + 240 + 1));
+    r.lod.set_gpu_driven(true);
+    let (_, grown) = r.render(SKY, &p).unwrap();
+    assert!(grown[0].drawn <= stats[0].drawn, "grown in: {} sections drawn, young {}", grown[0].drawn, stats[0].drawn);
+    drop(r);
+    e.finish();
+}
+
+/// LOD-FIX-D: with the `lod_fade_in` gate off the renderer draws exactly what it draws with no birth length at all (the old walk and shader: nodes appear at once), on
+/// both paths, whatever the selection says; on, the same scene differs (the stand-ins and the dithered newcomers).
+#[test]
+fn the_fade_in_setting_off_is_a_no_op() {
+    use mc_lod::select::{pyramid, select, SelectParams};
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    let lm = [0xFFFF_FFFFu32; 256];
+    let cam = (8.0f64, 30.0f64, 8.0f64);
+    let q = 6.0;
+    let sp = SelectParams::new(cam.0, cam.2, None, 700.0, q);
+    let all = pyramid(&select(&sp), sp.top_level);
+    for n in &all {
+        let s = ground_section(SectionKey::new(0, n.level, n.x, 0, n.z), 4, 4);
+        assert!(r.lod.upload(s.key.raw(), s.key.origin(), s.key.level(), &mesh(&s).solid, &mesh(&s).water));
+        r.lod.set_test_clock(Some(1000));
+        r.lod.set_node_ready(n.level, n.x, n.z, true);
+    }
+    r.lod.set_test_clock(Some(1100));
+    let sel = |birth_ms: u32| Selection { enabled: true, quality_px: q as f32, focal_px: sp.focal_px as f32, top_level: sp.top_level as u32, cover: None, max_distance: 700.0, dither: false, birth_ms, ..Selection::default() };
+    let mut p = params(cam, [1.0, -0.15, 0.4], &lm);
+    p.max_distance = 700.0;
+    p.proj = perspective(70.0, W as f32 / H as f32, 0.05, 2000.0);
+    let mut pictures = Vec::new();
+    for gpu in [true, false] {
+        r.lod.set_gpu_driven(gpu);
+        r.lod.set_birth_fade(false);
+        r.lod.set_selection(sel(cull::BIRTH_MS));
+        let (off, _) = r.render(SKY, &p).unwrap();
+        r.lod.set_selection(sel(0));
+        let (plain, _) = r.render(SKY, &p).unwrap();
+        assert_eq!(off.rgba, plain.rgba, "gpu {gpu}: the gate off draws what no birth length draws");
+        r.lod.set_birth_fade(true);
+        r.lod.set_selection(sel(0));
+        let (zero, _) = r.render(SKY, &p).unwrap();
+        assert_eq!(zero.rgba, plain.rgba, "gpu {gpu}: no length is the plain walk with the gate on too");
+        r.lod.set_selection(sel(cull::BIRTH_MS));
+        let (on, _) = r.render(SKY, &p).unwrap();
+        pictures.push((plain, on));
+    }
+    for (gpu, (plain, on)) in [true, false].into_iter().zip(&pictures) {
+        let differing = plain.rgba.chunks(4).zip(on.rgba.chunks(4)).filter(|(a, b)| a != b).count();
+        assert!(differing > 100, "gpu {gpu}: the fade is on and the nodes are young: {differing} pixels differ");
+    }
+    drop(r);
+    e.finish();
+}
+
 /// Median of the CPU milliseconds the passes of a frame take to record with `n` sections resident (one quad each, all in a field in front of the camera).
 fn record_ms(e: &Env, n: usize, gpu: bool) -> (f64, f64, LodStats) {
     let mut r = rig(e);

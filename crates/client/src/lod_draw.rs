@@ -101,6 +101,15 @@ mod real {
         *V.get_or_init(|| std::env::var("MC_LOD_DITHER").is_ok_and(|v| v.trim() != "0" && !v.trim().is_empty()))
     }
 
+    /// LOD-FIX-D: the length of the birth fade in ms (0 = off): unset = `cull::BIRTH_MS`; the A/B of the look rig on one build.
+    fn birth_fade_ms() -> u32 {
+        static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        *V.get_or_init(|| match std::env::var("MC_LOD_BIRTH") {
+            Ok(v) => v.trim().parse::<u32>().unwrap_or(lod::cull::BIRTH_MS).min(5000),
+            Err(_) => lod::cull::BIRTH_MS,
+        })
+    }
+
     pub fn selection_of(p: &PlanInfo) -> lod::cull::Selection {
         lod::cull::Selection {
             enabled: true,
@@ -114,6 +123,9 @@ mod real {
             dither: dither_wanted(),
             plan_factor: p.zoom_factor as f32,
             too_coarse_focal_px: 0.0,
+            // (LOD-FIX-D: a node group that has just become ready fades in; `MC_LOD_BIRTH=0` switches it off, `MC_LOD_BIRTH=<ms>` sets the length)
+            birth_ms: birth_fade_ms(),
+            now_ms: 0,
         }
     }
 
@@ -173,6 +185,7 @@ mod real {
         /// LK-5: the ambient occlusion flag last sent to the renderer (the Smooth Lighting option; sent when it changes).
         ao_sent: Option<bool>,
         plants_sent: Option<bool>,
+        fade_in_sent: Option<bool>,
         /// LK-4: the tint clipmap's worker thread (the target queues the surface maps to it), the dimension it was made for.
         tint: OffThread<TintWorker>,
         tint_dim: Option<i8>,
@@ -245,6 +258,8 @@ mod real {
         pub smooth_lighting: bool,
         /// LK-6: draw the plants of the finest level as cards (`lod_plants`).
         pub plants: bool,
+        /// LOD-FIX-D: new nodes fade in (`lod_fade_in`).
+        pub fade_in: bool,
     }
 
     pub fn mask_key(a: &DrawArgs<'_>, player: (i32, i32), tol: f64) -> MaskKey {
@@ -325,6 +340,7 @@ mod real {
                 animator: None,
                 ao_sent: None,
                 plants_sent: None,
+                fade_in_sent: None,
             })
         }
 
@@ -388,6 +404,11 @@ mod real {
                 self.plants_sent = Some(a.plants);
                 let (l, on) = (self.renderer.clone(), a.plants);
                 in_stream(move || l.set_distant_plants(on));
+            }
+            if self.fade_in_sent != Some(a.fade_in) {
+                self.fade_in_sent = Some(a.fade_in);
+                let (l, on) = (self.renderer.clone(), a.fade_in);
+                in_stream(move || l.set_birth_fade(on));
             }
             let player = ((a.pos.0.floor() as i32) >> 4, (a.pos.2.floor() as i32) >> 4);
             self.tol = crate::lod_ring::move_tolerance(self.prev_xz, (a.pos.0, a.pos.2));

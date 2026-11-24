@@ -417,6 +417,10 @@ struct Inner {
     flushed_serial: u64,
     plans: Vec<[Plan; 2]>,
     start: std::time::Instant,
+    /// LOD-FIX-D: the birth fade is allowed (the `lod_fade_in` setting, live; off = nodes appear at once, the walk and the shader are the old ones).
+    birth_gate: bool,
+    /// LOD-FIX-D: a clock (ms) that replaces the wall clock of the birth fade (tests); `None` = time since `start`.
+    test_clock: Option<u32>,
     /// The column nodes whose sections are all resident, and how the hierarchy walk reads them (see `cull.rs`).
     nodes: NodeSet,
     select: Selection,
@@ -750,6 +754,8 @@ impl LodRenderer {
             flushed_serial: 0,
             plans: vec![[Plan::default(), Plan::default()]; FRAME_SLOTS],
             start: std::time::Instant::now(),
+            test_clock: None,
+            birth_gate: true,
             nodes: NodeSet::default(),
             select: Selection::default(),
         };
@@ -853,12 +859,23 @@ impl LodRenderer {
     pub fn set_node_ready(&self, level: u8, x: i32, z: i32, ready: bool) {
         let mut g = self.lock();
         if ready {
-            if !g.nodes.insert(level as u32, x, z) {
+            let now = g.now_ms();
+            if !g.nodes.insert_at(level as u32, x, z, now) {
                 g.dropped += 1;
             }
         } else {
             g.nodes.remove(level as u32, x, z);
         }
+    }
+
+    /// LOD-FIX-D: new nodes fade in (`lod_fade_in`); off = they appear at once, as before the fade. Live.
+    pub fn set_birth_fade(&self, on: bool) {
+        self.lock().birth_gate = on;
+    }
+
+    /// Tests: the clock (ms) of the birth fade (`None` = the wall clock).
+    pub fn set_test_clock(&self, ms: Option<u32>) {
+        self.lock().test_clock = ms;
     }
 
     pub fn clear(&self) {
@@ -1047,7 +1064,15 @@ impl Inner {
     /// cull's roles and the fragment lanes both follow this one selection, so they never disagree).
     fn walk_select(&self, proj: &[f32; 16]) -> Selection {
         let s = self.frame_select(proj);
-        Selection { dither: s.dither && dither_cell_px().is_some(), ..s }
+        let cell = dither_cell_px().is_some();
+        // (LOD-FIX-D: the birth fade is on whatever the shelved distance band says; it needs the pattern's lanes, so `MC_LOD_DITHER=0` (the hard switch) has none; the
+        // water layer has none: `CullPass::to_bytes`)
+        Selection { dither: s.dither && cell, birth_ms: if cell && s.enabled && self.birth_gate { s.birth_ms } else { 0 }, now_ms: self.now_ms(), ..s }
+    }
+
+    /// LOD-FIX-D: the clock of the birth fade, ms (nodes are stamped with it when they become ready).
+    fn now_ms(&self) -> u32 {
+        self.test_clock.unwrap_or_else(|| self.start.elapsed().as_millis() as u32)
     }
 
     /// V2 level morph: the lanes of a frame, from the frame's selection (the numbers the GPU walk selects levels with, [`Inner::walk_select`]) and the camera;
@@ -1068,7 +1093,14 @@ impl Inner {
     /// plan or with the dither off.
     fn dither_lanes(&self, p: &DrawParams<'_>, extent: vk::Extent2D, sel: &Selection) -> look::DitherLanes {
         match dither_cell_px() {
-            Some(cell) if sel.enabled && sel.dither => look::dither_lanes(sel.quality_px, sel.focal_px, &p.proj, &p.model_view, [extent.width, extent.height], cell),
+            Some(cell) if sel.enabled && (sel.dither || sel.birth_ms > 0) => {
+                let mut l = look::dither_lanes(sel.quality_px, sel.focal_px, &p.proj, &p.model_view, [extent.width, extent.height], cell);
+                if !sel.dither {
+                    // (the birth fade only: the pattern without the distance band)
+                    l.sel[1] = 0.0;
+                }
+                l
+            }
             _ => look::DitherLanes::OFF,
         }
     }
@@ -1698,12 +1730,12 @@ impl Inner {
             return Ok(Vec::new());
         }
         let mut copies: Vec<vk::BufferCopy> = Vec::new();
-        let mut bytes: Vec<u8> = Vec::with_capacity(cells.len() * 8);
+        let mut bytes: Vec<u8> = Vec::with_capacity(cells.len() * 12);
         let mut prev: Option<u32> = None;
         for (i, c) in &cells {
             match (prev, copies.last_mut()) {
-                (Some(p), Some(r)) if p + 1 == *i => r.size += 8,
-                _ => copies.push(vk::BufferCopy { src_offset: bytes.len() as u64, dst_offset: *i as u64 * 8, size: 8 }),
+                (Some(p), Some(r)) if p + 1 == *i => r.size += 12,
+                _ => copies.push(vk::BufferCopy { src_offset: bytes.len() as u64, dst_offset: *i as u64 * 12, size: 12 }),
             }
             prev = Some(*i);
             bytes.extend(c.iter().flat_map(|w| w.to_le_bytes()));

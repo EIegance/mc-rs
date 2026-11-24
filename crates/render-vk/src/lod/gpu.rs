@@ -105,7 +105,7 @@ impl Gpu {
                 return Err(e);
             }
         };
-        let nodes = match Buf::new(device, "lod ready nodes", (NODE_CAP * 8) as u64, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuOnly) {
+        let nodes = match Buf::new(device, "lod ready nodes", (NODE_CAP * 12) as u64, vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuOnly) {
             Ok(t) => t,
             Err(e) => {
                 let mut t = table;
@@ -123,7 +123,7 @@ impl Gpu {
             pipelines: [vk::Pipeline::null(); 3],
             table,
             nodes,
-            node_staging: HostBuffer::new(device, (SLOTS * NODE_CAP * 8) as u64, vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu, "lod node staging")?,
+            node_staging: HostBuffer::new(device, (SLOTS * NODE_CAP * 12) as u64, vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu, "lod node staging")?,
             staging: HostBuffer::new(device, (SLOTS * MAX_SECTIONS * ENTRY_BYTES) as u64, vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu, "lod table staging")?,
             uniform: HostBuffer::new(device, CULL_UNIFORM_STRIDE * (SLOTS * 4) as u64, vk::BufferUsageFlags::UNIFORM_BUFFER, MemoryLocation::CpuToGpu, "lod cull uniforms")?,
             passes: Vec::new(),
@@ -284,7 +284,7 @@ impl Gpu {
 
     /// Writes the ready-node cells' bytes into the node staging area of frame slot `slot`.
     pub fn stage_nodes(&mut self, slot: usize, bytes: &[u8]) -> Result<(), VkError> {
-        self.node_staging.write(((slot % SLOTS) * NODE_CAP * 8) as u64, bytes)
+        self.node_staging.write(((slot % SLOTS) * NODE_CAP * 12) as u64, bytes)
     }
 
     /// The command buffer's and the control buffer's handles of the pass `(slot, layer)`: what the draws read. `second`: the opaque layer's second phase (LOD-G1).
@@ -370,7 +370,7 @@ impl Gpu {
                 d.cmd_copy_buffer(cmd, self.staging.buffer, self.table.buffer, &regions);
             }
             if !node_copies.is_empty() {
-                let base = (slot * NODE_CAP * 8) as u64;
+                let base = (slot * NODE_CAP * 12) as u64;
                 let regions: Vec<vk::BufferCopy> = node_copies.iter().map(|c| vk::BufferCopy { src_offset: c.src_offset + base, ..*c }).collect();
                 d.cmd_copy_buffer(cmd, self.node_staging.buffer, self.nodes.buffer, &regions);
             }
