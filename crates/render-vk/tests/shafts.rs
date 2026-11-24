@@ -224,7 +224,7 @@ fn the_shafts_light_the_sky_near_the_light_and_never_darken_anything() {
     }
     assert!(brighter > (W * H) / 8, "only {brighter} pixels got light");
     // right under the light the sky is bright; the far corner gets the rays too (the whole line to the light is sky) but fainter
-    assert!(px(&on, 64, 14)[0] > 100, "{:?}", px(&on, 64, 14));
+    assert!(px(&on, 64, 14)[0] > 50, "{:?}", px(&on, 64, 14));
     assert!(px(&on, 2, 92)[0] < px(&on, 64, 14)[0] / 2, "the far corner: {:?}", px(&on, 2, 92));
     // the light is tinted by its colour: white here, so the channels agree
     let c = px(&on, 64, 14);

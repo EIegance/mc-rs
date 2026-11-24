@@ -21,7 +21,7 @@ use crate::shaders::shafts_spirv;
 const MAX_SLOTS: usize = 8;
 
 /// The glow's radius around the light, in units of the picture's height: the rays are as long as the sky near the light is wide.
-pub const GLOW_RADIUS: f32 = 0.42;
+pub const GLOW_RADIUS: f32 = 0.36;
 /// The air distance (blocks) in which a pixel takes 63 % of the shafts (`1 - e^-1`): a trunk at 3 blocks gets 6 %, 24 blocks 39 %, the sky all.
 pub const AIR_DISTANCE: f32 = 48.0;
 /// The shafts below this strength are not drawn at all.

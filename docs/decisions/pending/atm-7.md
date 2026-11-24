@@ -2,7 +2,7 @@
 
 Spec: `BIOME-ATMOSPHERE-PLAN.md` ATM-7 (+ `VOLUMETRICS-RESEARCH.md` E). Setting `light_shafts` (Graphics > Atmosphere, **off**, Live, Vulkan only).
 
-**What it is.** `render_vk::post::shafts` + `shaders/shafts.wgsl`: at the end of the world scope (before any FXAA / SMAA / the upscale) a radial blur at a quarter of the world target (RGBA8, 40 taps, ~0.42 picture
+**What it is.** `render_vk::post::shafts` + `shaders/shafts.wgsl`: at the end of the world scope (before any FXAA / SMAA / the upscale) a radial blur at a quarter of the world target (RGBA8, 40 taps, ~0.36 picture
 heights of glow around the light, only sky pixels count: reverse-Z depth below 3e-5) and an additive composite at full size weighted by the air in front of the pixel (`1 - exp(-near/depth / 48)`:
 trunks close by get little, sky and far land all). The client (`shafts.rs`, `Game::shafts_frame`) picks the light: the sun above the horizon (orange when low, whitish at noon), else the moon (35 %, blue),
 x (1 - rain), none outside the Overworld, under liquid, with Blindness, or with the sky / sun-and-moon detail off. A profile's haze colour (`AtmosClient::shaft_tint`, hue only) is mixed in at 50 %.
