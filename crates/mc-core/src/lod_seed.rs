@@ -48,9 +48,22 @@ fn stamp_sampler_version() -> u32 {
     SAMPLER_VERSION + *BUMP.get_or_init(|| std::env::var("MC_LOD_SAMPLER_BUMP").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0))
 }
 
-/// V2-7: `MC_LOD_SEED_POPULATE=0` makes the near seed land the statistical one again (a dev / A-B knob, no settings row; unset or anything else: populated).
-fn populate_env() -> bool {
+/// V2-7: `MC_LOD_SEED_POPULATE=0` makes the near seed land the statistical one whatever the setting says (a dev / A-B knob; unset or anything else: the setting).
+pub fn populate_env() -> bool {
     std::env::var("MC_LOD_SEED_POPULATE").map_or(true, |v| v.trim() != "0")
+}
+
+/// V2-7: what the stamp of the near levels (0 and 1) is XORed with when the setting `lod_seed_populate` is off: the cache then tells the statistical near land from
+/// the populated one (a switch re-makes the near nodes, never the far ones, whose stamp is the plain one).
+pub const NEAR_STATS_STAMP: u32 = 0x5EED_0FF1;
+
+/// The stamp of the sections of level `level` a sampler of `stamp` makes with the near population `populate` (see [`NEAR_STATS_STAMP`]).
+pub fn level_stamp(stamp: u32, level: u8, populate: bool) -> u32 {
+    if level <= 1 && !populate {
+        stamp ^ NEAR_STATS_STAMP
+    } else {
+        stamp
+    }
 }
 
 /// The sky light the air of a seed-made level-0 section never falls below (the sampler lights straight down only, so the air under an overhang or in a recess would be 0
@@ -382,10 +395,12 @@ pub struct Sampler {
     /// The biome's trees on the seed land ([`forest`]; on, off in this crate's unit tests, whose older cases compare the sampler with the generator's stages alone).
     pub forests: bool,
     /// V2-7: levels 0 and 1 from the populated chunks of a scratch world ([`populate::PopWindow`]; on, off in this crate's unit tests, whose older cases
-    /// compare the sampler with the generator's stages alone, and with `MC_LOD_SEED_POPULATE=0`). Off: the raw chunk with [`Sampler::forests`]' trees and grass, as before.
+    /// compare the sampler with the generator's stages alone; [`Sampler::near_statistics`] in play). Off: the raw chunk with [`Sampler::forests`]' trees and grass, as before.
     pub populate: bool,
     /// The scratch world of [`Sampler::populate`], made at the first populated chunk.
     pop: Option<populate::PopWindow>,
+    /// V2-7: the setting `lod_seed_populate` is off ([`Sampler::near_statistics`]): the near levels are the statistical land under their own stamp.
+    near_stats: bool,
     /// The forest biome (the biome of the middle column) of the chunks the trees of a neighbour reach, by chunk.
     forest_biomes: HashMap<(i32, i32), u8>,
     /// LOD load-in: the 3D biome cells (band biomes, WG-E1) of the chunk `raw` made last, for the freeze: the population asks `biome_at(x, y, z)`, so a cold band
@@ -410,7 +425,7 @@ impl Sampler {
         gen.set_top(info.bounds.max_y);
         let beta = info.config.beta.as_ref().map(|_| Arc::new(crate::beta::BetaGenerator::new(info.seed)));
         let height = if beta.is_some() { BETA_HEIGHT } else { gen.column_height() };
-        Some(Sampler { info: info.clone(), gen, beta, stamp: info.stamp(), height, buf: Vec::new(), stats: SamplerStats::default(), freeze: true, forests: !cfg!(test), populate: !cfg!(test) && populate_env(), pop: None, forest_biomes: HashMap::new(), cells: None, scan_all_rows: false })
+        Some(Sampler { info: info.clone(), gen, beta, stamp: info.stamp(), height, buf: Vec::new(), stats: SamplerStats::default(), freeze: true, forests: !cfg!(test), populate: !cfg!(test), near_stats: false, pop: None, forest_biomes: HashMap::new(), cells: None, scan_all_rows: false })
     }
 
     pub fn stamp(&self) -> u32 {
@@ -778,6 +793,17 @@ impl Sampler {
         self.column_with(cx, cz, self.freeze)
     }
 
+    /// V2-7: the setting `lod_seed_populate` is off: the near levels are the statistical land ([`Sampler::populate`] off), stamped apart ([`NEAR_STATS_STAMP`]).
+    pub fn near_statistics(&mut self) {
+        self.populate = false;
+        self.near_stats = true;
+    }
+
+    /// The stamp of the sections of `level` this sampler makes ([`level_stamp`]).
+    pub fn level_stamp(&self, level: u8) -> u32 {
+        level_stamp(self.stamp, level, !self.near_stats)
+    }
+
     /// The populated-region maker of [`Sampler::populate`] (`None` before the first populated node).
     pub fn pop_window(&self) -> Option<&populate::PopWindow> {
         self.pop.as_ref()
@@ -790,7 +816,7 @@ impl Sampler {
             return self.pop.get_or_insert_with(|| populate::PopWindow::new(&self.info)).l0_node(x, z, stamp);
         }
         let cols = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(qx, qz)| self.column(x * 2 + qx, z * 2 + qz));
-        l0_from_columns(x, z, self.stamp, &cols)
+        l0_from_columns(x, z, self.level_stamp(0), &cols)
     }
 }
 

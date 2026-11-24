@@ -10,9 +10,12 @@ Decisions (closest to the spec):
   (then every population that writes into a region chunk has ran), big-oak state (D31) cleared per region. A first version kept one walking window per
   worker: its output depended on the worker's history (a level-1 node disagreed with its own level-0 child, tests caught it). Regions are shared by all
   workers (process cache, 8 regions ~64 MB, LRU) and the worker that made one puts its other listed nodes at once (`Sampler::take_extras`).
-- **No settings row.** V2-PLAN: a `lod_seed_populate` toggle only if > 2 ms a chunk on the bench PC class. Measured on the OVH VM: 2.3-2.6 ms a chunk
-  (region 147-156 ms: ores 33, caves 25, terrain 21-24, surface 13, springs 12, light 11, height map 10). Not measured at full power on the PC (the
-  low-power shot session is throttled). Coordinator / user call: add the row (default on) if wanted; `MC_LOD_SEED_POPULATE=0` is the dev knob meanwhile.
+- **Setting `lod_seed_populate` "Accurate Near Trees"** (Distant Terrain, needs `lod_seed`, Live). **Default ON = coordinator default, user to confirm.**
+  Added because the cost is over the plan's 2 ms a chunk line: OVH VM 2.3-2.6 ms a chunk (region 147-156 ms: ores 33, caves 25, terrain 21-24, surface 13,
+  springs 12, light 11, height map 10). Off = today's statistical near land (test `the_setting_off_is_the_statistical_near_land`). Live: the near
+  levels (0-1) of the other setting carry their own stamp (`stamp ^ NEAR_STATS_STAMP` when off), the source restarts and the view asks the answered
+  near nodes again (`LodView::restale_up_to(1)`); what is drawn stays until replaced, the far levels are untouched (test
+  `the_populate_setting_restamps_only_the_near_levels`). `MC_LOD_SEED_POPULATE=0` forces off (dev / bench A-B).
   Possible speed-up later: skip the ore block writes (draws kept) on the scratch world (-20 %), at the cost of exact cliff ore/dirt/gravel specks.
 - **Structures assumed on** (`generate-structures` default): `SeedInfo` carries no `map_features`; a world with structures off may differ where a structure
   would touch (structure pieces draw from the population Random).

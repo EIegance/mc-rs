@@ -202,3 +202,36 @@ fn a_made_region_hands_over_its_nodes_once() {
         }
     });
 }
+
+/// The setting `lod_seed_populate` off: the near levels are today's statistical land (the seed forests and grass of the raw chunk, voxel for voxel), stamped
+/// apart from the populated land so a switch re-makes them; the far levels keep the plain stamp and the same voxels.
+#[test]
+fn the_setting_off_is_the_statistical_near_land() {
+    big_stack(|| {
+        let info = SeedInfo::vanilla(4242);
+        let (nx, nz) = forest_node(&info);
+        let mut off = Sampler::new(&info).unwrap();
+        off.forests = true;
+        off.near_statistics();
+        let mut today = Sampler::new(&info).unwrap();
+        today.forests = true;
+        today.populate = false;
+        let stamp = info.stamp();
+        for (lv, x, z) in [(0u8, nx, nz), (1, nx >> 1, nz >> 1), (2, nx >> 2, nz >> 2)] {
+            let (a, b) = (off.node(lv, x, z), today.node(lv, x, z));
+            assert!(!a.is_empty() && a.len() == b.len(), "L{lv}");
+            for ((ra, sa), (rb, sb)) in a.iter().zip(&b) {
+                assert_eq!(ra, rb);
+                assert_eq!(sa.to_dense(), sb.to_dense(), "L{lv} row {ra}: the statistical land");
+                let want = if lv <= 1 { stamp ^ crate::lod_seed::NEAR_STATS_STAMP } else { stamp };
+                assert_eq!((sa.stamp, sb.stamp), (want, stamp), "L{lv} row {ra}");
+            }
+        }
+        assert!(off.pop_window().is_none(), "nothing populated");
+        // (the trees are the statistics: some near voxel holds a log)
+        assert!(off.node(0, nx, nz).values().any(|s| s.to_dense().iter().any(|v| voxel::block_id(*v) == LOG)));
+        assert_eq!(crate::lod_seed::level_stamp(7, 0, true), 7);
+        assert_eq!(crate::lod_seed::level_stamp(7, 2, false), 7);
+        assert_ne!(crate::lod_seed::level_stamp(7, 1, false), 7);
+    });
+}

@@ -1440,6 +1440,7 @@ impl Game {
                     if let Some(site) = self.lod_site.as_ref() {
                         // (SEEDGEN-LOD: the save's seed and generator config, for the terrain nobody has seen)
                         l.set_seed_save(site.save_dir.clone());
+                        l.set_seed_populate(p.seed_populate);
                         l.apply_seed(p.seed, p.seed_threads);
                     }
                     self.lod = Some(*l);
@@ -1477,6 +1478,7 @@ impl Game {
                     (Some(l), _, _) => {
                         let cap = l.server_cap();
                         l.apply_settings(p.distance_for(cap), p.cache_mb);
+                        l.set_seed_populate(p.seed_populate);
                         l.apply_seed(p.seed, p.seed_threads);
                         // (the server's generator names another world than the one this client-built cache is kept for: the next check opens the new world's cache)
                         reopen_lod = l.needs_reopen();

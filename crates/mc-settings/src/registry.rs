@@ -948,6 +948,13 @@ pub static SETTINGS: &[Setting] = &[
         .needs("lod_seed")
         .hint("Processor threads that make distant terrain from the seed; Auto uses a quarter of your cores, from 1 to 6.")
         .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
+    // LOD v2 V2-7 (docs/decisions/pending/lod-v2-7-near.md): the near seed land from the world's own population (coordinator default on, user to confirm)
+    tog("lod_seed_populate", DistantTerrain, "Accurate Near Trees", "on", Live)
+        .store()
+        .vk()
+        .needs("lod_seed")
+        .hint("Grows the trees, ponds and villages of unvisited land near you where the world will really have them; uses more processor time. Off places them by chance.")
+        .at(U::Graphics, "Distant Terrain").cost(C::MediumCost),
     // ---- Shine (docs/extensions/shine/PLAN.md): emissive glow, coloured light and masked bloom; slice 1 is the glow ----
     tog("shine_emissive", Shine, "Emissive Glow", "off", Live)
         .env(&["MC_GFX_SHINE_EMISSIVE"])

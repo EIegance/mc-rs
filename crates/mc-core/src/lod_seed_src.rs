@@ -73,6 +73,8 @@ struct Shared {
     sink: SeedSink,
     info: SeedInfo,
     stamp: u32,
+    /// V2-7: the near levels from the world's population (the setting `lod_seed_populate` and `MC_LOD_SEED_POPULATE`); off: the statistical near land.
+    populate: bool,
     lineage: u32,
     q: Mutex<Queue>,
     cv: Condvar,
@@ -100,6 +102,11 @@ impl SeedSource {
     /// Starts `threads` workers; `None` when the sampler cannot make this world (see [`SeedInfo::supported`]). Seed sections of another world are
     /// purged on a worker first; those of an older sampler stay (and are drawn) until the workers replace them.
     pub fn start(info: SeedInfo, sink: SeedSink, threads: usize, pause: Duration) -> Option<SeedSource> {
+        Self::start_with(info, sink, threads, pause, true)
+    }
+
+    /// [`SeedSource::start`] with the setting `lod_seed_populate` (V2-7: off = the near levels are the statistical land, under their own stamp).
+    pub fn start_with(info: SeedInfo, sink: SeedSink, threads: usize, pause: Duration, populate: bool) -> Option<SeedSource> {
         if !info.supported() {
             return None;
         }
@@ -110,6 +117,7 @@ impl SeedSource {
             sink,
             info,
             stamp,
+            populate: populate && crate::lod_seed::populate_env(),
             lineage,
             q: Mutex::new(Queue { list: VecDeque::new(), in_flight: HashSet::new() }),
             cv: Condvar::new(),
@@ -138,6 +146,11 @@ impl SeedSource {
 
     pub fn stamp(&self) -> u32 {
         self.shared.stamp
+    }
+
+    /// V2-7: whether the near levels are the populated land.
+    pub fn populates(&self) -> bool {
+        self.shared.populate
     }
 
     pub fn threads(&self) -> usize {
@@ -273,16 +286,24 @@ fn put_listed(sh: &Shared, level: u8, kids: Vec<(i32, i32, std::collections::BTr
         if !queued {
             continue;
         }
-        match sh.sink.coverage(level, kx, kz, sh.stamp) {
+        let stamp = sh.level_stamp(level);
+        match sh.sink.coverage(level, kx, kz, stamp) {
             Coverage::Full => {
-                sh.sink.put_node(level, kx, kz, sh.stamp, std::collections::BTreeMap::new(), false);
+                sh.sink.put_node(level, kx, kz, stamp, std::collections::BTreeMap::new(), false);
                 sh.skipped.fetch_add(1, Ordering::Relaxed);
             }
             c => {
-                sh.sink.put_node(level, kx, kz, sh.stamp, sections, c == Coverage::Missing);
+                sh.sink.put_node(level, kx, kz, stamp, sections, c == Coverage::Missing);
                 sh.made.fetch_add(1, Ordering::Relaxed);
             }
         }
+    }
+}
+
+impl Shared {
+    /// The stamp of the sections of `level` ([`crate::lod_seed::level_stamp`]).
+    fn level_stamp(&self, level: u8) -> u32 {
+        crate::lod_seed::level_stamp(self.stamp, level, self.populate)
     }
 }
 
@@ -291,6 +312,9 @@ fn worker(sh: Arc<Shared>, idx: usize) {
     lower_priority();
     // (the sampler holds a generator that is not `Send`: it is made here, on the worker)
     let Some(mut sampler) = Sampler::new(&sh.info) else { return };
+    if !sh.populate {
+        sampler.near_statistics();
+    }
     if purge {
         sh.sink.purge_stale(sh.stamp, sh.lineage);
     }
@@ -315,9 +339,10 @@ fn worker(sh: Arc<Shared>, idx: usize) {
         let now = sh.running.fetch_add(1, Ordering::AcqRel) + 1;
         sh.peak.fetch_max(now, Ordering::AcqRel);
         let (level, x, z) = node;
-        match sh.sink.coverage(level, x, z, sh.stamp) {
+        let stamp = sh.level_stamp(level);
+        match sh.sink.coverage(level, x, z, stamp) {
             Coverage::Full => {
-                sh.sink.put_node(level, x, z, sh.stamp, std::collections::BTreeMap::new(), false);
+                sh.sink.put_node(level, x, z, stamp, std::collections::BTreeMap::new(), false);
                 sh.skipped.fetch_add(1, Ordering::Relaxed);
             }
             c => {
@@ -333,7 +358,7 @@ fn worker(sh: Arc<Shared>, idx: usize) {
                 sh.gen_ns.fetch_add(ns, Ordering::Relaxed);
                 sh.level_nodes[level as usize & 7].fetch_add(1, Ordering::Relaxed);
                 sh.level_ns[level as usize & 7].fetch_add(ns, Ordering::Relaxed);
-                sh.sink.put_node(level, x, z, sh.stamp, sections, c == Coverage::Missing);
+                sh.sink.put_node(level, x, z, stamp, sections, c == Coverage::Missing);
                 sh.made.fetch_add(1, Ordering::Relaxed);
                 put_children(&sh, kids);
                 // (V2-7: a populated region is made whole; its other listed nodes go in now)
