@@ -979,7 +979,7 @@ fn the_gpu_walk_gives_young_node_groups_their_birth_codes_and_keeps_the_stand_in
     e.finish();
 }
 
-/// LOD-FIX-D: with the `lod_fade_in` gate off the renderer draws exactly what it draws with no birth length at all (the old walk and shader: nodes appear at once), on
+/// LOD-FIX-D: with the `lod_fade` gate off the renderer draws exactly what it draws with no birth length at all (the old walk and shader: nodes appear at once), on
 /// both paths, whatever the selection says; on, the same scene differs (the stand-ins and the dithered newcomers).
 #[test]
 fn the_fade_in_setting_off_is_a_no_op() {

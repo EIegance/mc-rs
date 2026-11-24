@@ -258,7 +258,7 @@ mod real {
         pub smooth_lighting: bool,
         /// LK-6: draw the plants of the finest level as cards (`lod_plants`).
         pub plants: bool,
-        /// LOD-FIX-D: new nodes fade in (`lod_fade_in`).
+        /// LOD-FIX-D: new nodes fade in (`lod_fade`).
         pub fade_in: bool,
     }
 

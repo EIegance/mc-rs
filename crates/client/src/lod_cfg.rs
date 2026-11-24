@@ -9,7 +9,7 @@ use crate::settings_store;
 
 /// The registry keys of the LOD settings: the store holds their words.
 pub const KEYS: &[&str] =
-    &["lod", "lod_distance", "lod_quality", "lod_fade", "lod_fog", "lod_cache_mb", "lod_ring", "lod_ring_chunks", "lod_seed", "lod_seed_threads", "lod_plants", "lod_fade_in", "lod_seed_populate"];
+    &["lod", "lod_distance", "lod_quality", "lod_fade", "lod_fog", "lod_cache_mb", "lod_ring", "lod_ring_chunks", "lod_seed", "lod_seed_threads", "lod_plants", "lod_seed_populate"];
 
 /// How small a far voxel may get on screen before a finer level is drawn (PLAN section 5: Fast 4 px, Balanced 2 px, Fine 1 px at 1080p).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,7 +91,7 @@ impl Params {
             seed_threads: word("lod_seed_threads").parse().unwrap_or(0),
             seed_populate: on("lod_seed_populate"),
             plants: on("lod") && on("lod_plants"),
-            fade_in: on("lod") && on("lod_fade_in"),
+            fade_in: on("lod") && on("lod_fade"),
         }
     }
 
@@ -218,10 +218,10 @@ mod tests {
         // slice 5 (user 2026-11-15): Distant Plants default on
         assert!(p.plants || !p.enabled);
         assert_eq!(mc_settings::setting("lod_plants").unwrap().default_value(true, false), Some("on"));
-        // LOD-FIX-D: the fade-in is on by default and follows `lod`
-        assert_eq!(mc_settings::setting("lod_fade_in").unwrap().default_value(true, false), Some("on"));
+        // LOD-FADE-ONE: the one fade switch (`lod_fade`, "Terrain Fade-In") is on by default and follows `lod`
+        assert_eq!(mc_settings::setting("lod_fade").unwrap().default_value(true, false), Some("on"));
         assert!(p.fade_in || !p.enabled);
-        let off = Params::from_words(&|k| (k == "lod_fade_in").then(|| "off".to_string()));
+        let off = Params::from_words(&|k| (k == "lod_fade").then(|| "off".to_string()));
         assert!(!off.fade_in && off.plants == p.plants);
         let no_lod = Params::from_words(&|k| (k == "lod").then(|| "off".to_string()));
         assert!(!no_lod.fade_in);
