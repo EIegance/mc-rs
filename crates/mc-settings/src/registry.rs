@@ -924,13 +924,6 @@ pub static SETTINGS: &[Setting] = &[
         .needs("lod")
         .hint("Draws grass and flowers as real plants just past the full chunks; further out the ground takes their colour.")
         .at(U::Graphics, "Distant Terrain").cost(C::LowCost),
-    // LOD-FIX-D: new distant terrain fades in instead of popping
-    tog("lod_fade_in", DistantTerrain, "Fade-In", "on", Live)
-        .store()
-        .vk()
-        .needs("lod")
-        .hint("New distant terrain fades in over a moment instead of appearing at once.")
-        .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
     slider("lod_cache_mb", DistantTerrain, "Terrain Cache", 256, 16384, 256, " MB", "2048", Live)
         .store()
         .vk()

@@ -417,7 +417,7 @@ struct Inner {
     flushed_serial: u64,
     plans: Vec<[Plan; 2]>,
     start: std::time::Instant,
-    /// LOD-FIX-D: the birth fade is allowed (the `lod_fade_in` setting, live; off = nodes appear at once, the walk and the shader are the old ones).
+    /// LOD-FIX-D: the birth fade is allowed (the `lod_fade` setting, live; off = nodes appear at once, the walk and the shader are the old ones).
     birth_gate: bool,
     /// LOD-FIX-D: a clock (ms) that replaces the wall clock of the birth fade (tests); `None` = time since `start`.
     test_clock: Option<u32>,
@@ -868,7 +868,7 @@ impl LodRenderer {
         }
     }
 
-    /// LOD-FIX-D: new nodes fade in (`lod_fade_in`); off = they appear at once, as before the fade. Live.
+    /// LOD-FIX-D: new nodes fade in (`lod_fade`); off = they appear at once, as before the fade. Live.
     pub fn set_birth_fade(&self, on: bool) {
         self.lock().birth_gate = on;
     }
