@@ -134,6 +134,23 @@ fn a_live_publish_stores_the_pack_applies_the_world_gen_and_offers_it() {
     assert!(host.remove_content("../x").is_err());
 }
 
+/// ATM-6: a publish that makes the offer too big (over 64 packs) keeps the previous offer for the clients and says so in the reply.
+#[test]
+fn a_publish_over_the_offer_limit_keeps_the_previous_offer_and_says_so() {
+    let tmp = Temp::new("toobig");
+    let world = tmp.0.join("world");
+    mc_content::world::add_pack(&world, &pack("First", None)).unwrap();
+    let mut host = open(&tmp.0, true);
+    assert_eq!(host.server.net().content_offer.as_ref().map(|o| o.items.len()), Some(1));
+    // 64 more packs put into the folder by hand: the next publish makes 66
+    for i in 0..64 {
+        mc_content::world::add_pack(&world, &pack(&format!("Extra {i}"), None)).unwrap();
+    }
+    let r = host.publish_content(&pack("Last", None)).unwrap();
+    assert!(r.notes.iter().any(|n| n.contains("not offered to clients") && n.contains("at most 64")), "{:?}", r.notes);
+    assert_eq!(host.server.net().content_offer.as_ref().map(|o| o.items.len()), Some(1), "the previous offer stays");
+}
+
 /// ST-4: a world whose pack holds a standalone structure makes starts of it (the spawn area of a new world has some), saves them, and a restart
 /// reads them back bound to the structure; with the setting off the world has none.
 #[test]

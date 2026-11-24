@@ -10,7 +10,8 @@
 //! - **Fight.** The attack goals run as before while the monster is within [`LEASH_TARGET`] of the door cell and the guard within [`LEASH_SELF`] of it; beyond that the guard
 //!   goes back to (or holds) its cell instead of chasing ([`leash_pulls`]; a skeleton or a witch is not leashed: standing in front of it is no plan). A warden takes no
 //!   stance of `tactics.rs` (no wall, no fall-back away from its door); the creeper step-out of `menace.rs` still comes first.
-//! - **End.** The alarm ends, the village goes, or the guard is gone for [`LOST_TICKS`]: the warden is dropped and the guard's pick is its own again.
+//! - **End.** The alarm ends, the village goes, the guard is gone for [`LOST_TICKS`], the door left the village's list, no child was inside for [`LOST_TICKS`], or no monster was
+//!   within [`PICK_RANGE`] of the door for [`QUIET_TICKS`]: the warden is dropped and the guard's pick is its own again.
 //!
 //! Cost: with no alarm ringing and no warden: two emptiness checks every tick. While an alarm rings: two box queries (villagers, monsters) per ringing village every
 //! [`SCAN_EVERY`] ticks and a map lookup per guard pick.
@@ -38,6 +39,8 @@ pub const LEASH_TARGET: f64 = 6.0;
 pub const LEASH_SELF: f64 = 7.0;
 /// Ticks a warden whose guard is not found is kept.
 pub const LOST_TICKS: i64 = 100;
+/// Ticks a post is kept with no monster near its door (an alarm kept ringing by a monster far below or beyond the village must not pin a guard for good).
+pub const QUIET_TICKS: i64 = 200;
 /// How far out the warden's head looks, and the horizontal distance within which it counts as standing at its cell.
 pub const GAZE: f64 = 8.0;
 pub const AT_CELL: f64 = 2.0;
@@ -56,6 +59,9 @@ pub struct Warden {
     pub out: (f64, f64),
     pub since: i64,
     pub seen: i64,
+    /// The last scan that found a child inside the house, and the last one with a monster within [`PICK_RANGE`] of the door.
+    pub child_seen: i64,
+    pub monster_seen: i64,
 }
 
 /// `VoxRuntime.warden` (never saved).
@@ -64,6 +70,8 @@ pub struct WardenRt {
     /// The A/B switch of the tests: nothing here runs.
     pub off: bool,
     pub posts: Vec<Warden>,
+    /// `(village id, door)` whose post ended because no monster came near: no new post there until one does (or the alarm ends).
+    pub quiet: Vec<(i32, [i32; 3])>,
     /// What the tests read: wardens set so far.
     pub set: u64,
 }
@@ -138,6 +146,7 @@ impl World {
         let ringing: Vec<i32> = vils.iter().filter(|v| v.2).map(|v| v.1).collect();
         if let Some(vox) = self.vox.as_mut() {
             vox.rt.warden.posts.retain(|w| ringing.contains(&w.vid));
+            vox.rt.warden.quiet.retain(|(v, _)| ringing.contains(v));
         }
         for (a, vid, ring, c, r) in vils {
             if ring && self.is_chunk_loaded_at(c.0 >> 4, c.2 >> 4) {
@@ -149,17 +158,6 @@ impl World {
     /// One look at the ringing village `vid` (arena index `a`).
     fn vox_warden_village(&mut self, cfg: &VoxConfig, a: usize, vid: i32, c: (i32, i32, i32), r: i32, now: i64) {
         let scan = self.vox_warden_scan(cfg, c, r);
-        // the guards found are alive and on duty: their wardens are kept, the others go after `LOST_TICKS`
-        {
-            let Some(vox) = self.vox.as_mut() else { return };
-            let posts = &mut vox.rt.warden.posts;
-            for w in posts.iter_mut().filter(|w| w.vid == vid) {
-                if scan.guards.iter().any(|g| g.0 == w.guard) {
-                    w.seen = now;
-                }
-            }
-            posts.retain(|w| w.vid != vid || now - w.seen <= LOST_TICKS);
-        }
         let doors: Vec<([i32; 3], (i32, i32))> = self.villages.arena[a]
             .doors
             .iter()
@@ -167,11 +165,45 @@ impl World {
             .filter(|d| (d.indoors_offset_x, d.indoors_offset_z) != (0, 0))
             .map(|d| ([d.x, d.y, d.z], (d.indoors_offset_x, d.indoors_offset_z)))
             .collect();
+        // the guards found are alive and on duty: their wardens are kept, the others go after `LOST_TICKS`; a post also ends with its door, its child or its monsters
+        {
+            let Some(vox) = self.vox.as_mut() else { return };
+            let posts = &mut vox.rt.warden.posts;
+            for w in posts.iter_mut().filter(|w| w.vid == vid) {
+                if scan.guards.iter().any(|g| g.0 == w.guard) {
+                    w.seen = now;
+                }
+                if let Some((_, off)) = doors.iter().find(|d| d.0 == w.door) {
+                    if scan.children.iter().any(|k| inside_door(w.door, *off, *k)) {
+                        w.child_seen = now;
+                    }
+                }
+                let dc = (f64::from(w.door[0]) + 0.5, f64::from(w.door[2]) + 0.5);
+                if scan.monsters.iter().any(|m| horiz((m[0], m[2]), dc) <= PICK_RANGE) {
+                    w.monster_seen = now;
+                }
+            }
+            // (a monster at a quiet door again: it may get a post again)
+            let near = |door: [i32; 3]| {
+                let dc = (f64::from(door[0]) + 0.5, f64::from(door[2]) + 0.5);
+                scan.monsters.iter().any(|m| horiz((m[0], m[2]), dc) <= PICK_RANGE)
+            };
+            vox.rt.warden.quiet.retain(|(v, d)| *v != vid || !near(*d));
+            for w in posts.iter().filter(|w| w.vid == vid && now - w.monster_seen > QUIET_TICKS) {
+                if !vox.rt.warden.quiet.contains(&(vid, w.door)) {
+                    vox.rt.warden.quiet.push((vid, w.door));
+                }
+            }
+            posts.retain(|w| {
+                w.vid != vid || (now - w.seen <= LOST_TICKS && now - w.child_seen <= LOST_TICKS && now - w.monster_seen <= QUIET_TICKS && doors.iter().any(|d| d.0 == w.door))
+            });
+        }
         let have: Vec<[i32; 3]> = self.vox.as_ref().map(|v| v.rt.warden.posts.iter().filter(|w| w.vid == vid).map(|w| w.door).collect()).unwrap_or_default();
+        let quiet: Vec<[i32; 3]> = self.vox.as_ref().map(|v| v.rt.warden.quiet.iter().filter(|q| q.0 == vid).map(|q| q.1).collect()).unwrap_or_default();
         // the houses with a child inside and no warden, the one nearest to a monster first
         let mut houses: Vec<([i32; 3], (i32, i32), f64)> = doors
             .iter()
-            .filter(|(d, off)| !have.contains(d) && scan.children.iter().any(|k| inside_door(*d, *off, *k)))
+            .filter(|(d, off)| !have.contains(d) && !quiet.contains(d) && scan.children.iter().any(|k| inside_door(*d, *off, *k)))
             .map(|(d, off)| {
                 let dc = (f64::from(d[0]) + 0.5, f64::from(d[2]) + 0.5);
                 let near = scan.monsters.iter().map(|m| horiz((m[0], m[2]), dc)).fold(f64::MAX, f64::min);
@@ -191,7 +223,7 @@ impl World {
             // (no free guard within range of this door: a farther house may still have one)
             let Some(guard) = pick_guard(&free, door) else { continue };
             let Some((cell, alt)) = self.vox_warden_cells(door, off) else { continue };
-            let w = Warden { guard, vid, door, cell, alt, out: (-f64::from(off.0), -f64::from(off.1)), since: now, seen: now };
+            let w = Warden { guard, vid, door, cell, alt, out: (-f64::from(off.0), -f64::from(off.1)), since: now, seen: now, child_seen: now, monster_seen: now };
             if let Some(vox) = self.vox.as_mut() {
                 vox.rt.warden.posts.push(w);
                 vox.rt.warden.set += 1;

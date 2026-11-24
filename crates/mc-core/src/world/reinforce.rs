@@ -67,7 +67,8 @@ impl World {
         let hit = Self::living_take_damage_from(self, e, l, amount, bypasses_armor, false, None, attacker);
         if hit {
             // MonsterEntity.takeDamage: its rider and its vehicle (and itself) do not become the walk target
-            if e.rider != attacker_id && e.vehicle != attacker_id && attacker_id != Some(e.id) {
+            // (VOX-CLERIC-SUMMON: a spectral minion never turns on whoever hits it, same rule as the player-melee path)
+            if !l.minion && e.rider != attacker_id && e.vehicle != attacker_id && attacker_id != Some(e.id) {
                 p.mob.walk_target = attacker_id;
             }
             if matches!(kind, MobKind::Zombie | MobKind::ZombiePigman) {
