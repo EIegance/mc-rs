@@ -19,6 +19,10 @@ use std::collections::{HashMap, HashSet};
 pub const SEARCH_RADIUS: i32 = 10;
 /// VOX-FIGHT-POLISH: an archer's walk with its creeper within this many blocks faces the creeper (strafe: it does not turn its back on it).
 pub const FACE_NEAR: f64 = 8.0;
+/// VOX-FIGHT-POLISH: a swordsman holds this many blocks (flat) from a skeleton it cannot reach, on the skeleton's way to the village (out of its 15-block arrows and its
+/// 16-block hold on a target); the stand cell is looked for within `HOLD_SEARCH` of that point.
+pub const HOLD_OUT: f64 = 17.0;
+pub const HOLD_SEARCH: i32 = 3;
 /// A vantage cell is at most this far (horizontal) from the target (the bow's reach less a margin), and at least this far from every creeper.
 pub const SHOOT_FROM: f64 = 18.0;
 pub const KEEP_AWAY: f64 = super::menace::KEEP + 1.5;
@@ -388,6 +392,15 @@ impl World {
         let eye = |c: [i32; 3]| (f64::from(c[0]) + 0.5, f64::from(c[1]) + EYE, f64::from(c[2]) + 0.5);
         let hidden = |w: &mut World, c: [i32; 3]| threats.iter().all(|t| !w.vox_vantage_line(*t, eye(c)));
         let own = [floor_d(e.x), floor_d(e.y), floor_d(e.z)];
+        // (VOX-FIGHT-POLISH, A8c: the hold of review slice 4 - between the skeleton and the village, just out of its range - before any cover in its range)
+        if let Some(cell) = self.vox_cover_hold(e, ax, &threats) {
+            let vox = self.vox.as_mut()?;
+            if held.is_none_or(|h| h.0 != cell || h.1 <= now) {
+                vox.rt.vantage.cover_taken += 1;
+            }
+            vox.rt.vantage.cover.insert(e.id, (cell, now + COVER_KEEP));
+            return Some((cell[0], cell[1], cell[2]));
+        }
         // (a cell kept while the skeleton is on record and hides the guard still; the cell it stands in when that hides it)
         let cell = if let Some(h) = held.filter(|h| h.1 > now && hidden(self, h.0)) {
             Some(h.0)
@@ -427,6 +440,38 @@ impl World {
         }
         rt.cover.insert(e.id, (cell, now + COVER_KEEP));
         Some((cell[0], cell[1], cell[2]))
+    }
+
+    /// VOX-FIGHT-POLISH (A8c; review slice 4: "a hold between it and the villagers"): the cell [`HOLD_OUT`] blocks from the nearest skeleton (`threats`: their eyes)
+    /// on its way to the guard's village centre, out of every skeleton's range (its arrows reach 15, it keeps a target 16): the guard waits there, in sight of it and
+    /// between it and the village, instead of in cover in its range. `None`: no village record, the skeleton at the centre, or no standable cell near the point.
+    fn vox_cover_hold(&mut self, e: &EntityBase, ax: &AnimalCtx, threats: &[(f64, f64, f64)]) -> Option<[i32; 3]> {
+        if !super::combat::ab::on(super::combat::ab::HOLD) {
+            return None;
+        }
+        let ri = self.vox_guard_rec(ax)?;
+        let c = self.vox.as_ref()?.villages.get(ri)?.center;
+        let (cx, cz) = (f64::from(c.0) + 0.5, f64::from(c.2) + 0.5);
+        let t = threats.iter().min_by(|a, b| horiz((e.x, e.z), (a.0, a.2)).total_cmp(&horiz((e.x, e.z), (b.0, b.2))))?;
+        let d = horiz((cx, cz), (t.0, t.2));
+        if d < 1.0 {
+            return None;
+        }
+        let (px, pz) = (t.0 + (cx - t.0) / d * HOLD_OUT, t.2 + (cz - t.2) / d * HOLD_OUT);
+        let fy = floor_d(e.y);
+        for (ox, oz) in offsets(HOLD_SEARCH) {
+            let (x, z) = (floor_d(px) + ox, floor_d(pz) + oz);
+            let out = |q: &(f64, f64, f64)| horiz((f64::from(x) + 0.5, f64::from(z) + 0.5), (q.0, q.2)) >= HOLD_OUT - 0.5;
+            if !threats.iter().all(out) {
+                continue;
+            }
+            for dy in [0, -1, 1, -2, 2] {
+                if self.vox_step_cell_ok(x, fy + dy, z) {
+                    return Some([x, fy + dy, z]);
+                }
+            }
+        }
+        None
     }
 
     /// No cover to be had: the cell of the nearest villager (not a guard) within `COMPANY_RANGE`; the guard stands with it.

@@ -116,6 +116,11 @@ pub mod ab {
     pub const STRAFE: u32 = 16;
     /// VOX-FIGHT-POLISH: a creeper that hunts a guard with no bow kit is shaken off past its follow range.
     pub const SHAKE: u32 = 32;
+    /// VOX-FIGHT-POLISH: a swordsman holds out of an unreachable skeleton's range on its way to the village (before: cover in its range).
+    pub const HOLD: u32 = 64;
+    /// VOX-FIGHT-POLISH: no path verdict from a guard off the ground (vanilla finds no path for a mob in the air: a knock-back or the spawn tick read as
+    /// "unreachable", which dropped targets and made the board move guards).
+    pub const AIR: u32 = 128;
 
     #[cfg(test)]
     thread_local! {
@@ -400,6 +405,10 @@ impl World {
         nav_flag: &mut i32,
         nav_cooldown: &mut i32,
     ) -> Option<u64> {
+        // (VOX-FIGHT-POLISH: off the ground no search finds a path - vanilla `canNavigate` - so no verdict: the pick waits for the ground)
+        if !self.vox_may_search(e, l, nav) {
+            return None;
+        }
         let kit = self.vox_menace_shoots_creepers(ax);
         // (VOX-FIGHT-RB23: a guard on no board yet - the monsters came since the last scan - has the boards built now, once a tick at most)
         if ab::on(ab::BOARD) && self.vox_board_of(e.id).is_none() && self.vox.as_ref().is_some_and(|v| v.rt.combat.boards_at != self.time) {
@@ -473,6 +482,11 @@ impl World {
             }
         }
         ax.vil.is_valid_goal_target(x, y, z)
+    }
+
+    /// VOX-FIGHT-POLISH: a path search of guard `e` now says something (it stands on the ground or swims: vanilla `canNavigate`).
+    fn vox_may_search(&mut self, e: &EntityBase, l: &LivingBase, nav: &Navigation) -> bool {
+        !ab::on(ab::AIR) || self.nav_can_update(e, l, nav)
     }
 
     /// VOX-FIGHT-RB23B: guard `g` found no path to monster `t` within the last [`UNREACH_TRIED`] ticks, and `t` has not moved `UNREACH_MON_MOVE` since.
@@ -687,7 +701,7 @@ impl World {
             return true;
         }
         // (P19-V1, review R1: a swordsman whose chase found no path to a target it cannot strike lets it go; the pick then takes one it can reach)
-        if !is_archer(l) && nav.path.is_none() && d > CONTACT && !self.vox_vantage_marked(e.id, t) {
+        if !is_archer(l) && nav.path.is_none() && d > CONTACT && !self.vox_vantage_marked(e.id, t) && self.vox_may_search(e, l, nav) {
             let (mut flag, mut cooldown) = (0, 0);
             if !self.track_can_target(e, l, m, nav, ax, Some(t), false, Some((&mut flag, &mut cooldown))) && flag == 2 {
                 self.vox_unreach_note(e, t, d, flag);
@@ -842,7 +856,7 @@ impl World {
     /// D1: whether the path search of the pick finds no way to `a` (one search per call; a hit is rare). A mob close by (within 4 blocks) always counts as reachable.
     fn vox_attacker_unreachable(&mut self, e: &EntityBase, l: &mut LivingBase, m: &MobBase, nav: &Navigation, ax: &AnimalCtx, a: u64) -> bool {
         let Some((tx, ty, tz, ..)) = self.target_body(a) else { return false };
-        if (tx - e.x).abs() < 4.0 && (tz - e.z).abs() < 4.0 && (ty - e.y).abs() < 3.0 {
+        if (tx - e.x).abs() < 4.0 && (tz - e.z).abs() < 4.0 && (ty - e.y).abs() < 3.0 || !self.vox_may_search(e, l, nav) {
             return false;
         }
         let (mut flag, mut cooldown) = (0, 0);
