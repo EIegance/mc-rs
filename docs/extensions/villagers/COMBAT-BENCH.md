@@ -197,6 +197,23 @@ A8b  ledge skeleton, archer away   5/5  5/5   603   603  0  0   0.0    0   30.8 
 Against fight-3: A5 dmg/k 5.6 -> 4.3 (kill 69 -> 74), A8b idle 1517 -> 0, A8a idle 1389 -> 15. Still worse than fight-3, causes in the decision note:
 A3 dmg/k 6.2 (5.6), A4 idle 39 (3), A7 idle 66 (30). Bands: A5 dmg/k <= 5.5, A8a idle <= 100, A8b idle <= 100.
 
+## After vox-fight-polish3 (2026-11-23; `docs/decisions/pending/vox-fight-polish3.md`)
+
+No behaviour change. The `idle` column no longer counts a guard in the air (it cannot act) nor a swordsman with only creepers about (user rule: no sword on a creeper).
+Changed rows (the rest as above):
+
+```
+scn  what                         kills clr clear  kill vd gd dmg/k up% path/k sw  idle fac% blast  swC swCt uncov pas jam sch
+A3   4 guards, 8 zombies one side 40/40 5/5   204   204  0  0   6.2   79   16.8   0    14    2  0/0    0    0     0  0    0   0
+A4   3+3 zombies, folk far side   30/30 5/5   235   235  0  0   4.5   87   28.7   2    16    1  0/0    0    0   120  0    0   0
+A5   zombie + idle creeper 5 off   5/10 0/5   600    74  0  0   4.3  105   12.7   0     0    0  0/0    0    0     0  0    0   0
+A6   creeper hunts, no archer      0/5  0/5  1200     0  0  0   0.0    0  766.4   0     0    0  0/0    0    0     0  0    0   0
+A7   creeper hunts, 1 archer       5/5  5/5   192     0  0  0   0.0  471   62.9   0     0    0  0/0    0    0     0  0    0   0
+A11  siege: spiders+witch         30/30 5/5   227   227  0  0   3.1   81   22.8   6    12    4  0/0    0    0     0  0    0   0
+```
+
+A4 idle 39 -> 16 (fight-3 3), A7 66 -> 0 (30). Bands tightened: A3 idle <= 30, A4 idle <= 25, A5 / A6 / A7 idle <= 10. A3 dmg/k 6.2 (fight-3 5.6) is left: see the note.
+
 ## Threat board (spec of slice 3, vox-fight-rb23; review 4.1 / 4.2)
 
 - **Data** (`combat.rs` `CombatRt.boards`, code `board.rs`): one `Board` per loaded village with a monster in its box: `threats` (id, place, kind, its own
