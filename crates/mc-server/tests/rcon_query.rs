@@ -145,6 +145,31 @@ fn client_jar() -> Option<std::path::PathBuf> {
     p.exists().then_some(p)
 }
 
+/// Starts `mc_serve` on three free ports and waits for `ready` in its console. `free_port` is a bind-and-drop, so another test (the VMs run
+/// dozens at once) can take a port between the look and the server's own bind: the console then says "Address already in use", and the run
+/// is started again on other ports (the flake was a 240 s wait for a listener that never came).
+fn start_on_free_ports(tmp: &std::path::Path, ready: &str) -> (Run, u16, u16, u16) {
+    for _ in 0..8 {
+        let (port, rcon, query) = (free_port(), free_port(), free_port());
+        let run = Run::start(tmp, &rcon_props(rcon, query), port);
+        let t = Instant::now();
+        loop {
+            let text = run.text();
+            if text.contains(ready) {
+                return (run, port, rcon, query);
+            }
+            if text.contains("Address already in use") || t.elapsed() > Duration::from_secs(240) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let text = run.text();
+        assert!(text.contains("Address already in use"), "no `{ready}` in the console:\n{text}");
+        run.stop();
+    }
+    panic!("eight tries, every one on a port somebody else had taken");
+}
+
 fn rcon_props(rcon: u16, query: u16) -> String {
     format!(
         "online-mode=false\nserver-ip=127.0.0.1\nenable-rcon=true\nrcon.port={rcon}\nrcon.password={PASSWORD}\nenable-query=true\nquery.port={query}\n\
@@ -159,9 +184,7 @@ fn rcon_replies_match_the_original() {
         return;
     }
     let tmp = std::env::temp_dir().join(format!("rcon-query-{}", std::process::id()));
-    let (port, rcon, query) = (free_port(), free_port(), free_port());
-    let run = Run::start(&tmp, &rcon_props(rcon, query), port);
-    assert!(run.wait_for("RCON running on 127.0.0.1", 240), "no RCON listener:\n{}", run.text());
+    let (run, _port, rcon, _query) = start_on_free_ports(&tmp, "RCON running on 127.0.0.1");
     let addr = format!("127.0.0.1:{rcon}");
     let mut conn: Option<TcpStream> = None;
     for (name, sent, reply, closed) in ORIGINAL_RCON {
@@ -256,9 +279,7 @@ fn send_and_read(sock: &UdpSocket, to: &str, bytes: &[u8]) -> Option<Vec<u8>> {
 #[test]
 fn query_replies_match_the_original() {
     let tmp = std::env::temp_dir().join(format!("query-{}", std::process::id()));
-    let (port, rcon, query) = (free_port(), free_port(), free_port());
-    let run = Run::start(&tmp, &rcon_props(rcon, query), port);
-    assert!(run.wait_for("Query running on 127.0.0.1", 240), "no query listener:\n{}", run.text());
+    let (run, port, _rcon, query) = start_on_free_ports(&tmp, "Query running on 127.0.0.1");
     let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
     sock.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
     let to = format!("127.0.0.1:{query}");

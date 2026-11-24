@@ -116,6 +116,32 @@ fn the_socket_is_loopback_with_a_token_and_the_file_goes_with_the_server() {
     assert!(AdminClient::connect_with(port, "x", &[PROTOCOL_VERSION], "t").is_err(), "the port is closed");
 }
 
+/// A refused connection holds no place: the server's thread for it may still be draining the socket (a loaded machine, a client that
+/// does not hang up) while the next client connects. Here the refused ones are kept open on purpose, more than [`MAX_CLIENTS`] of them.
+#[test]
+fn refused_connections_do_not_hold_a_place() {
+    use std::io::{BufRead, Write};
+    let tmp = Temp::new("refused");
+    let _host = open(&tmp.0, Some("vanilla"));
+    let admin = AdminServer::start(&tmp.0).unwrap();
+    let mut kept = Vec::new();
+    for i in 0..=MAX_CLIENTS {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", admin.port())).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        s.write_all(format!("{{\"id\":{i},\"cmd\":\"hello\",\"token\":\"wrong\",\"versions\":[{PROTOCOL_VERSION}],\"app\":\"t\"}}\n").as_bytes()).unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(s.try_clone().unwrap()).read_line(&mut line).unwrap();
+        let answer: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(answer["code"], "bad_token", "refusal {i}: {answer}");
+        kept.push(s);
+    }
+    // all of them are still open; a client with the right token gets in
+    let c = AdminClient::connect_with(admin.port(), admin.token(), &[PROTOCOL_VERSION], "test").expect("a place is free");
+    assert_eq!(c.hello["ok"], true);
+    assert_eq!(admin.refused(), MAX_CLIENTS as u64 + 1);
+    drop(kept);
+}
+
 #[test]
 fn a_protocol_mismatch_is_refused_with_what_the_server_speaks() {
     let tmp = Temp::new("proto");
