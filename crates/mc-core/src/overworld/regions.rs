@@ -154,7 +154,7 @@ pub(crate) struct RegionSet {
     seed: u64,
     probe: Option<Layer>,
     arena: Vec<Placed>,
-    cache: HashMap<(u16, i32, i32), Option<usize>>,
+    cache: crate::pos_hash::PosMap<(u16, i32, i32), Option<usize>>,
     stacks: HashMap<usize, Layer>,
     /// ST-ONBOARD: the regions the Studio's Region-place tool forces (`LayerConfig::test_regions`): `(definition, x, z)`. Empty for every real world.
     forced: Vec<(usize, i32, i32)>,
@@ -187,7 +187,7 @@ impl RegionSet {
             seed: 0,
             probe: None,
             arena: Vec::new(),
-            cache: HashMap::new(),
+            cache: Default::default(),
             stacks: HashMap::new(),
             forced: cfg.test_regions.iter().copied().filter(|f| f.0 < cfg.regions.len()).collect(),
             has_beta,

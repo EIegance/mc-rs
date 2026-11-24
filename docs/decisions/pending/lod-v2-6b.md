@@ -7,15 +7,15 @@ Built
   (`look::dither_band`, `lod.wgsl dither_weight`), `E = cull::DITHER_E_MAX`. The cull's fade copies start at `1 / E` of ds (`cull::dither_start()`).
 - TAAU interleave: `Frame.dither.w` = `fract(frame_index * 0.618..)` under TAAU (`LodRenderer::set_dither_frame`, `taau::frame_index`), 0 otherwise. Both
   partners read the same moved threshold: still complementary (CPU test with offsets and birth codes).
-- One switch: the band belongs to the existing `lod_fade_in` option ("Fade-In", Graphics > Distant Terrain, default on, Live); off = hard switch and no birth
-  fade (GPU test `the_fade_in_setting_off_is_a_no_op` extended). Tooltip names both. Dev A/B: `MC_LOD_BAND=0` (band off, birth fade kept), `MC_LOD_BAND=<e>`
-  (band end in parent error, one build), `MC_LOD_DITHER=0` (both off).
+- Setting: `lod_fade_band` slider (Decisions 1); `LodRenderer::set_level_blend`, `Selection::band_start`. Dev A/B: `MC_LOD_BAND=0|<e>` overrides the slider,
+  `MC_LOD_DITHER=0` (band and birth fade off).
 - Birth fade, role word, SLOT_VERTICES, binof layout: main's (lod-fix-d), unchanged. The shelved branch's own birth fade is dropped.
 
 Decisions
-1. Folded into `lod_fade_in` instead of a sibling row (user rule "one switch"; both are the same dither machinery).
+1. User 2026-11-24: "Have a slider": `lod_fade_band` (Level Blend, 0-30 %, default 10 % = e 1.1, live); 0 % = hard switch (GPU test: pixel-identical).
+   The birth fade stays on `lod_fade` (main's lod-fade-one); the band no longer follows it.
 2. Band end E = 1.1 (start 0.909 ds): the widest band near the ~0.1 ms budget. 1.25 / 1.4 hide more pops but cost +0.30 ms+.
-4. Verdict: NOT clearly visibly better at the budget (pops -16 %, a still frame looks the same). User call: keep 1.1, take 1.25 (+0.3 ms, -27 %), or shelve.
+4. The gain at the default is modest (pops -16 %, a still frame looks the same); the slider lets the player trade GPU time for it.
 3. Water keeps the hard switch (as before).
 
 Shelved GPU-test crash (lavapipe SEGV)

@@ -94,13 +94,6 @@ pub const DITHER_START: f32 = 1.0 / DITHER_E_MAX;
 /// V2-6: the band's far end in parent error (see [`DITHER_START`]).
 pub const DITHER_E_MAX: f32 = 1.1;
 
-/// V2-6: the band's start the walk, the cull and the lanes use: [`DITHER_START`], or `1 / e` for `MC_LOD_BAND=<e>` with `e` in (1, 4] (the A/B of the look rig and
-/// the GPU bench on one build; `MC_LOD_BAND=0` switches the band off in the client, `lod_draw::dither_wanted`).
-pub fn dither_start() -> f32 {
-    static V: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *V.get_or_init(|| band_start_of(std::env::var("MC_LOD_BAND").ok().as_deref()))
-}
-
 /// `MC_LOD_BAND`'s value as the band's start: an `e` in (1, 4] gives `1 / e`, anything else [`DITHER_START`].
 pub fn band_start_of(v: Option<&str>) -> f32 {
     match v.and_then(|v| v.trim().parse::<f32>().ok()) {
@@ -412,8 +405,11 @@ pub struct Selection {
     pub cover: Option<[i32; 4]>,
     /// The plan's range: nodes beyond are never loaded.
     pub max_distance: f32,
-    /// V2 thin dither: the level hand-over cross-fades over [`DITHER_START`]..1 of the switch distance (opaque layer). The renderer clears it for `MC_LOD_DITHER=0`.
+    /// V2 thin dither: the level hand-over cross-fades over [`Selection::band_start`]..1 of the switch distance (opaque layer). The renderer clears it for
+    /// `MC_LOD_DITHER=0` and a Level Blend of 0.
     pub dither: bool,
+    /// V2-6: where the band starts, a fraction of the switch distance (`1 / e`, the `lod_fade_band` slider: `LodRenderer::set_level_blend`); [`DITHER_START`] by default.
+    pub band_start: f32,
     /// The zoom factor the applied plan was selected with (1: no view cone). Informational since LOD-FIX-C: the load-in `too_coarse` test no longer reads it (it
     /// judges with the base plan's focal, see [`Selection::zoomed`]).
     pub plan_factor: f32,
@@ -451,7 +447,7 @@ impl Selection {
 
 impl Default for Selection {
     fn default() -> Selection {
-        Selection { enabled: false, quality_px: 2.0, focal_px: 771.0, top_level: 5, cover: None, max_distance: 1280.0, dither: true, plan_factor: 1.0, too_coarse_focal_px: 0.0, birth_ms: 0, now_ms: 0 }
+        Selection { enabled: false, quality_px: 2.0, focal_px: 771.0, top_level: 5, cover: None, max_distance: 1280.0, dither: true, band_start: DITHER_START, plan_factor: 1.0, too_coarse_focal_px: 0.0, birth_ms: 0, now_ms: 0 }
     }
 }
 
@@ -491,7 +487,7 @@ impl CullPass {
         }
         let sel = &self.select;
         // (z: the thin dither's start, 0 = off; the water layer never dithers)
-        let dither = if sel.dither && self.layer == 0 { dither_start() } else { 0.0 };
+        let dither = if sel.dither && self.layer == 0 { sel.band_start } else { 0.0 };
         // (w: the quality / focal ratio the load-in `too_coarse` test judges with: the plan's zoom factor, not the frame's)
         for v in [sel.quality_px / sel.focal_px.max(1.0), sel.max_distance, dither, sel.quality_px / sel.coarse_focal().max(1.0)] {
             put(v.to_bits());
@@ -821,7 +817,7 @@ impl CullPass {
             return false;
         }
         let sel = self.select.quality_px / self.select.focal_px.max(1.0);
-        node_far(level, nx, nz, self.cam_floor, self.walk_frac()) > dither_start() * (1u32 << level) as f32 / sel
+        node_far(level, nx, nz, self.cam_floor, self.walk_frac()) > self.select.band_start * (1u32 << level) as f32 / sel
             && self.cover_gap(level, nx, nz) > SEAM_L0 * (1u32 << (level - 1)) as f32
     }
 

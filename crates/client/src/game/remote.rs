@@ -1440,6 +1440,7 @@ impl Game {
                     if let Some(site) = self.lod_site.as_ref() {
                         // (SEEDGEN-LOD: the save's seed and generator config, for the terrain nobody has seen)
                         l.set_seed_save(site.save_dir.clone());
+                        l.set_seed_populate(p.seed_populate);
                         l.apply_seed(p.seed, p.seed_threads);
                     }
                     self.lod = Some(*l);
@@ -1477,6 +1478,7 @@ impl Game {
                     (Some(l), _, _) => {
                         let cap = l.server_cap();
                         l.apply_settings(p.distance_for(cap), p.cache_mb);
+                        l.set_seed_populate(p.seed_populate);
                         l.apply_seed(p.seed, p.seed_threads);
                         // (the server's generator names another world than the one this client-built cache is kept for: the next check opens the new world's cache)
                         reopen_lod = l.needs_reopen();
@@ -1585,7 +1587,9 @@ impl Game {
                     window_count: render_world::chunk_count(window_key),
                     target_count: render_world::chunk_count(target_key),
                     ring_chunks: ring_n,
-                    meshed: &|cx, cz| renderer.column_meshed(cx, cz) && w.chunk(cx, cz).is_none_or(|c| mesh.column_compiled_to(cx, cz, c.highest_section_offset() >> 4)),
+                    // (LOD-VERTICAL-HOLES: up to the highest section of any band: a tall world's peak over y 256 lies in the high band, whose sections arrive and
+                    // compile after the core's; the core's top alone hid the distant terrain over a peak that was not drawn yet)
+                    meshed: &|cx, cz| renderer.column_meshed(cx, cz) && w.chunk(cx, cz).is_none_or(|c| mesh.column_compiled_to(cx, cz, c.highest_offset_all() >> 4)),
                     meshed_gen: renderer.meshed_generation(),
                     complete: &|cx, cz| w.chunk(cx, cz).is_some_and(|c| mesh.column_compiled_to(cx, cz, c.highest_section_offset() >> 4)),
                     compile_gen: mesh.compile_generation(),
@@ -1597,6 +1601,7 @@ impl Game {
                     smooth_lighting: self.ao != 0,
                     plants: p.plants,
                     fade_in: p.fade_in,
+                    fade_band: p.fade_band,
                 });
             }
             for msg in l.remote_tick(now) {

@@ -501,6 +501,16 @@ impl LodView {
         }
     }
 
+    /// V2-7: every answered node of `max_level` or finer is asked again (the near seed land changed its making: `lod_seed_populate`); what is drawn stays until
+    /// the new sections arrive (the stale rule of [`LodView::node_stale`]).
+    pub fn restale_up_to(&mut self, max_level: u8) {
+        let nodes: Vec<Node> = self.answered.iter().copied().filter(|n| n.level <= max_level).collect();
+        if !nodes.is_empty() {
+            self.stale_nodes.extend(nodes);
+            self.dirty = true;
+        }
+    }
+
     /// LOD memory audit M2: the store's budget deleted these region files (`LodStore::take_evicted_view`): the nodes of the plan and the answered nodes whose
     /// sections lived in them are asked for again (their answer, landing and held version are forgotten) and, while a plan lists no section for them, are not
     /// ready (before: "ready but empty", a hole in the coarse fallback that nothing ever filled). What is resident of them stays drawn (the sticky rule).
@@ -1604,6 +1614,15 @@ mod tests {
         assert_ne!(again[0].1, 0, "the cache holds a section of it");
         assert!(rec.ready.contains(&origin));
         view.node_landed(origin);
+        assert!(view.asks(&|_| false, 10).is_empty());
+        // V2-7: `lod_seed_populate` switched: the answered nodes of levels 0 and 1 are asked again, the coarser ones are not
+        view.restale_up_to(1);
+        let near = view.asks(&|_| false, 10_000);
+        assert!(!near.is_empty() && near.iter().all(|a| a.0.level <= 1), "only the near nodes");
+        assert_eq!(near.len(), nodes.iter().filter(|n| n.level <= 1).count(), "every answered near node");
+        for a in &near {
+            view.node_landed(a.0);
+        }
         assert!(view.asks(&|_| false, 10).is_empty());
     }
 

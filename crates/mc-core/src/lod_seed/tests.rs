@@ -85,7 +85,7 @@ fn shade_column(mut c: ChunkColumn) -> ChunkColumn {
 /// The air under an overhang (straight-down light 0) is shaded, not black; the air in the open and the water keep the light they had.
 #[test]
 fn air_under_an_overhang_keeps_the_shade_floor_and_water_its_falloff() {
-    assert_eq!(SAMPLER_VERSION, 7, "L-d: the near seed land carries the decorator's tall grass (V2-4 before: the far sections carry a fill plane)");
+    assert_eq!(SAMPLER_VERSION, 8, "V2-7: the near seed land is the populated chunks (L-d before: the decorator's tall grass)");
     let (mut covered, mut open_air, mut water_dim) = (0, 0, 0);
     for seed in 1..=3i64 {
         let i = tall(seed * 104729);
@@ -1111,4 +1111,33 @@ fn the_stamp_section_does_not_hurt_an_older_reader_and_junk_is_ignored() {
     }
     let back = SeedInfo::from_wire(&junk).expect("the config is whole");
     assert_eq!(back.missing_stamps().len(), 1, "a damaged stamp is not registered");
+}
+
+/// WG-PERF-C #9: `column_with` starts each column's light run at its highest block (the rows above are open air at full light, as the slabs are filled); the
+/// slabs are the ones the walk over every row makes, on flat, tall and band-celled worlds, with forests and the freeze on and off.
+#[test]
+fn the_light_run_from_the_highest_block_equals_the_walk_over_every_row() {
+    big(|| {
+        let mut worlds: Vec<(String, SeedInfo)> = vec![("vanilla".into(), vanilla(5)), ("amplified".into(), amplified(6)), ("tall".into(), tall(7))];
+        for id in ["volcanoes-tall", "jagged-peaks-tall", "cenote-jungle", "wonders-tall"] {
+            let cfg = mc_worldgen_config::preset(id).unwrap_or_else(|| panic!("preset {id}"));
+            if cfg.gen.beta.is_none() {
+                let bounds = if cfg.gen.terrain.max_height > 256 { WorldBounds::TALL } else { WorldBounds::VANILLA };
+                worlds.push((id.into(), info(11, cfg.gen.clone(), bounds)));
+            }
+        }
+        let mut compared = 0;
+        for (name, i) in &worlds {
+            let (mut fast, mut slow) = (Sampler::new(i).unwrap(), Sampler::new(i).unwrap());
+            slow.scan_all_rows = true;
+            for (forests, freeze) in [(false, false), (true, true)] {
+                (fast.forests, slow.forests, fast.freeze, slow.freeze) = (forests, forests, freeze, freeze);
+                for (cx, cz) in [(0, 0), (-5, 3), (20, -17), (3, 40)] {
+                    assert!(fast.column_with(cx, cz, freeze) == slow.column_with(cx, cz, freeze), "{name} forests {forests} chunk ({cx},{cz})");
+                    compared += 1;
+                }
+            }
+        }
+        assert!(compared >= 24);
+    });
 }

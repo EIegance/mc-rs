@@ -979,7 +979,7 @@ fn the_gpu_walk_gives_young_node_groups_their_birth_codes_and_keeps_the_stand_in
     e.finish();
 }
 
-/// LOD-FIX-D: with the `lod_fade_in` gate off the renderer draws exactly what it draws with no birth length at all (the old walk and shader: nodes appear at once), on
+/// LOD-FIX-D: with the `lod_fade` gate off the renderer draws exactly what it draws with no birth length at all (the old walk and shader: nodes appear at once), on
 /// both paths, whatever the selection says; on, the same scene differs (the stand-ins and the dithered newcomers).
 #[test]
 fn the_fade_in_setting_off_is_a_no_op() {
@@ -1011,10 +1011,12 @@ fn the_fade_in_setting_off_is_a_no_op() {
         r.lod.set_selection(sel(0));
         let (plain, _) = r.render(SKY, &p).unwrap();
         assert_eq!(off.rgba, plain.rgba, "gpu {gpu}: the gate off draws what no birth length draws");
-        // (V2-6: the option carries the level crossfade too: off = the hard switch, whatever the selection's band says)
+        // (V2-6: a Level Blend of 0 is the hard switch, pixel for pixel, whatever the selection's band says)
+        r.lod.set_level_blend(0);
         r.lod.set_selection(Selection { dither: true, ..sel(cull::BIRTH_MS) });
         let (band_off, _) = r.render(SKY, &p).unwrap();
-        assert_eq!(band_off.rgba, plain.rgba, "gpu {gpu}: the gate off is the hard level switch too");
+        assert_eq!(band_off.rgba, plain.rgba, "gpu {gpu}: Level Blend 0 is the hard level switch");
+        r.lod.set_level_blend(10);
         r.lod.set_birth_fade(true);
         r.lod.set_selection(sel(0));
         let (zero, _) = r.render(SKY, &p).unwrap();

@@ -14,7 +14,7 @@ How
 - A node hidden as `too_coarse` (the near ring's "hidden until detailed" rule) never appears as a stand-in: found on the PC (a teleport showed ghost terrain
   that faded out); the codes of such a parent are 0.
 - Role word is 11 bits (3 role bits + two 4-bit codes) in `firstVertex` (`SLOT_VERTICES` 16384) and in `binof` (key 10 | mask 11 | role 11 bits).
-- Setting `lod_fade_in` (Graphics, Distant Terrain, "Fade-In", default on, Live, needs `lod`; off = renderer gate `set_birth_fade(false)`, pixel-identical to the old walk: test `the_fade_in_setting_off_is_a_no_op`). Also `MC_LOD_BIRTH=0` (or `=<ms>`) in the client environment for A/B; `MC_LOD_DITHER=0` (hard switch) also turns it off. The V2 distance
+- Setting `lod_fade` (Graphics, Distant Terrain, "Terrain Fade-In", default on, Live, needs `lod`; LOD-FADE-ONE: the former second row `lod_fade_in` is dropped (a saved value is ignored) and this one row, which used to do nothing, is the working switch; off = renderer gate `set_birth_fade(false)`, pixel-identical to the old walk: test `the_fade_in_setting_off_is_a_no_op`). Also `MC_LOD_BIRTH=0` (or `=<ms>`) in the client environment for A/B; `MC_LOD_DITHER=0` (hard switch) also turns it off. The V2 distance
   band stays shelved (`MC_LOD_DITHER` unset): the birth fade runs without it.
 
 Decisions

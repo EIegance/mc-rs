@@ -97,6 +97,9 @@ pub const SNOW_LAYER: u16 = 78;
 pub fn derived_fill_l0(v: Voxel, table: &ClassTable) -> u8 {
     if voxel::block_id(v) == SNOW_LAYER && table.is_opaque(v) {
         ((((voxel::meta(v) & 7) as u32 + 1) * FILL_FULL as u32 + 4) / 8) as u8
+    } else if let Some(f) = table.shape_fill(v).filter(|_| table.is_opaque(v)) {
+        // (LOD-SHAPES: a lower half slab and an upright stair are lower than a block)
+        f
     } else {
         derived_fill(v, table)
     }
@@ -201,6 +204,14 @@ impl Section {
         match &self.voxels {
             Voxels::Uniform(v) => !voxel::is_air(*v) && voxel::block_id(*v) == id,
             Voxels::Dense(d) => d.iter().any(|&v| !voxel::is_air(v) && voxel::block_id(v) == id),
+        }
+    }
+
+    /// LOD-SHAPES: whether the section holds a slab or stair voxel (a quick scan; one compare for a uniform section).
+    pub fn has_shaped(&self, table: &ClassTable) -> bool {
+        match &self.voxels {
+            Voxels::Uniform(v) => table.is_shaped(*v),
+            Voxels::Dense(d) => d.iter().any(|&v| table.is_shaped(v)),
         }
     }
 

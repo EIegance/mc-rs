@@ -366,7 +366,7 @@ pub fn dither_lanes(quality_px: f32, focal_px: f32, proj: &[f32; 16], mv: &[f32;
     let lane = |v: [f64; 3]| [(v[0] * k) as f32, (v[1] * k) as f32, (v[2] * k) as f32, 0.0];
     let cell = cell_px as f64 * 2.0 / (proj[5] as f64 * h);
     DitherLanes {
-        sel: [sel, super::cull::dither_start(), cell as f32, 0.0],
+        sel: [sel, super::cull::DITHER_START, cell as f32, 0.0],
         ray0: lane(o),
         rayx: lane([x[0] - o[0], x[1] - o[1], x[2] - o[2]]),
         rayy: lane([y[0] - o[0], y[1] - o[1], y[2] - o[2]]),

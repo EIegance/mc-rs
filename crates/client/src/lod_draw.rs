@@ -124,9 +124,10 @@ mod real {
             top_level: p.top_level as u32,
             cover: p.cover.map(|c| [c.0 as i32, c.1 as i32, c.2 as i32, c.3 as i32]),
             max_distance: p.max_distance as f32,
-            // (V2-6: the level crossfade, on unless `MC_LOD_DITHER=0` / `MC_LOD_BAND=0`; the renderer reads `MC_LOD_DITHER` for the cell size and gates the band with
-            // the Fade-In option)
+            // (V2-6: the level crossfade, on unless `MC_LOD_DITHER=0` / `MC_LOD_BAND=0`; the renderer reads `MC_LOD_DITHER` for the cell size and sets the band's start
+            // from the Level Blend slider)
             dither: dither_wanted(),
+            band_start: lod::cull::DITHER_START,
             plan_factor: p.zoom_factor as f32,
             too_coarse_focal_px: 0.0,
             // (LOD-FIX-D: a node group that has just become ready fades in; `MC_LOD_BIRTH=0` switches it off, `MC_LOD_BIRTH=<ms>` sets the length)
@@ -192,6 +193,7 @@ mod real {
         ao_sent: Option<bool>,
         plants_sent: Option<bool>,
         fade_in_sent: Option<bool>,
+        band_sent: Option<u32>,
         /// LK-4: the tint clipmap's worker thread (the target queues the surface maps to it), the dimension it was made for.
         tint: OffThread<TintWorker>,
         tint_dim: Option<i8>,
@@ -264,8 +266,10 @@ mod real {
         pub smooth_lighting: bool,
         /// LK-6: draw the plants of the finest level as cards (`lod_plants`).
         pub plants: bool,
-        /// LOD-FIX-D: new nodes fade in (`lod_fade_in`).
+        /// LOD-FIX-D: new nodes fade in (`lod_fade`).
         pub fade_in: bool,
+        /// V2-6: the level crossfade's strength, percent (`lod_fade_band`, 0 = the hard switch).
+        pub fade_band: u32,
     }
 
     pub fn mask_key(a: &DrawArgs<'_>, player: (i32, i32), tol: f64) -> MaskKey {
@@ -347,6 +351,7 @@ mod real {
                 ao_sent: None,
                 plants_sent: None,
                 fade_in_sent: None,
+                band_sent: None,
             })
         }
 
@@ -365,6 +370,11 @@ mod real {
 
         pub fn node_stale(&mut self, n: (u8, i32, i32)) {
             self.view.node_stale(Node { level: n.0, x: n.1, z: n.2 });
+        }
+
+        /// V2-7: the answered nodes of levels 0 and 1 are asked again (the near seed land changed its making).
+        pub fn restale_near(&mut self) {
+            self.view.restale_up_to(1);
         }
 
         /// V2-2 (T7): the horizon field follows the seed source (`gen`: which seed info it was made from).
@@ -415,6 +425,11 @@ mod real {
                 self.fade_in_sent = Some(a.fade_in);
                 let (l, on) = (self.renderer.clone(), a.fade_in);
                 in_stream(move || l.set_birth_fade(on));
+            }
+            if self.band_sent != Some(a.fade_band) {
+                self.band_sent = Some(a.fade_band);
+                let (l, pct) = (self.renderer.clone(), a.fade_band);
+                in_stream(move || l.set_level_blend(pct));
             }
             let player = ((a.pos.0.floor() as i32) >> 4, (a.pos.2.floor() as i32) >> 4);
             self.tol = crate::lod_ring::move_tolerance(self.prev_xz, (a.pos.0, a.pos.2));

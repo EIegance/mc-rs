@@ -65,6 +65,34 @@ fn the_env_override_caps_the_workers() {
     assert_eq!(thread_count_env(3, 16, Some("garbage")), 3);
 }
 
+/// V2-7: a source started with `lod_seed_populate` off stores the near levels under the near-statistics stamp and the far ones under the plain one; a source
+/// of the other setting then finds the near nodes stale (made again) and the far ones current (skipped).
+#[test]
+fn the_populate_setting_restamps_only_the_near_levels() {
+    let (_d, ing) = ingest();
+    let i = info(5);
+    let stamp = i.stamp();
+    let nodes: Vec<Node> = vec![(0, 0, 0), (1, 0, 0), (2, 0, 0)];
+    let src = SeedSource::start_with(i.clone(), ing.seed_sink(), 1, Duration::ZERO, false).unwrap();
+    assert!(!src.populates());
+    src.want(&nodes);
+    wait_idle(&src);
+    for &(l, x, z) in &nodes {
+        let m = ing.store().meta(SectionKey::new(0, l, x, 0, z)).unwrap();
+        let want = if l <= 1 { stamp ^ crate::lod_seed::NEAR_STATS_STAMP } else { stamp };
+        assert_eq!((m.source, m.stamp), (Source::Seed, want), "L{l}");
+    }
+    drop(src);
+    let src = SeedSource::start_with(i, ing.seed_sink(), 1, Duration::ZERO, true).unwrap();
+    src.want(&nodes);
+    wait_idle(&src);
+    let st = src.stats();
+    assert_eq!((st.made, st.skipped), (2, 1), "the two near nodes are made again, the far one is current");
+    for &(l, x, z) in &nodes {
+        assert_eq!(ing.store().meta(SectionKey::new(0, l, x, 0, z)).unwrap().stamp, stamp, "L{l}");
+    }
+}
+
 #[test]
 fn the_workers_fill_the_cache_and_answer_the_nodes() {
     let (_d, ing) = ingest();

@@ -12,7 +12,7 @@ use crate::block::{self, Material};
 use crate::chunk::{Chunk, Section as ChunkSection};
 use mc_worldgen_config::WorldBounds;
 use mc_lod::mip::update_pyramid;
-use mc_lod::voxel::{self, Class, ClassTable, Voxel};
+use mc_lod::voxel::{self, Class, ClassTable, Shape, Voxel};
 use mc_lod::{LodStore, Section, SectionKey, Source, SECTION_VOLUME};
 use std::collections::BTreeMap;
 use std::io;
@@ -22,6 +22,19 @@ use std::sync::OnceLock;
 pub const SLAB_HEIGHT: i32 = 32;
 /// Voxels in a slab: 16 x 32 x 16, index `(y << 8) | (z << 4) | x` with y local to the slab.
 pub const SLAB_VOLUME: usize = 16 * 32 * 16;
+
+/// LOD-SHAPES: the partial shape of a block id: the half slabs (the stone and wooden slab classes, vanilla's and the backports', unless the block is the double
+/// slab: a full cube) and the stairs.
+pub fn shape_of(id: u16) -> Shape {
+    let Some(b) = block::by_id(id as i32) else { return Shape::None };
+    if block::is_stairs(id as i32) {
+        Shape::Stair
+    } else if !b.solid_render && matches!(b.class, "StoneSlabBlock" | "WoodenSlabBlock") {
+        Shape::Slab
+    } else {
+        Shape::None
+    }
+}
 
 /// What a block looks like from far away, for the mip rule and the edge masks.
 fn classify(id: u16) -> (Class, bool) {
@@ -36,8 +49,8 @@ fn classify(id: u16) -> (Class, bool) {
         Material::Leaves => return (Class::Translucent, false),
         _ => {}
     }
-    // snow layers and cacti are partial blocks, but they are what the ground shows from far away
-    if id == 78 || id == 81 || b.solid_render {
+    // snow layers and cacti are partial blocks, but they are what the ground shows from far away; so are the half slabs and stairs (LOD-SHAPES draws their tops lower)
+    if id == 78 || id == 81 || b.solid_render || shape_of(id) != Shape::None {
         return (Class::Opaque, false);
     }
     match b.render_type {
@@ -56,6 +69,11 @@ pub fn class_table() -> &'static ClassTable {
         for id in 1..4096u16 {
             if block::by_id(id as i32).is_some_and(|b| matches!(b.material, Material::Leaves)) {
                 t.set_leaves(id, true);
+            }
+            // (LOD-SHAPES: the slabs and stairs keep their tops lower than a cube at level 0)
+            let shape = shape_of(id);
+            if shape != Shape::None && t.class(mc_lod::voxel::pack(id << 4, 0, 0)) == Class::Opaque {
+                t.set_shape(id, shape);
             }
             // (LK-6: the plants drawn as crossed squares get cards at level 0)
             if block::by_id(id as i32).is_some_and(|b| !b.solid_render && matches!(b.render_type, 1 | 6)) && t.class(mc_lod::voxel::pack(id << 4, 0, 0)) == Class::Plant {
@@ -377,6 +395,51 @@ mod tests {
         assert_eq!(c(TALLGRASS), Class::Plant);
         assert_eq!(c(TORCH), Class::Plant);
         assert_eq!(c(78), Class::Opaque, "snow layer");
+    }
+
+    /// LOD-SHAPES: the half slabs and the stairs of the registry (vanilla's and the backports') are shaped opaque ground; the double slabs, panes and the rest are not.
+    #[test]
+    fn slabs_and_stairs_are_shaped_opaque_ground_and_nothing_else_is() {
+        let t = class_table();
+        let st = |id: i32, meta: u16| voxel::pack(((id << 4) as u16) | meta, 0, 0);
+        for slab in [44, 126] {
+            assert_eq!(t.class(st(slab, 0)), Class::Opaque, "slab {slab}");
+            assert_eq!(t.shape(st(slab, 0)), Shape::Slab, "slab {slab}");
+            assert_eq!(t.shape_fill(st(slab, 2)), Some(voxel::SLAB_FILL), "the lower half, any type");
+            assert_eq!(t.shape_fill(st(slab, 8 | 2)), Some(255), "the upper half is a cube from above");
+        }
+        // every stairs block (oak, cobble, brick, stone brick, nether brick, sandstone, spruce, birch, jungle)
+        for stairs in [53, 67, 108, 109, 114, 128, 134, 135, 136] {
+            assert_eq!(t.class(st(stairs, 0)), Class::Opaque, "stairs {stairs}");
+            assert_eq!(t.shape_fill(st(stairs, 1)), Some(voxel::STAIR_FILL), "stairs {stairs}: upright");
+            assert_eq!(t.shape_fill(st(stairs, 4 | 1)), Some(255), "stairs {stairs}: upside down");
+        }
+        // the double slabs are full cubes, the other blocks have no shape (fences and panes keep their own way)
+        for id in [43, 125, STONE, GRASS, 85, 102, 101, 20, 78, 0] {
+            assert!(!t.is_shaped(st(id, 0)), "block {id}");
+            assert_eq!(t.shape_fill(st(id, 0)), None, "block {id}");
+        }
+        assert_eq!(t.class(st(43, 0)), Class::Opaque, "double slab");
+        assert_eq!(t.class(st(102, 0)), Class::Translucent, "glass pane");
+    }
+
+    /// LOD-SHAPES: the voxelizer keeps the slab / stair state (id + meta) of the chunk, so the mapping to a height is the table's alone.
+    #[test]
+    fn a_chunk_with_slabs_and_stairs_keeps_their_states_in_the_voxels() {
+        let mut c = floor_chunk(0, 0, 39);
+        c.set_block(2, 40, 2, 44, 3, true);
+        c.set_block(3, 40, 2, 44, 8 | 3, true);
+        c.set_block(4, 40, 2, 67, 2, true);
+        c.set_block(5, 40, 2, 67, 4 | 2, true);
+        let col = voxelize_chunk(&mut c, 0, true, 1);
+        let row1 = col.slabs[1].as_ref().unwrap();
+        let at = |x: usize| row1[(8 << 8) | (2 << 4) | x];
+        let t = class_table();
+        assert_eq!((voxel::block_id(at(2)), voxel::meta(at(2))), (44, 3));
+        assert_eq!(t.shape_fill(at(2)), Some(voxel::SLAB_FILL));
+        assert_eq!(t.shape_fill(at(3)), Some(255));
+        assert_eq!(t.shape_fill(at(4)), Some(voxel::STAIR_FILL));
+        assert_eq!(t.shape_fill(at(5)), Some(255));
     }
 
     #[test]

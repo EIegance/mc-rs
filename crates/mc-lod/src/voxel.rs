@@ -94,6 +94,26 @@ const WATER_BIT: u8 = 4;
 const LEAVES_BIT: u8 = 8;
 /// LK-6: the block is a plant drawn as crossed squares (render types 1 and 6): at level 0 the mesher gives it two cards.
 const CARD_BIT: u8 = 16;
+/// LOD-SHAPES: bits 5..7 of a cell: the partial block shape of the id ([`Shape`]).
+const SHAPE_SHIFT: u8 = 5;
+const SHAPE_MASK: u8 = 3 << SHAPE_SHIFT;
+
+/// LOD-SHAPES: the partial blocks whose top the level-0 mesher draws lower than a cube (the height comes from [`ClassTable::shape_fill`], through the fill plane the
+/// snow layers already use). Such an id is [`Class::Opaque`] (like the snow layer: from far away it is the ground).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Shape {
+    /// A full block, or any block the LOD draws as a cube.
+    None = 0,
+    /// A half slab (meta bit 3 = the upper half).
+    Slab = 1,
+    /// A stair (meta bit 2 = upside down).
+    Stair = 2,
+}
+
+/// The fill byte of a lower half slab (8/16 of a block).
+pub const SLAB_FILL: u8 = 128;
+/// The fill byte of an upright stair: 12/16, the mean height of its top (a full step behind a half step).
+pub const STAIR_FILL: u8 = 191;
 
 impl ClassTable {
     /// Every id is air until set.
@@ -120,6 +140,35 @@ impl ClassTable {
     pub fn set_card(&mut self, id: u16, card: bool) {
         let c = &mut self.cells[(id & 4095) as usize];
         *c = (*c & !CARD_BIT) | if card { CARD_BIT } else { 0 };
+    }
+    /// LOD-SHAPES: gives a block id a partial shape; call after [`ClassTable::set`] (which clears it).
+    pub fn set_shape(&mut self, id: u16, shape: Shape) {
+        let c = &mut self.cells[(id & 4095) as usize];
+        *c = (*c & !SHAPE_MASK) | (shape as u8) << SHAPE_SHIFT;
+    }
+    /// LOD-SHAPES: the partial shape of the voxel's block.
+    #[inline]
+    pub fn shape(&self, v: Voxel) -> Shape {
+        match (self.cell(v) & SHAPE_MASK) >> SHAPE_SHIFT {
+            1 => Shape::Slab,
+            2 => Shape::Stair,
+            _ => Shape::None,
+        }
+    }
+    /// LOD-SHAPES: the fill (255 = a cube) of a shaped voxel at level 0, `None` for any other. A slab in its upper half and an upside-down stair are full from above, which
+    /// is what the far view shows of them: they stay cubes.
+    #[inline]
+    pub fn shape_fill(&self, v: Voxel) -> Option<u8> {
+        match self.shape(v) {
+            Shape::None => None,
+            Shape::Slab => Some(if meta(v) & 8 != 0 { 255 } else { SLAB_FILL }),
+            Shape::Stair => Some(if meta(v) & 4 != 0 { 255 } else { STAIR_FILL }),
+        }
+    }
+    /// LOD-SHAPES: whether the voxel's block has a partial shape (slab, stair), whatever its meta.
+    #[inline]
+    pub fn is_shaped(&self, v: Voxel) -> bool {
+        self.cell(v) & SHAPE_MASK != 0
     }
     /// LK-6: whether the voxel is a plant the mesher draws as two crossed cards (level 0).
     #[inline]
@@ -203,5 +252,21 @@ mod tests {
         assert!(t.is_card(pack(31 << 4, 0, 0)) && !t.is_card(pack(1 << 4, 0, 0)) && !t.is_card(0));
         t.set(31, Class::Plant, false);
         assert!(!t.is_card(pack(31 << 4, 0, 0)), "set clears the card bit");
+        // shapes
+        t.set(44, Class::Opaque, false);
+        t.set_shape(44, Shape::Slab);
+        t.set(67, Class::Opaque, false);
+        t.set_shape(67, Shape::Stair);
+        assert_eq!(t.shape_fill(pack(44 << 4, 0, 0)), Some(SLAB_FILL));
+        assert_eq!(t.shape_fill(pack(44 << 4 | 8, 0, 0)), Some(255), "the upper half slab is full from above");
+        assert_eq!(t.shape_fill(pack(44 << 4 | 3, 0, 0)), Some(SLAB_FILL), "the slab type is the low bits");
+        assert_eq!(t.shape_fill(pack(67 << 4 | 1, 0, 0)), Some(STAIR_FILL));
+        assert_eq!(t.shape_fill(pack(67 << 4 | 5, 0, 0)), Some(255), "an upside-down stair");
+        assert_eq!(t.shape_fill(pack(1 << 4, 0, 0)), None);
+        assert_eq!(t.shape_fill(0), None);
+        assert!(t.is_shaped(pack(44 << 4 | 8, 0, 0)) && !t.is_shaped(pack(1 << 4, 0, 0)));
+        assert!(t.is_opaque(pack(44 << 4, 0, 0)), "the shape bits leave the class alone");
+        t.set(44, Class::Opaque, false);
+        assert_eq!(t.shape(pack(44 << 4, 0, 0)), Shape::None, "set clears the shape");
     }
 }
