@@ -120,6 +120,8 @@ pub struct OverworldGenerator {
     /// The deep generator of a config whose deep carvers give band biomes to the cells they make (WG-CAVES2): it runs the deep carvers again
     /// to name those cells in the chunk's biome cells. `None` = no deep carver names a band biome.
     deep_tags: Option<Box<crate::deep_gen::DeepGenerator>>,
+    /// WG-PERF-C: a caller that never reads the cells below y 0 (the LOD seed sampler: the Deep is not made there) skips the deep carve of `deep_tags`.
+    skip_deep_tags: bool,
     /// WG-REGION: the regions of the config (for the fields terrain graphs read and the river styles), the valley / canyon shaping and the widest
     /// ocean distance any terrain graph reads. `None` = nothing of it is ever computed.
     regions: Option<Box<regions::RegionSet>>,
@@ -280,6 +282,7 @@ impl OverworldGenerator {
             noise_tiles: Vec::new(),
             interior,
             deep_tags,
+            skip_deep_tags: false,
             regions,
             rivers,
             ocean_cap,
@@ -350,6 +353,13 @@ impl OverworldGenerator {
 
     pub fn top(&self) -> i32 {
         self.top
+    }
+
+    /// Whether the deep carvers' band biome cells (world y -128 up to -1) are left out of the chunk's biome cells. For a caller that reads only the rows
+    /// from y 0 up (the LOD seed sampler), which then saves a whole carve of the Deep per chunk; the cells at y >= 0 are the same either way.
+    #[doc(hidden)]
+    pub fn set_skip_deep_tags(&mut self, skip: bool) {
+        self.skip_deep_tags = skip;
     }
 
     /// The biomes the spawn point search looks in: vanilla's seven (`BiomeSource.biomesForSpawnPoint`), then the config's custom land biomes (any
@@ -473,7 +483,7 @@ impl OverworldGenerator {
     /// WG-CAVES2: the band biomes the extra carvers give their cells (the surface carvers' `tags` of this chunk, and the deep carvers' when a deep
     /// carver names one) go into the chunk's biome cells, over the cells the band rules made.
     fn add_cave_tags(&mut self, chunk_x: i32, chunk_z: i32, surface: Option<CellTags>) {
-        let deep = self.deep_tags.as_ref().and_then(|g| g.cell_tags(chunk_x, chunk_z));
+        let deep = if self.skip_deep_tags { None } else { self.deep_tags.as_ref().and_then(|g| g.cell_tags(chunk_x, chunk_z)) };
         if surface.is_none() && deep.is_none() {
             return;
         }

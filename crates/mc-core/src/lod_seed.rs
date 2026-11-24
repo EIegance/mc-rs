@@ -393,6 +393,8 @@ impl Sampler {
         }
         let mut gen = OverworldGenerator::with_config(info.seed, info.config.clone());
         gen.set_top(info.bounds.max_y);
+        // (WG-PERF-C: the sampler voxelizes y >= 0 only, so the Deep's band cells would be carved for nothing)
+        gen.set_skip_deep_tags(true);
         let beta = info.config.beta.as_ref().map(|_| Arc::new(crate::beta::BetaGenerator::new(info.seed)));
         let height = if beta.is_some() { BETA_HEIGHT } else { gen.column_height() };
         Some(Sampler { info: info.clone(), gen, beta, stamp: info.stamp(), height, buf: Vec::new(), stats: SamplerStats::default(), freeze: true, forests: !cfg!(test), forest_biomes: HashMap::new(), cells: None, scan_all_rows: false })
