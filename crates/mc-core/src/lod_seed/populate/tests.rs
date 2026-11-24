@@ -48,7 +48,9 @@ fn forest_node(info: &SeedInfo) -> (i32, i32) {
 }
 
 /// Per cell of the node's level-0 rows: the seed state against the world's block; returns (differing cells, cells, seed log columns, world log columns).
-fn compare(node: &Node, world: &World, nx: i32, nz: i32) -> (usize, usize, BTreeSet<(i32, i32)>, BTreeSet<(i32, i32)>) {
+type Columns = BTreeSet<(i32, i32)>;
+
+fn compare(node: &Node, world: &World, nx: i32, nz: i32) -> (usize, usize, Columns, Columns) {
     let (mut diff, mut cells) = (0usize, 0usize);
     let (mut seed_logs, mut real_logs) = (BTreeSet::new(), BTreeSet::new());
     for sy in column_y_range(0) {
