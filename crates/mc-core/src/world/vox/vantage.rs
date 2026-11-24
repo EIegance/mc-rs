@@ -446,8 +446,11 @@ impl World {
     /// on its way to the guard's village centre, out of every skeleton's range (its arrows reach 15, it keeps a target 16): the guard waits there, in sight of it and
     /// between it and the village, instead of in cover in its range. `None`: no village record, the skeleton at the centre, or no standable cell near the point.
     fn vox_cover_hold(&mut self, e: &EntityBase, ax: &AnimalCtx, threats: &[(f64, f64, f64)]) -> Option<[i32; 3]> {
-        // (a village with a bow guard has it shot: the swordsman keeps its cover near, as before)
-        if !super::combat::ab::on(super::combat::ab::HOLD) || self.vox_board_of(e.id).is_some_and(|b| b.guards.iter().any(|g| g.kit)) {
+        // (VOX-FIGHT-POLISH2: also in a village with a bow guard - the archer shoots it while the swordsman waits out of its range, not in cover within it:
+        // A8b idle 2005 -> 0, A8a 746 -> 15, the clear times as before. `HOLD_KIT` off: the old near cover with a bow guard on the board)
+        if !super::combat::ab::on(super::combat::ab::HOLD)
+            || (!super::combat::ab::on(super::combat::ab::HOLD_KIT) && self.vox_board_of(e.id).is_some_and(|b| b.guards.iter().any(|g| g.kit)))
+        {
             return None;
         }
         let ri = self.vox_guard_rec(ax)?;

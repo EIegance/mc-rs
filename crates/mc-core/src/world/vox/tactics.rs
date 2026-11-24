@@ -533,8 +533,10 @@ impl World {
             if f64::from(o.living.health) > l.attack_damage_value().unwrap_or(1.0) {
                 return None;
             }
-            // (alone with it: in a crowd, standing still is standing among the others' blows)
-            if self.vox_board_of(e.id).is_some_and(|b| b.threats.iter().any(|x| x.id != t && (x.pos[0] - e.x).hypot(x.pos[2] - e.z) <= RECEIVE_CROWD)) {
+            // (alone with it: in a crowd, standing still is standing among the others' blows. VOX-FIGHT-POLISH2: a creeper is no crowd - it strikes no blow and the
+            // guard keeps out of its range anyway: A5's guard traded every blow with its zombie beside the idle creeper, dmg/k 6.0 -> 4.3)
+            let melee_only = super::combat::ab::on(super::combat::ab::CROWD_MELEE);
+            if self.vox_board_of(e.id).is_some_and(|b| b.threats.iter().any(|x| x.id != t && !(melee_only && x.kind == MobKind::Creeper) && (x.pos[0] - e.x).hypot(x.pos[2] - e.z) <= RECEIVE_CROWD)) {
                 return None;
             }
             let d = (o.base.x - e.x).hypot(o.base.z - e.z);

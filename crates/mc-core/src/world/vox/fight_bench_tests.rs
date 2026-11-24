@@ -503,7 +503,14 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
             let drawing = tgt.is_some() && m.living.equipment[0].as_ref().is_some_and(|s| s.id == BOW);
             if still && near && !contact && !drawing {
                 out.idle += 1;
-                if sw_trace.len() < 24 && out.idle % 20 == 1 {
+                if std::env::var("FIGHT_IDLE").is_ok() && sw_trace.len() < 60 {
+                    let it = w.vox.as_ref().and_then(|v| v.rt.tactics.fights.get(&g)).map(|f| f.intent);
+                    let nd = live_mons.iter().map(|o| flat_d(m, o)).fold(f64::MAX, f64::min);
+                    let td = tgt.map(|(_, o)| flat_d(m, o));
+                    let gl: Vec<String> = m.goals.active.iter().map(|&i| format!("{:?}", m.goals.goals[i].1).chars().take(60).collect()).collect();
+                    let f = w.vox.as_ref().and_then(|v| v.rt.tactics.fights.get(&g)).map(|f| (f.back, f.shake, f.seen));
+                    sw_trace.push(format!("IDLE t{t} g{g} tg{:?} td{td:?} nd{nd:.1} {it:?} path{} gr{} f{f:?} goals{gl:?}", m.mob.attack_target, m.nav.path.is_some(), m.base.on_ground));
+                } else if sw_trace.len() < 24 && out.idle % 20 == 1 {
                     sw_trace.push(format!("idle t{t} g{g} {:.0},{:.0} tg{:?}", pos.0, pos.2, m.mob.attack_target));
                 }
             }
@@ -700,12 +707,14 @@ fn bands(scene: Scene) -> Vec<B> {
             B::Hi(M::Idle, 60.0),
         ],
         Scene::A4 => vec![B::Lo(M::Kills, 30.0), B::Lo(M::Cleared, 5.0), B::Hi(M::Clear, 290.0), B::Hi(M::FolkDead, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Uncovered, 160.0), B::Hi(M::Switches, 6.0), B::Hi(M::Idle, 40.0)],
-        Scene::A5 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::KillTime, 90.0), B::Hi(M::PathPerKill, 25.0), B::Hi(M::FacingPct, 10.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Booms, 0.0)],
+        // (VOX-FIGHT-POLISH2: dmg/k 6.0 -> 4.3, a creeper is no crowd for the receive)
+        Scene::A5 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::KillTime, 90.0), B::Hi(M::DmgPerKill, 5.5), B::Hi(M::PathPerKill, 25.0), B::Hi(M::FacingPct, 10.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Booms, 0.0)],
         // (user decision 2026-11-23: on a lit fuse every guard steps out: nobody in the blast)
         Scene::A6 => vec![B::Hi(M::GuardsDead, 0.0), B::Hi(M::InBlast, 0.0), B::Hi(M::Booms, 0.0), B::Hi(M::PathPerKill, 1000.0)],
         Scene::A7 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 240.0), B::Hi(M::Booms, 0.0), B::Hi(M::InBlast, 0.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::FacingPct, 3.0)],
-        Scene::A8a => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 400.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 2.0)],
-        Scene::A8b => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 760.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Idle, 4800.0)],
+        // (VOX-FIGHT-POLISH2: the swordsman holds out of the skeleton's range also with a bow guard on the board: A8a idle 746 -> 15, A8b 2005 -> 0)
+        Scene::A8a => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 400.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 2.0), B::Hi(M::Idle, 100.0)],
+        Scene::A8b => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 760.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::Idle, 100.0)],
         Scene::A8c => vec![B::Hi(M::GuardsDead, 0.0), B::Hi(M::Idle, 100.0)],
         Scene::A9 => vec![B::Lo(M::Kills, 10.0), B::Hi(M::Clear, 165.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DmgPerKill, 8.0), B::Hi(M::Switches, 8.0), B::Hi(M::FacingPct, 16.0)],
         Scene::A10 => vec![B::Lo(M::Kills, 5.0), B::Hi(M::Clear, 90.0), B::Hi(M::GuardsDead, 0.0), B::Hi(M::DoorJam, 0.0), B::Hi(M::Idle, 30.0)],
