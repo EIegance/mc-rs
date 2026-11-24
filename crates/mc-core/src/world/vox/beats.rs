@@ -25,6 +25,7 @@ use super::*;
 use crate::vox_ext::beats::{self as b, Cur, Home, Pair, DEAD, K_BED, K_DOOR, K_GATE, K_HOME, K_PLAY, K_SHELTER, K_SIT, K_VISIT, K_WATCH, K_WORK};
 use crate::vox_ext::types::{act, flag};
 use super::super::ai::{LookControl, Navigation};
+use std::collections::HashMap;
 use super::super::beds::BED_OFFSETS;
 
 type Pick = (u8, (i32, i32, i32));
@@ -759,37 +760,58 @@ impl World {
         self.living_sound(e, "mob.villager.haggle", 0.6, pitch);
     }
 
+    /// VOX-LIFE F12 (audit): the friend of `e` today. The friendships of a bell are a matching (`b::match_friends`: mutual, one friend each, the lowest pair hashes first),
+    /// built the first time a villager of the bell asks and extended among the newcomers when a later one was not there yet. A villager the matching leaves without a
+    /// friend (an odd one out, a failed roll) has none today.
+    fn beat_friend_of(&mut self, cfg: &VoxConfig, e: &EntityBase, bell: [i32; 3], day: i64, own_bed: Option<[i32; 3]>) -> Option<(u64, u64, u64, Option<[i32; 3]>)> {
+        let uh = b::uuid_hash(super::rules::vox_key(e));
+        let known = self.vox.as_ref().and_then(|w| w.rt.beats.matches.get(&bell)).is_some_and(|m| m.day == day && m.seen.contains(&e.id));
+        if !known {
+            let seen = self.vox.as_ref().and_then(|w| w.rt.beats.matches.get(&bell)).filter(|m| m.day == day).map(|m| m.seen.clone()).unwrap_or_default();
+            let mut cands: Vec<(u64, u64)> = vec![(e.id, uh)];
+            let mut beds: HashMap<u64, Option<[i32; 3]>> = HashMap::from([(e.id, own_bed)]);
+            for id in self.vox_villagers_near(bell[0] as f64, bell[1] as f64, bell[2] as f64, cfg.beats_points_radius as f64, 12.0) {
+                if id == e.id || seen.contains(&id) {
+                    continue;
+                }
+                let Some(Entity::PathMob(m)) = self.entity_map.get(&id) else { continue };
+                let Some(o) = m.vil.vox.as_deref() else { continue };
+                if m.age < 0 || o.bell != Some(bell) || matches!(o.prof, Prof::Nitwit | Prof::Guard | Prof::Bandit) {
+                    continue;
+                }
+                cands.push((id, b::uuid_hash(super::rules::vox_key(&m.base))));
+                beds.insert(id, o.bed);
+            }
+            let pairs = b::match_friends(&cands, day, cfg.beats_friend_chance);
+            let uhs: HashMap<u64, u64> = cands.iter().copied().collect();
+            if let Some(v) = self.vox.as_mut() {
+                v.rt.beats.prune();
+                let m = v.rt.beats.matches.entry(bell).or_default();
+                if m.day != day {
+                    *m = Default::default();
+                    m.day = day;
+                }
+                for &(id, _) in &cands {
+                    m.seen.insert(id);
+                }
+                for (ph, x, y) in pairs {
+                    m.friend.insert(x, (y, ph, uhs[&y], beds[&y]));
+                    m.friend.insert(y, (x, ph, uhs[&x], beds[&x]));
+                }
+            }
+        }
+        self.vox.as_ref().and_then(|w| w.rt.beats.matches.get(&bell)).filter(|m| m.day == day).and_then(|m| m.friend.get(&e.id)).copied()
+    }
+
     fn beat_find_friend(&mut self, cfg: &VoxConfig, e: &EntityBase, bell: [i32; 3], day: i64, own_bed: Option<[i32; 3]>) -> Option<[i32; 3]> {
         built();
         let uh = b::uuid_hash(super::rules::vox_key(e));
-        // the best pair: its hash, the friend's uuid hash, id and bed
-        let mut best: Option<(u64, u64, u64, Option<[i32; 3]>)> = None;
-        for id in self.vox_villagers_near(bell[0] as f64, bell[1] as f64, bell[2] as f64, cfg.beats_points_radius as f64, 12.0) {
-            if id == e.id {
-                continue;
-            }
-            let Some(Entity::PathMob(m)) = self.entity_map.get(&id) else { continue };
-            let Some(o) = m.vil.vox.as_deref() else { continue };
-            if m.age < 0 || o.bell != Some(bell) || matches!(o.prof, Prof::Nitwit | Prof::Guard | Prof::Bandit) {
-                continue;
-            }
-            let ouh = b::uuid_hash(super::rules::vox_key(&m.base));
-            let ph = b::pair_hash(uh, ouh);
-            if best.is_none_or(|x| ph < x.0) {
-                best = Some((ph, ouh, id, o.bed));
-            }
-        }
         let mut pair = None;
-        let spot = match best {
-            Some((ph, ouh, oid, obed)) => {
-                let ph = b::mix(ph, day as u64);
-                if (ph >> 7) % 100 < cfg.beats_friend_chance as u64 {
-                    let lead = (uh, e.id) < (ouh, oid);
-                    pair = Some(Pair { day, ph, lead, home: if lead { own_bed } else { obed } });
-                    self.beat_area_spot(bell, ph, 2, 3)
-                } else {
-                    None
-                }
+        let spot = match self.beat_friend_of(cfg, e, bell, day, own_bed) {
+            Some((oid, ph, ouh, obed)) => {
+                let lead = (uh, e.id) < (ouh, oid);
+                pair = Some(Pair { day, ph, lead, home: if lead { own_bed } else { obed } });
+                self.beat_area_spot(bell, ph, 2, 3)
             }
             None => None,
         };

@@ -95,6 +95,11 @@ pub struct VoxWalk {
     pub seen: i64,
     /// No new path search before this world time (a failed search backs off 20 ticks).
     pub retry: i64,
+    /// VOX-LIFE F10: the failed path searches in a row (each doubles the back-off; the 4th gives the target up), the world time of the last search, and when the walker
+    /// first stood at the end of its path within 2 blocks of the target (0: not).
+    pub fails: u8,
+    pub searched: i64,
+    pub near_since: i64,
     pub gave_up: bool,
     /// AI-1: a path of this walk is running (a walk keeps it until it ends or the walker stops moving), and where the walker stood at the last check.
     pub has_path: bool,

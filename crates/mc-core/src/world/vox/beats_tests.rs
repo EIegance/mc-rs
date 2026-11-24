@@ -240,6 +240,65 @@ fn friends_stand_together_at_one_spot_by_the_bell() {
     assert!(vox_of(&w, a).flags & flag::MET != 0 && vox_of(&w, b).flags & flag::MET != 0);
 }
 
+/// VOX-LIFE F12: the old rule (the lowest pair hash from my side only) made some villagers the "friend" of several others; the matching is mutual and bounded.
+#[test]
+fn friendship_is_mutual_and_bounded_to_one_friend() {
+    use crate::vox_ext::beats as b;
+    let cands: Vec<(u64, u64)> = (1..=41u64).map(|id| (id, b::uuid_hash((id as i64 * 7919, 13)))).collect();
+    // (the old rule: each one's lowest pair hash; count how many name the same villager)
+    let mut named = std::collections::HashMap::new();
+    for &(ia, ua) in &cands {
+        let best = cands.iter().filter(|c| c.0 != ia).min_by_key(|c| b::pair_hash(ua, c.1)).expect("others").0;
+        *named.entry(best).or_insert(0) += 1;
+    }
+    assert!(named.values().any(|&n| n > 1), "the one-sided rule has a popular villager");
+    for chance in [100, 60, 20] {
+        for day in 0..30 {
+            let pairs = b::match_friends(&cands, day, chance);
+            let mut count = std::collections::HashMap::new();
+            for &(_, x, y) in &pairs {
+                assert_ne!(x, y);
+                *count.entry(x).or_insert(0) += 1;
+                *count.entry(y).or_insert(0) += 1;
+            }
+            assert!(count.values().all(|&n| n == 1), "at most one friend each (chance {chance}, day {day}): {pairs:?}");
+            if chance == 100 {
+                assert_eq!(pairs.len(), 20, "41 villagers: 20 pairs and one odd one out");
+            }
+            // stable: the order the villagers are listed in does not matter
+            let mut rev = cands.clone();
+            rev.reverse();
+            assert_eq!(pairs, b::match_friends(&rev, day, chance));
+        }
+    }
+    assert!(b::match_friends(&cands, 3, 0).is_empty());
+    assert!(b::match_friends(&cands[..1], 3, 100).is_empty());
+    assert!(b::match_friends(&[], 3, 100).is_empty());
+}
+
+/// VOX-LIFE F12 in the world: six villagers of a bell, a player near: everybody has a friend, the friend names it back, and each pair stands at its own spot.
+#[test]
+fn friends_at_the_bell_are_mutual_pairs_in_the_world() {
+    let mut w = flat(VoxConfig { beats_friend_chance: 100, needs_social_villagers: 1, parts: crate::vox_ext::VoxParts { work: false, ..Default::default() }, ..cfg0() });
+    bell(&mut w, 0, 0);
+    let ids: Vec<u64> = [(9.5, 0.5), (-9.5, 2.5), (0.5, 9.5), (2.5, -9.5), (8.5, 8.5), (-8.5, -8.5)].iter().map(|&(x, z)| spawn(&mut w, x, z, VoxVillager::fresh(0))).collect();
+    player(&mut w, 0.5, 0.5);
+    run(&mut w, 8800, 1800);
+    let rt = &w.vox.as_ref().unwrap().rt.beats;
+    let m = rt.matches.get(&[0, 61, 0]).expect("the bell's friendships");
+    assert_eq!(m.friend.len(), 6, "{m:?}");
+    for (&x, f) in &m.friend {
+        assert_eq!(m.friend.get(&f.0).map(|g| g.0), Some(x), "{x} names {} who does not name it back", f.0);
+    }
+    let mut by_spot: std::collections::HashMap<[i32; 3], u32> = std::collections::HashMap::new();
+    for id in &ids {
+        if let Some(s) = rt.friends.get(id).and_then(|f| f.1) {
+            *by_spot.entry(s).or_insert(0) += 1;
+        }
+    }
+    assert!(by_spot.values().all(|&n| n <= 2), "a spot holds a pair at most: {by_spot:?}");
+}
+
 #[test]
 fn a_lone_villager_has_no_friend_and_loiters_as_before() {
     let mut w = flat(VoxConfig { beats_friend_chance: 100, ..cfg0() });
