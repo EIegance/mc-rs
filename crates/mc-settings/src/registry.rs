@@ -346,7 +346,7 @@ pub static SETTINGS: &[Setting] = &[
     tog("light_shafts", Atmosphere, "Light Shafts", "off", Live)
         .vk()
         .env(&["MC_GFX_LIGHT_SHAFTS"])
-        .hint("Rays of sunlight and moonlight fan out from the sun or the moon past trees and hills (Vulkan only); a biome's haze colour tints them.")
+        .hint("Rays of light fan out from the sun or the moon past trees and hills (Vulkan only).")
         .at(U::Graphics, "Atmosphere").cost(C::LowCost),
     // ---- Video > Fog, Sky & Clouds (one page: the fog rows, then the sky and the clouds) ----
     choice("fog_mode", FogSkyClouds, "Fog Mode", FOG_MODES, "vanilla", Live)

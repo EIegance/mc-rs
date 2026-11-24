@@ -58,6 +58,9 @@ mod tests {
     }
 }
 
+/// ATM-7: the camera's projection and model-view, the world direction of the light, its colour and its strength (`shafts_frame`).
+pub type ShaftView<'a> = (&'a [f32; 16], &'a [f32; 16], [f32; 3], [f32; 3], f32);
+
 #[cfg(feature = "vulkan")]
 mod real {
     use super::*;
@@ -480,7 +483,7 @@ mod real {
     /// ATM-7 (not vanilla): the light shafts of the frame being drawn, queued at this point of the GL stream: `view` is the camera's projection and
     /// model-view, the world direction of the light, its colour and its strength (0..1). Returns whether anything will be drawn (the light is in front of
     /// the camera and near the picture, and not too faint); `None` or a light that does not show clears the frame's request.
-    pub fn shafts_frame(view: Option<(&[f32; 16], &[f32; 16], [f32; 3], [f32; 3], f32)>) -> bool {
+    pub fn shafts_frame(view: Option<super::ShaftView<'_>>) -> bool {
         let params = view.and_then(|(proj, mv, dir, color, strength)| render_vk::post::shafts::frame(proj, mv, dir, color, strength));
         render_vk::emu::world_target::shafts_frame(params);
         params.is_some()
@@ -1321,7 +1324,7 @@ mod none {
     pub fn world_begin(_percent: u8, _aa: crate::aa_options::AaOption, _taau: bool, _shafts: bool) {}
 
     /// No Vulkan in this build: no light shafts.
-    pub fn shafts_frame(_view: Option<(&[f32; 16], &[f32; 16], [f32; 3], [f32; 3], f32)>) -> bool {
+    pub fn shafts_frame(_view: Option<super::ShaftView<'_>>) -> bool {
         false
     }
 

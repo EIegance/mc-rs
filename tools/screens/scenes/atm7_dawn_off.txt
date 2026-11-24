@@ -3,6 +3,7 @@
 golden=explore
 rustonly=1
 env.MC_GFX_RENDERER=vulkan
+env.MC_SCENE_DAY_TIME=23700
 env.MC_GFX_LIGHT_SHAFTS=off
 seed=13
 x=60.5
