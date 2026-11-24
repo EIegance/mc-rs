@@ -664,6 +664,34 @@ mod live {
         }
     }
 
+    /// What a server that said nothing (or not "Done") is doing: its exit status, its state and the load on the machine, and the thread dump the
+    /// JVM prints on SIGQUIT (read for 3 s), with every line it wrote.
+    fn diagnose(o: &mut Original, seen: &mut Vec<String>) -> String {
+        let pid = o.0.id();
+        let status = o.0.try_wait();
+        let mut out = format!("pid {pid}, exit status {status:?}");
+        if cfg!(unix) {
+            for f in [format!("/proc/{pid}/stat"), "/proc/loadavg".to_string(), "/proc/meminfo".to_string()] {
+                let text = std::fs::read_to_string(&f).unwrap_or_default();
+                out += &format!("\n{f}: {}", text.lines().take(3).collect::<Vec<_>>().join(" | "));
+            }
+            let _ = Command::new("kill").args(["-QUIT", &pid.to_string()]).status();
+        }
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(3) {
+            match o.1.recv_timeout(Duration::from_millis(100)) {
+                Ok(line) => seen.push(line),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(_) => break,
+            }
+        }
+        out += &format!("\noutput ({} lines, first 15 and last 60):", seen.len());
+        for l in seen.iter().take(15).chain(seen.iter().skip(15).skip(seen.len().saturating_sub(75))) {
+            out += &format!("\n  {l}");
+        }
+        out
+    }
+
     /// How a start of the original ended.
     enum Started {
         Ready(Original),
@@ -744,11 +772,11 @@ mod live {
                 }
             }
             budget.charge();
-            assert!(
-                !budget.left.is_zero() && start.elapsed() < Budget::HARD_CAP,
-                "the original server did not get ready (last output: {:?})",
-                &seen[seen.len().saturating_sub(5)..]
-            );
+            if budget.left.is_zero() || start.elapsed() >= Budget::HARD_CAP {
+                let mut o = o;
+                let why = diagnose(&mut o, &mut seen);
+                panic!("the original server did not get ready after {:?} wall time: {why}", start.elapsed());
+            }
         }
     }
 
