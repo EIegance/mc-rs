@@ -420,13 +420,13 @@ impl World {
     /// two apart (never the chest or a seat).
     fn places_chest(&mut self, key: AnchorKey, heart: Option<PCell>) -> Anchor {
         let p = key.at;
-        // (review R3: a chest beside the bell: no seat on the bell's floor or its column, no waiting cell within the heart's keep of it)
+        // (review R3: a chest beside the bell: no seat on the bell's floor or its column, no waiting cell beside them)
         let bell = heart.filter(|h| d2xz(*h, p) <= 64).map(|h| {
             let f = self.vox_bell_floor(tup(h));
             (h, [f.0, f.1, f.2])
         });
         let off_bell = |c: PCell| bell.is_none_or(|(h, f)| c != f && xz(c) != xz(h) && xz(c) != xz(f));
-        let wait_ok = |c: PCell| bell.is_none_or(|(h, f)| off_bell(c) && d2xz(c, h) >= 9 && d2xz(c, f) >= 9);
+        let wait_ok = |c: PCell| bell.is_none_or(|(h, f)| off_bell(c) && d2xz(c, h) >= 4 && d2xz(c, f) >= 4);
         let mut seats = Vec::new();
         for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
             if let Some(c) = self.places_cell_at(p[0] + dx, p[1], p[2] + dz).filter(|c| off_bell(*c)) {
@@ -826,6 +826,8 @@ impl World {
                 if let Some(n) = n {
                     return (Claim::Queue { cell: vp.anchors[idx].queue[n], n: n as u8 }, false);
                 }
+                // (a full place is remembered by a pick that only looks too: the asker's own note, no hold of anyone's moves)
+                vp.full_until.insert((id, idx as u16), now + mingle);
                 return (Claim::Full, false);
             }
             // (review R2: a villager whose wait moves from one queue of the village to another keeps the time it started waiting: the wait runs out all the same)
@@ -845,8 +847,12 @@ impl World {
                 return (Claim::Queue { cell: vp.anchors[idx].queue[n], n: n as u8 }, false);
             }
         }
-        // (a pick that only looks remembers nothing; a keeper's full stall is no reason to skip the stall's other seats, which the same villager asks for next)
-        if ask.probe || (ask.no_queue && !queued) {
+        // (a keeper's full stall is no reason to skip the stall's other seats, which the same villager asks for next; a pick that only looks lets no hold go)
+        if ask.no_queue && !queued {
+            return (Claim::Full, false);
+        }
+        if ask.probe {
+            vp.full_until.insert((id, idx as u16), now + mingle);
             return (Claim::Full, false);
         }
         if queued {

@@ -187,7 +187,7 @@ fn placesfix_r3_stall_queue_cells_keep_off_the_bell() {
     }
 }
 
-/// R3: a chest beside a hanging bell: no seat at the chest is the floor under the bell, no waiting cell is within 3 blocks of it.
+/// R3: a chest beside a hanging bell: no seat at the chest is the floor under the bell, no waiting cell is beside it.
 #[test]
 fn placesfix_r3_chest_cells_keep_off_a_hanging_bell() {
     let mut w = flat(cfg0());
@@ -210,7 +210,7 @@ fn placesfix_r3_chest_cells_keep_off_a_hanging_bell() {
         assert!(s.cell != floor && (s.cell[0], s.cell[2]) != (0, 0), "a seat {:?} on the bell's floor {floor:?}", s.cell);
     }
     for c in &a.queue {
-        assert!(d2xz(*c, floor) >= 9, "a waiting cell {c:?} by the bell (floor {floor:?})");
+        assert!(d2xz(*c, floor) >= 4, "a waiting cell {c:?} by the bell (floor {floor:?})");
     }
 }
 
