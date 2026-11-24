@@ -405,10 +405,6 @@ impl World {
         nav_flag: &mut i32,
         nav_cooldown: &mut i32,
     ) -> Option<u64> {
-        // (VOX-FIGHT-POLISH: off the ground no search finds a path - vanilla `canNavigate` - so no verdict: the pick waits for the ground)
-        if !self.vox_may_search(e, l, nav) {
-            return None;
-        }
         let kit = self.vox_menace_shoots_creepers(ax);
         // (VOX-FIGHT-RB23: a guard on no board yet - the monsters came since the last scan - has the boards built now, once a tick at most)
         if ab::on(ab::BOARD) && self.vox_board_of(e.id).is_none() && self.vox.as_ref().is_some_and(|v| v.rt.combat.boards_at != self.time) {
@@ -507,7 +503,8 @@ impl World {
         };
         let Some(v) = self.vox.as_mut() else { return };
         v.rt.combat.searches += 1;
-        if flag == 2 && dist >= UNREACH_MIN_DIST {
+        // (VOX-FIGHT-POLISH: off the ground no search finds a path - vanilla `canNavigate` - so a failed one says nothing about the way: no verdict)
+        if flag == 2 && dist >= UNREACH_MIN_DIST && (e.on_ground || !ab::on(ab::AIR)) {
             let u = &mut v.rt.combat.unreach;
             if u.len() > 256 {
                 u.retain(|_, c| c.0 > now);
