@@ -1064,8 +1064,9 @@ impl Chunk {
         self.ext.as_ref().and_then(|e| e.sections().filter(|&(sy, _)| sy >= 16).map(|(sy, _)| sy << 4).max()).map_or(core, |h| h.max(core))
     }
 
-    /// `offset_y` of the highest section in any band.
-    pub(crate) fn highest_offset_all(&self) -> i32 {
+    /// `offset_y` of the highest section in any band (in a tall world the high band's, where a mountain reaches over y 256; `highest_section_offset`
+    /// sees the core band only).
+    pub fn highest_offset_all(&self) -> i32 {
         let core = self.highest_section_offset();
         self.ext.as_ref().and_then(|e| e.highest_high_offset()).map_or(core, |h| h.max(core))
     }
@@ -2029,6 +2030,21 @@ fn create_from_nbt(nbt: &mut NbtCompound, has_sky_light: bool, ticks: &mut Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LOD-VERTICAL-HOLES: the top of a tall world's column is the high band's highest non-empty section, not the core band's (the LOD cover mask
+    /// waits for every row up to it); a vanilla chunk and a tall one with an empty high band answer the core's.
+    #[test]
+    fn the_highest_offset_of_all_bands_reaches_into_the_high_band() {
+        let mut c = Chunk::empty(0, 0);
+        c.set_block(1, 70, 2, 1, 0, true);
+        assert_eq!((c.highest_section_offset(), c.highest_offset_all()), (64, 64), "vanilla bounds: the core");
+        c.adopt_bounds(WorldBounds::TALL);
+        assert_eq!(c.highest_offset_all(), 64, "an empty high band adds nothing");
+        c.set_block(1, 300, 2, 1, 0, true);
+        assert_eq!(c.highest_section_offset(), 64, "the core band alone");
+        assert_eq!(c.highest_offset_all(), 288, "the peak's section in the high band");
+        assert_eq!(c.highest_offset_all() >> 4, 18);
+    }
 
     /// Slice M0 (`MC_MEMSTAT`): the byte account of a section: the block array and the dense nibble arrays, nothing for the uniform ones.
     #[test]
