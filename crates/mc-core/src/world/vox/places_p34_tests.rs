@@ -286,8 +286,9 @@ fn hurt_villager_goes_home() {
     let bed = (24, 61, 10);
     let r = gather_pick(&mut w, ids[0], Activity::Gather, |v| v.flags |= flag::HURT_NOW);
     assert_eq!(r, (PHASE_EVENT, bed), "to its bed, not to the gathering");
+    // (review R1: the meal is eaten at home, the meal phase at the bed)
     let r = gather_pick(&mut w, ids[0], Activity::Meal, |v| v.flags |= flag::HURT_NOW);
-    assert_eq!(r, (PHASE_EVENT, bed));
+    assert_eq!(r, (super::super::schedule::PHASE_MEAL, bed));
     // the flag follows the health (every 20 ticks)
     if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&ids[1]) {
         m.living.health = m.living.max_health * 0.25;
