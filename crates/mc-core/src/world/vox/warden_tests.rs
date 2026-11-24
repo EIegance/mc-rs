@@ -11,6 +11,7 @@ use super::walk_tests::{at, dist, vox_of};
 use super::warden::{self, Warden};
 use super::*;
 use crate::vox_ext::types::flag;
+use std::sync::Arc;
 
 // ---------------------------------------------------------------- the pure rules
 
@@ -559,4 +560,69 @@ fn the_pose_is_the_fighting_arms_bit_and_ends_with_the_pose() {
     assert!(vox_of(&w, g).flags & flag::FIGHTING_NOW != 0, "the arms are up");
     run(&mut w, NIGHT + 20, 60);
     assert!(vox_of(&w, g).flags & flag::FIGHTING_NOW == 0, "down again");
+}
+
+// ---------------------------------------------------------------- review 1124 lows
+
+fn vox_guard_mut(w: &mut World, id: u64, f: impl FnOnce(&mut VoxVillager)) {
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+        f(Arc::make_mut(m.vil.vox.as_mut().unwrap()));
+    }
+}
+
+#[test]
+fn a_patrol_guard_and_a_squad_guard_are_not_taken_for_a_door() {
+    let (mut w, gs, _kids) = setup(3, 1);
+    Arc::make_mut(&mut w.vox.as_mut().unwrap().cfg).parts.patrols = true;
+    // the nearest guard is out with a night patrol, the next one is in a patrol squad's book
+    vox_guard_mut(&mut w, gs[0], |v| {
+        let g = v.guard.as_mut().unwrap();
+        g.patrol = 1;
+        g.garrison = false;
+    });
+    w.vox.as_mut().unwrap().rt.assign.insert(gs[1], 99);
+    ring(&mut w, NIGHT + 600);
+    scan_at(&mut w, NIGHT);
+    let p = posts(&w);
+    assert_eq!(p.len(), 1, "{p:?}");
+    assert_eq!(p[0].guard, gs[2], "the patrol guard and the squad guard are left alone");
+}
+
+#[test]
+fn a_guard_that_gave_up_a_door_is_not_picked_for_it_again_until_the_alarm_ends() {
+    let (mut w, gs, _kids) = setup(3, 1);
+    ring(&mut w, NIGHT + 600);
+    w.vox.as_mut().unwrap().rt.warden.gave_up.push((1, gs[0], [19, 61, 0]));
+    scan_at(&mut w, NIGHT);
+    let p = posts(&w);
+    assert_eq!(p.len(), 1);
+    assert_eq!(p[0].guard, gs[1], "the next nearest guard, not the one that gave up");
+    // the alarm ends: the book is cleared
+    scan_at(&mut w, NIGHT + 600);
+    assert!(w.vox.as_ref().unwrap().rt.warden.gave_up.is_empty());
+}
+
+#[test]
+fn switching_the_guards_part_off_clears_the_posts() {
+    let (mut w, _gs, _kids) = setup(3, 1);
+    ring(&mut w, NIGHT + 600);
+    scan_at(&mut w, NIGHT);
+    assert_eq!(posts(&w).len(), 1);
+    Arc::make_mut(&mut w.vox.as_mut().unwrap().cfg).parts.guards = false;
+    scan_at(&mut w, NIGHT + 10);
+    assert!(posts(&w).is_empty(), "no stale post to come back with the part");
+}
+
+#[test]
+fn a_stand_nobody_is_called_to_gets_its_one_try_and_is_not_scanned_again() {
+    // no villager near the monster: the stand is marked done, so it does not hold one of the four places any more
+    let (mut w, leader, _z, _gs) = stand_scene(false);
+    w.vox_rally_tick();
+    assert_eq!(w.vox.as_ref().unwrap().rt.rally.done.get(&leader).copied(), Some(1000), "one try per stand");
+    assert!(joined(&w).is_empty());
+    // a villager walking up later does not start a rally for the same stand
+    villager_at(&mut w, 6.5, 2.5, false, [9, 61, 9]);
+    w.time = 1010;
+    w.vox_rally_tick();
+    assert!(joined(&w).is_empty());
 }

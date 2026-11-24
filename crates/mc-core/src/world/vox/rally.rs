@@ -201,6 +201,7 @@ impl World {
             let (Some(lm), Some(tm)) = (self.vox_rally_mob(lid), self.vox_rally_mob(t.target)) else { continue };
             // (an archer stands against a creeper: nobody is called to stand two blocks from it, inside its blast)
             if tm.kind == MobKind::Creeper {
+                self.vox_rally_tried(lid, t.since);
                 continue;
             }
             let lpos = [lm.base.x, lm.base.y, lm.base.z];
@@ -225,7 +226,9 @@ impl World {
                     near_villager = true;
                 }
             });
+            // (one try per stand: a stand nobody is called to is not scanned again every 10 ticks, and does not hold a place of the four)
             if !near_villager {
+                self.vox_rally_tried(lid, t.since);
                 continue;
             }
             cands.retain(|c| self.vox_warden_free(c.0));
@@ -242,12 +245,19 @@ impl World {
                 }
                 n += 1;
             }
+            self.vox_rally_tried(lid, t.since);
             if n > 0 {
                 if let Some(vox) = self.vox.as_mut() {
-                    vox.rt.rally.done.insert(lid, t.since);
                     vox.rt.rally.rallied += n;
                 }
             }
+        }
+    }
+
+    /// The stand of leader `lid` that began at `since` had its one try.
+    fn vox_rally_tried(&mut self, lid: u64, since: i64) {
+        if let Some(vox) = self.vox.as_mut() {
+            vox.rt.rally.done.insert(lid, since);
         }
     }
 

@@ -72,6 +72,8 @@ pub struct WardenRt {
     pub posts: Vec<Warden>,
     /// `(village id, door)` whose post ended because no monster came near: no new post there until one does (or the alarm ends).
     pub quiet: Vec<(i32, [i32; 3])>,
+    /// `(village id, guard, door)` whose walk back to the door was given up: that guard is not picked for that door again until the village's alarm ends.
+    pub gave_up: Vec<(i32, u64, [i32; 3])>,
     /// What the tests read: wardens set so far.
     pub set: u64,
 }
@@ -131,7 +133,18 @@ impl World {
             return;
         }
         let Some(vox) = self.vox.as_ref() else { return };
-        if !vox.cfg.parts.guards || vox.rt.warden.off || (vox.rt.alarm.is_empty() && vox.rt.warden.posts.is_empty()) {
+        if !vox.cfg.parts.guards {
+            // (the posts of a switched-off part do not come back with it in the middle of an alarm)
+            if let Some(vox) = self.vox.as_mut() {
+                if !vox.rt.warden.posts.is_empty() || !vox.rt.warden.quiet.is_empty() || !vox.rt.warden.gave_up.is_empty() {
+                    vox.rt.warden.posts.clear();
+                    vox.rt.warden.quiet.clear();
+                    vox.rt.warden.gave_up.clear();
+                }
+            }
+            return;
+        }
+        if vox.rt.warden.off || (vox.rt.alarm.is_empty() && vox.rt.warden.posts.is_empty()) {
             return;
         }
         let cfg = vox.cfg.clone();
@@ -147,6 +160,7 @@ impl World {
         if let Some(vox) = self.vox.as_mut() {
             vox.rt.warden.posts.retain(|w| ringing.contains(&w.vid));
             vox.rt.warden.quiet.retain(|(v, _)| ringing.contains(v));
+            vox.rt.warden.gave_up.retain(|(v, _, _)| ringing.contains(v));
         }
         for (a, vid, ring, c, r) in vils {
             if ring && self.is_chunk_loaded_at(c.0 >> 4, c.2 >> 4) {
@@ -157,7 +171,9 @@ impl World {
 
     /// One look at the ringing village `vid` (arena index `a`).
     fn vox_warden_village(&mut self, cfg: &VoxConfig, a: usize, vid: i32, c: (i32, i32, i32), r: i32, now: i64) {
-        let scan = self.vox_warden_scan(cfg, c, r);
+        let ri = self.vox_rec_of_arena(a);
+        let scan = self.vox_warden_scan(cfg, ri, c, r);
+        let gave_up: Vec<(u64, [i32; 3])> = self.vox.as_ref().map(|v| v.rt.warden.gave_up.iter().filter(|g| g.0 == vid).map(|g| (g.1, g.2)).collect()).unwrap_or_default();
         let doors: Vec<([i32; 3], (i32, i32))> = self.villages.arena[a]
             .doors
             .iter()
@@ -219,7 +235,8 @@ impl World {
             if count >= max {
                 break;
             }
-            let free: Vec<(u64, [f64; 3])> = scan.guards.iter().filter(|g| g.2 && !taken.contains(&g.0) && self.vox_warden_free(g.0)).map(|g| (g.0, g.1)).collect();
+            let free: Vec<(u64, [f64; 3])> =
+                scan.guards.iter().filter(|g| g.2 && !taken.contains(&g.0) && !gave_up.contains(&(g.0, door)) && self.vox_warden_free(g.0)).map(|g| (g.0, g.1)).collect();
             // (no free guard within range of this door: a farther house may still have one)
             let Some(guard) = pick_guard(&free, door) else { continue };
             let Some((cell, alt)) = self.vox_warden_cells(door, off) else { continue };
@@ -234,7 +251,8 @@ impl World {
     }
 
     /// The villagers (children, on-duty guards) and monsters around a village (centre `c`, radius `r`).
-    fn vox_warden_scan(&self, cfg: &VoxConfig, c: (i32, i32, i32), r: i32) -> Scan {
+    /// `ri`: the VOX record of the village: only its own guards count, and no patrol (a night patrol is out on its own errand).
+    fn vox_warden_scan(&self, cfg: &VoxConfig, ri: Option<usize>, c: (i32, i32, i32), r: i32) -> Scan {
         let (cx, cy, cz) = (f64::from(c.0), f64::from(c.1), f64::from(c.2));
         let lim = f64::from(r.max(16)) + 16.0;
         let rr = lim + 8.0;
@@ -248,7 +266,10 @@ impl World {
             let p = [m.base.x, m.base.y, m.base.z];
             if m.age < 0 {
                 s.children.push(p);
-            } else if horiz((p[0], p[2]), (cx, cz)) <= lim && m.vil.vox.as_deref().is_some_and(|v| on_duty_guard(cfg, v)) {
+            } else if horiz((p[0], p[2]), (cx, cz)) <= lim && m.vil.vox.as_deref().is_some_and(|v| on_duty_guard(cfg, v) && !self.vox_out_on_patrol(cfg, v))
+                && ri.is_some()
+                && self.vox_rec_of_villager(&m.vil) == ri
+            {
                 s.guards.push((id, p, m.mob.attack_target.is_none()));
             }
         });
@@ -266,6 +287,7 @@ impl World {
         let Some(vox) = self.vox.as_ref() else { return false };
         let now = self.time;
         !vox.rt.warden.posts.iter().any(|w| w.guard == id)
+            && !vox.rt.assign.contains_key(&id)
             && !vox.rt.rally.joined.contains_key(&id)
             && !vox.rt.tactics.fights.get(&id).is_some_and(|t| t.stance.pins())
             && !vox.rt.tactics.fights.get(&id).and_then(|f| f.back).is_some_and(|(_, until)| until > now)
@@ -347,7 +369,14 @@ impl World {
         }
         let to = (cc.0, f64::from(c[1]), cc.1);
         if !self.vox_walk_to(e, l, nav, to, super::guards::COMBAT_SPEED, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
-            // no way back to the door: the plain fight, and no post
+            // no way back to the door: the plain fight, and no post (and not that door again for this guard while the alarm rings)
+            if let Some(vox) = self.vox.as_mut() {
+                if let Some(w) = vox.rt.warden.posts.iter().find(|p| p.guard == e.id).copied() {
+                    if !vox.rt.warden.gave_up.contains(&(w.vid, e.id, w.door)) {
+                        vox.rt.warden.gave_up.push((w.vid, e.id, w.door));
+                    }
+                }
+            }
             self.vox_warden_release(e.id);
             return false;
         }
