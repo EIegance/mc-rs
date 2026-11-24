@@ -114,7 +114,7 @@ impl World {
             let cst = self.vox_child_st(&cfg, (tod + rules::offset_of(rules::vox_key(e), cfg.schedule_offset)).rem_euclid(24000));
             // K1 (audit 2026-11-18): a child joins the village's events (the puddles at the bell, the feast, the vigil) and goes to bed at the siege alarm; a birth pick
             // (an adult's) is not for a child
-            if let Some(r) = self.vox_events_pick(&cfg, v, ax, tod) {
+            if let Some(r) = self.vox_events_pick(&cfg, e, v, ax, tod) {
                 if matches!(r.0, PHASE_EVENT | PHASE_SLEEP) && !(r.0 == PHASE_EVENT && self.vox_unreach_mask(e.id) & unreach::bit(unreach::EVENT) != 0) {
                     return r;
                 }
@@ -173,7 +173,7 @@ impl World {
 
     /// The plain pick of an activity of the day's schedule (before the beats and duties).
     #[allow(clippy::too_many_arguments)]
-    fn vox_activity_pick(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, ax: &AnimalCtx, act: Activity, blocked: u8, none: (u8, (i32, i32, i32))) -> (u8, (i32, i32, i32)) {
+    pub(super) fn vox_activity_pick(&mut self, cfg: &VoxConfig, e: &EntityBase, v: &VoxVillager, ax: &AnimalCtx, act: Activity, blocked: u8, none: (u8, (i32, i32, i32))) -> (u8, (i32, i32, i32)) {
         let pos = |p: [i32; 3]| (p[0], p[1], p[2]);
         let meet = |ax: &AnimalCtx| -> Option<(i32, i32, i32)> {
             if let Some(b) = v.bell {
@@ -182,6 +182,15 @@ impl World {
             (ax.vil.home_radius >= 0.0).then_some(ax.vil.home)
         };
         let reach = |kind: u8, r: (u8, (i32, i32, i32))| if blocked & unreach::bit(kind) != 0 { none } else { r };
+        // VOX places P4 (user: gatherings are attended "most, by need"): the hurt go home, the villager with urgent work keeps at it (`attend.rs`)
+        if matches!(act, Activity::Meal | Activity::Gather) {
+            let kind = if act == Activity::Meal { super::attend::Gathering::Meal } else { super::attend::Gathering::Gather };
+            match self.vox_attend(cfg, e, v, kind) {
+                Some(super::attend::Away::Home) => return v.bed.filter(|_| blocked & unreach::bit(unreach::EVENT) == 0).map_or(none, |b| (PHASE_EVENT, pos(b))),
+                Some(super::attend::Away::Busy) => return self.vox_activity_pick(cfg, e, v, ax, Activity::Work, blocked, none),
+                None => {}
+            }
+        }
         match act {
             Activity::Wander => none,
             Activity::Sleep if v.flags & flag::WOKEN != 0 => none,
@@ -256,7 +265,7 @@ impl World {
             }
         }
         if cfg.parts.village_life {
-            if let Some(r) = self.vox_events_pick(cfg, v, ax, tod) {
+            if let Some(r) = self.vox_events_pick(cfg, e, v, ax, tod) {
                 // (P2-7: a show walk that was given up is not asked for again until its wait is over)
                 if !(r.0 == PHASE_EVENT && self.vox_unreach_mask(e.id) & unreach::bit(unreach::EVENT) != 0) {
                     return Some(r);
@@ -362,7 +371,8 @@ impl World {
                     _ => None,
                 },
             },
-            PHASE_PATROL | PHASE_SUPPORT | PHASE_MUSTER | PHASE_EVENT | PHASE_PEN | PHASE_POST | PHASE_DELIVER | PHASE_FARM | PHASE_FISH | PHASE_REPAIR | PHASE_ALERT => Some(t),
+            PHASE_EVENT => self.vox_event_goto(e, ax, t),
+            PHASE_PATROL | PHASE_SUPPORT | PHASE_MUSTER | PHASE_PEN | PHASE_POST | PHASE_DELIVER | PHASE_FARM | PHASE_FISH | PHASE_REPAIR | PHASE_ALERT => Some(t),
             PHASE_SLEEP => Some(self.vox_approach(t)),
             PHASE_BEAT => self.vox_beat_goto(e, ax, t),
             // (a work, a claim or a gear visit: the owner's cell beside the station, nearest to the walker)
@@ -506,8 +516,11 @@ impl World {
             } else if let Some((held, _)) = self.place_of(e.id) {
                 // (a queued villager may now have a seat, a villager an owner sent away takes another one; the chest has its own tick. A pick that another phase's goal
                 // overrode may have claimed a seat of its own kind meanwhile, the gather's heart seat: that is not this goal's place, it claims its own again)
+                let own_bell = ax.vil.vox.as_deref().and_then(|v| v.bell).is_some_and(|b| (b[0], b[1], b[2]) == *target);
                 let mine = match *phase {
                     PHASE_GATHER | PHASE_MEAL => held.kind == Kind::Ring,
+                    // (VOX places P3: the show's seat at the own bell: the heart, the rope, the wedding pair's front, the ring of a village with no area)
+                    PHASE_EVENT => own_bell && matches!(held.kind, Kind::Heart | Kind::Rope | Kind::Front | Kind::Ring),
                     PHASE_BEAT => matches!(held.kind, Kind::Station | Kind::Spot | Kind::Door | Kind::BedFoot),
                     PHASE_WORK | PHASE_CLAIM | PHASE_GEAR => held.kind == Kind::Station,
                     _ => true,
@@ -518,9 +531,17 @@ impl World {
                     _ => self.vox_goto(&*e, &*ax, *phase, *target),
                 };
                 // (only the phases whose `goto` is the seat: the chest and the delivery keep their own state in the goal's fields)
-                if let Some(c) = moved.filter(|c| c != goto && matches!(*phase, PHASE_WORK | PHASE_CLAIM | PHASE_GEAR | PHASE_BEAT | PHASE_GATHER | PHASE_MEAL)) {
+                if let Some(c) = moved.filter(|c| c != goto && matches!(*phase, PHASE_WORK | PHASE_CLAIM | PHASE_GEAR | PHASE_BEAT | PHASE_GATHER | PHASE_MEAL | PHASE_EVENT)) {
                     *goto = c;
                     *repath = 0;
+                    *crop = None;
+                }
+            } else if *phase == PHASE_EVENT {
+                // (the seat of a show that the owner took, or that ran out: another one, or the villager stands where it is)
+                if let Some(c) = self.vox_goto(&*e, &*ax, *phase, *target).filter(|c| c != goto) {
+                    *goto = c;
+                    *repath = 0;
+                    *crop = None;
                 }
             }
         }
@@ -531,7 +552,12 @@ impl World {
             return;
         }
         // (VOX-BELL-SPREAD, audit F4: a gathering or a meal looks at its own cell's side, not at the bell block)
-        let face = if matches!(*phase, PHASE_GATHER | PHASE_MEAL) { *goto } else { *target };
+        let face = match *phase {
+            PHASE_GATHER | PHASE_MEAL => *goto,
+            // (VOX places P3: a show on a seat looks where the seat says, `events.rs` `vox_event_tick` keeps it in `crop`)
+            PHASE_EVENT if *goto != *target => (*crop).unwrap_or(*goto),
+            _ => *target,
+        };
         self.vox_intent_tick(e, nav, look, ax, *phase, face);
         let (tx, ty, tz) = *target;
         match *phase {
@@ -548,7 +574,7 @@ impl World {
                 return;
             }
             PHASE_EVENT => {
-                self.vox_event_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
+                self.vox_event_tick(&cfg, e, l, nav, ax, (tx, ty, tz), *goto, crop, repath);
                 return;
             }
             PHASE_PEN => {
@@ -568,7 +594,11 @@ impl World {
                 return;
             }
             PHASE_PLAZA => {
-                self.vox_plaza_tick(&cfg, e, l, nav, look, ax, (tx, ty, tz), crop, repath);
+                // (VOX places P4: a triggered move to the next seat along: the goal goes on with the new seat)
+                if let Some(c) = self.vox_plaza_tick(&cfg, e, l, nav, look, ax, (tx, ty, tz), crop, repath) {
+                    (*target, *goto) = (c, c);
+                    (*repath, *crop) = (0, None);
+                }
                 return;
             }
             PHASE_FARM => {

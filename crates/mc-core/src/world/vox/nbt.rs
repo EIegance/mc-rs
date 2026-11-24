@@ -244,7 +244,7 @@ pub fn vox_from_nbt(n: &NbtCompound) -> Option<VoxVillager> {
     v.bed = ga(n, "Bed");
     v.bell = ga(n, "Bell");
     v.inventory = stacks_from_list(n, "Inv");
-    v.flags = gi(n, "Flags").unwrap_or(0) & !(crate::vox_ext::types::flag::SLEEPING_NOW | crate::vox_ext::types::flag::CARRY | crate::vox_ext::types::flag::ARCHER | crate::vox_ext::types::flag::FIGHTING_NOW | crate::vox_ext::types::flag::CASTING_NOW);
+    v.flags = gi(n, "Flags").unwrap_or(0) & !(crate::vox_ext::types::flag::SLEEPING_NOW | crate::vox_ext::types::flag::CARRY | crate::vox_ext::types::flag::ARCHER | crate::vox_ext::types::flag::FIGHTING_NOW | crate::vox_ext::types::flag::CASTING_NOW | crate::vox_ext::types::flag::HURT_NOW);
     v.flags_prev = gi(n, "Prev").unwrap_or(0);
     v.cycle = gi(n, "Cycle").unwrap_or(-1);
     v.need_bits = gi(n, "Need").unwrap_or(0);

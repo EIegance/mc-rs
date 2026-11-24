@@ -143,6 +143,13 @@ impl World {
         }
     }
 
+    /// Whether the farmer's list of TODAY still has fields to tend and its rest is over (VOX places P4: urgent work, so the farmer stays away from a gathering). Unlike
+    /// `vox_farm_wanted` a farmer with no list yet today is not busy.
+    pub(in crate::world) fn vox_farm_busy(&self, id: u64) -> bool {
+        let day = self.day_time / 24000;
+        self.vox.as_ref().and_then(|v| v.rt.fields.get(&id)).is_some_and(|f| f.day == day && !f.cells.is_empty() && self.time >= f.rest_until)
+    }
+
     /// The farmland around a composter, nearest first, at most `farm.max-cells` (one pass over the large work box; loaded cells only).
     fn vox_field_scan(&mut self, cfg: &VoxConfig, job: [i32; 3]) -> Vec<[i32; 3]> {
         let r = cfg.role_large_radius;

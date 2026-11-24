@@ -417,6 +417,15 @@ impl World {
         }
     }
 
+    /// The group and centre a show's guest takes its heart seat for (VOX places P3): the group of its gather slot of today, else a hash of its uuid over the groups. `None`:
+    /// the village has no area (the alpha-4 ring then).
+    pub(in crate::world) fn plaza_show_group(&self, bell: [i32; 3], e: &EntityBase) -> Option<(u16, u8)> {
+        let p = self.vox.as_ref()?.rt.plazas.get(&plaza_key(bell)).filter(|p| p.heart == bell && !p.spots.is_empty())?;
+        let groups = p.members.len().max(1);
+        let g = p.slots.get(&e.id).map_or((b::uuid_hash(e.uuid) % groups as u64) as usize, |s| s.group as usize) % groups;
+        Some((g as u16, (g % p.centres.len().max(1)) as u8))
+    }
+
     /// The cell of the villager nearest to `e` within 8 blocks (a stall's customer: the face of a food role in the gathering), `None` when it stands alone.
     pub(super) fn plaza_nearest_villager(&self, e: &EntityBase) -> Option<(i32, i32, i32)> {
         let mut best: Option<(f64, (i32, i32, i32))> = None;
@@ -527,9 +536,9 @@ impl World {
         target: (i32, i32, i32),
         spot: &mut Option<(i32, i32, i32)>,
         timer: &mut i32,
-    ) {
-        let Some(v) = ax.vil.vox.as_deref() else { return };
-        let (Some(bell), prof) = (v.bell, v.prof) else { return };
+    ) -> Option<(i32, i32, i32)> {
+        let v = ax.vil.vox.as_deref()?;
+        let (Some(bell), prof) = (v.bell, v.prof) else { return None };
         let (tod, day) = (self.day_time % 24000, self.day_time / 24000);
         let t = self.time + e.id as i64;
         // the Social flag: inside the area
@@ -547,7 +556,7 @@ impl World {
                     self.vox_unreach_set(e.id, super::walk::unreach::SPOT);
                 }
             }
-            return;
+            return None;
         }
         nav.path = None;
         // facing: the nearest villager within 8 blocks, the centre of the group when it stands alone (VOX-LIFE: nobody stares at the bell); looked up again every 40 ticks
@@ -561,6 +570,16 @@ impl World {
             look.look_at(f64::from(fx) + 0.5, f64::from(fy) + 1.0, f64::from(fz) + 0.5, 10.0, 30.0);
         }
         let food = is_food_role(prof) && !elder;
+        // VOX places P4 (audit F7): a triggered move instead of the old wave: a villager whose neighbours have left (nobody within 4 blocks) steps one seat along its centre's
+        // seats, at most once per `plaza.mingle-ticks`, the moment offset by its uuid over the whole period
+        if !food && !elder && t % 40 == 0 {
+            let mingle = i64::from(cfg.plaza_mingle_ticks.max(100));
+            if (t + (b::uuid_hash(e.uuid) % mingle as u64) as i64) % mingle < 40 && self.vox_villagers_near(e.x, e.y, e.z, 4.0, 3.0).iter().all(|o| *o == e.id) {
+                if let Some(c) = self.place_step(e) {
+                    return Some(tup(c));
+                }
+            }
+        }
         // (an elder, or a librarian on its reading day, sits in the circle of its group; at the meal it eats)
         let seated = elder && tod < i64::from(cfg.schedule_meal_start);
         super::show::set_activity(ax, if seated { act::SIT } else if tod >= i64::from(cfg.schedule_meal_start) { act::MEAL } else { act::GATHER });
@@ -594,6 +613,7 @@ impl World {
                 self.living_sound(e, "mob.villager.haggle", 0.6, pitch);
             }
         }
+        None
     }
 }
 
@@ -1016,3 +1036,7 @@ mod places_tests;
 #[cfg(test)]
 #[path = "places_p2_tests.rs"]
 mod places_p2_tests;
+
+#[cfg(test)]
+#[path = "places_p34_tests.rs"]
+mod places_p34_tests;
