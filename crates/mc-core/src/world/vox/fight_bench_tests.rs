@@ -532,10 +532,13 @@ pub(super) fn bench(scene: Scene, seed: u64) -> Run {
         }
         // (`FIGHT_EVERY=<ticks>`: the trace's step, default 100)
         let every: i64 = std::env::var("FIGHT_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
-        if t % every == 0 && trace.len() < 60 {
+        // (`FIGHT_FROM=<tick>`: the trace starts there)
+        let from: i64 = std::env::var("FIGHT_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        if t >= from && t % every == 0 && trace.len() < 60 {
             let gs: Vec<String> = guards
                 .iter()
                 .map(|&g| match live(&w, g) {
+                    Some(m) if std::env::var("FIGHT_FINE").is_ok() => format!("{:.1},{:.1}{}{}", m.base.x, m.base.z, m.mob.attack_target.map_or(String::new(), |x| format!("*{x}")), if w.vox.as_ref().is_some_and(|v| v.rt.combat.doors.values().any(|d| d.0 == g)) { "D" } else { "" }),
                     Some(m) => format!("{:.0},{:.0}h{:.0}{}", m.base.x, m.base.z, m.living.health, m.mob.attack_target.map_or(String::new(), |x| format!("*{x}"))),
                     None => "dead".into(),
                 })
