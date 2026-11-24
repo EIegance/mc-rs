@@ -361,6 +361,11 @@ mod real {
             self.view.node_stale(Node { level: n.0, x: n.1, z: n.2 });
         }
 
+        /// V2-7: the answered nodes of levels 0 and 1 are asked again (the near seed land changed its making).
+        pub fn restale_near(&mut self) {
+            self.view.restale_up_to(1);
+        }
+
         /// V2-2 (T7): the horizon field follows the seed source (`gen`: which seed info it was made from).
         pub fn sync_horizon_seed(&mut self, gen: Option<u64>, seed: &Option<mc_core::lod_seed::SeedInfo>) {
             self.view.sync_horizon_seed(gen, seed);

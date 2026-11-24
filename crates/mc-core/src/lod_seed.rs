@@ -16,6 +16,10 @@
 //! **Forests** (LOD v2, `docs/extensions/lod/FORESTS.md`, [`forest`]): the biome's trees stand on the seed land of every level: logs and leaves in the raw
 //! chunk at levels 0 and 1, the same trees rasterized into leaf voxels at levels 2 and 3, canopy statistics from level 4 up ([`Sampler::forests`]).
 //!
+//! **Populated near land** (LOD v2 V2-7, D5 near part; [`populate`], [`Sampler::populate`], on in play): levels 0 and 1 are instead the chunks of a scratch
+//! world generated and populated by the server's own code (caves, ores, lakes, trees, plants, snow, structures: the 1.6.4 populate order and Random draws), so a
+//! tree of the near LOD stands where the real tree will grow. Levels 2 and up keep the statistics above.
+//!
 //! The sampler holds a generator (`!Send`): make one per worker thread from the [`SeedInfo`], which is `Send`.
 
 use crate::block;
@@ -35,13 +39,31 @@ use std::sync::Arc;
 pub const MAX_WIRE_CONFIG: usize = 16 << 20;
 
 /// Bumped when the sampler's output changes (it is part of the stamp of every section it makes).
-pub const SAMPLER_VERSION: u32 = 7;
+pub const SAMPLER_VERSION: u32 = 8;
 
 /// The sampler version the stamp is made from: [`SAMPLER_VERSION`], plus the number in `MC_LOD_SAMPLER_BUMP` when set (a test hook: it makes a build act like one with a
 /// newer sampler, to measure how a cache of the old stamp is replaced; unset in play).
 fn stamp_sampler_version() -> u32 {
     static BUMP: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     SAMPLER_VERSION + *BUMP.get_or_init(|| std::env::var("MC_LOD_SAMPLER_BUMP").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0))
+}
+
+/// V2-7: `MC_LOD_SEED_POPULATE=0` makes the near seed land the statistical one whatever the setting says (a dev / A-B knob; unset or anything else: the setting).
+pub fn populate_env() -> bool {
+    std::env::var("MC_LOD_SEED_POPULATE").map_or(true, |v| v.trim() != "0")
+}
+
+/// V2-7: what the stamp of the near levels (0 and 1) is XORed with when the setting `lod_seed_populate` is off: the cache then tells the statistical near land from
+/// the populated one (a switch re-makes the near nodes, never the far ones, whose stamp is the plain one).
+pub const NEAR_STATS_STAMP: u32 = 0x5EED_0FF1;
+
+/// The stamp of the sections of level `level` a sampler of `stamp` makes with the near population `populate` (see [`NEAR_STATS_STAMP`]).
+pub fn level_stamp(stamp: u32, level: u8, populate: bool) -> u32 {
+    if level <= 1 && !populate {
+        stamp ^ NEAR_STATS_STAMP
+    } else {
+        stamp
+    }
 }
 
 /// The sky light the air of a seed-made level-0 section never falls below (the sampler lights straight down only, so the air under an overhang or in a recess would be 0
@@ -62,6 +84,7 @@ const FILLER_DEPTH: i32 = 3;
 pub const FOREST_STATS_LEVEL: u8 = 4;
 
 pub mod forest;
+pub mod populate;
 
 /// What the sampler needs to know of a world: all of it `Send`, and all of it what the server sends the client in `GenInfo` (slice S3).
 #[derive(Clone, Debug)]
@@ -371,6 +394,13 @@ pub struct Sampler {
     pub freeze: bool,
     /// The biome's trees on the seed land ([`forest`]; on, off in this crate's unit tests, whose older cases compare the sampler with the generator's stages alone).
     pub forests: bool,
+    /// V2-7: levels 0 and 1 from the populated chunks of a scratch world ([`populate::PopWindow`]; on, off in this crate's unit tests, whose older cases
+    /// compare the sampler with the generator's stages alone; [`Sampler::near_statistics`] in play). Off: the raw chunk with [`Sampler::forests`]' trees and grass, as before.
+    pub populate: bool,
+    /// The scratch world of [`Sampler::populate`], made at the first populated chunk.
+    pop: Option<populate::PopWindow>,
+    /// V2-7: the setting `lod_seed_populate` is off ([`Sampler::near_statistics`]): the near levels are the statistical land under their own stamp.
+    near_stats: bool,
     /// The forest biome (the biome of the middle column) of the chunks the trees of a neighbour reach, by chunk.
     forest_biomes: HashMap<(i32, i32), u8>,
     /// LOD load-in: the 3D biome cells (band biomes, WG-E1) of the chunk `raw` made last, for the freeze: the population asks `biome_at(x, y, z)`, so a cold band
@@ -395,7 +425,7 @@ impl Sampler {
         gen.set_top(info.bounds.max_y);
         let beta = info.config.beta.as_ref().map(|_| Arc::new(crate::beta::BetaGenerator::new(info.seed)));
         let height = if beta.is_some() { BETA_HEIGHT } else { gen.column_height() };
-        Some(Sampler { info: info.clone(), gen, beta, stamp: info.stamp(), height, buf: Vec::new(), stats: SamplerStats::default(), freeze: true, forests: !cfg!(test), forest_biomes: HashMap::new(), cells: None, scan_all_rows: false })
+        Some(Sampler { info: info.clone(), gen, beta, stamp: info.stamp(), height, buf: Vec::new(), stats: SamplerStats::default(), freeze: true, forests: !cfg!(test), populate: !cfg!(test), near_stats: false, pop: None, forest_biomes: HashMap::new(), cells: None, scan_all_rows: false })
     }
 
     pub fn stamp(&self) -> u32 {
@@ -757,38 +787,86 @@ impl Sampler {
         }
     }
 
-    /// The level-0 column of a chunk with the population's freeze: what the distant terrain shows of it.
+    /// The level-0 column of a chunk with the population's freeze: what the distant terrain shows of it when [`Sampler::populate`] is off (the raw chunk with the
+    /// seed forests).
     pub fn column(&mut self, cx: i32, cz: i32) -> ChunkColumn {
         self.column_with(cx, cz, self.freeze)
     }
 
+    /// V2-7: the setting `lod_seed_populate` is off: the near levels are the statistical land ([`Sampler::populate`] off), stamped apart ([`NEAR_STATS_STAMP`]).
+    pub fn near_statistics(&mut self) {
+        self.populate = false;
+        self.near_stats = true;
+    }
+
+    /// The stamp of the sections of `level` this sampler makes ([`level_stamp`]).
+    pub fn level_stamp(&self, level: u8) -> u32 {
+        level_stamp(self.stamp, level, !self.near_stats)
+    }
+
+    /// The populated-region maker of [`Sampler::populate`] (`None` before the first populated node).
+    pub fn pop_window(&self) -> Option<&populate::PopWindow> {
+        self.pop.as_ref()
+    }
+
     fn l0_node(&mut self, x: i32, z: i32) -> BTreeMap<i32, Section> {
-        let mut dense: BTreeMap<i32, Vec<Voxel>> = BTreeMap::new();
-        for (qx, qz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            let c = self.column(x * 2 + qx, z * 2 + qz);
-            for (si, slab) in c.slabs.iter().enumerate() {
-                let Some(v) = slab else { continue };
-                let sy = c.min_sy + si as i32;
-                let d = dense.entry(sy).or_insert_with(|| vec![voxel::OPEN_AIR; mc_lod::SECTION_VOLUME]);
-                let (ox, oz) = ((qx * 16) as usize, (qz * 16) as usize);
-                for y in 0..32usize {
-                    for zz in 0..16usize {
-                        let dst = voxel::index(ox, y, oz + zz);
-                        d[dst..dst + 16].copy_from_slice(&v[(y << 8) | (zz << 4)..][..16]);
-                    }
+        if self.populate {
+            self.stats.chunks += 4;
+            let stamp = self.stamp;
+            return self.pop.get_or_insert_with(|| populate::PopWindow::new(&self.info)).l0_node(x, z, stamp);
+        }
+        let cols = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(qx, qz)| self.column(x * 2 + qx, z * 2 + qz));
+        l0_from_columns(x, z, self.level_stamp(0), &cols)
+    }
+}
+
+/// Level-1 node `(x, z)` from its four level-0 children (index `dz * 2 + dx`) by the mip rule.
+fn l1_from_kids(x: i32, z: i32, kids: &[BTreeMap<i32, Section>]) -> BTreeMap<i32, Section> {
+    let table = class_table();
+    let mut out = BTreeMap::new();
+    let rows: std::collections::BTreeSet<i32> = kids.iter().flat_map(|k| k.keys().map(|sy| sy.div_euclid(2))).collect();
+    for sy1 in rows {
+        let key = SectionKey::new(0, 1, x, sy1, z);
+        let refs: [Option<&Section>; 8] = std::array::from_fn(|i| {
+            let (dx, dz, dy) = (i & 1, (i >> 1) & 1, (i >> 2) & 1);
+            kids[dz * 2 + dx].get(&(sy1 * 2 + dy as i32))
+        });
+        let s = downsample(key, &refs, table);
+        if !s.is_all_air() {
+            out.insert(sy1, s);
+        }
+    }
+    out
+}
+
+/// The level-0 node `(x, z)` (2 x 2 chunks) from the level-0 columns of its chunks: the sections of its rows that hold a block.
+pub(crate) fn l0_from_columns(x: i32, z: i32, stamp: u32, cols: &[ChunkColumn]) -> BTreeMap<i32, Section> {
+    let mut dense: BTreeMap<i32, Vec<Voxel>> = BTreeMap::new();
+    for c in cols {
+        for (si, slab) in c.slabs.iter().enumerate() {
+            let Some(v) = slab else { continue };
+            let sy = c.min_sy + si as i32;
+            let d = dense.entry(sy).or_insert_with(|| vec![voxel::OPEN_AIR; mc_lod::SECTION_VOLUME]);
+            let (ox, oz) = (((c.cx - x * 2) * 16) as usize, ((c.cz - z * 2) * 16) as usize);
+            for y in 0..32usize {
+                for zz in 0..16usize {
+                    let dst = voxel::index(ox, y, oz + zz);
+                    d[dst..dst + 16].copy_from_slice(&v[(y << 8) | (zz << 4)..][..16]);
                 }
             }
         }
-        let table = class_table();
-        dense
-            .into_iter()
-            .filter_map(|(sy, d)| {
-                let s = Section::from_voxels(SectionKey::new(0, 0, x, sy, z), Source::Seed, self.stamp, d, table);
-                (!s.is_all_air()).then_some((sy, s))
-            })
-            .collect()
     }
+    let table = class_table();
+    dense
+        .into_iter()
+        .filter_map(|(sy, d)| {
+            let s = Section::from_voxels(SectionKey::new(0, 0, x, sy, z), Source::Seed, stamp, d, table);
+            (!s.is_all_air()).then_some((sy, s))
+        })
+        .collect()
+}
 
+impl Sampler {
     fn l1_node(&mut self, x: i32, z: i32) -> BTreeMap<i32, Section> {
         self.l1_with_children(x, z).0
     }
@@ -797,21 +875,35 @@ impl Sampler {
     /// level 0 have them): the children cost the full chunks, so a caller that is about to ask for them keeps these instead of making them again.
     fn l1_with_children(&mut self, x: i32, z: i32) -> (BTreeMap<i32, Section>, Vec<BTreeMap<i32, Section>>) {
         let kids: Vec<BTreeMap<i32, Section>> = (0..4).map(|i| self.l0_node(x * 2 + (i & 1), z * 2 + (i >> 1))).collect();
-        let table = class_table();
-        let mut out = BTreeMap::new();
-        let rows: std::collections::BTreeSet<i32> = kids.iter().flat_map(|k| k.keys().map(|sy| sy.div_euclid(2))).collect();
-        for sy1 in rows {
-            let key = SectionKey::new(0, 1, x, sy1, z);
-            let refs: [Option<&Section>; 8] = std::array::from_fn(|i| {
-                let (dx, dz, dy) = (i & 1, (i >> 1) & 1, (i >> 2) & 1);
-                kids[dz * 2 + dx].get(&(sy1 * 2 + dy as i32))
-            });
-            let s = downsample(key, &refs, table);
-            if !s.is_all_air() {
-                out.insert(sy1, s);
+        (l1_from_kids(x, z, &kids), kids)
+    }
+
+    /// V2-7: the other nodes of the populated regions this sampler made since the last call, by level (0: the region's 16 level-0 nodes, 1: its 4 level-1
+    /// nodes; rows as [`Sampler::node`] keeps them): a region is made whole, so a seed worker puts the ones the view lists too instead of asking the region
+    /// again. The asked node is among them (its second put finds it covered). Empty with [`Sampler::populate`] off.
+    #[allow(clippy::type_complexity)]
+    pub fn take_extras(&mut self) -> Vec<(u8, Vec<(i32, i32, BTreeMap<i32, Section>)>)> {
+        let Some(p) = self.pop.as_mut() else { return Vec::new() };
+        let n = populate::REGION / 2;
+        let (rows0, rows1) = (column_y_range(0), column_y_range(1));
+        let (mut l0, mut l1) = (Vec::new(), Vec::new());
+        for (rx, rz, region) in p.take_fresh() {
+            let at = |x: i32, z: i32| &region[((z - rz * n) * n + (x - rx * n)) as usize];
+            for i in 0..n * n {
+                let (x, z) = (rx * n + i % n, rz * n + i / n);
+                let mut m = at(x, z).clone();
+                m.retain(|sy, _| rows0.contains(sy));
+                l0.push((x, z, m));
+            }
+            for j in 0..(n / 2) * (n / 2) {
+                let (x1, z1) = (rx * n / 2 + j % (n / 2), rz * n / 2 + j / (n / 2));
+                let kids: Vec<BTreeMap<i32, Section>> = (0..4).map(|i| at(x1 * 2 + (i & 1), z1 * 2 + (i >> 1)).clone()).collect();
+                let mut m = l1_from_kids(x1, z1, &kids);
+                m.retain(|sy, _| rows1.contains(sy));
+                l1.push((x1, z1, m));
             }
         }
-        (out, kids)
+        [(1u8, l1), (0u8, l0)].into_iter().filter(|(_, v)| !v.is_empty()).collect()
     }
 
     /// The ground and surface heights (`corner_tops`' numbers) of the 32 x 32 voxel columns of a node of level 2 or more, index `vz * 32 + vx`, and the

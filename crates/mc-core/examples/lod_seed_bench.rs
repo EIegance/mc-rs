@@ -52,6 +52,8 @@ pub fn main() {
 
     // ms per chunk column by level (a warm sampler: the biome layers and noise caches are built by the first node)
     let mut s = Sampler::new(&info).expect("supported");
+    // (V2-7: the rows below are the statistical near land; the populated one has its own rows, `pop`)
+    s.populate = false;
     let _ = s.node(2, 7, 7);
     println!("\nlevel  nodes  forests  ms/node   ms/column   (columns per node)");
     for level in 0..=5u8 {
@@ -66,6 +68,40 @@ pub fn main() {
             let per_node = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
             println!("L{level}     {n:>4}  {:>7}  {per_node:>8.2}  {:>9.4}   ({cols})", if forests { "on" } else { "off" }, per_node / cols);
         }
+        if level <= 1 {
+            // V2-7: the populated near land, made a region (8 x 8 chunks) at a time and cached: `popnode` = the nodes of a region one after the other (the first
+            // pays for the region; ms/column = the region's cost per chunk), each run in a region no earlier run made (regions are shared by every sampler)
+            let mut p = Sampler::new(&info).expect("supported");
+            p.populate = true;
+            let per_region = if level == 0 { 16 } else { 4 };
+            let regions = if quick { 2 } else { 4 };
+            let t0 = Instant::now();
+            for r in 0..regions {
+                let (rx, rz) = (20 + 7 * r + 3 * level as i32, -13 + 5 * r);
+                let side = 4 >> level;
+                for k in 0..per_region {
+                    let _ = p.node(level, rx * side + k % side, rz * side + k / side);
+                }
+            }
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let nodes = (regions * per_region) as f64;
+            println!("L{level}     {:>4}  {:>7}  {:>8.2}  {:>9.4}   ({cols})", regions * per_region, "popnode", ms / nodes, ms / nodes / cols);
+        }
+    }
+    // V2-7: where a region's time goes (the gen_timing stages, exclusive ms)
+    {
+        let mut p = Sampler::new(&info).expect("supported");
+        p.populate = true;
+        mc_core::gen_timing::set_enabled(true);
+        let _ = mc_core::gen_timing::take();
+        let t0 = Instant::now();
+        let _ = p.node(0, -400, 360);
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let t = mc_core::gen_timing::take();
+        mc_core::gen_timing::set_enabled(false);
+        let parts: Vec<String> = mc_core::gen_timing::STAGES.iter().enumerate().filter(|(i, _)| t.nanos[*i] > 0).map(|(i, st)| format!("{} {:.1}", st.name(), t.nanos[i] as f64 / 1e6)).collect();
+        println!("
+region profile: {ms:.1} ms (64 chunks, 100 generated): {}", parts.join(", "));
     }
     // the worst node: the slowest of a spread of nodes per level, forests on against off (a forest-heavy biome stands out by its ratio)
     println!("\nlevel  spread  slowest on (ms)  same node off (ms)  ratio");
@@ -89,6 +125,7 @@ pub fn main() {
         println!("L{level}     {n:>5}  {:>14.2}  {:>18.2}  {:>5.2}", worst.0, worst.1, worst.0 / worst.1.max(1e-9));
     }
     s.forests = true;
+    s.populate = true;
     // a forced jungle (50 tries a chunk): the tree list of a level-3 node's 256 chunks, and the leaves of those trees counted
     let t0 = Instant::now();
     let (mut trees, mut leaves) = (0usize, 0u64);
@@ -103,8 +140,11 @@ pub fn main() {
     println!("\njungle list of 256 chunks: {trees} trees, {leaves} leaf blocks, {:.2} ms", t0.elapsed().as_secs_f64() * 1000.0);
 
     // the fill: every node of a view of `radius` chunks (the plan the view makes: L0 within the first ring, coarser with the distance), made by the source
-    for threads in [1usize, 2, 4] {
-        let dir = std::env::temp_dir().join(format!("lod-seed-bench-{}-{threads}", std::process::id()));
+    // (V2-7: `pop off` = the statistical near land, MC_LOD_SEED_POPULATE=0, the before of the populated one)
+    for (threads, pop) in [(1usize, false), (1, true), (2, true), (4, false), (4, true)] {
+        // (no other thread reads the environment now: the previous source's workers are joined)
+        std::env::set_var("MC_LOD_SEED_POPULATE", if pop { "1" } else { "0" });
+        let dir = std::env::temp_dir().join(format!("lod-seed-bench-{}-{threads}-{pop}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let ing = LodIngest::open(&dir, 0, mc_lod::DEFAULT_TOP_LEVEL).unwrap();
         let src = SeedSource::start(info.clone(), ing.seed_sink(), threads, Duration::ZERO).expect("source");
@@ -121,7 +161,8 @@ pub fn main() {
         let wall = t0.elapsed();
         let st = src.stats();
         println!(
-            "\nfill to {radius} chunks, {threads} workers: {} nodes in {:.1} s ({:.1} s of generating), first 24 nodes {:.2} s, store {} sections",
+            "\nfill to {radius} chunks, {threads} workers, pop {}: {} nodes in {:.1} s ({:.1} s of generating), first 24 nodes {:.2} s, store {} sections",
+            if pop { "on" } else { "off" },
             st.made,
             wall.as_secs_f64(),
             st.gen_ns as f64 / 1e9,

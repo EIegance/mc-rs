@@ -222,6 +222,8 @@ struct SeedLink {
     src: SeedSource,
     /// The `lod_seed_threads` word the source was started with (0 = Auto).
     setting: u32,
+    /// V2-7: the `lod_seed_populate` setting the source was started with.
+    populate: bool,
     /// The `seed_gen` of the info the source was made from (L4: a new generator message ends it).
     made_from: u64,
     age: u32,
@@ -247,6 +249,8 @@ struct SeedStart {
     made_from: u64,
     /// The `lod_seed_threads` word it is made for.
     setting: u32,
+    /// V2-7: the `lod_seed_populate` setting it is made for.
+    populate: bool,
     handle: std::thread::JoinHandle<()>,
 }
 
@@ -262,6 +266,9 @@ pub struct LodClient {
     seed_gen: u64,
     /// WORLDGEN-FIX-A: the `seed_gen` whose stamps are not all here yet (the source starts when they are; logged once per message).
     seed_stamp_wait: u64,
+    /// V2-7: the setting `lod_seed_populate` ([`LodClient::set_seed_populate`]), and whether the near nodes must be asked again once its source runs.
+    seed_populate: bool,
+    reseed_near: bool,
     dim: i32,
     has_sky: bool,
     /// The save to import (single player); None on a server.
@@ -353,6 +360,8 @@ impl LodClient {
             seed_wire_id: 0,
             seed_gen: 0,
             seed_stamp_wait: 0,
+            seed_populate: true,
+            reseed_near: false,
             dim: dimension,
             has_sky,
             region_dir: Some(region_dir),
@@ -460,6 +469,8 @@ impl LodClient {
                 seed_wire_id: 0,
                 seed_gen: 0,
             seed_stamp_wait: 0,
+            seed_populate: true,
+            reseed_near: false,
                 dim: dimension,
                 has_sky,
                 region_dir: None,
@@ -537,7 +548,17 @@ impl LodClient {
         self.reopen
     }
 
+    /// V2-7: the setting `lod_seed_populate` (live): read by the next [`LodClient::apply_seed`], which restarts the source when it changed; the near nodes already
+    /// answered are then asked again (what is drawn stays until the new land arrives).
+    pub fn set_seed_populate(&mut self, on: bool) {
+        if self.seed_populate != on {
+            self.seed_populate = on;
+            self.reseed_near = true;
+        }
+    }
+
     pub fn apply_seed(&mut self, enabled: bool, threads_setting: u32) {
+        let populate = self.seed_populate;
         self.seed_async.retiring.retain(|h| !h.is_finished());
         if let Some(rx) = self.seed_async.info.as_ref() {
             match rx.try_recv() {
@@ -563,13 +584,14 @@ impl LodClient {
         let want = enabled && self.dim == 0 && !self.is_server_fed() && self.seed_info.is_some() && self.ingest.is_some();
         let running = self.seed.as_ref().map(|s| s.setting);
         let stale = self.seed.as_ref().is_some_and(|s| s.made_from != self.seed_gen);
-        if !want || stale || running.is_some_and(|r| r != threads_setting) {
+        let other_pop = self.seed.as_ref().is_some_and(|s| s.populate != populate);
+        if !want || stale || other_pop || running.is_some_and(|r| r != threads_setting) {
             if let Some(old) = self.seed.take() {
                 self.retire_seed(old);
             }
         }
         // (a start that is no longer wanted: its receiver goes, and the thread drops the source it made)
-        if !want || self.seed_async.start.as_ref().is_some_and(|s| s.setting != threads_setting || s.made_from != self.seed_gen) {
+        if !want || self.seed_async.start.as_ref().is_some_and(|s| s.setting != threads_setting || s.populate != populate || s.made_from != self.seed_gen) {
             if let Some(st) = self.seed_async.start.take() {
                 drop(st.rx);
                 self.seed_async.retiring.push(st.handle);
@@ -583,12 +605,12 @@ impl LodClient {
             };
             if let Some(result) = got {
                 let st = self.seed_async.start.take().expect("a start");
-                let (setting, made_from) = (st.setting, st.made_from);
+                let (setting, made_from, populate) = (st.setting, st.made_from, st.populate);
                 self.seed_async.retiring.push(st.handle);
                 match result {
                     Some(src) => {
                         eprintln!("[lod] terrain from the seed: {} worker threads", src.threads());
-                        self.seed = Some(SeedLink { src, setting, made_from, age: 0, busy_since: None });
+                        self.seed = Some(SeedLink { src, setting, populate, made_from, age: 0, busy_since: None });
                     }
                     None => {
                         eprintln!("[lod] terrain from the seed: this world's generator is not supported yet");
@@ -615,8 +637,8 @@ impl LodClient {
             let threads = thread_count_env(threads_setting, logical, std::env::var("MC_LOD_SEED_THREADS").ok().as_deref());
             let (tx, rx) = std::sync::mpsc::channel();
             // (`supported()` builds a generator and `stamp()` formats the whole config: both inside `start`, on this thread)
-            if let Ok(handle) = std::thread::Builder::new().name("lod-seed-start".into()).spawn(move || drop(tx.send(SeedSource::start(info, sink, threads, SEED_PAUSE)))) {
-                self.seed_async.start = Some(SeedStart { rx, setting: threads_setting, made_from: self.seed_gen, handle });
+            if let Ok(handle) = std::thread::Builder::new().name("lod-seed-start".into()).spawn(move || drop(tx.send(SeedSource::start_with(info, sink, threads, SEED_PAUSE, populate)))) {
+                self.seed_async.start = Some(SeedStart { rx, setting: threads_setting, populate, made_from: self.seed_gen, handle });
             }
         }
         #[cfg(feature = "vulkan")]
@@ -642,6 +664,11 @@ impl LodClient {
             d.sync_horizon_seed(hgen, &self.seed_info);
         }
         let (Some(s), Some(ingest), Some(d)) = (self.seed.as_mut(), self.ingest.as_ref(), self.draw.as_mut()) else { return };
+        // (V2-7: the near seed land changed its making and the source of the new setting runs: the answered near nodes are asked again)
+        if self.reseed_near && s.populate == self.seed_populate {
+            self.reseed_near = false;
+            d.restale_near();
+        }
         // (V2-2: while the player is underground the refine goes on with one worker: the game comes first)
         let limit = if d.underground() { 1 } else { s.src.threads() };
         if s.src.limit() != limit {

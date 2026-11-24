@@ -9,7 +9,7 @@ use crate::settings_store;
 
 /// The registry keys of the LOD settings: the store holds their words.
 pub const KEYS: &[&str] =
-    &["lod", "lod_distance", "lod_quality", "lod_fade", "lod_fog", "lod_cache_mb", "lod_ring", "lod_ring_chunks", "lod_seed", "lod_seed_threads", "lod_plants", "lod_fade_in"];
+    &["lod", "lod_distance", "lod_quality", "lod_fade", "lod_fog", "lod_cache_mb", "lod_ring", "lod_ring_chunks", "lod_seed", "lod_seed_threads", "lod_plants", "lod_fade_in", "lod_seed_populate"];
 
 /// How small a far voxel may get on screen before a finer level is drawn (PLAN section 5: Fast 4 px, Balanced 2 px, Fine 1 px at 1080p).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +58,8 @@ pub struct Params {
     pub plants: bool,
     /// LOD-FIX-D: a node group that becomes ready fades in instead of appearing at once (needs `enabled`).
     pub fade_in: bool,
+    /// V2-7: the near seed land from the world's own population (`lod_seed_populate`, live; off = trees placed by statistics).
+    pub seed_populate: bool,
 }
 
 impl Params {
@@ -87,6 +89,7 @@ impl Params {
             ring_chunks: word("lod_ring_chunks").parse().unwrap_or(8),
             seed: on("lod") && on("lod_seed"),
             seed_threads: word("lod_seed_threads").parse().unwrap_or(0),
+            seed_populate: on("lod_seed_populate"),
             plants: on("lod") && on("lod_plants"),
             fade_in: on("lod") && on("lod_fade_in"),
         }
@@ -222,6 +225,10 @@ mod tests {
         assert!(!off.fade_in && off.plants == p.plants);
         let no_lod = Params::from_words(&|k| (k == "lod").then(|| "off".to_string()));
         assert!(!no_lod.fade_in);
+        // V2-7: Accurate Near Trees, coordinator default on (user to confirm)
+        assert_eq!(mc_settings::setting("lod_seed_populate").unwrap().default_value(true, false), Some("on"));
+        assert!(p.seed_populate);
+        assert!(!Params::from_words(&|k| (k == "lod_seed_populate").then(|| "off".to_string())).seed_populate);
         assert_eq!(p.quality.pixels(), 2.0);
         assert_eq!(p.cache_bytes(), 2048 * 1024 * 1024);
     }
