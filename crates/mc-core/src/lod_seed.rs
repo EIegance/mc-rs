@@ -760,49 +760,56 @@ impl Sampler {
         }
     }
 
-    /// The level-0 column of a chunk: the populated chunk ([`Sampler::populate`]), else the raw chunk with the seed forests and the population's freeze: what
-    /// the distant terrain shows of it.
+    /// The level-0 column of a chunk with the population's freeze: what the distant terrain shows of it when [`Sampler::populate`] is off (the raw chunk with the
+    /// seed forests).
     pub fn column(&mut self, cx: i32, cz: i32) -> ChunkColumn {
-        if self.populate {
-            self.stats.chunks += 1;
-            let stamp = self.stamp;
-            return self.pop.get_or_insert_with(|| populate::PopWindow::new(&self.info)).column(cx, cz, stamp);
-        }
         self.column_with(cx, cz, self.freeze)
     }
 
-    /// The scratch world of [`Sampler::populate`] (`None` before the first populated chunk).
+    /// The populated-region maker of [`Sampler::populate`] (`None` before the first populated node).
     pub fn pop_window(&self) -> Option<&populate::PopWindow> {
         self.pop.as_ref()
     }
 
     fn l0_node(&mut self, x: i32, z: i32) -> BTreeMap<i32, Section> {
-        let mut dense: BTreeMap<i32, Vec<Voxel>> = BTreeMap::new();
-        for (qx, qz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            let c = self.column(x * 2 + qx, z * 2 + qz);
-            for (si, slab) in c.slabs.iter().enumerate() {
-                let Some(v) = slab else { continue };
-                let sy = c.min_sy + si as i32;
-                let d = dense.entry(sy).or_insert_with(|| vec![voxel::OPEN_AIR; mc_lod::SECTION_VOLUME]);
-                let (ox, oz) = ((qx * 16) as usize, (qz * 16) as usize);
-                for y in 0..32usize {
-                    for zz in 0..16usize {
-                        let dst = voxel::index(ox, y, oz + zz);
-                        d[dst..dst + 16].copy_from_slice(&v[(y << 8) | (zz << 4)..][..16]);
-                    }
+        if self.populate {
+            self.stats.chunks += 4;
+            let stamp = self.stamp;
+            return self.pop.get_or_insert_with(|| populate::PopWindow::new(&self.info)).l0_node(x, z, stamp);
+        }
+        let cols = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(qx, qz)| self.column(x * 2 + qx, z * 2 + qz));
+        l0_from_columns(x, z, self.stamp, &cols)
+    }
+}
+
+/// The level-0 node `(x, z)` (2 x 2 chunks) from the level-0 columns of its chunks: the sections of its rows that hold a block.
+pub(crate) fn l0_from_columns(x: i32, z: i32, stamp: u32, cols: &[ChunkColumn]) -> BTreeMap<i32, Section> {
+    let mut dense: BTreeMap<i32, Vec<Voxel>> = BTreeMap::new();
+    for c in cols {
+        for (si, slab) in c.slabs.iter().enumerate() {
+            let Some(v) = slab else { continue };
+            let sy = c.min_sy + si as i32;
+            let d = dense.entry(sy).or_insert_with(|| vec![voxel::OPEN_AIR; mc_lod::SECTION_VOLUME]);
+            let (ox, oz) = (((c.cx - x * 2) * 16) as usize, ((c.cz - z * 2) * 16) as usize);
+            for y in 0..32usize {
+                for zz in 0..16usize {
+                    let dst = voxel::index(ox, y, oz + zz);
+                    d[dst..dst + 16].copy_from_slice(&v[(y << 8) | (zz << 4)..][..16]);
                 }
             }
         }
-        let table = class_table();
-        dense
-            .into_iter()
-            .filter_map(|(sy, d)| {
-                let s = Section::from_voxels(SectionKey::new(0, 0, x, sy, z), Source::Seed, self.stamp, d, table);
-                (!s.is_all_air()).then_some((sy, s))
-            })
-            .collect()
     }
+    let table = class_table();
+    dense
+        .into_iter()
+        .filter_map(|(sy, d)| {
+            let s = Section::from_voxels(SectionKey::new(0, 0, x, sy, z), Source::Seed, stamp, d, table);
+            (!s.is_all_air()).then_some((sy, s))
+        })
+        .collect()
+}
 
+impl Sampler {
     fn l1_node(&mut self, x: i32, z: i32) -> BTreeMap<i32, Section> {
         self.l1_with_children(x, z).0
     }
