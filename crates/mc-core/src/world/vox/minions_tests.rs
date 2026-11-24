@@ -252,6 +252,25 @@ fn a_spider_minion_does_not_turn_on_the_player_who_hits_it() {
 }
 
 #[test]
+fn a_spider_minion_does_not_turn_on_a_shooter_through_the_generic_damage_path() {
+    // arrows, thrown items and mob blows reach a monster through `pathmob_take_damage` (not `player_attack`)
+    let (mut w, _g, _c) = scene();
+    let m = w.vox_minion_build(MinionKind::Spider, (0.5, 61.0, 2.5), 0.0);
+    let id = w.add_entity_id(Entity::PathMob(Box::new(m))).expect("added");
+    let Some(Entity::PathMob(mut m)) = w.entity_map.remove(&id) else { panic!("the minion") };
+    let atk = crate::world::mobs::Attacker { id: 777, x: 0.5, y: 61.0, z: 4.0, player: true, living: true, looting: 0 };
+    assert!(w.pathmob_take_damage(&mut m, atk, 1.0), "the arrow landed");
+    assert_eq!(m.mob.walk_target, None, "no revenge on the shooter");
+    // control: the same hit on a real spider still sets the walk target
+    m.living.minion = false;
+    m.living.invulnerable_timer = 0;
+    m.living.damaged_timer = 0;
+    assert!(w.pathmob_take_damage(&mut m, atk, 1.0), "the second hit landed");
+    assert_eq!(m.mob.walk_target, Some(777), "a plain spider does");
+    w.entity_map.insert(id, Entity::PathMob(m));
+}
+
+#[test]
 fn a_minions_arrow_flies_through_friends_and_stops_at_its_target() {
     let (mut w, g, c) = scene();
     let m = w.vox_minion_build(MinionKind::Archer, (0.5, 61.0, 2.5), 0.0);

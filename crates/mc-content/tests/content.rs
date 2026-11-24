@@ -266,8 +266,8 @@ fn a_two_pack_world_syncs_to_a_client_and_a_rejoin_downloads_nothing() {
     let mut third = ClientSession::new(cache);
     let replies = third.on_offer(items).unwrap();
     assert_eq!(wire::decode(&replies[0]).unwrap(), Message::Need(vec![1]));
-    // a chunk that breaks the hash or the order is refused
-    assert!(third.on_chunk(1, 5, b"x").is_err());
+    // a chunk that breaks the hash is refused; one that does not continue the pack is ignored
+    assert_eq!(third.on_chunk(1, 5, b"x"), Ok(None));
     let size = offer.items[1].0.size as usize;
     let mut bad = vec![0u8; size];
     bad[0] = 1;
@@ -357,4 +357,43 @@ fn a_limited_session_stops_serving_a_client_that_keeps_asking() {
     };
     assert_eq!(sent(false), 50 * 100_000, "unlimited: the pack again and again");
     assert!((200_000..=200_000 + 100_000).contains(&sent(true)), "limited: about twice the pack, got {}", sent(true));
+}
+
+/// ATM-6: the admin publishes while a client downloads. A `Need` of the old offer reaches the server after the swap and is served against the new
+/// indices; the client must ignore what it did not ask for, not drop its session.
+#[test]
+fn a_late_need_of_the_old_offer_does_not_break_the_download_of_the_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = dir.path().join("world");
+    world::add_pack(&w, &rich_pack().to_bytes().unwrap()).unwrap();
+    world::add_pack(&w, &simple("Second", &["two"])).unwrap();
+    let content = world::open(&w).unwrap().unwrap();
+    let offer = std::sync::Arc::new(ServerOffer::from_content(&content).unwrap().unwrap());
+    let cache = dir.path().join("cache");
+    // the client already holds pack 0 (an earlier join)
+    let Message::Offer(items) = wire::decode(&offer.offer_payload()).unwrap() else { panic!("an offer") };
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join(format!("{}.mcsp", items[0].sha_hex())), offer.items[0].1.as_slice()).unwrap();
+    let mut client = ClientSession::new(cache);
+    let replies = client.on_offer(items).unwrap();
+    assert_eq!(wire::decode(&replies[0]).unwrap(), Message::Need(vec![1]));
+    // the server's new session got the late `Need [0, 1]` of the old offer first, then this client's `Need [1]`
+    let mut server = ServerSession::new(offer);
+    server.on_need(&[0, 1]);
+    // (a chunk of the late request is already out: the new need restarts that pack)
+    let first = server.next_payloads(1);
+    server.on_need(&[1]);
+    let mut ready = None;
+    let mut all = first;
+    while server.pending() {
+        all.extend(server.next_payloads(4));
+    }
+    for payload in all {
+        let Message::Chunk { index, offset, data } = wire::decode(&payload).unwrap() else { panic!("a chunk") };
+        if let Some(r) = client.on_chunk(index, offset, &data).expect("no chunk is an error") {
+            ready = Some(r);
+        }
+    }
+    assert_eq!(wire::decode(&ready.expect("ready")).unwrap(), Message::Ready);
+    assert!(client.is_complete());
 }

@@ -193,6 +193,7 @@ fn a_guard_that_is_fighting_or_standing_is_not_taken_for_the_door() {
 #[test]
 fn the_warden_leaves_its_door_when_the_alarm_ends() {
     let (mut w, gs, _kids) = setup(3, 1);
+    let _z = monster(&mut w, MobKind::Zombie, 5.5, 61.0, 0.5, true);
     ring(&mut w, NIGHT + 600);
     scan_at(&mut w, NIGHT);
     assert_eq!(posts(&w).len(), 1);
@@ -201,6 +202,67 @@ fn the_warden_leaves_its_door_when_the_alarm_ends() {
     scan_at(&mut w, NIGHT + 600);
     assert!(posts(&w).is_empty(), "the alarm is over");
     assert_eq!(w.vox_warden_cell(gs[0]), None, "the guard's pick is its own again");
+}
+
+#[test]
+fn a_post_ends_when_the_alarm_rings_on_but_no_monster_is_near_the_door() {
+    // a cave zombie far below the village keeps the alarm up for hours: no monster in the scan box
+    let (mut w, gs, _kids) = setup(3, 1);
+    ring(&mut w, NIGHT + 100_000);
+    scan_at(&mut w, NIGHT);
+    assert_eq!(posts(&w).len(), 1);
+    scan_at(&mut w, NIGHT + warden::QUIET_TICKS);
+    assert_eq!(posts(&w).len(), 1, "within the grace");
+    scan_at(&mut w, NIGHT + warden::QUIET_TICKS + 10);
+    assert!(posts(&w).is_empty(), "the post ended after the grace");
+    assert_eq!(w.vox_warden_cell(gs[0]), None);
+    // and it is not given again at once
+    scan_at(&mut w, NIGHT + warden::QUIET_TICKS + 20);
+    assert!(posts(&w).is_empty(), "no monster, no new post at that door");
+    // a monster comes: the door may get a guard again
+    let _z = monster(&mut w, MobKind::Zombie, 5.5, 61.0, 0.5, true);
+    scan_at(&mut w, NIGHT + warden::QUIET_TICKS + 30);
+    assert_eq!(posts(&w).len(), 1, "a monster at the village again");
+}
+
+#[test]
+fn a_monster_near_the_door_keeps_the_post() {
+    let (mut w, gs, _kids) = setup(3, 1);
+    let _z = monster(&mut w, MobKind::Zombie, 5.5, 61.0, 0.5, true);
+    ring(&mut w, NIGHT + 100_000);
+    for t in (0..=1000).step_by(10) {
+        scan_at(&mut w, NIGHT + t);
+    }
+    assert_eq!(posts(&w).len(), 1);
+    assert_eq!(posts(&w)[0].guard, gs[0]);
+    assert_eq!(posts(&w)[0].since, NIGHT, "the same post all along");
+}
+
+#[test]
+fn a_post_ends_when_its_door_is_gone_or_no_child_is_inside_any_more() {
+    // the door leaves the village's door list
+    let (mut w, _gs, _kids) = setup(3, 1);
+    let _z = monster(&mut w, MobKind::Zombie, 5.5, 61.0, 0.5, true);
+    ring(&mut w, NIGHT + 100_000);
+    scan_at(&mut w, NIGHT);
+    assert_eq!(posts(&w).len(), 1);
+    let a = w.villages.list[0];
+    w.villages.arena[a].doors.clear();
+    scan_at(&mut w, NIGHT + 10);
+    assert!(posts(&w).is_empty(), "no door, no post");
+    // the child left (it is outside, in the open)
+    let (mut w, _gs, kids) = setup(3, 1);
+    let _z = monster(&mut w, MobKind::Zombie, 5.5, 61.0, 0.5, true);
+    ring(&mut w, NIGHT + 100_000);
+    scan_at(&mut w, NIGHT);
+    assert_eq!(posts(&w).len(), 1);
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&kids[0]) {
+        World::set_position_and_angles(&mut m.base, &mut m.living, 12.5, 61.0, 6.5, 0.0, 0.0);
+    }
+    scan_at(&mut w, NIGHT + warden::LOST_TICKS);
+    assert_eq!(posts(&w).len(), 1, "within the grace");
+    scan_at(&mut w, NIGHT + warden::LOST_TICKS + 10);
+    assert!(posts(&w).is_empty(), "the child is out: the post ended and no house needs one");
 }
 
 #[test]
@@ -234,7 +296,8 @@ fn the_door_warden_can_be_switched_off_for_the_a_b_run() {
 fn the_warden_walks_to_the_doorway_and_faces_out() {
     let (mut w, gs, kids) = setup(3, 1);
     ring(&mut w, NIGHT + 600);
-    for t in 0..260 {
+    // (no monster near: the post lasts the quiet grace of 200 ticks)
+    for t in 0..190 {
         hold(&mut w, kids[0], 22.5, 0.5);
         run(&mut w, NIGHT + t, 1);
     }
@@ -331,7 +394,7 @@ fn busy_guards_and_door_wardens_are_not_called() {
     if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&gs[1]) {
         m.mob.attack_target = Some(z);
     }
-    w.vox.as_mut().unwrap().rt.warden.posts.push(Warden { guard: gs[0], vid: 1, door: [19, 61, 0], cell: [19, 61, 0], alt: [20, 61, 0], out: (-1.0, 0.0), since: 0, seen: 1000 });
+    w.vox.as_mut().unwrap().rt.warden.posts.push(Warden { guard: gs[0], vid: 1, door: [19, 61, 0], cell: [19, 61, 0], alt: [20, 61, 0], out: (-1.0, 0.0), since: 0, seen: 1000, child_seen: 1000, monster_seen: 1000 });
     w.vox_rally_tick();
     assert_eq!(joined(&w), vec![gs[2]], "the fighting guard and the warden stay out");
 }
@@ -454,7 +517,7 @@ fn no_pose_while_a_monster_is_near_the_killer_has_a_new_target_or_for_a_warden()
     assert!(posed(&w).is_empty());
     // a door warden holds its door, it does not pose
     let (mut w, gs, t0) = victory(true);
-    w.vox.as_mut().unwrap().rt.warden.posts.push(Warden { guard: gs[1], vid: 1, door: [19, 61, 0], cell: [19, 61, 0], alt: [20, 61, 0], out: (-1.0, 0.0), since: 0, seen: t0 });
+    w.vox.as_mut().unwrap().rt.warden.posts.push(Warden { guard: gs[1], vid: 1, door: [19, 61, 0], cell: [19, 61, 0], alt: [20, 61, 0], out: (-1.0, 0.0), since: 0, seen: t0, child_seen: t0, monster_seen: t0 });
     tick_to(&mut w, t0 + rally::SALUTE_WAIT);
     assert_eq!(posed(&w), vec![gs[0]]);
 }

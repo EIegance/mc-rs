@@ -264,14 +264,19 @@ impl ServerSession {
         self.max_bytes = Some(self.offer.items.iter().map(|(_, b)| b.len() as u64).sum::<u64>().saturating_mul(2));
     }
 
-    /// The client's `Need`: queue the packs (a pack already queued is not queued twice; an index out of range is ignored).
+    /// The client's `Need`: queue the packs (a pack already queued is not queued twice, but one part-sent starts again from its first byte, because the client
+    /// asks only for what it holds none of; an index out of range is ignored).
     pub fn on_need(&mut self, indices: &[u8]) {
         for &i in indices {
             if self.max_bytes.is_some_and(|m| self.sent_bytes >= m) {
                 return;
             }
-            if (i as usize) < self.offer.items.len() && !self.queue.iter().any(|(q, _)| *q == i) && !self.offer.items[i as usize].1.is_empty() {
-                self.queue.push_back((i, 0));
+            if (i as usize) >= self.offer.items.len() || self.offer.items[i as usize].1.is_empty() {
+                continue;
+            }
+            match self.queue.iter_mut().find(|(q, _)| *q == i) {
+                Some(e) => e.1 = 0,
+                None => self.queue.push_back((i, 0)),
             }
         }
     }
@@ -377,14 +382,21 @@ impl ClientSession {
         Ok(out)
     }
 
-    /// A chunk. Returns the `Ready` payload when this completes the set. A bad chunk is an error (the session should be dropped).
+    /// A chunk. Returns the `Ready` payload when this completes the set. A bad chunk (too long, a wrong hash) is an error (the session should be dropped).
+    ///
+    /// A chunk this session did not ask for is ignored (`Ok(None)`): ATM-6, the admin published a new set while a download ran, and a `Need` of the old offer
+    /// that reached the server after the swap is served against the new indices. A chunk for a pack already held, an index outside the offer, or a chunk that does
+    /// not continue the pack is dropped; a chunk at offset 0 restarts its pack (the server restarts a queued pack when it is asked for again, see
+    /// [`ServerSession::on_need`]).
     pub fn on_chunk(&mut self, index: u8, offset: u32, data: &[u8]) -> Result<Option<Vec<u8>>, String> {
         let i = index as usize;
         if i >= self.offer.len() || self.have[i].is_some() {
-            return Err(format!("a chunk for pack {index} that was not asked for"));
+            return Ok(None);
         }
-        if offset as usize != self.partial[i].len() {
-            return Err(format!("a chunk of pack {index} at {offset}, expected {}", self.partial[i].len()));
+        if offset == 0 {
+            self.partial[i].clear();
+        } else if offset as usize != self.partial[i].len() {
+            return Ok(None);
         }
         let size = self.offer[i].size as usize;
         if self.partial[i].len() + data.len() > size {

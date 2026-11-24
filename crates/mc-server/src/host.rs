@@ -346,9 +346,10 @@ impl Host {
         }
         c.save()?;
         let restart = report.pending_restart;
-        let reoffered = self.offer_content(&c);
-        if reoffered > 0 {
-            notes.push(format!("{reoffered} connected client{} the changed packs now (no rejoin; one that cannot use them keeps what it has)", if reoffered == 1 { " is sent" } else { "s are sent" }));
+        match self.offer_content(&c) {
+            Err(e) => notes.push(format!("not offered to clients: {e}; connected and joining clients keep the previous offer while the server runs the new packs")),
+            Ok(reoffered) if reoffered > 0 => notes.push(format!("{reoffered} connected client{} the changed packs now (no rejoin; one that cannot use them keeps what it has)", if reoffered == 1 { " is sent" } else { "s are sent" })),
+            Ok(_) => {}
         }
         notes.extend(c.warnings.iter().cloned());
         self.content = Some(c);
@@ -364,11 +365,13 @@ impl Host {
         if !self.content_enabled {
             return Err("content packs are off on this server (content-packs=false)".into());
         }
-        let notes = mc_content::world::open(&self.dir)?.map(|c| c.removal_notes(file)).unwrap_or_default();
+        let mut notes = mc_content::world::open(&self.dir)?.map(|c| c.removal_notes(file)).unwrap_or_default();
         mc_content::world::remove_pack(&self.dir, file)?;
         let c = mc_content::world::open_and_sync(&self.dir)?;
         if let Some(c) = &c {
-            let _ = self.offer_content(c);
+            if let Err(e) = self.offer_content(c) {
+                notes.push(format!("not offered to clients: {e}; they keep the previous offer"));
+            }
         } else {
             self.server.net().set_content_offer(None);
         }
@@ -400,16 +403,11 @@ impl Host {
         self.server.set_loot(loot);
     }
 
-    /// Offer the world's packs to the joining clients and (ATM-6) to the connected ones whose set differs: the count of those.
-    fn offer_content(&mut self, c: &mc_content::WorldContent) -> usize {
-        let offer = match mc_content::wire::ServerOffer::from_content(c) {
-            Ok(o) => o,
-            Err(e) => {
-                crate::slog!("(content) not offered to clients: {e}");
-                None
-            }
-        };
-        self.server.net().set_content_offer(offer)
+    /// Offer the world's packs to the joining clients and (ATM-6) to the connected ones whose set differs: the count of those. A set that is too big to offer
+    /// (over 64 packs or 32 MiB) is an `Err` and leaves the previous offer in place (an empty one would make every client drop its packs while the server keeps them).
+    fn offer_content(&mut self, c: &mc_content::WorldContent) -> Result<usize, String> {
+        let offer = mc_content::wire::ServerOffer::from_content(c).inspect_err(|e| crate::slog!("(content) not offered to clients: {e}"))?;
+        Ok(self.server.net().set_content_offer(offer))
     }
 
     /// The extension `worldgen`, admin socket: store `cfg` as a version without activating it. The number of the identical one when it exists.
