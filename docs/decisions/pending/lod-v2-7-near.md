@@ -1,22 +1,23 @@
 # LOD-V2-7-NEAR: near seed land from the real population (branch lod-v2-7-near)
 
-Audit finding 4 (`U:/mcwt/reports/lod-look-audit-1124.md`) + V2-PLAN D5 near part. Levels 0-1 of a seed node are now the chunks of a scratch
-`World` (`mc-core/src/lod_seed/populate.rs`, `PopWindow`) generated and populated by the server's own code (`World::load_chunk` ->
-`populate_chunk_at` -> `populate::populate_chunk`: structures, lakes, dungeons, ores, trees, plants, snow), voxelized by `lod_vox::voxelize` like a
-real chunk. Levels >= 2 keep the statistical forests. `SAMPLER_VERSION` 7 -> 8 (old seed sections are purged by the stamp).
+Audit finding 4 (`U:/mcwt/reports/lod-look-audit-1124.md`) + V2-PLAN D5 near part. Levels 0-1 of a seed node are now made from a scratch `World`
+(`mc-core/src/lod_seed/populate.rs`) that generates and populates with the server's own code (`World::load_chunk` -> `populate_chunk_at` ->
+`populate::populate_chunk`: structures, lakes, dungeons, ores, trees, plants, snow), voxelized by `lod_vox::voxelize` like a real chunk. Levels >= 2 keep
+the statistical forests. `SAMPLER_VERSION` 7 -> 8 (old seed sections are purged by the stamp).
 
-Decisions (closest to the spec; no user question needed):
-- **No new switch.** Follows `lod_seed` (V2-PLAN: a `lod_seed_populate` toggle only if > 2 ms a chunk on the bench PC class; see the numbers in the
-  report). `Sampler::populate` is the code switch (off in mc-core's unit tests so the older generator-stage tests keep their meaning).
-- **Window rule:** a chunk is read once its 3 x 3 neighbourhood is loaded (then every population that writes into it has run). The window keeps at
-  most 576 chunks (~64 MB at vanilla height) and then starts again from nothing (the `ChunkSource`, with its structure starts, is kept). Dropping
-  single chunks is not done: a dropped chunk would come back without the features its populated neighbours already wrote into it.
-- **Structures assumed on** (`generate-structures` default): the seed info carries no `map_features` flag; a world with structures off may differ in
-  the chunks a structure would touch (the structure pieces draw from the population Random).
-- **Light:** the window's light (generator straight-down + the populations' own updates), with the seed land's shade floor (`SEED_SHADE_SKY` 12) on
-  air as before, so seed and real near land keep the same brightness rule.
-- **Seed worker stack 256 MB reserved** (the integrated server's own size): population recurses; a stack overflow would abort the client.
+Decisions (closest to the spec):
+- **Regions, deterministic.** Made 8 x 8 chunks at a time (aligned; 16 level-0 / 4 level-1 nodes): a new world loads the region + a 1-chunk ring row by row
+  (then every population that writes into a region chunk has ran), big-oak state (D31) cleared per region. A first version kept one walking window per
+  worker: its output depended on the worker's history (a level-1 node disagreed with its own level-0 child, tests caught it). Regions are shared by all
+  workers (process cache, 8 regions ~64 MB, LRU) and the worker that made one puts its other listed nodes at once (`Sampler::take_extras`).
+- **No settings row.** V2-PLAN: a `lod_seed_populate` toggle only if > 2 ms a chunk on the bench PC class. Measured on the OVH VM: 2.3-2.6 ms a chunk
+  (region 147-156 ms: ores 33, caves 25, terrain 21-24, surface 13, springs 12, light 11, height map 10). Not measured at full power on the PC (the
+  low-power shot session is throttled). Coordinator / user call: add the row (default on) if wanted; `MC_LOD_SEED_POPULATE=0` is the dev knob meanwhile.
+  Possible speed-up later: skip the ore block writes (draws kept) on the scratch world (-20 %), at the cost of exact cliff ore/dirt/gravel specks.
+- **Structures assumed on** (`generate-structures` default): `SeedInfo` carries no `map_features`; a world with structures off may differ where a structure
+  would touch (structure pieces draw from the population Random).
+- **Light:** the scratch world's light with the seed land's shade floor (`SEED_SHADE_SKY` 12) on air, as before.
+- **Seed worker stack 256 MB reserved** (the integrated server's size): population recurses; an overflow would abort the client.
 
-Known differences from the world the player meets (inherent, not fixable without the server's history): populations that overlap a neighbour's
-features when the server ran them in another order (the second tree does not fit, the Random draws after it shift), big oak heights (vanilla keeps
-the first height per biome per session, D31), and cascades the server ran differently.
+Known, inherent differences from the player's world: populations overlapping a neighbour's features when the server ran them in another order (the
+test measures it: >= 50 % of log columns kept against a world loaded in another order; exact against the same order), big-oak heights (D31), cascades.
