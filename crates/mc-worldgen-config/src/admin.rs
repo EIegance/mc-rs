@@ -21,7 +21,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -34,6 +34,12 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const ADMIN_FILE: &str = "admin.json";
 /// The longest line either side accepts (a config is a few hundred KB at most).
 pub const MAX_LINE: usize = 16 << 20;
+/// How long a write waits for a peer that does not read before it fails.
+const WRITE_PATIENCE: Duration = Duration::from_secs(60);
+/// How long the client waits for the answer to one request (activating saves every loaded chunk first: on a busy host that is slow).
+pub const REPLY_PATIENCE: Duration = Duration::from_secs(120);
+/// The socket's own read / write timeout: the client wakes up this often to see whether it has waited long enough.
+const SOCKET_TICK: Duration = Duration::from_secs(1);
 /// Most chunks one `chunks` request may ask for.
 pub const MAX_CHUNKS_PER_REQUEST: i64 = 256;
 
@@ -177,30 +183,127 @@ pub struct Reply {
     pub binary: Vec<u8>,
 }
 
-/// Reads one `\n`-terminated line of at most `max` bytes. `Ok(None)` at the end of the stream.
+/// Reads one `\n`-terminated line of at most `max` bytes. `Ok(None)` at the end of the stream. A read timeout of the socket is an
+/// error here (the server uses that to drop a connection that says nothing); a client that waits for an answer uses
+/// [`read_line_retrying`].
 pub fn read_line_limited<R: BufRead>(r: &mut R, max: usize) -> std::io::Result<Option<String>> {
-    let mut line = String::new();
-    let n = (&mut *r).take(max as u64 + 1).read_line(&mut line)?;
-    if n == 0 {
+    read_line_core(r, max, None)
+}
+
+/// A read or write that failed only because nothing could move yet (a socket timeout is `WouldBlock` on Linux and macOS, `TimedOut`
+/// on Windows) or was interrupted: the connection is fine and the call can be tried again.
+pub fn is_transient(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
+    matches!(e.kind(), WouldBlock | TimedOut | Interrupted)
+}
+
+fn waited_too_long(what: &str, waited: Duration) -> AdminError {
+    AdminError::new("io", format!("no {what} from the server within {} s (is it busy?)", waited.as_secs()))
+}
+
+/// [`read_line_limited`] for a client waiting for an answer: a transient error (see [`is_transient`]) keeps what has arrived and waits
+/// on, until `deadline` (then the transient error comes back).
+pub fn read_line_retrying<R: BufRead>(r: &mut R, max: usize, deadline: Instant) -> std::io::Result<Option<String>> {
+    read_line_core(r, max, Some(deadline))
+}
+
+/// True when `e` is worth another try before `deadline` (an interruption always is).
+fn try_again(e: &std::io::Error, deadline: Instant) -> bool {
+    if !is_transient(e) {
+        return false;
+    }
+    if e.kind() == std::io::ErrorKind::WouldBlock {
+        // (a socket without a timeout that is non-blocking would spin)
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    e.kind() == std::io::ErrorKind::Interrupted || Instant::now() < deadline
+}
+
+fn read_line_core<R: BufRead>(r: &mut R, max: usize, retry_until: Option<Instant>) -> std::io::Result<Option<String>> {
+    let mut line: Vec<u8> = Vec::new();
+    loop {
+        let (used, done) = match r.fill_buf() {
+            Ok([]) => break,
+            Ok(avail) => {
+                let room = (max + 1).saturating_sub(line.len());
+                let window = &avail[..avail.len().min(room)];
+                match window.iter().position(|b| *b == b'\n') {
+                    Some(i) => {
+                        line.extend_from_slice(&window[..=i]);
+                        (i + 1, true)
+                    }
+                    None => {
+                        line.extend_from_slice(window);
+                        (window.len(), line.len() > max)
+                    }
+                }
+            }
+            Err(e) => match retry_until {
+                Some(deadline) if try_again(&e, deadline) => continue,
+                _ => return Err(e),
+            },
+        };
+        r.consume(used);
+        if done {
+            break;
+        }
+    }
+    if line.is_empty() {
         return Ok(None);
     }
-    if !line.ends_with('\n') {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, if n > max { "line too long" } else { "connection closed in the middle of a line" }));
+    if !line.ends_with(b"\n") {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, if line.len() > max { "line too long" } else { "connection closed in the middle of a line" }));
     }
-    Ok(Some(line))
+    String::from_utf8(line).map(Some).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "stream did not contain valid UTF-8"))
+}
+
+/// `read_exact` that waits on through transient errors until `deadline`.
+pub fn read_exact_retrying<R: Read>(r: &mut R, mut buf: &mut [u8], deadline: Instant) -> std::io::Result<()> {
+    while !buf.is_empty() {
+        match r.read(buf) {
+            Ok(0) => return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "the server closed the connection in the middle of an answer")),
+            Ok(n) => buf = &mut buf[n..],
+            Err(e) if try_again(&e, deadline) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// `write_all` + `flush` that waits on through transient errors (a send timeout of the socket while its buffer is full) until
+/// `deadline`; what was written before the error is not written again.
+pub fn write_all_retrying<W: Write>(w: &mut W, mut buf: &[u8], deadline: Instant) -> std::io::Result<()> {
+    while !buf.is_empty() {
+        match w.write(buf) {
+            Ok(0) => return Err(std::io::Error::new(std::io::ErrorKind::WriteZero, "the peer stopped reading")),
+            Ok(n) => buf = &buf[n..],
+            Err(e) if try_again(&e, deadline) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    loop {
+        match w.flush() {
+            Err(e) if try_again(&e, deadline) => {}
+            r => return r,
+        }
+    }
 }
 
 /// Writes one JSON line followed by the raw bytes it announces.
 pub fn write_message<W: Write>(w: &mut W, json: &Value, binary: &[u8]) -> std::io::Result<()> {
+    write_message_until(w, json, binary, Instant::now() + WRITE_PATIENCE)
+}
+
+/// [`write_message`] that gives up (with the transient error) after `deadline` of a socket that keeps saying "not now".
+pub fn write_message_until<W: Write>(w: &mut W, json: &Value, binary: &[u8], deadline: Instant) -> std::io::Result<()> {
     let mut json = json.clone();
     if !binary.is_empty() {
         json["binary"] = Value::from(binary.len());
     }
     let mut line = serde_json::to_vec(&json).map_err(std::io::Error::other)?;
     line.push(b'\n');
-    w.write_all(&line)?;
-    w.write_all(binary)?;
-    w.flush()
+    write_all_retrying(w, &line, deadline)?;
+    write_all_retrying(w, binary, deadline)
 }
 
 /// The blocking client (the World Studio's worker thread, the tests).
@@ -208,6 +311,8 @@ pub struct AdminClient {
     reader: BufReader<TcpStream>,
     writer: TcpStream,
     next_id: u64,
+    /// How long one request may wait for its answer.
+    reply_patience: Duration,
     /// The server's answer to hello.
     pub hello: Value,
 }
@@ -229,18 +334,27 @@ impl AdminClient {
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))?;
         stream.set_nodelay(true).ok();
-        stream.set_read_timeout(Some(Duration::from_secs(20)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(20)))?;
-        let mut client = Self { reader: BufReader::new(stream.try_clone()?), writer: stream, next_id: 1, hello: Value::Null };
+        stream.set_read_timeout(Some(SOCKET_TICK))?;
+        stream.set_write_timeout(Some(SOCKET_TICK))?;
+        let mut client = Self { reader: BufReader::new(stream.try_clone()?), writer: stream, next_id: 1, reply_patience: REPLY_PATIENCE, hello: Value::Null };
         let reply = client.call_raw(json!({"id": 0, "cmd": "hello", "token": token, "versions": versions, "app": app}))?;
         client.hello = reply.json;
         Ok(client)
     }
 
+    /// How long one request waits for its answer before the call fails with an `io` error (the default is [`REPLY_PATIENCE`]). A slow
+    /// server is waited for; only when the time is up is the connection given up (its late answer would be out of step).
+    pub fn set_reply_patience(&mut self, patience: Duration) {
+        self.reply_patience = patience;
+    }
+
     /// Sends one request object (it carries its own `id`) and reads the answer; an `ok:false` answer is an `Err`.
     pub fn call_raw(&mut self, request: Value) -> Result<Reply, AdminError> {
-        write_message(&mut self.writer, &request, &[])?;
-        let line = read_line_limited(&mut self.reader, MAX_LINE)?.ok_or_else(|| AdminError::new("io", "the server closed the connection"))?;
+        let patience = self.reply_patience;
+        let deadline = Instant::now() + patience;
+        let late = |e: std::io::Error| if is_transient(&e) { waited_too_long("answer", patience) } else { AdminError::from(e) };
+        write_message_until(&mut self.writer, &request, &[], deadline).map_err(late)?;
+        let line = read_line_retrying(&mut self.reader, MAX_LINE, deadline).map_err(late)?.ok_or_else(|| AdminError::new("io", "the server closed the connection"))?;
         let json: Value = serde_json::from_str(&line).map_err(|e| AdminError::new("protocol", format!("not JSON: {e}")))?;
         let mut binary = Vec::new();
         if let Some(n) = json.get("binary").and_then(Value::as_u64) {
@@ -248,7 +362,7 @@ impl AdminClient {
                 return Err(AdminError::new("protocol", "binary payload too large"));
             }
             binary.resize(n as usize, 0);
-            self.reader.read_exact(&mut binary)?;
+            read_exact_retrying(&mut self.reader, &mut binary, deadline).map_err(late)?;
         }
         if json.get("ok").and_then(Value::as_bool) != Some(true) {
             let code = json.get("code").and_then(Value::as_str).unwrap_or("error");
@@ -355,6 +469,119 @@ mod tests {
         assert_eq!(read_line_limited(&mut r, 5).unwrap(), None);
         let mut r = BufReader::new(&b"no newline"[..]);
         assert!(read_line_limited(&mut r, 100).is_err(), "cut off");
+    }
+
+    /// A reader that hands out its pieces with a `WouldBlock` / `TimedOut` / `Interrupted` error in between: what a socket with a
+    /// read timeout does while the peer is slow.
+    struct Choppy {
+        steps: std::collections::VecDeque<Result<Vec<u8>, std::io::ErrorKind>>,
+    }
+
+    impl Read for Choppy {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            match self.steps.pop_front() {
+                None => Ok(0),
+                Some(Err(kind)) => Err(kind.into()),
+                Some(Ok(mut bytes)) => {
+                    let n = bytes.len().min(out.len());
+                    out[..n].copy_from_slice(&bytes[..n]);
+                    if n < bytes.len() {
+                        self.steps.push_front(Ok(bytes.split_off(n)));
+                    }
+                    Ok(n)
+                }
+            }
+        }
+    }
+
+    fn choppy(steps: Vec<Result<&[u8], std::io::ErrorKind>>) -> BufReader<Choppy> {
+        BufReader::new(Choppy { steps: steps.into_iter().map(|s| s.map(<[u8]>::to_vec)).collect() })
+    }
+
+    #[test]
+    fn an_answer_that_is_slow_is_waited_for_with_what_has_arrived_kept() {
+        use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
+        let soon = Instant::now() + Duration::from_secs(30);
+        let mut r = choppy(vec![Err(WouldBlock), Ok(b"{\"ok\":"), Err(TimedOut), Err(Interrupted), Ok(b"true}\n"), Ok(b"abc"), Err(WouldBlock), Ok(b"def")]);
+        let line = read_line_retrying(&mut r, 100, soon).unwrap().unwrap();
+        assert_eq!(line, "{\"ok\":true}\n", "no byte lost across the timeouts");
+        let mut tail = [0u8; 6];
+        read_exact_retrying(&mut r, &mut tail, soon).unwrap();
+        assert_eq!(&tail, b"abcdef");
+        // the plain reader (the server's hello wait) still reports the timeout
+        let mut r = choppy(vec![Err(WouldBlock)]);
+        assert_eq!(read_line_limited(&mut r, 100).unwrap_err().kind(), WouldBlock);
+        // and a read that has no answer by the deadline gives the transient error back
+        let mut r = choppy(vec![Err(TimedOut), Err(TimedOut)]);
+        let past = Instant::now() - Duration::from_secs(1);
+        assert_eq!(read_line_retrying(&mut r, 100, past).unwrap_err().kind(), TimedOut);
+        // a closed stream is still the end, not a timeout
+        let mut r = choppy(vec![Err(WouldBlock)]);
+        assert_eq!(read_line_retrying(&mut r, 100, soon).unwrap(), None);
+        let mut r = choppy(vec![Ok(b"cut"), Err(WouldBlock)]);
+        assert_eq!(read_line_retrying(&mut r, 100, soon).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_write_that_would_block_goes_on_where_it_stopped() {
+        use std::io::ErrorKind::{Interrupted, WouldBlock};
+        struct Pinched {
+            got: Vec<u8>,
+            hiccups: Vec<std::io::ErrorKind>,
+        }
+        impl Write for Pinched {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                if let Some(k) = self.hiccups.pop() {
+                    return Err(k.into());
+                }
+                let n = b.len().min(3);
+                self.got.extend_from_slice(&b[..n]);
+                Ok(n)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut w = Pinched { got: Vec::new(), hiccups: vec![WouldBlock, Interrupted, WouldBlock] };
+        write_message_until(&mut w, &json!({"ok": true}), b"payload", Instant::now() + Duration::from_secs(30)).unwrap();
+        assert_eq!(String::from_utf8(w.got).unwrap(), "{\"binary\":7,\"ok\":true}\npayload");
+        let mut w = Pinched { got: Vec::new(), hiccups: vec![WouldBlock; 4] };
+        let e = write_message_until(&mut w, &json!({}), &[], Instant::now() - Duration::from_secs(1)).unwrap_err();
+        assert_eq!(e.kind(), WouldBlock, "gives up after the deadline");
+    }
+
+    #[test]
+    fn a_server_slower_than_the_socket_timeout_is_waited_for() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(s.try_clone().unwrap());
+            let mut s = s;
+            for n in 0..2 {
+                let _ = read_line_limited(&mut reader, 4096).unwrap().unwrap();
+                // longer than the client's socket timeout, so its reads fail with WouldBlock / TimedOut meanwhile
+                std::thread::sleep(SOCKET_TICK * 2 + Duration::from_millis(300));
+                write_message(&mut s, &json!({"ok": true, "n": n}), if n == 1 { b"xyz" } else { b"" }).unwrap();
+            }
+        });
+        let started = Instant::now();
+        let mut c = AdminClient::connect_with(port, "t", &[PROTOCOL_VERSION], "test").expect("hello waits for the slow answer");
+        let r = c.call("anything", Value::Null).expect("a slow answer is an answer");
+        assert_eq!(r.binary, b"xyz");
+        assert!(started.elapsed() > SOCKET_TICK * 4, "it really waited");
+        server.join().unwrap();
+        // a server that goes silent and then closes: an io error, after the wait, not at the first timeout
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let silent = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_secs(4));
+            drop(s);
+        });
+        let e = AdminClient::connect_with(port, "t", &[PROTOCOL_VERSION], "test").expect_err("no hello answer");
+        assert_eq!(e.code, "io");
+        silent.join().unwrap();
     }
 
     #[test]
