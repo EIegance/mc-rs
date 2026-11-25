@@ -905,8 +905,8 @@ impl World {
     fn places_overflow(&mut self, vp: &mut VillagePlaces, idx: usize, id: u64, prio: Prio, group: u16, centre: u8, now: i64, mingle: i64, queued: bool, ask: &Ask) -> (Claim, bool) {
         // (audit S1/S8: the cell of a new place in the queue: standable, and held by nobody; a cell a player built on is dropped from the queue, which has no waiter behind it)
         let free_n = vp.anchors[idx].waiting.len();
-        let new_cell = if vp.anchors[idx].waiting.iter().any(|o| *o == id) { None } else { self.places_queue_cell(vp, idx, free_n, id, now) };
-        let qlen = if new_cell.is_some() || vp.anchors[idx].waiting.iter().any(|o| *o == id) { vp.anchors[idx].queue.len() } else { 0 };
+        let new_cell = if vp.anchors[idx].waiting.contains(&id) { None } else { self.places_queue_cell(vp, idx, free_n, id, now) };
+        let qlen = if new_cell.is_some() || vp.anchors[idx].waiting.contains(&id) { vp.anchors[idx].queue.len() } else { 0 };
         // (review R2: a keeper's claim never queues: its hold elsewhere, a seat or its place in another queue, is left as it is)
         if qlen > 0 && !(ask.no_queue && !queued) {
             let pos = vp.anchors[idx].waiting.iter().position(|o| *o == id);
