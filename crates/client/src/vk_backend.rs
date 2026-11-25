@@ -418,10 +418,10 @@ mod real {
         }
     }
 
-    /// `chunk_fade_*` (FADE-IN) to the terrain. `MC_GFX_CHUNK_FADE_HOLD=0..1` (a hook for screenshots) holds every section at that fade progress.
+    /// `chunk_fade_*` (FADE-IN) to the native terrain: none (0 s; user 2026-11-25: the Fade In switch is the LOD terrain's, real chunks never dither or fade).
     fn apply_fade(t: &Arc<Terrain>, o: crate::chunk_fade::FadeOptions) {
-        t.set_fade(o.seconds());
-        t.set_fade_hold(std::env::var("MC_GFX_CHUNK_FADE_HOLD").ok().and_then(|v| v.trim().parse::<f32>().ok()));
+        t.set_fade(o.native_seconds());
+        t.set_fade_hold(None);
     }
 
     /// `shine_emissive` / `shine_glow` (SHINE) to the terrain: the share of the glowing texels' brightness that leaves the lightmap (0 = none, the shader is then

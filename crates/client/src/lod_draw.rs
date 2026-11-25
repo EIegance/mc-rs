@@ -269,7 +269,7 @@ mod real {
         pub smooth_lighting: bool,
         /// LK-6: draw the plants of the finest level as cards (`lod_plants`).
         pub plants: bool,
-        /// LOD-FIX-D: new nodes fade in (`chunk_fade_in`).
+        /// LOD-FIX-D: new nodes fade in (`chunk_fade_in`; the LOD's alone, real chunks never fade).
         pub fade_in: bool,
         /// LOD-HAZE: the aerial-perspective haze beyond the real chunks (`lod_haze`).
         pub haze: bool,
