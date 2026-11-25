@@ -834,11 +834,11 @@ impl LodClient {
         }
     }
 
-    /// The light of a block's neighbourhood changed (with the ring on, the chunk's distant terrain follows; without it light changes are not noted).
+    /// The light of a block's neighbourhood changed: the chunk's distant terrain follows (lod-colours: also without the ring. The snapshot of a loaded chunk is taken
+    /// a few seconds after its packet; light that settles later (the client's own relight, a neighbour arriving) was never noted, so a chunk that left the real
+    /// renderer kept its early light in the distant terrain: nearby chunks too dark, too bright or unshaded among their neighbours).
     pub fn light_changed(&mut self, x: i32, z: i32, now: Instant) {
-        if self.ring.is_some() {
-            self.chunk_changed(x >> 4, z >> 4, now);
-        }
+        self.chunk_changed(x >> 4, z >> 4, now);
     }
 
     /// A chunk packet put chunk (cx, cz) in the world.
@@ -1126,10 +1126,13 @@ mod tests {
         assert_eq!(lod.pending.take_due(now + Duration::from_millis(600), 10, (0, 0)), vec![(20, 0)]);
         assert!(lod.pending.take_due(now + Duration::from_secs(4), 10, (0, 0)).is_empty(), "inside N - 2 the quiet time is the old one");
         assert_eq!(lod.pending.take_due(now + Duration::from_secs(6), 10, (0, 0)).len(), 2);
-        // a light change without the ring is not noted at all
+        // a light change without the ring is noted too (lod-colours), and waits EDIT_QUIET
         lod.set_ring(None);
+        lod.pending.forget((20, 0));
         lod.light_changed(20 * 16, 0, now);
-        assert_eq!(lod.waiting(), 0);
+        assert_eq!(lod.waiting(), 1);
+        assert!(lod.pending.take_due(now + Duration::from_secs(4), 10, (0, 0)).is_empty());
+        assert_eq!(lod.pending.take_due(now + Duration::from_secs(6), 10, (0, 0)), vec![(20, 0)]);
     }
 
     #[test]

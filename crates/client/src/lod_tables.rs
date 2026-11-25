@@ -17,6 +17,9 @@ pub const TINT_WATER: u32 = 3;
 pub const TINT_SPRUCE: u32 = 4;
 /// Birch leaves (fixed colour 0x80A755).
 pub const TINT_BIRCH: u32 = 5;
+/// A grass block's side with fancy graphics (lod-colours): the face's tile is `grass_side`, the high 16 bits of the tile's word 1 name the tile of the
+/// `grass_side_overlay` sprite, which the shader draws over it tinted by the column's grass colour, as the real renderer's second quad does.
+pub const TINT_GRASS_SIDE: u32 = 6;
 
 /// The shader's tables (`render_vk::lod::Tables` has the same fields).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -406,6 +409,37 @@ pub fn build(atlas: &Atlas, colors: &Colormaps, max_tiles: usize, fancy: bool) -
             }
         }
     }
+    // lod-colours: the overlay tile of a grass block's sides (fancy graphics only: with fast graphics the real renderer draws no overlay either)
+    if fancy {
+        if let Some(ov) = atlas.try_sprite("grass_side_overlay").filter(|_| tiles.len() < max_tiles) {
+            let (avg, holes) = ov.frames.first().map_or((0xFF80_8080, false), |f| average(f));
+            let edge = ov.frames.first().and_then(|f| frame_edge(f)).unwrap_or(0) as u32;
+            let ov_tile = tiles.len() as u32;
+            tiles.push([ov_tile, edge, avg, u32::from(holes) * FLAG_HOLES]);
+            tile_sprite.push(sprite_at.get(&(ov.x, ov.y)).copied());
+            let mut linked = false;
+            for meta in 0..16usize {
+                for face in 2..6usize {
+                    let i = (2usize << 4 | meta) * 6 + face;
+                    let base = faces[i] & 65535;
+                    if base == 0 || faces[i] >> 16 != TINT_NONE {
+                        continue;
+                    }
+                    if tiles[base as usize][3] & FLAG_LEAVES == 0 && tiles[base as usize][1] >> 16 == 0 {
+                        tiles[base as usize][1] |= ov_tile << 16;
+                    }
+                    if tiles[base as usize][1] >> 16 == ov_tile {
+                        faces[i] |= TINT_GRASS_SIDE << 16;
+                        linked = true;
+                    }
+                }
+            }
+            if !linked {
+                tiles.pop();
+                tile_sprite.pop();
+            }
+        }
+    }
     let mut tints = vec![0xFF_FFFFu32; 256 * 8];
     for biome in 0..256i32 {
         for kind in 1..6u32 {
@@ -583,6 +617,31 @@ mod tests {
         // grass's top is tinted
         assert_eq!(t.faces[(2 << 4) * 6 + 1] >> 16, TINT_GRASS);
         assert_eq!(t.tints.len(), 2048);
+    }
+
+    #[test]
+    fn fancy_grass_sides_carry_the_overlay_tile_and_fast_ones_do_not() {
+        let mut overlay = Sprite::test_sprite("grass_side_overlay", 48, 0, 16);
+        overlay.frames[0] = vec![0x80A0_A0A0; 256];
+        let sprites = vec![Sprite::test_sprite("grass_side", 0, 0, 16), Sprite::test_sprite("grass_top", 16, 0, 16), Sprite::test_sprite("dirt", 32, 0, 16), overlay, Sprite::test_sprite("missingno", 0, 16, 16)];
+        let atlas = Atlas::test_atlas(64, 64, sprites);
+        let fancy = build(&atlas, &colors(), 4096, true);
+        for face in 2..6usize {
+            let e = fancy.faces[(2 << 4) * 6 + face];
+            assert_eq!(e >> 16, TINT_GRASS_SIDE, "face {face}");
+            let ov = fancy.tiles[(e & 0xFFFF) as usize][1] >> 16;
+            assert!(ov > 0 && (ov as usize) < fancy.tiles.len() && ov != e & 0xFFFF, "the overlay is its own tile");
+            assert_eq!(fancy.tiles[ov as usize][0], ov, "the layer is the tile's own index");
+            assert_eq!(fancy.images.len(), fancy.tiles.len());
+            assert!(!fancy.images[ov as usize].is_empty());
+        }
+        assert_eq!(fancy.faces[(2 << 4) * 6 + 1] >> 16, TINT_GRASS, "the top keeps the grass tint");
+        assert_eq!(fancy.faces[(2 << 4) * 6] >> 16, TINT_NONE, "the dirt bottom has none");
+        let fast = build(&atlas, &colors(), 4096, false);
+        assert_eq!(fast.faces[(2 << 4) * 6 + 2] >> 16, TINT_NONE, "fast graphics: no overlay, as the real renderer");
+        // a full tile table: no overlay, no crash
+        let full = build(&atlas, &colors(), 3, true);
+        assert!(full.faces.iter().all(|&e| e >> 16 != TINT_GRASS_SIDE));
     }
 
     #[test]

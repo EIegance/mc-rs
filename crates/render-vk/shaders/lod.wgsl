@@ -914,6 +914,10 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
         card_w = 1.0 - smoothstep(frame.ao.y, frame.ao.z, max(abs(in.rel.x), abs(in.rel.z)));
     }
     var col = avg;
+    // lod-colours: the overlay of a grass block's side (kind 6, `lod_tables.rs` TINT_GRASS_SIDE; its tile index in the high bits of the tile's word 1), drawn tinted over the side
+    var ov = vec4<f32>(0.0);
+    let ov_layer = i32(tile.y >> 16u);
+    let has_ov = kind == 6u && ov_layer > 0;
     var alpha_ref = frame.misc.y;
     var leaf_hashed = false;
     var leaf_a = 1.0;
@@ -942,8 +946,14 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
         let bias = select(frame.look.w, 1.0, mips);
         if (tier_a) {
             col = textureSampleLevel(tile_tex, s_point, uvw, layer, 0.0);
+            if (has_ov) {
+                ov = textureSampleLevel(tile_tex, s_point, uvw, ov_layer, 0.0);
+            }
         } else {
             col = textureSampleGrad(tile_tex, s_tri, uvw, layer, gx * bias, gy * bias);
+            if (has_ov) {
+                ov = textureSampleGrad(tile_tex, s_tri, uvw, ov_layer, gx * bias, gy * bias);
+            }
             // the coverage of a cut-out tile is a fraction here: the half of it is the test (the foliage has its own: LK-3, below)
             if (cut_out && !foliage) {
                 alpha_ref = 0.5;
@@ -1007,7 +1017,13 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     }
     // the tint (kinds 1..3 from the clipmap, the others from the biome table)
     var tint_rgb = vec3<f32>(1.0);
-    if (kind >= 1u && kind <= 3u) {
+    if (kind == 6u) {
+        // a grass side: the overlay (a grey-green strip with its own alpha) takes the column's grass tint over the untinted side, as the real renderer's second quad does
+        if (has_ov) {
+            let ct = clip_tint(world_block(in).xz, in.rel.xz, 1u, u32(round(log2(in.qd.z))));
+            col = vec4<f32>(mix(col.rgb, ov.rgb * ct.rgb, ov.a), col.a);
+        }
+    } else if (kind >= 1u && kind <= 3u) {
         let blk = world_block(in);
         let ct = clip_tint(blk.xz, in.rel.xz, kind, u32(round(log2(in.qd.z))));
         tint_rgb = ct.rgb;
