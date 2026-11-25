@@ -211,3 +211,9 @@ Tests (feature lane: the feature's own tests, `preland.py --quick`; no oracle):
   `sonar_show` belongs to SN-3 (the client).
 - Not in SN-1/SN-2: the client state, the Vulkan pass and the ring (SN-3). A multiplayer client does not learn the server's switch yet, so its creative list does not
   offer the Sonar (survival crafting works: the server sends the result).
+
+## User decision 2026-11-25 (settings audit)
+
+The user answered: "(1) duplicates: keep one each - drop potion_particles and far_block_particles toggles (slider 0 % = off, map an old `off` to 0 %), drop our `clouds` row (vanilla Clouds does it), drop `uncapped_fps` (Max FPS Unlimited + a vsync switch); (2) one "Fade In" switch for both real chunks and LOD pieces, default ON (old configs: either key on -> on); (3) hide `sonar_block` until SN-3 (FileOnly); (4) keep today's defaults (vk_gpu_pose on, lod_plants on, modern_stats_screen on; entity_parallel stays off) and fix the design docs to match."
+
+For this plan: the `sonar_block` row is `Shown::FileOnly` (on no screen, the key and the server's `sonar-block` stay) until SN-3 builds the view; then remove that one line of the registry row.

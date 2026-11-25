@@ -60,8 +60,8 @@ fn the_vulkan_rows_are_hidden_when_no_vulkan_client_is_in_the_build_list() {
     let without = page_list(&gl_build());
     assert!(with.iter().any(|(id, _)| *id == PageId::Vulkan));
     assert!(!without.iter().any(|(id, _)| *id == PageId::Vulkan), "a page whose rows are all hidden loses its entry");
-    // Advanced has only Vulkan rows of its own, but its sub-page stays
-    assert!(page_rows(PageId::Advanced, &gl_build()).is_empty());
+    // Advanced has only Vulkan rows of its own (and Client Relight, which is no Vulkan row), but its sub-page stays
+    assert!(page_rows(PageId::Advanced, &gl_build()).iter().all(|s| s.key == "client_relight"));
     assert!(without.iter().any(|(id, _)| *id == PageId::Advanced) && without.iter().any(|(id, _)| *id == PageId::FlightRecorder));
     for (id, _) in &without {
         assert!(page_rows(*id, &gl_build()).iter().all(|s| s.renderer != Renderer::Vulkan || has_partner(s)), "{id:?}");

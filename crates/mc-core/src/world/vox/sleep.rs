@@ -70,8 +70,6 @@ impl World {
         l.last_body_yaw = BED_YAW[f];
         l.head_yaw = BED_YAW[f];
         l.last_head_yaw = BED_YAW[f];
-        // audit M1: the sleeper heals in its bed
-        self.vox_rest_heal(e, l, ax);
         true
     }
 

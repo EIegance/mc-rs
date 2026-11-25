@@ -9,7 +9,7 @@ use crate::settings_store;
 
 /// The registry keys of the LOD settings: the store holds their words.
 pub const KEYS: &[&str] =
-    &["lod", "lod_distance", "lod_quality", "lod_fade", "lod_fog", "lod_haze", "lod_cache_mb", "lod_ring", "lod_ring_chunks", "lod_seed", "lod_seed_threads", "lod_plants", "lod_seed_populate", "lod_fade_band"];
+    &["lod", "lod_distance", "lod_quality", "chunk_fade_in", "lod_fog", "lod_haze", "lod_cache_mb", "lod_ring", "lod_ring_chunks", "lod_seed", "lod_seed_threads", "lod_plants", "lod_seed_populate", "lod_fade_band"];
 
 /// How small a far voxel may get on screen before a finer level is drawn (PLAN section 5: Fast 4 px, Balanced 2 px, Fine 1 px at 1080p).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,7 +96,7 @@ impl Params {
                 "fine" => Quality::Fine,
                 _ => Quality::Balanced,
             },
-            fade: on("lod_fade"),
+            fade: on("chunk_fade_in"),
             fog: match word("lod_fog").as_str() {
                 "scaled" => Fog::Scaled,
                 "off" => Fog::Off,
@@ -109,7 +109,7 @@ impl Params {
             seed_threads: word("lod_seed_threads").parse().unwrap_or(0),
             seed_populate: on("lod_seed_populate"),
             plants: on("lod") && on("lod_plants"),
-            fade_in: on("lod") && on("lod_fade"),
+            fade_in: on("lod") && on("chunk_fade_in"),
             haze: on("lod") && on("lod_haze"),
             fade_band: if on("lod") { word("lod_fade_band").parse().unwrap_or(10) } else { 0 },
         }
@@ -266,10 +266,11 @@ mod tests {
         // slice 5 (user 2026-11-15): Distant Plants default on
         assert!(p.plants || !p.enabled);
         assert_eq!(mc_settings::setting("lod_plants").unwrap().default_value(true, false), Some("on"));
-        // LOD-FADE-ONE: the one fade switch (`lod_fade`, "Terrain Fade-In") is on by default and follows `lod`
-        assert_eq!(mc_settings::setting("lod_fade").unwrap().default_value(true, false), Some("on"));
+        // LOD-FADE-ONE (user 2026-11-25): the one Fade In switch (`chunk_fade_in`, for real chunks and distant terrain) is on by default and follows `lod`
+        assert!(mc_settings::setting("lod_fade").is_none());
+        assert_eq!(mc_settings::setting("chunk_fade_in").unwrap().default_value(true, false), Some("on"));
         assert!(p.fade_in || !p.enabled);
-        let off = Params::from_words(&|k| (k == "lod_fade").then(|| "off".to_string()));
+        let off = Params::from_words(&|k| (k == "chunk_fade_in").then(|| "off".to_string()));
         assert!(!off.fade_in && off.plants == p.plants);
         let no_lod = Params::from_words(&|k| (k == "lod").then(|| "off".to_string()));
         assert!(!no_lod.fade_in);

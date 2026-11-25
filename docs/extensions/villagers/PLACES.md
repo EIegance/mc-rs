@@ -88,11 +88,6 @@ A villager skips (keeps its own schedule) when one of these holds, checked at th
 2. a farmer with ripe or dry fields left (`vox_farm_wanted`), a fisherman landing a catch, a mason on its scaffold, a smith or fletcher with an open order;
 3. a guard on duty or post (its own pick already wins), except garrison at the alarm (Role seat on the Heart's outer seats, face `Outward`);
 4. hurt (health below half) or sick: it goes home (bed);
-   **Healing at rest (audit M1, user decision 2026-11-24):** "Heal while resting, and it can be pretty quick to basically by the next day they are full hp". A villager at
-   its bed (the sick rest of the work hours, the hurt's walk home from a gathering, the night's sleep) regains 1 health every 600 ticks (30 s; 20 health in 12000 ticks, so a
-   night's sleep fills it from near 0). It works again once above half its health (the threshold is unchanged) and keeps healing at night. No healing while an alarm rings
-   (the walk to the bed of a raid is a flight) or away from the bed. Code: `attend.rs` `REST_HEAL_TICKS`, `vox_rest_heal`; overhaul only (`village_life`). Not a registry key:
-   the rate is a constant.
 5. meal only: it has pocket food and the chest is out of reach (eats where it is, today's rule).
 No random thinning. The seat cap does the rest: past the lattice the villager gets `Full` and keeps its day. Expected: 70-90 % of adults present
 in an ordinary village; 100 % at a funeral except guards on duty. Shows add per kind: CALL = the bell's own villagers; a moment = its `joins` rule;

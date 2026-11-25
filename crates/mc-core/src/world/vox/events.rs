@@ -638,10 +638,6 @@ impl World {
             super::show::set_event_activity(ax, act::IDLE);
             return;
         }
-        // audit M1: at its bed (the sick rest of the work hours, the hurt's walk home from a gathering) it heals
-        if ax.vil.vox.as_deref().and_then(|v| v.bed).is_some_and(|b| (b[0], b[1], b[2]) == target) {
-            self.vox_rest_heal(e, l, ax);
-        }
         if seated {
             // (on its seat the walk is over; it looks where the seat says, asked again every 40 ticks)
             nav.path = None;

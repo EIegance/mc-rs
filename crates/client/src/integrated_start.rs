@@ -66,6 +66,11 @@ impl Integrated {
         self.pipe.set_view_distance(chunks);
     }
 
+    /// Chunks Per Tick and Raw Local Chunks changed while the world runs (SETTINGS-AUDIT: both are live): the server thread takes them at its next tick.
+    pub fn set_tuning(&self, tuning: mc_server::integrated::Tuning) {
+        self.pipe.set_tuning(tuning);
+    }
+
     /// `IntegratedServer.publish(mode, allowCommands)` (the Open to LAN screen's button): the server thread opens the listener on its next
     /// pass, [`App::poll_publish`] shows its answer.
     pub fn publish(&mut self, game_mode: i32, allow_commands: bool) {
@@ -99,6 +104,47 @@ pub(crate) fn sp_far_max(far_chunks: bool) -> i32 {
     } else {
         0
     }
+}
+
+/// The transport options to ask of a running world now: Chunks Per Tick (`chunk_send_rate`) and Raw Local Chunks (`local_chunks_raw`) as the options say.
+/// Read every frame like [`wanted_view_now`], so it is cheap.
+pub(crate) fn wanted_tuning_now() -> mc_server::integrated::Tuning {
+    let o = crate::ext_options::current();
+    let setting = o.chunk_send_rate as i32;
+    mc_server::integrated::Tuning { chunk_send_rate: mc_server::chunk_send_rate_for(setting), chunk_send_auto: mc_server::chunk_send_auto_for(setting), raw_chunks: o.local_chunks_raw }
+}
+
+/// SETTINGS-AUDIT: the single-player rows of the dedicated server's `voice-*` and `ca-*` keys (those named `prefix`...), as the server's own properties, so
+/// the server reads them with the code of its file (the same clamps and words). `word` answers the stored word of a key (`None`: the default); a word the
+/// row does not accept is the default; a toggle's `on` / `off` is `true` / `false` there.
+pub(crate) fn sp_server_props(prefix: &str, word: &dyn Fn(&str) -> Option<String>) -> mc_server::properties::ServerProperties {
+    let mut p = mc_server::properties::ServerProperties::in_memory();
+    for s in mc_settings::SETTINGS.iter().filter(|s| s.key.starts_with(prefix)) {
+        let mc_settings::Side::Integrated { server_key } = s.side else { continue };
+        let w = word(s.key).filter(|w| s.accepts(w)).or_else(|| s.default_value(false, true).map(str::to_string)).unwrap_or_default();
+        let w = match (s.control, w.as_str()) {
+            (mc_settings::Control::Toggle, "on") => "true".to_string(),
+            (mc_settings::Control::Toggle, "off") => "false".to_string(),
+            _ => w,
+        };
+        p.set(server_key, w);
+    }
+    p
+}
+
+/// The art store's limits of a single-player world (the `ca_*` rows).
+pub(crate) fn sp_art_config(word: &dyn Fn(&str) -> Option<String>) -> mc_server::art_net::ArtConfig {
+    mc_server::settings::art_config(&mut sp_server_props("ca_", word))
+}
+
+/// The voice relay of a world opened to LAN (the `voice_range` ... rows; `enabled` is Voice Chat and Voice on LAN together).
+pub(crate) fn sp_voice_config(word: &dyn Fn(&str) -> Option<String>, enabled: bool) -> mc_server::voice_net::VoiceConfig {
+    mc_server::voice_net::VoiceConfig { enabled, ..mc_server::settings::voice_config(&mut sp_server_props("voice_", word)) }
+}
+
+/// The word of a key in the settings store as the game reads it.
+fn store_word(key: &str) -> Option<String> {
+    crate::settings_store::with(|st| st.effective(key, &|name| std::env::var(name).ok()))
 }
 
 /// The view distance to ask of a running world now: Server View against the Render Distance as the options say. Read every frame, so it is cheap.
@@ -341,10 +387,17 @@ impl App {
         };
         let hardening = crate::ext_options::current().server_hardening;
         let io_threads = crate::ext_options::current().network_io_threads;
+        // (SETTINGS-AUDIT: the relay's range, bitrate cap and groups are the player's own rows; the art store's limits and the world rules of the players who join too)
+        let voice_cfg = sp_voice_config(&store_word, voice_lan);
+        mc_server::art_net::set_config(sp_art_config(&store_word));
+        let on = |key: &str| store_word(key).is_none_or(|w| w != "off");
+        let (share_skins, lod_share_worldgen) = (on("share_skins"), on("lod_share_worldgen"));
         cfg.setup = Some(Box::new(move |net, _| {
             net.hardening = hardening;
             net.network_io_threads = io_threads;
-            net.voice_cfg = mc_server::voice_net::VoiceConfig { enabled: voice_lan, ..Default::default() };
+            net.voice_cfg = voice_cfg;
+            net.share_skins = share_skins;
+            net.lod_share_worldgen = lod_share_worldgen;
             net.far_max = far_max;
             net.far_threads = 1;
             net.chunk_send_rate = chunk_send_rate;
@@ -736,5 +789,82 @@ mod stop_tests {
     fn the_hung_stop_message_says_what_happened() {
         let m = super::hung_stop_message("the server thread did not end within 135 s of the stop");
         assert!(m.contains("Save and Quit could not finish") && m.contains("135 s") && m.contains("last save"), "{m}");
+    }
+}
+
+/// SETTINGS-AUDIT: the `voice_*` and `ca_*` rows of single player reach the LAN relay and the art store through the server's own readers, and with every row
+/// at its default they are the dedicated server's defaults.
+#[cfg(test)]
+mod sp_audit_rows_tests {
+    use super::*;
+    use mc_server::art_net::{ArtConfig, Uploads};
+    use mc_server::voice_net::VoiceConfig;
+
+    fn none(_: &str) -> Option<String> {
+        None
+    }
+
+    fn words<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |k| pairs.iter().find(|(key, _)| *key == k).map(|(_, v)| v.to_string())
+    }
+
+    #[test]
+    fn every_row_at_its_default_is_the_dedicated_servers_default() {
+        assert_eq!(sp_voice_config(&none, false), VoiceConfig::default());
+        assert_eq!(sp_voice_config(&none, true), VoiceConfig { enabled: true, ..VoiceConfig::default() });
+        assert_eq!(sp_art_config(&none), ArtConfig::default());
+        // (the dedicated server's reader of an empty file says the same)
+        let mut empty = mc_server::properties::ServerProperties::in_memory();
+        assert_eq!(mc_server::settings::art_config(&mut empty), ArtConfig::default());
+        assert_eq!(mc_server::settings::voice_config(&mut empty), VoiceConfig::default());
+    }
+
+    #[test]
+    fn a_changed_voice_row_reaches_the_lan_relay_and_is_clamped_like_the_servers_file() {
+        let w = words(&[("voice_range", "20"), ("voice_shout_range", "100"), ("voice_max_bitrate", "24"), ("voice_groups", "off"), ("voice_group_cross_dimension", "on")]);
+        let c = sp_voice_config(&w, true);
+        assert_eq!((c.enabled, c.range, c.shout_range, c.max_bitrate_kbps, c.groups, c.group_cross_dimension), (true, 20, 100, 24, false, true));
+        // a word the row does not accept is the default (never a panic, never a silent zero)
+        let bad = words(&[("voice_range", "loud"), ("voice_max_bitrate", "-5"), ("voice_groups", "maybe")]);
+        assert_eq!(sp_voice_config(&bad, false), VoiceConfig::default());
+        // the player's Voice Chat / Voice on LAN decide `enabled`, the rows never do
+        assert!(!sp_voice_config(&w, false).enabled);
+    }
+
+    #[test]
+    fn a_changed_art_row_reaches_the_art_store_config() {
+        let w = words(&[
+            ("ca_uploads", "ops"),
+            ("ca_max_paintings", "40"),
+            ("ca_paintings_mb", "64"),
+            ("ca_max_discs", "5"),
+            ("ca_discs_mb", "256"),
+            ("ca_total_mb", "512"),
+            ("ca_ops_unlimited", "off"),
+            ("ca_trash_days", "0"),
+            ("ca_rate_kbps", "1024"),
+            ("ca_max_px", "32"),
+            ("ca_max_disc_secs", "120"),
+            ("ca_fetch_timeout", "0"),
+            ("ca_fallback_painting", "vanilla"),
+            ("ca_fallback_disc", "cat"),
+        ]);
+        let c = sp_art_config(&w);
+        assert_eq!(c.uploads, Uploads::Ops);
+        assert_eq!((c.max_paintings, c.painting_quota_bytes, c.max_discs, c.disc_quota_bytes, c.total_bytes), (40, 64 << 20, 5, 256 << 20, 512 << 20));
+        assert_eq!((c.ops_unlimited, c.trash_days, c.rate_kbps, c.max_px, c.max_disc_secs, c.fetch_timeout_secs), (false, 0, 1024, 32, 120, 0));
+        assert_ne!(c.fallback_painting, ArtConfig::default().fallback_painting);
+        assert_ne!(c.fallback_disc, ArtConfig::default().fallback_disc);
+        // an unknown word is the default
+        let bad = words(&[("ca_uploads", "somebody"), ("ca_max_px", "17"), ("ca_fallback_disc", "nope")]);
+        assert_eq!(sp_art_config(&bad), ArtConfig::default());
+    }
+
+    #[test]
+    fn the_live_tuning_follows_the_options() {
+        let t = wanted_tuning_now();
+        let o = crate::ext_options::current();
+        assert_eq!(t.raw_chunks, o.local_chunks_raw);
+        assert_eq!(t.chunk_send_rate, mc_server::chunk_send_rate_for(o.chunk_send_rate as i32));
     }
 }
