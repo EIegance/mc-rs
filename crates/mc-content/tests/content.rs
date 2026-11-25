@@ -174,6 +174,43 @@ fn ids_in_lock_json_are_stable_across_reloads_and_never_reused() {
     assert!(world::open(w).unwrap().unwrap().lock.packs[0].file.ends_with("alpha.mcsp"));
 }
 
+/// S4: a move of packs that fails half way puts every file back; a move cut short (a crash) leaves `.moving` files that the next open names again.
+#[test]
+fn a_failed_move_puts_the_packs_back_and_an_interrupted_one_is_recovered_on_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = dir.path();
+    world::add_pack(w, &simple("Alpha", &["one"])).unwrap();
+    world::add_pack(w, &simple("Beta", &["two"])).unwrap();
+    world::add_pack(w, &simple("Gamma", &["three"])).unwrap();
+    let packs = world::packs_dir(w);
+    let names = || {
+        let mut v: Vec<String> = std::fs::read_dir(&packs).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    };
+    let before = names();
+    assert_eq!(before, ["10-alpha.mcsp", "20-beta.mcsp", "30-gamma.mcsp"]);
+    // the second rename of the first loop cannot happen: a folder sits on the temporary name
+    std::fs::create_dir_all(packs.join("20-beta.mcsp.moving")).unwrap();
+    std::fs::write(packs.join("20-beta.mcsp.moving").join("x"), b"x").unwrap();
+    let e = world::move_pack(w, "10-alpha.mcsp", 1).unwrap_err();
+    assert!(e.contains("put back"), "{e}");
+    let mut after = names();
+    after.retain(|n| n != "20-beta.mcsp.moving");
+    assert_eq!(after, before, "no pack was left under a temporary name");
+    std::fs::remove_dir_all(packs.join("20-beta.mcsp.moving")).unwrap();
+
+    // a crash between the loops: one file under `.moving`, its name free
+    std::fs::rename(packs.join("20-beta.mcsp"), packs.join("20-beta.mcsp.moving")).unwrap();
+    let c = world::open(w).unwrap().unwrap();
+    assert_eq!(c.active().count(), 3, "the pack is back in the world");
+    assert_eq!(names(), before);
+    // its name taken by another pack: it comes back under the next free number
+    std::fs::copy(packs.join("30-gamma.mcsp"), packs.join("30-gamma.mcsp.moving")).unwrap();
+    world::open(w).unwrap();
+    assert_eq!(names(), ["10-alpha.mcsp", "20-beta.mcsp", "30-gamma.mcsp", "31-gamma.mcsp"]);
+}
+
 #[test]
 fn unsafe_and_oversized_packs_are_refused() {
     let good = rich_pack();
