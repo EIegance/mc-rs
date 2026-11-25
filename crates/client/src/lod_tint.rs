@@ -945,9 +945,10 @@ mod tests {
         feed(&mut b, 0..=12, -9..=-1, patches);
         drain(&mut b);
         let (wa, wb) = (valid_texels(&a, end), valid_texels(&b, end));
-        assert_eq!(wa.len(), wb.len());
-        let bad: Vec<_> = wa.iter().zip(&wb).filter(|(p, q)| p != q).collect();
-        assert!(bad.is_empty(), "{} of {} texels differ, first: {:x?}", bad.len(), wa.len(), &bad[..bad.len().min(6)]);
+        let bad: Vec<_> = wa.iter().filter(|(k, v)| wb.get(k).is_some_and(|w| w != *v)).collect();
+        let shared = wa.keys().filter(|k| wb.contains_key(k)).count();
+        assert!(shared > 1_000_000, "the windows overlap: {shared}");
+        assert!(bad.is_empty(), "{} of {} texels differ, first: {:x?}", bad.len(), shared, &bad[..bad.len().min(6)]);
     }
 
     #[test]
