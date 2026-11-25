@@ -263,3 +263,29 @@ fn a_fast_body_does_not_pass_through_a_wall() {
         assert!(b.torso()[0] < 8.0, "the torso stays on this side of the wall: {:?}", b.torso());
     }
 }
+
+/// S6: a hit that reverses a sliding body is a push, not a slam: no impact damage.
+#[test]
+fn a_push_that_reverses_a_sliding_body_is_no_impact() {
+    let mut env = floor_at(64);
+    let mut b = player([0.5, 64.0, 0.5], [1.5, 0.0, 0.0]);
+    for _ in 0..3 {
+        b.tick(&mut env);
+    }
+    let (v, _) = b.torso_motion();
+    assert!(v > 0.6, "still sliding fast: {v}");
+    b.kick([-(v + 0.15), 0.0, 0.0]);
+    let o = b.tick(&mut env);
+    assert_eq!(o.impact, 0.0, "a reversal by a kick is no slam");
+}
+
+/// S6: the drag of a liquid on a fast entry is no slam either.
+#[test]
+fn a_fast_entry_into_water_is_no_impact() {
+    let mut env = Fake { solid: Box::new(|_, y, _| y < 40), water: Box::new(|_, y, _| (58..80).contains(&y)), extra: Vec::new() };
+    let mut b = player([0.5, 64.0, 0.5], [3.0, 0.0, 0.0]);
+    for _ in 0..3 {
+        let o = b.tick(&mut env);
+        assert_eq!(o.impact, 0.0);
+    }
+}
