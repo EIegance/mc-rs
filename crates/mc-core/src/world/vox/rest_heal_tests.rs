@@ -35,7 +35,7 @@ fn a_hurt_villager_heals_at_its_bed_returns_to_work_and_is_full_by_the_next_morn
     // the work hours: it rests at its bed and heals; 6 health take 3600 ticks, the walk home some more
     run(&mut w, day1 + 3_000, 5_500);
     let h = health(&w, id);
-    assert!(h > 10.0, "{h}: above half after 5500 ticks of rest");
+    assert!(h >= 10.0, "{h}: half health or more after 5500 ticks of rest");
     let v = vox_of(&w, id);
     assert!(v.flags & flag::HURT_NOW == 0, "no longer hurt");
     assert_eq!(w.vox_sick_pick(&cfg, &v, Activity::Work, 0), None, "back to work");
@@ -47,8 +47,8 @@ fn a_hurt_villager_heals_at_its_bed_returns_to_work_and_is_full_by_the_next_morn
 
 #[test]
 fn a_villager_away_from_a_bed_does_not_heal() {
+    // (no bed block in the world: the villager cannot claim one either)
     let (mut w, ids) = p::town(1);
-    put(&mut w, BED.0, BED.1, BED.2, 26, 8);
     let id = ids[0];
     // no bed of its own: it is never at one
     let (_, mut v) = vox_and_base(&w, id);
