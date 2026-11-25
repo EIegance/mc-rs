@@ -181,14 +181,36 @@ pub fn current_text(compat: u32, build: &str) -> String {
 pub fn write(world: &Path, compat: u32, build: &str) -> std::io::Result<bool> {
     let text = current_text(compat, build);
     let p = path(world);
-    if std::fs::read(&p).is_ok_and(|old| old == text.as_bytes()) {
-        return Ok(false);
+    // SAVE-LOAD-FIX S9: a file that exists but cannot be read, or is of a newer format, is never replaced (the rows it declares would be lost for good: this
+    // build only knows its own table); one that does not parse is kept as `fallbacks.json.corrupt` first
+    match crate::atomic_io::read_existing(&p) {
+        Ok(None) => {}
+        Ok(Some(old)) if old == text.as_bytes() => return Ok(false),
+        Ok(Some(old)) => {
+            if is_newer(&old) {
+                return Err(std::io::Error::other(format!("fallbacks.json is of a newer format than this build reads ({FORMAT}); it is left as it is")));
+            }
+            if parse(&old).is_err() && !old.is_empty() {
+                let bad = p.with_extension("json.corrupt");
+                if !bad.exists() {
+                    match std::fs::write(&bad, &old) {
+                        Ok(()) => eprintln!("(the unreadable fallbacks.json is kept as {})", bad.display()),
+                        Err(e) => eprintln!("(the unreadable fallbacks.json could not be kept: {e})"),
+                    }
+                }
+            }
+        }
+        Err(e) => return Err(std::io::Error::new(e.kind(), format!("fallbacks.json exists but cannot be read ({e}); it is left as it is"))),
     }
     std::fs::create_dir_all(p.parent().expect("a file in mcrs"))?;
-    let tmp = p.with_extension("json.tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, &p)?;
+    // (synced, then renamed: a power cut leaves the old file or the new one whole)
+    crate::atomic_io::write_atomic(&p, text.as_bytes())?;
     Ok(true)
+}
+
+/// Whether the file parses as JSON and names a format this build does not read.
+fn is_newer(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(bytes).ok().and_then(|v| v.get("format").and_then(Value::as_u64)).is_some_and(|f| f > u64::from(FORMAT))
 }
 
 #[cfg(test)]

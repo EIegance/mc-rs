@@ -631,15 +631,9 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_settings();
-        // Stop the server cleanly so the world is saved; give it a moment, then make sure it is gone.
+        // Stop the server cleanly so the world is saved: wait as long as it keeps working (a big world takes a while), then make sure it is gone.
         if let Some(s) = self.server.as_mut() {
-            s.send_command("stop");
-            for _ in 0..50 {
-                if !s.is_running() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
+            s.stop_and_wait();
             s.kill();
         }
     }

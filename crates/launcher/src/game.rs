@@ -476,6 +476,58 @@ impl Running {
     pub fn kill(&mut self) {
         let _ = self.child.kill();
     }
+
+    /// SAVE-LOAD-FIX S7: asks the server to stop (it saves the worlds) and waits for it to end, as the Server Manager does: for as long as it keeps
+    /// writing to its console ([`STOP_SILENCE`] without a new line gives up, [`STOP_CAP`] at the most), then kills it. True when it ended by itself.
+    pub fn stop_and_wait(&mut self) -> bool {
+        self.send_command("stop");
+        let log = Arc::clone(&self.log);
+        let ended = wait_for_stop(
+            || self.is_running(),
+            || log.lock().map_or(0, |l| l.len()),
+            std::thread::sleep,
+            std::time::Duration::from_millis(100),
+            STOP_SILENCE,
+            STOP_CAP,
+        );
+        if !ended {
+            self.kill();
+        }
+        ended
+    }
+}
+
+/// How long a stopping server may stay silent before the launcher gives up on it (the Server Manager's `STOP_TIMEOUT`).
+pub const STOP_SILENCE: std::time::Duration = std::time::Duration::from_secs(90);
+/// The most the launcher waits for a stop, however much the server prints.
+pub const STOP_CAP: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The wait of [`Running::stop_and_wait`], with the clock and the process injected: polls `running` every `poll`; `activity` changing (a new
+/// console line) restarts the silence. False when the process is still there after `silence` without activity or after `cap`.
+pub fn wait_for_stop(
+    mut running: impl FnMut() -> bool,
+    mut activity: impl FnMut() -> usize,
+    mut sleep: impl FnMut(std::time::Duration),
+    poll: std::time::Duration,
+    silence: std::time::Duration,
+    cap: std::time::Duration,
+) -> bool {
+    let (mut quiet, mut total) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+    let mut seen = activity();
+    while running() {
+        if quiet >= silence || total >= cap {
+            return false;
+        }
+        sleep(poll);
+        quiet += poll;
+        total += poll;
+        let now = activity();
+        if now != seen {
+            seen = now;
+            quiet = std::time::Duration::ZERO;
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -538,6 +590,31 @@ pub(crate) mod tests {
         assert!(args_of(&cmd).iter().any(|a| a == "--user"));
         assert_eq!(env_of(&cmd, "MC_NO_FOCUS"), vec![None], "removed, so the launcher's own environment never makes a test window");
         let _ = std::fs::remove_dir_all(&layout.root);
+    }
+
+    /// SAVE-LOAD-FIX S7: the launcher gives a saving server the time it needs (the old exit waited 5 s, then killed it in the middle of the save).
+    #[test]
+    fn a_server_that_saves_for_a_minute_is_waited_for_and_a_silent_one_is_given_up() {
+        use std::cell::Cell;
+        use std::time::Duration;
+        let poll = Duration::from_millis(100);
+        // saves silently for 60 s, then ends
+        let polls = Cell::new(0u32);
+        let ended = wait_for_stop(|| polls.get() < 600, || 0, |_| polls.set(polls.get() + 1), poll, STOP_SILENCE, STOP_CAP);
+        assert!(ended, "60 s of silence is not a hang");
+        // prints a line every second for 5 minutes, then ends
+        let polls = Cell::new(0u32);
+        let ended = wait_for_stop(|| polls.get() < 3000, || (polls.get() / 10) as usize, |_| polls.set(polls.get() + 1), poll, STOP_SILENCE, STOP_CAP);
+        assert!(ended, "a server that keeps printing is not killed");
+        // never says anything and never ends: given up after the silence
+        let polls = Cell::new(0u32);
+        let ended = wait_for_stop(|| true, || 0, |_| polls.set(polls.get() + 1), poll, STOP_SILENCE, STOP_CAP);
+        assert!(!ended);
+        assert_eq!(polls.get(), 900, "90 s of silence");
+        // prints for ever and never ends: the cap
+        let polls = Cell::new(0u32);
+        assert!(!wait_for_stop(|| true, || polls.get() as usize, |_| polls.set(polls.get() + 1), poll, STOP_SILENCE, STOP_CAP));
+        assert_eq!(polls.get(), 6000);
     }
 
     /// Starts the named dedicated server through the same code the Start/Stop buttons use.

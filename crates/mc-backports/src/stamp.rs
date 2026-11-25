@@ -39,6 +39,22 @@ impl Check {
     }
 }
 
+/// Reads a file that may not exist: `Ok(None)` is only "not found"; any other error is retried (a scanner or a backup tool holds a file for a moment) and returned.
+fn read_existing(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let mut attempt = 1;
+    loop {
+        match std::fs::read(path) {
+            Ok(b) => return Ok(Some(b)),
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(None),
+            Err(e) if attempt >= 4 => return Err(e),
+            Err(_) => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+        }
+    }
+}
+
 /// Where a world's stamp is.
 pub fn path(world: &Path) -> PathBuf {
     world.join("mcrs").join("backports.json")
@@ -68,33 +84,76 @@ impl Stamp {
     }
 
     /// Reads the world's stamp: `None` when it has none (a world that never stored a backport id).
+    ///
+    /// Errors: `InvalidData` for a file that does not parse, `Unsupported` for a newer format, anything else for a file that exists but cannot be read
+    /// (a sharing violation of a scanner is retried a few times first).
     pub fn load(world: &Path) -> io::Result<Option<Stamp>> {
-        let bytes = match std::fs::read(path(world)) {
-            Ok(b) => b,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e),
-        };
+        let Some(bytes) = read_existing(&path(world))? else { return Ok(None) };
         let stamp: Stamp = serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("backports.json: {e}")))?;
         if stamp.format > FORMAT {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("backports.json has format {}, this build reads up to {FORMAT}", stamp.format)));
+            return Err(io::Error::new(io::ErrorKind::Unsupported, format!("backports.json has format {}, this build reads up to {FORMAT}", stamp.format)));
         }
         Ok(Some(stamp))
     }
 
-    /// Writes the stamp (a temporary file, then a rename).
+    /// SAVE-LOAD-FIX S10: what a world open needs from the stamp: the ids of the backport blocks the loader must keep (even with their switch off), and
+    /// whether the world has mounts. A stamp that is bad or unreadable cannot say what the world holds, so every backport block is kept and the mounts
+    /// stay (nothing is erased by a loader that was not told); the next save writes the stamp again from what the world really holds.
+    /// The `Option` is the problem to report.
+    pub fn open_view(world: &Path) -> (Vec<u16>, bool, Option<String>) {
+        match Stamp::load(world) {
+            Ok(Some(s)) => (s.blocks.values().copied().collect(), s.mounts, None),
+            Ok(None) => (Vec::new(), false, None),
+            Err(e) => (ids::BLOCKS.iter().map(|b| b.id).collect(), true, Some(format!("{e}"))),
+        }
+    }
+
+    /// The stamp to change at a save: the stored one, a new one when there is none, and, for a file that does not parse, a new one too (the bad bytes are
+    /// kept as `backports.json.corrupt` first: it is the file that never repaired itself). A file that cannot be read, or of a newer format, is an error:
+    /// it is never replaced.
+    fn load_for_update(world: &Path) -> io::Result<Stamp> {
+        match Stamp::load(world) {
+            Ok(s) => Ok(s.unwrap_or_default()),
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                let p = path(world);
+                let bad = p.with_extension("json.corrupt");
+                if !bad.exists() {
+                    if let Ok(bytes) = std::fs::read(&p) {
+                        if !bytes.is_empty() {
+                            std::fs::write(&bad, bytes)?;
+                        }
+                    }
+                }
+                Ok(Stamp::default())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Writes the stamp (a temporary file that is synced, then a rename: a power cut leaves the old file or the new one whole).
     pub fn save(&self, world: &Path) -> io::Result<()> {
+        use std::io::Write;
         let p = path(world);
         std::fs::create_dir_all(p.parent().expect("a file in mcrs"))?;
         let tmp = p.with_extension("json.tmp");
         let mut text = serde_json::to_string_pretty(self).expect("a stamp is plain data");
         text.push('\n');
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &p)
+        let written = (|| {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(text.as_bytes())?;
+            f.sync_all()?;
+            drop(f);
+            std::fs::rename(&tmp, &p)
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        written
     }
 
     /// Makes the stamp of `world` name these blocks and enchantments, writing the file only when that changes it. True when it wrote.
     pub fn record(world: &Path, blocks: &[&str], enchantments: &[&str]) -> io::Result<bool> {
-        let mut stamp = Stamp::load(world)?.unwrap_or_default();
+        let mut stamp = Stamp::load_for_update(world)?;
         let mut changed = false;
         for b in blocks {
             changed |= stamp.use_block(b);
@@ -110,7 +169,7 @@ impl Stamp {
 
     /// Notes in the world's stamp that it has a floor / ceiling button or a lever on a post, writing the file only when that changes it.
     pub fn record_mounts(world: &Path) -> io::Result<bool> {
-        let mut stamp = Stamp::load(world)?.unwrap_or_default();
+        let mut stamp = Stamp::load_for_update(world)?;
         if stamp.mounts {
             return Ok(false);
         }
@@ -143,6 +202,38 @@ impl Stamp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SAVE-LOAD-FIX S10: a bad stamp keeps every backport block on load, is kept as `.corrupt` and written again by the next record; an unreadable or newer one
+    /// is never replaced.
+    #[test]
+    fn a_bad_stamp_loses_nothing_and_repairs_itself() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(path(d.path()).parent().unwrap()).unwrap();
+        // a good stamp: its ids only
+        std::fs::write(path(d.path()), "{\"format\":1,\"blocks\":{\"observer\":203}}").unwrap();
+        assert_eq!(Stamp::open_view(d.path()), (vec![203], false, None));
+        // a zero-filled one (a power cut): every backport block is kept, the mounts too, and the problem is reported
+        std::fs::write(path(d.path()), vec![0u8; 64]).unwrap();
+        let (ids, mounts, problem) = Stamp::open_view(d.path());
+        assert!(ids.contains(&200) && ids.len() == ids::BLOCKS.len() && mounts && problem.is_some());
+        // the next record repairs it, and the bad bytes are kept
+        assert!(Stamp::record(d.path(), &["stonecutter"], &[]).unwrap());
+        assert_eq!(Stamp::load(d.path()).unwrap().unwrap().blocks.get("stonecutter"), Some(&200));
+        assert_eq!(std::fs::read(path(d.path()).with_extension("json.corrupt")).unwrap(), vec![0u8; 64]);
+        // a newer stamp is not replaced, and keeps everything on load as well
+        let newer = "{\"format\":2,\"blocks\":{\"stonecutter\":200}}";
+        std::fs::write(path(d.path()), newer).unwrap();
+        assert!(Stamp::open_view(d.path()).2.is_some());
+        assert!(Stamp::record(d.path(), &["observer"], &[]).is_err());
+        assert!(Stamp::record_mounts(d.path()).is_err());
+        assert_eq!(std::fs::read_to_string(path(d.path())).unwrap(), newer);
+        // one that cannot be read (a folder in its place) is not replaced either
+        let e = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(path(e.path())).unwrap();
+        assert!(Stamp::open_view(e.path()).2.is_some());
+        assert!(Stamp::record(e.path(), &["observer"], &[]).is_err());
+        assert!(path(e.path()).is_dir());
+    }
 
     #[test]
     fn a_world_without_a_stamp_has_none_and_recording_nothing_writes_nothing() {

@@ -147,8 +147,32 @@ impl Core {
                     self.regions.insert(key, r);
                 }
                 Err(e) => {
-                    eprintln!("java.lang.{}: the region file {} is damaged (its chunks are not loaded and nothing is written to it)", e.java_class(), path.display());
-                    return None;
+                    // (SAVE-LOAD-FIX S2: the original leaves such a file for ever, so everything built in its 32x32 chunks is dropped at each
+                    // save. The file is moved aside whole, as `<file>.corrupt` (nothing is overwritten or deleted), and the region starts anew)
+                    match quarantine_region_file(&path) {
+                        Ok(kept) => {
+                            eprintln!(
+                                "java.lang.{}: the region file {} is damaged; it is kept as {} and a new region file is started there (its chunks are generated again)",
+                                e.java_class(),
+                                path.display(),
+                                kept.display()
+                            );
+                            match RegionFile::open(MemFile::new(Vec::new()), Box::new(now_secs)) {
+                                Ok(r) => {
+                                    self.regions.insert(key, r);
+                                }
+                                Err(_) => return None,
+                            }
+                        }
+                        Err(why) => {
+                            eprintln!(
+                                "java.lang.{}: the region file {} is damaged (its chunks are not loaded and nothing is written to it; it could not be moved aside: {why})",
+                                e.java_class(),
+                                path.display()
+                            );
+                            return None;
+                        }
+                    }
                 }
             }
         }
@@ -234,6 +258,21 @@ impl Core {
         *self.epochs.entry(key).or_insert(0) += 1;
         Some(((old >> 8, old & 0xFF), (new >> 8, new & 0xFF)))
     }
+}
+
+/// SAVE-LOAD-FIX S2: moves a damaged region file to `<file>.corrupt` (`.corrupt.1`, ... when that name is taken: an earlier damaged copy is never
+/// replaced). Refused, with the file untouched, when a newer process owns the world (`session.lock`).
+fn quarantine_region_file(path: &std::path::Path) -> std::io::Result<PathBuf> {
+    crate::session_lock::guard_file(path)?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    for n in 0..1000 {
+        let kept = path.with_file_name(if n == 0 { format!("{name}.corrupt") } else { format!("{name}.corrupt.{n}") });
+        if !kept.exists() {
+            std::fs::rename(path, &kept)?;
+            return Ok(kept);
+        }
+    }
+    Err(std::io::Error::other("too many .corrupt copies of the region file"))
 }
 
 fn write_file_atomically(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
@@ -1408,22 +1447,32 @@ mod region_safety {
     }
 
     #[test]
-    fn a_damaged_region_file_loads_no_chunks_and_is_never_overwritten() {
+    fn a_damaged_region_file_is_kept_aside_and_the_region_starts_anew() {
         let dir = scratch("damaged");
         std::fs::create_dir_all(dir.join("region")).unwrap();
         // a sector table whose first entry points at sector -1: `ArrayIndexOutOfBoundsException` in `new RegionFile`
         let mut bytes = vec![0u8; 8192];
         bytes[..4].copy_from_slice(&0xFFFF_FF01u32.to_be_bytes());
         let file = dir.join("region").join("r.0.0.mca");
+        let kept = dir.join("region").join("r.0.0.mca.corrupt");
         std::fs::write(&file, &bytes).unwrap();
         let mut s = RegionStorage::new(&dir);
         assert!(s.read(0, 0).is_none());
         assert!(!s.has_chunk(0, 0));
-        // a save of a chunk of that region is dropped (as the original's throws and prints), the file stays as it is
+        // (SAVE-LOAD-FIX S2) the damaged bytes are kept whole as .corrupt; a chunk saved in that region is now written and read back
+        assert_eq!(std::fs::read(&kept).unwrap(), bytes);
         s.write(1, 1, &root(1, 1));
         s.flush().unwrap();
-        assert_eq!(std::fs::read(&file).unwrap(), bytes);
-        assert!(s.read(1, 1).is_none());
+        assert_eq!(xpos(&s.read(1, 1).unwrap()), 1, "the new region holds what is built there");
+        let mut again = RegionStorage::new(&dir);
+        assert_eq!(xpos(&again.read(1, 1).unwrap()), 1, "and it is on disk");
+        assert_eq!(std::fs::read(&kept).unwrap(), bytes, "the damaged copy is untouched");
+        // a second damaged file of the same region does not replace the first copy
+        std::fs::write(&file, &bytes).unwrap();
+        let mut third = RegionStorage::new(&dir);
+        assert!(third.read(0, 0).is_none());
+        assert!(dir.join("region").join("r.0.0.mca.corrupt.1").exists());
+        assert_eq!(std::fs::read(&kept).unwrap(), bytes);
         // the other regions work
         s.write(40, 0, &root(40, 0));
         s.flush().unwrap();
