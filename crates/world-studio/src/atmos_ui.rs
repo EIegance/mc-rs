@@ -389,6 +389,14 @@ impl AtmosPage {
         self.base_fp = self.fingerprint();
     }
 
+    /// A page restored from the recovery draft: what it holds is not in any file, so it stays modified (a page with nothing on it stays clean).
+    pub fn mark_unsaved(&mut self) {
+        let fp = self.fingerprint();
+        if fp != 0 {
+            self.base_fp = fp.wrapping_add(1);
+        }
+    }
+
     /// The pack sections this page writes (an Apply replaces them).
     pub fn sections() -> [mc_content::pack::Section; 3] {
         use mc_content::pack::Section;

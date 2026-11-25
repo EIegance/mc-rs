@@ -653,6 +653,8 @@ pub struct Net {
     /// distant-terrain sections to clients that ask (`lod_service`). Off: no thread, no file, no message.
     pub lod_cache: bool,
     pub(crate) lod_svc: Option<lod_service::LodService>,
+    /// The service is being opened on a thread (`lod_service`, audit S5).
+    pub(crate) lod_opening: Option<std::sync::mpsc::Receiver<std::io::Result<lod_service::LodService>>>,
     /// The raw bytes of the chunks the last bulk packet carried (what the pacer measures a chunk by).
     pub(crate) chunks_raw_last: usize,
     /// `announce-achievements` (EXT-ACH, extension, default off): a first achievement is announced in chat (`achievement_ext.rs`).
@@ -889,6 +891,7 @@ impl Net {
             fb_skip: false,
             lod_cache: false,
             lod_svc: None,
+            lod_opening: None,
             chunks_raw_last: 0,
             announce_achievements: false,
             stats_survival_only: false,

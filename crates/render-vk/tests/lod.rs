@@ -1807,6 +1807,67 @@ fn the_inner_corner_of_an_l_wall_darkens_with_ambient_occlusion() {
     e.finish();
 }
 
+/// V2-5: a floor under a sky light that falls from 15 to 3 across x = 16: with the light plane the faces take their light per vertex (a ramp two blocks wide), without it
+/// every face is one flat value (a hard step); a section drawn with the option off, or with no plane, is the flat one bit for bit.
+#[test]
+fn a_light_step_over_a_floor_is_a_ramp_with_the_light_plane_and_a_step_without() {
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    // the lightmap: grey by the sky level (index = sky * 16 + block)
+    let mut lm = [0u32; 256];
+    for (i, w) in lm.iter_mut().enumerate() {
+        let g = ((i >> 4) as u32 * 17).max(1);
+        *w = 0xFF00_0000 | g << 16 | g << 8 | g;
+    }
+    let key = SectionKey::new(0, 0, 0, 0, 0);
+    let mut v = vec![0u32; mc_lod::SECTION_VOLUME];
+    for y in 0..32 {
+        for z in 0..32 {
+            for x in 0..32 {
+                v[voxel::index(x, y, z)] = if y < 8 { voxel::pack(STONE << 4, 1, 0xF0) } else { voxel::pack(0, 0, (if x < 16 { 15 } else { 3 }) << 4) };
+            }
+        }
+    }
+    let s = Section::from_voxels(key, Source::Real, 1, v, &table());
+    let nb = Neighbors::default();
+    let mut m = mesh_section(&s, &nb, &table(), &|_, _| false);
+    m.occupancy = mc_lod::mesh::occupancy(&s, &nb, &table());
+    m.light = mc_lod::mesh::light_plane(&s, &nb, &table());
+    assert!(m.light.is_some());
+    let p = params((6.0, 14.0, 16.0), [1.0, -0.55, 0.0], &lm);
+    // (the floor's texture is noisy: the mean brightness of each row's floor pixels, then the biggest jump between two neighbouring rows; the camera looks along +x, so the
+    // step across x = 16 runs along the picture's rows)
+    let step_of = |f: &render_vk::Frame| {
+        let means: Vec<Option<f32>> = (0..H)
+            .map(|y| {
+                let v: Vec<f32> = (0..W).map(|x| px(f, x, y)).filter(|p| !is_sky(*p)).map(|p| p[0] as f32).collect();
+                (v.len() > (W / 2) as usize).then(|| v.iter().sum::<f32>() / v.len() as f32)
+            })
+            .collect();
+        means.windows(2).filter_map(|w| Some((w[0]? - w[1]?).abs())).fold(0.0f32, f32::max)
+    };
+    r.lod.set_ambient_occlusion(true);
+    assert!(r.lod.upload_with_side(key.raw(), key.origin(), 0, &m.solid, &m.water, m.occupancy.as_deref(), None));
+    let (flat, _) = r.render(SKY, &p).unwrap();
+    assert!(r.lod.upload_with_side(key.raw(), key.origin(), 0, &m.solid, &m.water, m.occupancy.as_deref(), m.light.as_deref()));
+    let (smooth, _) = r.render(SKY, &p).unwrap();
+    r.lod.set_ambient_occlusion(false);
+    let (off, _) = r.render(SKY, &p).unwrap();
+    save("light_flat.png", &flat);
+    save("light_smooth.png", &smooth);
+    assert_eq!(flat.rgba, off.rgba, "the option off draws the quads' own light, plane or not");
+    let changed = flat.rgba.iter().zip(&smooth.rgba).filter(|(x, y)| x != y).count();
+    assert!(changed > 100, "the plane changes the picture: {changed} bytes");
+    let (a, b) = (step_of(&flat), step_of(&smooth));
+    assert!(a > 20.0, "the baked light steps by {a}");
+    assert!(b < a * 0.6, "the plane makes it a ramp: {b} against {a}");
+    // far from the step (the left, lit side of the floor) both are the same bright floor
+    assert!((px(&flat, 5, H - 4)[0] as i32 - px(&smooth, 5, H - 4)[0] as i32).abs() < 12);
+    r.lod.remove(key.raw());
+    drop(r);
+    e.finish();
+}
+
 // ----- LK-6: plant cards
 
 const FLOWER: u16 = 37;

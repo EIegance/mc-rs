@@ -7,11 +7,14 @@ PHASE 2 (since 2026-10-26): the 1.6.4 port is done (phase 1, `docs/PROJECT_BRIEF
 No vanilla client/server/world compatibility is required for new work (user, CLAUDE.md). Parity bugs (vanilla mismatch) still follow `docs/ref/PARITY.md`.
 
 ## State
-Updated 2026-11-24 (coordinator ledger `U:/mcwt/reports/coord-night-notes-1111.md`, entries from 11-22 22:38). Main = 1139cc3b5, COMPAT 52.
-- Build 0.7.20 IN PROGRESS (VERSION 0.7.20): gate #3 running (`land.py --full`), then package_personal.py. Open rows: `docs/QUEUE.md` TOP.
-- Build 0.7.19 (c212f31f3, packaged 9bad17b52) was playtested by the user on 11-22. Before it: 0.7.18 (2026-11-20). List: `docs/BUILDS.md`.
-- VMs: civo (base, 16 vCPU); ovh 40.160.15.198 (32 vCPU, default big VM, 2 heavy slots); oracle (overflow, captures); akamai 172.232.171.164 (small). gcp closed and drained; AWS account suspended.
-- Landed 11-22..24, one line per area:
+Updated 2026-11-24 ~02:00 UTC 11-25 (coordinator ledger `U:/mcwt/reports/coord-night-notes-1111.md`, "STATE 15" onward). Main = eb035abeb, COMPAT 52, VERSION 0.7.22.
+- Build 0.7.21 SHIPPED (d59f3e12, gate 422/422, Setup-0.7.21.exe; playtest `docs/playtest/PLAYTEST-0.7.21.md`). Before it: 0.7.20 (20401dc6), 0.7.19. List: `docs/BUILDS.md`. Open rows: `docs/QUEUE.md` TOP.
+- Running / next: lod-v2-5 (c39091d39, landing), lodsvc-audit-2 (S3-S6), ragdoll-audit-fixes, places-audit-fixes, vox-rest-heal (user 11-24: hurt villagers heal while resting, full by next day).
+- VMs: ovh 40.160.15.198 (32 vCPU, default big, 2 heavy slots); civo (16 vCPU); oracle (overflow, captures); akamai (small). gcp closed; AWS suspended.
+- Landed since 0.7.20 (11-24):
+  - LOD: Level Blend slider + Distance Haze (off) + populated near land / pending high band (9bced0647, d59f3e128), node table 32768, lod_fog wired + open-sky marker (audit-0721-fixes), shafts rebuild fix, lod-service audit M1-M5 (eb035abeb).
+  - Villagers: places P6 muster on heart seats + sick rest (0f97dad92), review-1124 fixes + lows (warden, rally, give-up memory), fight leftovers closed (polish2/3).
+- Landed 11-22..24 (older), one line per area:
   - LOD: skull/sign voxels, grass overlay, zoom + hysteresis + side AO (22b013ad8), handover / RD gaps (7f38bd288), shadow lines (cb9dfa8c2), memory store + mesh jobs (39262950f). LOD-MEM-C shelved.
   - Villagers / guards: combat rebuild (fight record, threat board; fight-3 de9035857, rb23b 91c53bba2, polish 1139cc3b5), bell spread (39262950f), armour legs (32e7ea8b1).
   - Places: P1 4e8119db7, P2 d8b578d8f. Cleric summon: 2a9c129ae (COMPAT 51).

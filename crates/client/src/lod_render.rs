@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use mc_core::lod_ingest::StoreHandle;
 use mc_lod::section::{Section, Source};
-use mc_lod::mesh::{mesh_section_cut, mesh_section_morph, occupancy, Neighbors, SectionMesh, AO_MAX_LEVEL};
+use mc_lod::mesh::{light_plane, mesh_section_cut, mesh_section_morph, occupancy, Neighbors, SectionMesh, AO_MAX_LEVEL, SMOOTH_LIGHT_MAX_LEVEL};
 use mc_lod::select::{column_y_range, pyramid, Layers, Node, SelectParams};
 use mc_lod::zoom::{select_planned, ZoomSel};
 use crate::lod_horizon::{HorizonCtl, HorizonStats};
@@ -1274,6 +1274,10 @@ fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshR
     // (LK-5: the occupancy of the section and its apron for the renderer's ambient occlusion: the finest levels only, and only a section with solid faces)
     if key.level() <= AO_MAX_LEVEL && !mesh.solid.is_empty() {
         mesh.occupancy = occupancy(&section, &nb, mc_core::lod_vox::class_table());
+    }
+    // (V2-5: the light plane of the smoothed levels, for the renderer's per-vertex smooth light; the section must draw solid faces; `MC_CP3_OFF=lightplane` is the A/B switch)
+    if key.level() <= SMOOTH_LIGHT_MAX_LEVEL && !mesh.solid.is_empty() && !crate::cp3_switch::off("lightplane") {
+        mesh.light = light_plane(&section, &nb, mc_core::lod_vox::class_table());
     }
     // (the mesh depends on the neighbours' faces too: its version is the section's and the six neighbours' together, 0 for an absent one)
     let mut version = section.version();
