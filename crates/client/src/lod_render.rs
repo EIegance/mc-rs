@@ -554,6 +554,7 @@ impl LodView {
     }
 
     /// LOD-ORDER: per ring (the base first), the nodes seeded (ready, or answered and not stale) and the nodes of the ring (the bench's fill times, the tests).
+    #[cfg(test)]
     pub fn ring_fill(&self) -> Vec<(usize, usize)> {
         let mut out = vec![(0usize, 0usize); self.rings.count()];
         for (n, _) in &self.wanted {

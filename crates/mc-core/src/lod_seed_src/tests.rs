@@ -323,22 +323,22 @@ fn a_populating_source_makes_the_quick_near_land_first_and_the_populated_version
     let quick_stamp = stamp ^ crate::lod_seed::NEAR_STATS_STAMP;
     let src = SeedSource::start_with(i, ing.seed_sink(), 1, Duration::ZERO, true).unwrap();
     assert!(src.populates());
-    let stamp_of = |l: u8, x: i32, z: i32| ing.store().meta(SectionKey::new(0, l, x, 0, z)).unwrap().stamp;
+    let stamp_of = |l: u8, x: i32, z: i32| ing.store().meta(SectionKey::new(0, l, x, 0, z)).map(|m| m.stamp);
     src.want_modes(&[((0, 0, 0), true), ((1, 0, 0), true), ((2, 0, 0), true)]);
     wait_idle(&src);
-    assert_eq!((stamp_of(0, 0, 0), stamp_of(1, 0, 0)), (quick_stamp, quick_stamp), "the near nodes are the quick land");
-    assert_eq!(stamp_of(2, 0, 0), stamp, "level 2 has one making");
+    assert_eq!((stamp_of(0, 0, 0), stamp_of(1, 0, 0)), (Some(quick_stamp), Some(quick_stamp)), "the near nodes are the quick land");
+    assert_eq!(stamp_of(2, 0, 0), Some(stamp), "level 2 has one making");
     assert_eq!(src.stats().made, 3);
     // the populated pass replaces the quick land
     src.want_modes(&[((0, 0, 0), false), ((1, 0, 0), false)]);
     wait_idle(&src);
-    assert_eq!((stamp_of(0, 0, 0), stamp_of(1, 0, 0)), (stamp, stamp), "the populated version replaced it");
+    assert_eq!((stamp_of(0, 0, 0), stamp_of(1, 0, 0)), (Some(stamp), Some(stamp)), "the populated version replaced it");
     // a quick ask over a populated node is answered without making anything or going back
     let made = src.stats().made;
     ing.take_remote_done();
     src.want_modes(&[((0, 0, 0), true), ((1, 0, 0), true)]);
     wait_idle(&src);
     assert_eq!(src.stats().made, made, "nothing was made");
-    assert_eq!((stamp_of(0, 0, 0), stamp_of(1, 0, 0)), (stamp, stamp), "the cache keeps the populated version");
+    assert_eq!((stamp_of(0, 0, 0), stamp_of(1, 0, 0)), (Some(stamp), Some(stamp)), "the cache keeps the populated version");
     assert_eq!(ing.take_remote_done().len(), 2, "both are answered");
 }
