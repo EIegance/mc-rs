@@ -1102,7 +1102,7 @@ impl StructureFeature {
         // (read whether or not `set_pin_positions` came first: only a pinned world ever wrote it)
         if self.kind == StartKind::Stronghold {
             if let Some(Nbt::IntArray(p)) = data.get("Positions") {
-                self.stronghold_positions = Some(p.chunks_exact(2).map(|c| (c[0], c[1])).collect());
+                self.stronghold_positions = Some((0..p.len() / 2).map(|i| (p[2 * i], p[2 * i + 1])).collect());
                 self.positions_pinned = true;
             }
         }
@@ -1557,7 +1557,7 @@ fn stronghold_positions(ctx: &mut StartContext, spread: &mut i32, count: usize, 
         // it moves outward along its direction to the first spot clear of the core (none within 1024 chunks: the stronghold is skipped)
         let mut keep = true;
         if beta_zone_near(ctx, x, z) {
-            let len = f64::from(x).hypot(f64::from(z)).max(1.0);
+            let len = (f64::from(x) * f64::from(x) + f64::from(z) * f64::from(z)).sqrt().max(1.0);
             let (ux, uz) = (f64::from(x) / len, f64::from(z) / len);
             let step = |k: i32| (x + java_round(ux * f64::from(k) * 4.0) as i32, z + java_round(uz * f64::from(k) * 4.0) as i32);
             match (1..=256).map(step).find(|&(mx, mz)| !beta_zone_near(ctx, mx, mz)) {

@@ -110,7 +110,7 @@ fn an_eye_of_ender_never_points_at_a_start_that_is_never_built() {
         // a ghost start saved by an older build (a start in the core) is skipped too
         let mut ghost = StructureFeature::from_config(StartKind::Stronghold, &cfg.structures);
         ghost.stronghold_positions = Some(vec![(mx, mz)]);
-        let (gx, _, gz) = ghost.find_nearest_position(&mut ctx, x, y, z).map_or((i32::MAX, 0, i32::MAX), |p| p);
+        let (gx, _, gz) = ghost.find_nearest_position(&mut ctx, x, y, z).unwrap_or((i32::MAX, 0, i32::MAX));
         assert!(gx == i32::MAX || !ctx.biome_source.beta_skips_structures(gx >> 4, gz >> 4));
     });
 }
