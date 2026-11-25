@@ -10,6 +10,10 @@ use mc_core::fallback;
 use mc_core::world::World;
 use mc_net::{ext_channel, ids_channel};
 
+/// Packets audit 1125 M1: the ticks between two resends to one connection, and the level rises one connection may announce (always on, not a `server-hardening` limit).
+pub const IDS_RESEND_GAP: i32 = 10;
+pub const MAX_IDS_RISES: u8 = 8;
+
 impl Net {
     /// `REGISTER` from player `idx` (after the registrations that set the level's parts): `MCRS|Ext` listed, or `MCRS|Sonar` (the player's `sonar_registered`).
     pub(crate) fn ids_register(&mut self, world: &mut World, idx: usize, data: Option<&[u8]>) {
@@ -30,17 +34,41 @@ impl Net {
         if self.players[idx].fb_announced.is_some_and(|a| level <= a) {
             return;
         }
+        // packets audit 1125 M1: a connection takes at most MAX_IDS_RISES rises (a client announces once or twice); the rest is dropped unread
+        if self.players[idx].fb_rises >= MAX_IDS_RISES {
+            return;
+        }
+        self.players[idx].fb_rises += 1;
         self.players[idx].fb_announced = Some(level);
         self.ids_refresh(world, idx);
     }
 
-    /// The level from what is known; when it rose, what the client was sent before is sent again.
-    fn ids_refresh(&mut self, world: &mut World, idx: usize) {
+    /// The level from what is known; when it rose, the resend is marked for [`Net::ids_flush`] (packets audit 1125 M1: the rises of one tick make one resend at the final level).
+    fn ids_refresh(&mut self, _world: &mut World, idx: usize) {
         let p = &mut self.players[idx];
         let (old, new) = (p.fb_level, fallback::client_level(p.fb_announced, p.fb_ext, p.fb_vox, p.sonar_registered));
         p.fb_level = new;
-        if new > old && old < fallback::sub_ceiling() && self.in_world(world, idx) {
-            self.ids_resend(world, idx, old, new);
+        if new > old && old < fallback::sub_ceiling() {
+            p.fb_resend_from = Some(p.fb_resend_from.map_or(old, |f| f.min(old)));
+        }
+    }
+
+    /// After a player's packets of the tick: the one resend of what the rises since the last one made stand-ins, at the level now. At most one per [`IDS_RESEND_GAP`] ticks
+    /// per connection (a later rise waits for the gap to pass; nothing is lost, the level itself is already in force).
+    pub(crate) fn ids_flush(&mut self, world: &mut World, idx: usize) {
+        let Some(from) = self.players[idx].fb_resend_from else { return };
+        if self.ticks.wrapping_sub(self.players[idx].fb_resend_tick) < IDS_RESEND_GAP {
+            return;
+        }
+        self.players[idx].fb_resend_from = None;
+        if !self.in_world(world, idx) {
+            return;
+        }
+        self.players[idx].fb_resend_tick = self.ticks;
+        self.players[idx].fb_resends += 1;
+        let new = self.players[idx].fb_level;
+        if from < new {
+            self.ids_resend(world, idx, from, new);
         }
     }
 

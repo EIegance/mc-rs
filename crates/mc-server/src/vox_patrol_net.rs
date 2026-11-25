@@ -47,12 +47,11 @@ impl Net {
     pub(crate) fn vox_patrol_edit(&mut self, world: &mut World, idx: usize, village: i32, op: u8, entity: i32, patrol: u8, sector: i8, name: &str) {
         // `server-hardening` (audit 1122 #1): one edit per sender per `VOX_EDIT_GAP` ticks (every edit, refused ones too, scans the entities and answers the
         // village's whole guard list)
-        if self.hardening {
-            if self.ticks.wrapping_sub(self.players[idx].vox_patrol_tick) < crate::hardening::VOX_EDIT_GAP {
-                return;
-            }
-            self.players[idx].vox_patrol_tick = self.ticks;
+        // (packets audit 1125 S1: a short gap without the switch too)
+        if self.ticks.wrapping_sub(self.players[idx].vox_patrol_tick) < crate::hardening::gap(self.hardening, crate::hardening::VOX_EDIT_GAP) {
+            return;
         }
+        self.players[idx].vox_patrol_tick = self.ticks;
         let Some(vox) = world.vox.as_ref() else { return };
         let Some(vi) = vox.villages.iter().position(|v| v.id == village) else { return };
         let player = self.players[idx].name.clone();

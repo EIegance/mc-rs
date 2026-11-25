@@ -43,6 +43,10 @@ fn send_channel(server: &mut Server, idx: usize, channel: &str, data: Vec<u8>) {
 }
 
 fn vox(server: &mut Server, idx: usize, m: &ch::Message) {
+    // (packets audit 1125 S1: without `server-hardening` a 2-tick gap holds between a player's village edits: each message here is a person's)
+    if !server.net().hardening {
+        server.tick();
+    }
     send_channel(server, idx, ch::CHANNEL, ch::encode(m).unwrap());
 }
 

@@ -139,6 +139,15 @@ fn inbox(n: &mut Net, i: usize) -> Vec<ToClient> {
 }
 
 fn say(n: &mut Net, i: usize, m: &ToServer) {
+    // (packets audit 1125 S1: without `server-hardening` a short gap holds too: each message of a test is a person's, a few ticks after the last)
+    if !n.hardening {
+        n.ticks += 2;
+    }
+    n.art_message(i, Some(&m.encode().unwrap()));
+}
+
+/// A message in the tick as it is, whatever the gap (a flood).
+fn say_now(n: &mut Net, i: usize, m: &ToServer) {
     n.art_message(i, Some(&m.encode().unwrap()));
 }
 
@@ -412,7 +421,13 @@ fn bad_declarations_and_hostile_chunks_are_refused_without_a_panic() {
     for c in many.chunks(16) {
         a.want(5, c);
     }
-    let sent = a.poll_downloads(|_| true);
+    // (packets audit 1125 S3: the answers of misses count against the per-tick budget: CHUNKS_PER_TICK a tick)
+    let mut sent = Vec::new();
+    for _ in 0..MAX_QUEUE {
+        let tick = a.poll_downloads(|_| true);
+        assert!(tick.len() <= CHUNKS_PER_TICK, "{} answers in one tick", tick.len());
+        sent.extend(tick);
+    }
     assert!(sent.iter().all(|(c, m)| *c == 5 && matches!(m, ToClient::Missing(_))));
     assert_eq!(sent.len(), MAX_QUEUE, "the queue holds {MAX_QUEUE}; the rest of the wants were dropped");
     a.housekeeping(1, &HashSet::new());
@@ -1415,13 +1430,16 @@ fn a_flood_of_upload_starts_and_listings_is_one_each_per_ten_ticks_with_hardenin
     let msgs = inbox(&mut n, 0);
     assert!(matches!(msgs[0], ToClient::Result { code: Code::Continue, .. }), "{msgs:?}");
     assert!(matches!(msgs[1], ToClient::MyList { .. }));
-    // without hardening every start is answered as before
+    // without hardening the always-on gap (packets audit 1125 S1: 2 ticks) holds: a flood in one tick is one listing, a message two ticks later is taken
     n.hardening = false;
-    for i in 0..3u8 {
-        say(&mut n, 0, &ToServer::ListMine);
-        say(&mut n, 0, &ToServer::Begin(begin_of(&png(i), PAINTING)));
+    n.ticks += 10;
+    for _ in 0..3u8 {
+        say_now(&mut n, 0, &ToServer::ListMine);
     }
-    assert_eq!(inbox(&mut n, 0).iter().filter(|m| matches!(m, ToClient::MyList { .. })).count(), 3);
+    assert_eq!(inbox(&mut n, 0).iter().filter(|m| matches!(m, ToClient::MyList { .. })).count(), 1, "one listing of three in one tick");
+    n.ticks += 2;
+    say_now(&mut n, 0, &ToServer::ListMine);
+    assert_eq!(inbox(&mut n, 0).iter().filter(|m| matches!(m, ToClient::MyList { .. })).count(), 1, "the next one, two ticks later");
 }
 
 /// #4: with `server-hardening` one address holds at most 3 partial uploads and the last 4 slots are an operator's; the 33rd name still gets a slot when the address holds

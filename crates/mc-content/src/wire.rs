@@ -287,7 +287,12 @@ impl ServerSession {
 
     /// Caps the session at twice the size of the offered packs (a retry after a failed download still fits).
     pub fn limit_to_twice_the_packs(&mut self) {
-        self.max_bytes = Some(self.offer.items.iter().map(|(_, b)| b.len() as u64).sum::<u64>().saturating_mul(2));
+        self.limit_to_packs_times(2);
+    }
+
+    /// Caps the session at `times` the size of the offered packs.
+    pub fn limit_to_packs_times(&mut self, times: u64) {
+        self.max_bytes = Some(self.offer.items.iter().map(|(_, b)| b.len() as u64).sum::<u64>().saturating_mul(times));
     }
 
     /// The client's `Need`: queue the packs (a pack already queued is not queued twice, but one part-sent starts again from its first byte, because the client

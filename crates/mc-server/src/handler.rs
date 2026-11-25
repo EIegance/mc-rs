@@ -654,12 +654,14 @@ impl Net {
                 if ch == mc_net::skin_channel::REGISTER {
                     // `server-hardening` (audit 1122 #6): the first few REGISTERs of a connection only, each reduced to its distinct names once (about 20 handlers scan it)
                     let canonical;
+                    // (packets audit 1125 S1: a cap without the switch too, a high one: the payload is not rewritten then)
+                    let cap = if self.hardening { crate::hardening::MAX_REGISTERS } else { crate::hardening::MAX_REGISTERS_ALWAYS };
+                    let n = &mut self.players[idx].register_count;
+                    if *n >= cap {
+                        return;
+                    }
+                    *n = n.saturating_add(1);
                     let data = if self.hardening {
-                        let n = &mut self.players[idx].register_count;
-                        if *n >= crate::hardening::MAX_REGISTERS {
-                            return;
-                        }
-                        *n += 1;
                         canonical = p.data.as_deref().map(crate::hardening::canonical_register);
                         canonical.as_deref()
                     } else {

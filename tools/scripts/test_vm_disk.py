@@ -215,6 +215,35 @@ class GcLeases(unittest.TestCase):
         # without `aware` (the callers before this change): exactly the old plan
         self.assertEqual([n for n, _ in remote.gc_plan(es, 0, live, target=10**6 * GB)], ["target-s-agent-gone"])
 
+    def test_orphans_of_worktree_agents_go_unless_leased_busy_recent_or_the_coordinators(self):
+        E = self.E
+        es = [E("target-s-agent-gone", 500, 30), E("target-s-agent-gone-clippy-perf", 400, 10), E("cross-out-s-agent-gone-x", 900, 2),
+              E("cross-out-s-agent-gone-x-lodvh", 800, 2), E("atm6-scene-s-agent-gone", 700, 1),
+              E("target-s-agent-here", 999, 30), E("s-agent-here", 999, 1),  # the workspace is still there: not an orphan
+              E("target-s-agent-lease", 999, 30), E("cross-out-s-agent-lease-x", 999, 2),  # the id holds a lease
+              E("cross-out-s-agent-busy-x", 999, 2, True), E("cross-out-s-agent-new-x", 119, 2),
+              E("target-s-Minecraft_Rewrite", 999, 40), E("cross-out-s-Minecraft_Rewrite-x", 999, 2), E("target-verify", 999, 9),
+              E("target-s-agent-ov", 999, 5)]
+        live = {"gone", "here", "lease", "busy", "new", "ov"}  # every one of them still has a PC worktree
+        plan = remote.gc_plan(es, 0, live, protected={"target-s-agent-ov"}, leased={"s-agent-lease"}, orphans=True, all_orphans=True)
+        self.assertEqual([n for n, _ in plan], ["cross-out-s-agent-gone-x", "cross-out-s-agent-gone-x-lodvh", "atm6-scene-s-agent-gone", "target-s-agent-gone",
+                                                 "target-s-agent-gone-clippy-perf"])  # oldest first
+        # the same list without the switch: the old plan, no orphan goes
+        self.assertEqual(remote.gc_plan(es, 0, live, leased={"s-agent-lease"}), [])
+        # the auto GC stops at the target, the manual one (all_orphans) does not
+        self.assertEqual([n for n, _ in remote.gc_plan(es, 0, live, protected={"target-s-agent-ov"}, target=2 * GB, orphans=True, leased={"s-agent-lease"})], ["cross-out-s-agent-gone-x"])
+
+    def test_orphan_names_and_the_remove_script(self):
+        self.assertIsNone(remote.per_agent_dir("s-Minecraft_Rewrite-x"))
+        self.assertIsNone(remote.per_agent_dir("target-s-Minecraft_Rewrite"))
+        self.assertEqual(remote.per_agent_dir("cross-out-s-agent-a1-x-v2"), ("cross-out-", "a1"))
+        self.assertEqual(remote.gc_orphans([]), [])
+        self.assertIn("*s-agent-*", remote.LIST_DIRS)
+        self.assertIn('[ ! -L "$d" ]', remote.LIST_DIRS)  # a symlink is never listed
+        self.assertIn("--one-file-system", remote.MERGED_REMOVE_SH)
+        self.assertIn('-L "$d"', remote.MERGED_REMOVE_SH)
+        self.assertIn("s-Minecraft_Rewrite", remote.MERGED_REMOVE_SH)  # refused by name
+
     def test_gc_agent_dirs_reads_the_leases(self):
         listing = ("DF /dev/sda1 800000000000 790000000000 10000000000 99% /\n"
                    "DIR target-s-agent-a 500 104857600 0\nDIR target-s-agent-b 500 104857600 0\n")
