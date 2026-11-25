@@ -301,6 +301,8 @@ pub struct ServerPlayer {
     pub art_list_tick: i32,
     /// `server-hardening`: the tick of the last accepted Proto2 deep-view toggle, and the tab completions answered in the tick `tab_tick`.
     pub deep_toggle_tick: i32,
+    /// Packets audit 1125 S1: the tick of the last Proto2 bounds echo taken.
+    pub bounds_echo_tick: i32,
     pub tab_tick: i32,
     pub tab_count: u8,
     /// `server-hardening` (audit 1122 #6): the REGISTER messages of the connection taken so far.
@@ -334,6 +336,11 @@ pub struct ServerPlayer {
     /// The real stacks of the creative slots this (stand-in-holding) client cleared lately: what it sends back as a stand-in is put back as the real stack (`menu_net`).
     pub fb_creative_cleared: Vec<mc_core::item::ItemStack>,
     pub fb_level: u32,
+    /// Packets audit 1125 M1: the lowest level a rise since the last resend came from (the resend is pending), the tick of the last resend, the rises taken and the resends done.
+    pub fb_resend_from: Option<u32>,
+    pub fb_resend_tick: i32,
+    pub fb_rises: u8,
+    pub fb_resends: u32,
     /// The entities (ids) that are not sent to this client (`EntityFallback::Marker`): none of their later packets is sent either.
     pub fb_hidden: std::collections::HashSet<i32>,
     /// ENCH-5: the last anvil quote line sent to a vanilla client as chat and the tick it was sent (at most one line a second).
@@ -442,6 +449,7 @@ impl ServerPlayer {
             art_begin_tick: i32::MIN / 2,
             art_list_tick: i32::MIN / 2,
             deep_toggle_tick: i32::MIN / 2,
+            bounds_echo_tick: i32::MIN / 2,
             tab_tick: i32::MIN / 2,
             tab_count: 0,
             register_count: 0,
@@ -462,6 +470,10 @@ impl ServerPlayer {
             fb_vox: false,
             fb_creative_cleared: Vec::new(),
             fb_level: mc_core::fallback::VANILLA_LEVEL,
+            fb_resend_from: None,
+            fb_resend_tick: i32::MIN / 2,
+            fb_rises: 0,
+            fb_resends: 0,
             fb_hidden: Default::default(),
             ench_quote_text: String::new(),
             ench_quote_tick: i32::MIN,
@@ -558,6 +570,9 @@ pub struct Net {
     log_tick: Option<i32>,
     /// `AlphaWorldStorage.playerDataDir` (`players/`): player files are read on login and written on leaving / saving.
     pub player_dir: Option<std::path::PathBuf>,
+    /// SAVE-LOAD-FIX M2: names whose `players/NAME.dat` exists but could not be read at the login: their file is never written (the
+    /// player joined without its data; saving would replace the real file). A later login that reads the file clears the name.
+    pub unreadable_player_files: std::collections::HashSet<String>,
     /// The minute scan of the saved players' spawn points (VOX A4-6): only changed files are read again.
     pub(crate) saved_spawns: vox_net::SavedSpawnCache,
     /// Console lines queued for the end of the tick's worlds (`DedicatedServer.queueCommand`; `console::run`).
@@ -653,6 +668,8 @@ pub struct Net {
     /// distant-terrain sections to clients that ask (`lod_service`). Off: no thread, no file, no message.
     pub lod_cache: bool,
     pub(crate) lod_svc: Option<lod_service::LodService>,
+    /// The service is being opened on a thread (`lod_service`, audit S5).
+    pub(crate) lod_opening: Option<std::sync::mpsc::Receiver<std::io::Result<lod_service::LodService>>>,
     /// The raw bytes of the chunks the last bulk packet carried (what the pacer measures a chunk by).
     pub(crate) chunks_raw_last: usize,
     /// `announce-achievements` (EXT-ACH, extension, default off): a first achievement is announced in chat (`achievement_ext.rs`).
@@ -843,6 +860,7 @@ impl Net {
             former_eids: std::collections::HashMap::new(),
             log_tick: None,
             player_dir: None,
+            unreadable_player_files: std::collections::HashSet::new(),
             saved_spawns: Default::default(),
             pending_console: Vec::new(),
             test_panic_packet: None,
@@ -889,6 +907,7 @@ impl Net {
             fb_skip: false,
             lod_cache: false,
             lod_svc: None,
+            lod_opening: None,
             chunks_raw_last: 0,
             announce_achievements: false,
             stats_survival_only: false,
@@ -1458,7 +1477,9 @@ impl Net {
     /// `AlphaWorldStorage.savePlayerData(player)`: players/NAME.dat (gzip; via .dat.tmp).
     pub fn save_player(&mut self, world: &World, eid: u64, name: &str) {
         let Some(Entity::Player(p)) = world.entity_map.get(&eid) else { return };
-        let mut nbt = mc_core::entity_nbt::write_player(p);
+        // (RAGDOLL V2: a limp player is saved standing where a player fits, never at the body's lowest point)
+        let saved = self.ragdoll_saved(p);
+        let mut nbt = mc_core::entity_nbt::write_player(saved.as_ref().unwrap_or(p));
         self.spectator_kept_nbt(name, p.game_mode, &mut nbt);
         // Entity.writeNbtWithoutId, last: the vehicle's compound
         // (`vehicle.writeNbt(riding)` is false for a vehicle that was removed: the rider still points at it until its next tick
@@ -1476,6 +1497,10 @@ impl Net {
             self.sp_save = Some(nbt.clone());
         }
         let Some(dir) = &self.player_dir else { return };
+        if self.unreadable_player_files.contains(name) {
+            // (SAVE-LOAD-FIX M2: the real file could not be read at the login: this session's data would replace it)
+            return;
+        }
         let raw = mc_core::nbt::write_ref(&JString::new(), &nbt).expect("player NBT encodes");
         let bytes = mc_core::compression::gzip_compress(&raw);
         let _ = std::fs::create_dir_all(dir);
@@ -1683,6 +1708,10 @@ impl Net {
                     kicked_while_handling = true;
                 }
             }
+        }
+        // (packets audit 1125 M1: the level rises of this tick's packets make one resend)
+        if let Some(i) = self.players.iter().position(|p| p.conn == conn) {
+            self.ids_flush(world, i);
         }
         if memory && handled_count >= MEMORY_PACKETS_PER_TICK - 1 {
             // (`readQueue.size() > n` after the loop: a log line only)
@@ -2260,7 +2289,19 @@ impl Server {
             } else if let Some(dir) = net.player_dir.as_ref().filter(|_| path_safe(name)) {
                 // (SRV-SAVE-THREAD: an autosave may still have this player's file queued)
                 crate::save_writer::drain_pending();
-                if let Ok(bytes) = std::fs::read(dir.join(format!("{name}.dat"))) {
+                let file = mc_core::atomic_io::read_existing(&dir.join(format!("{name}.dat")));
+                match &file {
+                    // (SAVE-LOAD-FIX M2: a file that exists but cannot be read is not "a new player": `can_login` refuses it; a login that
+                    // gets here anyway (a memory connection, a race) starts without data and never writes the file)
+                    Err(e) => {
+                        crate::slog!("Failed to read the player file of {name}: {e}; it is left as it is");
+                        net.unreadable_player_files.insert(name.to_string());
+                    }
+                    Ok(_) => {
+                        net.unreadable_player_files.remove(name);
+                    }
+                }
+                if let Ok(Some(bytes)) = file {
                     match mc_core::nbt::read_compressed(&bytes) {
                         Ok(root) => {
                             mc_core::entity_nbt::read_player(&mut p, &root.compound).expect("the player file reads");

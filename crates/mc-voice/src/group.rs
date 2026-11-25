@@ -3,16 +3,26 @@
 //! A group has a name (unique without regard to case), a kind ([`GroupKind::Normal`]: its members hear each other at any distance and still hear and are
 //! heard by the players near them; [`GroupKind::Isolated`]: they hear only each other and nobody outside hears them), an optional password and the
 //! members. A player is in at most one group; creating or joining another leaves the first. A group lives until its last member leaves. Wrong passwords
-//! are rate limited per connection, so a password cannot be guessed at the speed of the connection.
+//! are rate limited per remote address and group (voice audit 2026-11-25 S1): the count survives a reconnect and a name change, and every wrong try
+//! after the lock doubles the next lock, so a password cannot be guessed by reconnecting.
 
 use crate::control::{GroupKind, Notice, MAX_GROUP_TEXT};
 use std::collections::HashMap;
 
 /// Groups the server holds at most.
 pub const MAX_GROUPS: usize = 256;
-/// Wrong tries (wrong password or unknown name) before a connection is locked out, and for how long.
+/// Wrong tries (wrong password or unknown name) in a row before an address is locked out of a group, and for how long the first lock lasts. Each
+/// further wrong try doubles the lock (up to [`MAX_LOCK_DOUBLINGS`] times).
 pub const LOCK_AFTER: u32 = 5;
 pub const LOCK_MS: u64 = 30_000;
+/// The lock stops growing after this many doublings (30 s << 7 = 64 min).
+pub const MAX_LOCK_DOUBLINGS: u32 = 7;
+/// A streak is forgotten this long after its lock ended (or, below the limit, after its last try).
+pub const FORGET_MS: u64 = 10 * 60_000;
+/// Streaks the server remembers at most (the quietest are dropped past it).
+pub const MAX_STREAKS: usize = 4096;
+/// The key of the tries at names no group has (names cannot be probed freely either).
+const UNKNOWN: &str = "";
 
 #[derive(Clone, Debug)]
 pub struct Group {
@@ -37,8 +47,9 @@ pub struct Groups {
     groups: Vec<Group>,
     by_conn: HashMap<u32, u32>,
     next_id: u32,
-    /// Per connection: wrong tries in a row and the time of the last one.
-    fails: HashMap<u32, (u32, u64)>,
+    /// Per (remote address, lowercase group name; [`UNKNOWN`] for names no group has): wrong tries in a row and the time of the last one. Not cleared
+    /// when the connection ends.
+    fails: HashMap<(String, String), (u32, u64)>,
 }
 
 /// A group name or password as the server accepts it: trimmed, at most [`MAX_GROUP_TEXT`] characters, no control characters. The name needs a character.
@@ -101,18 +112,59 @@ impl Groups {
         }
     }
 
-    fn locked(&self, conn: u32, now_ms: u64) -> bool {
-        self.fails.get(&conn).is_some_and(|&(n, at)| n >= LOCK_AFTER && now_ms.saturating_sub(at) < LOCK_MS)
+    /// How long a streak of `n` wrong tries locks: nothing below [`LOCK_AFTER`], then [`LOCK_MS`], doubled by every further try.
+    fn lock_ms(n: u32) -> u64 {
+        if n < LOCK_AFTER {
+            0
+        } else {
+            LOCK_MS << (n - LOCK_AFTER).min(MAX_LOCK_DOUBLINGS)
+        }
     }
 
-    fn fail(&mut self, conn: u32, now_ms: u64) {
-        let e = self.fails.entry(conn).or_insert((0, now_ms));
-        // (an old streak that expired starts again)
-        if e.0 >= LOCK_AFTER && now_ms.saturating_sub(e.1) >= LOCK_MS {
+    /// The key wrong tries are counted under: an IPv4 address as it is, an IPv6 address by its /64 (one holder of a /64 has 2^64 addresses; an
+    /// IPv4-mapped one counts as the IPv4 address), anything else (`local`, `conn7`) as it is. Brackets and a zone id are ignored.
+    fn ip_key(ip: &str) -> String {
+        let bare = ip.trim().trim_start_matches('[').trim_end_matches(']');
+        let bare = bare.split('%').next().unwrap_or(bare);
+        match bare.parse::<std::net::IpAddr>() {
+            Ok(std::net::IpAddr::V4(a)) => a.to_string(),
+            Ok(std::net::IpAddr::V6(a)) => match a.to_ipv4_mapped() {
+                Some(v4) => v4.to_string(),
+                None => {
+                    let s = a.segments();
+                    format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+                }
+            },
+            Err(_) => ip.to_string(),
+        }
+    }
+
+    fn locked_key(&self, ip: &str, group: &str, now_ms: u64) -> bool {
+        self.fails.get(&(ip.to_string(), group.to_string())).is_some_and(|&(n, at)| now_ms.saturating_sub(at) < Self::lock_ms(n))
+    }
+
+    fn fail(&mut self, ip: &str, group: &str, now_ms: u64) {
+        let key = (ip.to_string(), group.to_string());
+        if !self.fails.contains_key(&key) && self.fails.len() >= MAX_STREAKS {
+            self.forget_old(now_ms);
+            if self.fails.len() >= MAX_STREAKS {
+                // (still full: the streak that has been quiet the longest goes)
+                if let Some(oldest) = self.fails.iter().min_by_key(|(_, &(_, at))| at).map(|(k, _)| k.clone()) {
+                    self.fails.remove(&oldest);
+                }
+            }
+        }
+        let e = self.fails.entry(key).or_insert((0, now_ms));
+        // (a streak that has been quiet since its lock ended starts again)
+        if now_ms.saturating_sub(e.1) >= Self::lock_ms(e.0) + FORGET_MS {
             e.0 = 0;
         }
-        e.0 += 1;
+        e.0 = e.0.saturating_add(1);
         e.1 = now_ms;
+    }
+
+    fn forget_old(&mut self, now_ms: u64) {
+        self.fails.retain(|_, &mut (n, at)| now_ms.saturating_sub(at) < Self::lock_ms(n) + FORGET_MS);
     }
 
     /// `conn` makes a new group and is its first member (leaving its old group).
@@ -135,14 +187,22 @@ impl Groups {
         Ok(change)
     }
 
-    /// `conn` joins the group called `name` (leaving its old group); joining the group one is in again changes nothing but reports it.
+    /// [`Groups::join_from`] for a connection with no known address (its tries are counted under its own number; the server always uses `join_from`).
     pub fn join(&mut self, conn: u32, name: &str, password: &str, now_ms: u64) -> Result<Change, Notice> {
+        self.join_from(conn, &format!("conn{conn}"), name, password, now_ms)
+    }
+
+    /// `conn` (connected from the address `ip`) joins the group called `name` (leaving its old group); joining the group one is in again changes
+    /// nothing but reports it. Wrong tries are counted per `ip` and group.
+    pub fn join_from(&mut self, conn: u32, ip: &str, name: &str, password: &str, now_ms: u64) -> Result<Change, Notice> {
         let Some(name) = clean(name, true) else { return Err(Notice::BadName) };
-        if self.locked(conn, now_ms) {
+        let group = name.to_lowercase();
+        let ip = &Self::ip_key(ip);
+        if self.locked_key(ip, UNKNOWN, now_ms) || self.locked_key(ip, &group, now_ms) {
             return Err(Notice::TooManyTries);
         }
         let Some(at) = self.find(&name) else {
-            self.fail(conn, now_ms);
+            self.fail(ip, UNKNOWN, now_ms);
             return Err(Notice::NoSuchGroup);
         };
         let id = self.groups[at].id;
@@ -150,10 +210,10 @@ impl Groups {
             return Ok(Change { groups: vec![id], ungrouped: vec![] });
         }
         if self.groups[at].password != password.trim() {
-            self.fail(conn, now_ms);
+            self.fail(ip, &group, now_ms);
             return Err(Notice::WrongPassword);
         }
-        self.fails.remove(&conn);
+        self.fails.remove(&(ip.to_string(), group));
         let mut change = Change::default();
         self.remove(conn, &mut change);
         // (the old group's removal may have shifted the index)
@@ -173,9 +233,8 @@ impl Groups {
         change
     }
 
-    /// The connection ended.
+    /// The connection ended (its address keeps its wrong tries: reconnecting does not start again).
     pub fn disconnect(&mut self, conn: u32) -> Change {
-        self.fails.remove(&conn);
         self.leave(conn)
     }
 }
@@ -310,18 +369,85 @@ mod tests {
     }
 
     #[test]
-    fn a_disconnect_clears_the_member_and_the_lock() {
+    fn a_disconnect_clears_the_member_but_not_the_wrong_tries_of_its_address() {
         let mut g = Groups::new();
         g.create(1, GroupKind::Normal, "A", "pw").unwrap();
         g.join(2, "A", "pw", 0).unwrap();
-        for i in 0..LOCK_AFTER as u64 {
-            let _ = g.join(3, "A", "no", i);
-        }
         let c = g.disconnect(2);
         assert_eq!((c.groups, c.ungrouped), (vec![1], vec![2]));
-        g.disconnect(3);
-        // (a new connection that got number 3 starts clean)
-        assert_eq!(g.join(3, "A", "no", 10), Err(Notice::WrongPassword));
         assert_eq!(g.disconnect(77), Change::default());
+        // (a connection that gets the number of a gone one from another address starts clean)
+        for i in 0..LOCK_AFTER as u64 {
+            let _ = g.join_from(3, "10.0.0.3", "A", "no", i);
+        }
+        g.disconnect(3);
+        assert_eq!(g.join_from(3, "10.0.0.4", "A", "no", 10), Err(Notice::WrongPassword));
+    }
+
+    #[test]
+    fn reconnecting_does_not_reset_the_wrong_tries_of_an_address() {
+        // audit 2026-11-25 S1: five tries, drop the connection, come back as another connection (and name): still locked out, even with the right password
+        let mut g = Groups::new();
+        g.create(1, GroupKind::Normal, "A", "pw").unwrap();
+        for i in 0..LOCK_AFTER as u64 {
+            assert_eq!(g.join_from(2, "10.0.0.9", "A", "no", i), Err(Notice::WrongPassword));
+        }
+        g.disconnect(2);
+        assert_eq!(g.join_from(3, "10.0.0.9", "A", "pw", 100), Err(Notice::TooManyTries), "a new connection from the same address");
+        assert_eq!(g.join_from(4, "10.0.0.9", "a", "pw", 200), Err(Notice::TooManyTries), "whatever the case of the name");
+        // another address is not affected, and neither is the same address at another group
+        g.create(5, GroupKind::Normal, "B", "pw").unwrap();
+        assert!(g.join_from(6, "10.0.0.10", "A", "pw", 300).is_ok());
+        assert!(g.join_from(3, "10.0.0.9", "B", "pw", 300).is_ok());
+    }
+
+    #[test]
+    fn ipv6_wrong_tries_are_counted_per_64_and_ipv4_per_address() {
+        let mut g = Groups::new();
+        g.create(1, GroupKind::Normal, "A", "pw").unwrap();
+        // five tries, each from another address of one /64 (and one bracketed, as the server hands them over): the /64 is locked
+        let spread = ["2001:db8:1:2::1", "2001:db8:1:2::2", "[2001:db8:1:2:aaaa:bbbb:cccc:dddd]", "2001:db8:1:2:ffff::9", "2001:DB8:1:2::7"];
+        assert_eq!(spread.len(), LOCK_AFTER as usize);
+        for (i, ip) in spread.iter().enumerate() {
+            assert_eq!(g.join_from(2, ip, "A", "no", i as u64), Err(Notice::WrongPassword));
+        }
+        assert_eq!(g.join_from(3, "2001:db8:1:2:1234::1", "A", "pw", 100), Err(Notice::TooManyTries), "a sixth address of the same /64, right password");
+        // another /64 is not affected
+        assert!(g.join_from(4, "2001:db8:1:3::1", "A", "pw", 100).is_ok());
+        // IPv4 stays per address: five tries from .1 do not lock .2
+        let mut g = Groups::new();
+        g.create(1, GroupKind::Normal, "A", "pw").unwrap();
+        for i in 0..LOCK_AFTER as u64 {
+            let _ = g.join_from(2, "10.0.0.1", "A", "no", i);
+        }
+        assert_eq!(g.join_from(3, "10.0.0.1", "A", "pw", 100), Err(Notice::TooManyTries));
+        assert!(g.join_from(4, "10.0.0.2", "A", "pw", 100).is_ok());
+        // an IPv4-mapped IPv6 address is the IPv4 address
+        assert_eq!(g.join_from(5, "::ffff:10.0.0.1", "A", "pw", 100), Err(Notice::TooManyTries));
+    }
+
+    #[test]
+    fn every_wrong_try_after_a_lock_doubles_the_next_lock() {
+        let mut g = Groups::new();
+        g.create(1, GroupKind::Normal, "A", "pw").unwrap();
+        let ip = "10.0.0.9";
+        for i in 0..LOCK_AFTER as u64 {
+            let _ = g.join_from(2, ip, "A", "no", i);
+        }
+        // the first lock ends after LOCK_MS; one more wrong try then locks for twice as long
+        let t = LOCK_MS + 10;
+        assert_eq!(g.join_from(2, ip, "A", "no", t), Err(Notice::WrongPassword));
+        assert_eq!(g.join_from(2, ip, "A", "pw", t + LOCK_MS + 5), Err(Notice::TooManyTries), "still locked after one LOCK_MS");
+        assert!(g.join_from(2, ip, "A", "pw", t + 2 * LOCK_MS + 5).is_ok(), "free after two");
+    }
+
+    #[test]
+    fn the_wrong_tries_table_stays_bounded() {
+        let mut g = Groups::new();
+        g.create(1, GroupKind::Normal, "A", "pw").unwrap();
+        for i in 0..(MAX_STREAKS as u64 + 50) {
+            let _ = g.join_from(2, &format!("ip{i}"), "A", "no", i);
+        }
+        assert!(g.fails.len() <= MAX_STREAKS);
     }
 }

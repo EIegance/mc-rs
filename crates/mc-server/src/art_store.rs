@@ -336,6 +336,44 @@ impl ArtStore {
         self.rows.values().filter(|r| r.state == State::Removed).fold((0, 0), |(n, b), r| (n + 1, b + r.bytes))
     }
 
+    /// Makes room for `need` more bytes under `cap`, counting the trash as held bytes (audit 1124 M1: a player could upload, delete and upload again, each round
+    /// leaving a blob in the trash that no cap counted): the oldest trashed files are purged until the live files, the trash and `need` fit. `Ok(false)` when the
+    /// live files alone leave no room (nothing is purged then: live art is never lost for this). A removal of a v1 index (no `removed_at`) is purged last.
+    pub fn make_room(&mut self, need: u64, cap: u64) -> std::io::Result<bool> {
+        let live = self.total_bytes();
+        if live.saturating_add(need) > cap {
+            return Ok(false);
+        }
+        let (_, mut trash) = self.trash_stats();
+        if live.saturating_add(trash).saturating_add(need) <= cap {
+            return Ok(true);
+        }
+        let mut order: Vec<(u64, String, u64)> = self.rows.values().filter(|r| r.state == State::Removed).map(|r| (r.removed_at.unwrap_or(u64::MAX), r.hash.clone(), r.bytes)).collect();
+        order.sort();
+        let mut purged = false;
+        let mut result = Ok(true);
+        for (_, hash, bytes) in order {
+            if live.saturating_add(trash).saturating_add(need) <= cap {
+                break;
+            }
+            match self.purge_one(&hash) {
+                Ok(true) => {
+                    trash = trash.saturating_sub(bytes);
+                    purged = true;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+        if purged {
+            self.save()?;
+        }
+        result
+    }
+
     /// Adds a row whose blob file already exists, and saves the index. A row for a hash that is already stored (two players uploading the same new file at once) joins
     /// the owners of the stored one instead.
     pub fn add(&mut self, row: Row) -> std::io::Result<()> {

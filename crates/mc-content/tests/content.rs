@@ -174,6 +174,43 @@ fn ids_in_lock_json_are_stable_across_reloads_and_never_reused() {
     assert!(world::open(w).unwrap().unwrap().lock.packs[0].file.ends_with("alpha.mcsp"));
 }
 
+/// S4: a move of packs that fails half way puts every file back; a move cut short (a crash) leaves `.moving` files that the next open names again.
+#[test]
+fn a_failed_move_puts_the_packs_back_and_an_interrupted_one_is_recovered_on_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = dir.path();
+    world::add_pack(w, &simple("Alpha", &["one"])).unwrap();
+    world::add_pack(w, &simple("Beta", &["two"])).unwrap();
+    world::add_pack(w, &simple("Gamma", &["three"])).unwrap();
+    let packs = world::packs_dir(w);
+    let names = || {
+        let mut v: Vec<String> = std::fs::read_dir(&packs).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    };
+    let before = names();
+    assert_eq!(before, ["10-alpha.mcsp", "20-beta.mcsp", "30-gamma.mcsp"]);
+    // the second rename of the first loop cannot happen: a folder sits on the temporary name
+    std::fs::create_dir_all(packs.join("20-beta.mcsp.moving")).unwrap();
+    std::fs::write(packs.join("20-beta.mcsp.moving").join("x"), b"x").unwrap();
+    let e = world::move_pack(w, "10-alpha.mcsp", 1).unwrap_err();
+    assert!(e.contains("put back"), "{e}");
+    let mut after = names();
+    after.retain(|n| n != "20-beta.mcsp.moving");
+    assert_eq!(after, before, "no pack was left under a temporary name");
+    std::fs::remove_dir_all(packs.join("20-beta.mcsp.moving")).unwrap();
+
+    // a crash between the loops: one file under `.moving`, its name free
+    std::fs::rename(packs.join("20-beta.mcsp"), packs.join("20-beta.mcsp.moving")).unwrap();
+    let c = world::open(w).unwrap().unwrap();
+    assert_eq!(c.active().count(), 3, "the pack is back in the world");
+    assert_eq!(names(), before);
+    // its name taken by another pack: it comes back under the next free number
+    std::fs::copy(packs.join("30-gamma.mcsp"), packs.join("30-gamma.mcsp.moving")).unwrap();
+    world::open(w).unwrap();
+    assert_eq!(names(), ["10-alpha.mcsp", "20-beta.mcsp", "30-gamma.mcsp", "31-gamma.mcsp"]);
+}
+
 #[test]
 fn unsafe_and_oversized_packs_are_refused() {
     let good = rich_pack();
@@ -396,4 +433,67 @@ fn a_late_need_of_the_old_offer_does_not_break_the_download_of_the_new_one() {
     }
     assert_eq!(wire::decode(&ready.expect("ready")).unwrap(), Message::Ready);
     assert!(client.is_complete());
+}
+
+/// Audit 1124 S3: the pack cache of the client has a byte cap; the least recently used files go first and the packs of the offer being joined stay.
+#[test]
+fn the_client_pack_cache_is_capped_and_evicts_the_oldest_files_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = dir.path().join("world");
+    world::add_pack(&w, &simple("Fresh", &["one"])).unwrap();
+    let content = world::open(&w).unwrap().unwrap();
+    let offer = std::sync::Arc::new(ServerOffer::from_content(&content).unwrap().unwrap());
+    let cache = dir.path().join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    // five old files of 1000 bytes (the oldest first) and a stray tmp of an interrupted write
+    let old: Vec<_> = (0..5).map(|i| cache.join(format!("{:064x}.mcsp", i + 1))).collect();
+    for (i, p) in old.iter().enumerate() {
+        std::fs::write(p, vec![0u8; 1000]).unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(p).unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + i as u64)).unwrap();
+    }
+    std::fs::write(cache.join("junk.tmp"), b"x").unwrap();
+    let Message::Offer(items) = wire::decode(&offer.offer_payload()).unwrap() else { panic!("an offer") };
+    let size = u64::from(items[0].size);
+    let mut client = ClientSession::new(cache.clone());
+    client.cache_cap = size + 2500; // the new pack and room for two old files
+    let replies = client.on_offer(items.clone()).unwrap();
+    let Message::Need(need) = wire::decode(&replies[0]).unwrap() else { panic!("a need") };
+    let mut server = ServerSession::new(offer.clone());
+    server.on_need(&need);
+    while server.pending() {
+        for payload in server.next_payloads(4) {
+            let Message::Chunk { index, offset, data } = wire::decode(&payload).unwrap() else { panic!("a chunk") };
+            client.on_chunk(index, offset, &data).unwrap();
+        }
+    }
+    assert!(client.is_complete());
+    let left: Vec<bool> = old.iter().map(|p| p.exists()).collect();
+    assert_eq!(left, [false, false, false, true, true], "the oldest went first");
+    let fresh = cache.join(format!("{}.mcsp", items[0].sha_hex()));
+    assert!(fresh.exists(), "the pack just joined stays");
+    assert!(!cache.join("junk.tmp").exists());
+    // the offer being joined stays even when it alone is over the cap
+    wire::evict_cache(&cache, 0, std::slice::from_ref(&fresh));
+    assert!(fresh.exists());
+    assert!(!old[4].exists());
+}
+
+/// Audit leftovers 1125 (S3 of 1124): a server that offers over and over is read only so often; a join and a few publishes are never held back, and the
+/// window frees the slots again.
+#[test]
+fn the_client_reads_only_so_many_offers_a_minute() {
+    use mc_content::wire::{OfferLimiter, MAX_OFFERS_PER_WINDOW, OFFER_WINDOW};
+    use std::time::{Duration, Instant};
+    let t0 = Instant::now();
+    let mut l = OfferLimiter::default();
+    for i in 0..MAX_OFFERS_PER_WINDOW {
+        assert!(l.allow(t0 + Duration::from_millis(i as u64 * 10)), "offer {i} (a join and its live publishes) is read");
+    }
+    assert!(!l.allow(t0 + Duration::from_secs(1)), "the next one in the same minute is ignored");
+    assert!(!l.allow(t0 + OFFER_WINDOW - Duration::from_millis(1)), "still inside the window of the first");
+    assert!(l.allow(t0 + OFFER_WINDOW), "the first one has left the window");
+    assert!(l.allow(t0 + OFFER_WINDOW + Duration::from_millis(100)), "and so have the ones after it");
+    // a clock that went backwards never panics
+    let _ = l.allow(t0);
 }

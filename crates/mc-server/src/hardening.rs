@@ -14,6 +14,22 @@ pub const MAX_USE_DIST_SQ: f64 = 256.0;
 /// A book and quill or written book of more pages is refused (the vanilla client stops at 50).
 pub const MAX_BOOK_PAGES: usize = 50;
 
+/// Packets audit 1125 S1: the gap of a per-message limit of our own channels. With `server-hardening` the strict gap; always, a quarter of it (at least 2 ticks), a rate a
+/// person never reaches (a click every 100-250 ms) and a loop of a modified client always does. Not vanilla behaviour: these are our channels.
+pub const fn gap(hardened: bool, strict: i32) -> i32 {
+    if hardened {
+        strict
+    } else if strict / 4 > 2 {
+        strict / 4
+    } else {
+        2
+    }
+}
+/// REGISTER messages taken per connection without `server-hardening` (a client sends two or three; the hardened cap is [`MAX_REGISTERS`]), and the Proto2 bounds echoes of
+/// bounds that are active already: one per this many ticks.
+pub const MAX_REGISTERS_ALWAYS: u8 = 32;
+pub const BOUNDS_ECHO_GAP: i32 = 20;
+
 /// A player's village edits (`MCRS|Vox` VillageEdit) are taken at most once per this many ticks; each answers with the village's whole state.
 pub const VOX_EDIT_GAP: i32 = 5;
 /// A player's voice state toggles and group changes (`MCRS|Voice`) are taken at most once per this many ticks (one second): each is broadcast to every voice player.

@@ -17,7 +17,7 @@ fn armed(w: &mut World, post: [i32; 3], x: f64, z: f64) -> u64 {
     g
 }
 
-fn creeper_at(w: &mut World, x: f64, z: f64) -> u64 {
+pub(super) fn creeper_at(w: &mut World, x: f64, z: f64) -> u64 {
     let mut m = w.new_animal(MobKind::Creeper, x, 61.0, z);
     World::set_position_and_angles(&mut m.base, &mut m.living, x, 61.0, z, 0.0, 0.0);
     w.add_loaded_entity(Entity::PathMob(Box::new(m)));
@@ -125,4 +125,34 @@ fn polish_a_bow_guard_pulled_beyond_its_range_keeps_the_creeper() {
     let s = w.vox.as_ref().unwrap().rt.combat.searches - s0;
     assert!(kept >= 58, "the creeper stays its target: {kept} of 60 ticks");
     assert!(s <= 2, "no search loop: {s} searches in 60 ticks");
+}
+
+/// Audit 1124 M2: a bow guard that has lost its kit (out of arrows, off duty) lets its creeper target go at once: a creeper never gets the sword.
+#[test]
+fn polish_a_guard_out_of_arrows_drops_its_creeper_target() {
+    let mut w = village_world();
+    let g = armed(&mut w, [-12, 61, -24], 0.5, 0.5);
+    let c = creeper_at(&mut w, 8.5, 0.5);
+    let set_kit = |w: &mut World, on: bool| {
+        if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&g) {
+            let v = std::sync::Arc::make_mut(m.vil.vox.as_mut().unwrap());
+            if on {
+                v.flags |= crate::vox_ext::types::flag::ARCHER;
+            } else {
+                v.flags &= !crate::vox_ext::types::flag::ARCHER;
+            }
+            m.mob.attack_target = Some(c);
+        }
+    };
+    let keep = |w: &mut World| {
+        let (e, mut l, m, nav, ax) = parts(w, g);
+        let mut blind = 0;
+        w.vox_guard_target_keep(&e, &mut l, &m, &nav, &ax, &mut blind)
+    };
+    w.time = NIGHT;
+    set_kit(&mut w, true);
+    assert!(keep(&mut w), "with the kit it keeps the creeper (a bow target)");
+    // the arrows run out: the flag goes, the next check drops it
+    set_kit(&mut w, false);
+    assert!(!keep(&mut w), "no kit: the creeper target goes");
 }

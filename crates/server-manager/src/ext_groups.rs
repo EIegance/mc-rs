@@ -60,12 +60,14 @@ pub fn group_of(key: &str) -> &'static str {
         return g;
     }
     match prop_tree::page_of(key) {
-        Some(PageId::Gameplay | PageId::WorldRules | PageId::InventorySorting | PageId::QualityOfLife | PageId::Fixes) => "gameplay",
+        Some(PageId::Gameplay | PageId::WorldRules | PageId::InventorySorting | PageId::QualityOfLife | PageId::Fixes | PageId::Controls) => "gameplay",
+        Some(PageId::Multiplayer) => "network",
+        Some(PageId::Simulation) => "performance",
         Some(PageId::WorldGen | PageId::Structures) => "world",
         Some(PageId::MobRules | PageId::MobCaps | PageId::Ragdolls) => "mobs",
         Some(PageId::Villagers) => "villagers",
         Some(PageId::Server | PageId::ClientUpdates) => "network",
-        Some(PageId::VoiceServer | PageId::CustomArtServer | PageId::CustomArtFallbacks) => "media",
+        Some(PageId::VoiceServer | PageId::VoiceLan | PageId::CustomArtServer | PageId::CustomArtFallbacks) => "media",
         Some(PageId::Backports | PageId::BackportFixes | PageId::BackportBuilding | PageId::BackportGameplay | PageId::NewBlocks) => "backports",
         _ => "admin",
     }

@@ -109,19 +109,22 @@ pub struct Minion {
 #[derive(Clone, Debug, Default)]
 pub struct MinionRt {
     pub live: HashMap<u64, Minion>,
-    /// The world time each cleric (entity id) may cast again.
-    pub cd: HashMap<u64, i64>,
     /// The world time each casting cleric (entity id) is done.
     pub casting: HashMap<u64, i64>,
 }
 
 /// A hostile mob a minion may fight (and a guard may be fighting): a living monster that is no minion, no enderman and no pigman (neutral until hit).
-fn is_enemy(m: &PathMob) -> bool {
+pub(super) fn is_enemy(m: &PathMob) -> bool {
     !m.base.removed
         && m.living.health > 0.0
         && !m.living.minion
         && super::super::targets::is_monster_kind(m.kind)
         && !matches!(m.kind, MobKind::Enderman | MobKind::ZombiePigman)
+}
+
+/// A hostile mob the minion of kind `of` may fight: [`is_enemy`], and no creeper for a melee minion (it would turn on the minion and blow up in the village; audit 1124 S2).
+fn minion_foe(of: MobKind, m: &PathMob) -> bool {
+    is_enemy(m) && (m.kind != MobKind::Creeper || of == MobKind::Skeleton)
 }
 
 /// What the cleric found: the village, the hostiles and where the nearest one is.
@@ -155,7 +158,8 @@ impl World {
         }
         let now = self.time;
         let until = self.vox.as_ref().and_then(|v| v.rt.minions.casting.get(&e.id).copied());
-        let ready = self.vox.as_ref().is_some_and(|v| v.rt.minions.cd.get(&e.id).is_none_or(|&t| now >= t));
+        // (the cooldown is the cleric's own saved `summon_cd`: a chunk that unloads or a world that reloads keeps it; audit 1124 S4)
+        let ready = ax.vil.vox.as_ref().is_some_and(|v| now >= v.summon_cd);
         if until.is_none() && !ready {
             if casting {
                 self.vox_cast_end(e, ax);
@@ -181,9 +185,7 @@ impl World {
                 self.vox_cast_end(e, ax);
                 let kinds = mix(&sc.threat);
                 self.vox_conjure(e, &sc, &kinds);
-                if let Some(v) = self.vox.as_mut() {
-                    v.rt.minions.cd.insert(e.id, now + COOLDOWN);
-                }
+                super::schedule::vox_mut(ax).summon_cd = now + COOLDOWN;
             }
         }
     }
@@ -346,10 +348,9 @@ impl World {
             return;
         }
         if now % 200 == 0 {
-            // (a cleric that died or went with its chunk keeps no cooldown or cast)
+            // (a cleric that died or went with its chunk keeps no cast; its cooldown is saved with it)
             let map = &self.entity_map;
             if let Some(v) = self.vox.as_mut() {
-                v.rt.minions.cd.retain(|id, _| map.contains_key(id));
                 v.rt.minions.casting.retain(|id, _| map.contains_key(id));
             }
         }
@@ -413,15 +414,22 @@ impl World {
             }
             _ => None,
         };
+        let of = match self.entity_map.get(&id) {
+            Some(Entity::PathMob(m)) => m.kind,
+            _ => return None,
+        };
         let within = |p: (f64, f64, f64)| (p.0 - pos.0).powi(2) + (p.2 - pos.2).powi(2) <= (SEEK + 4.0) * (SEEK + 4.0);
+        // (audit 1124 S3: a minion fights what threatens its village - a hostile near the village's edge - and does not chase mobs out into the wild)
+        let reach = f64::from(self.vox.as_ref().and_then(|v| v.villages.iter().find(|r| r.center == centre)).map_or(16, |r| r.radius.max(16)) + EDGE);
+        let for_village = |m: &PathMob| minion_foe(of, m) && (m.base.x - f64::from(centre.0)).powi(2) + (m.base.z - f64::from(centre.2)).powi(2) <= reach * reach;
         if let Some(t) = cur {
             match self.entity_map.get(&t) {
-                Some(Entity::PathMob(m)) if is_enemy(m) && within((m.base.x, m.base.y, m.base.z)) => return Some(t),
+                Some(Entity::PathMob(m)) if for_village(m) && within((m.base.x, m.base.y, m.base.z)) => return Some(t),
                 Some(Entity::Player(p)) if !p.base.removed && p.living.health > 0.0 && !p.is_spectator() && !p.abilities.invulnerable && self.vox_aggressor_active(t, centre) && within((p.base.x, p.base.y, p.base.z)) => return Some(t),
                 _ => {}
             }
         }
-        if let Some(&(t, _)) = self.vox_enemies_near(pos, SEEK).first() {
+        if let Some(&(t, _)) = self.vox_enemies_near(pos, SEEK).iter().find(|(t, _)| matches!(self.entity_map.get(t), Some(Entity::PathMob(m)) if for_village(m))) {
             return Some(t);
         }
         let vox = self.vox.as_ref()?;
@@ -452,6 +460,17 @@ impl World {
         } else if m.mob.attack_target != target {
             m.mob.attack_target = target;
         }
+    }
+
+    /// A minion in a portal (its own tick, `e` taken out of the map): it is gone in a puff of smoke, nothing crosses (audit 1124 M1).
+    pub(in crate::world) fn vox_minion_portal_poof(&mut self, e: &mut EntityBase) {
+        e.removed = true;
+        if let Some(v) = self.vox.as_mut() {
+            v.rt.minions.live.remove(&e.id);
+        }
+        let (x, y, z) = (e.x, e.y, e.z);
+        self.entity_notify(crate::world::EntityEvent::Particle { name: "cloud", x, y: y + 1.0, z, ox: 0.3, oy: 0.5, oz: 0.3, speed: 0.05, count: 14 });
+        self.entity_notify(crate::world::EntityEvent::Sound { name: "random.fizz", x, y, z, volume: 0.6, pitch: 1.4, except: None });
     }
 
     /// The end of a minion that was not killed: a puff of smoke and it is gone.

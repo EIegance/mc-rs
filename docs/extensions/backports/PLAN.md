@@ -311,7 +311,7 @@ page; launcher-only unless stated) / **Risk** / **Size**. "Strip to" = the vanil
 **16. Modern statistics page and functions**
 | | |
 |---|---|
-| 1.6.4 now | Stats: mined / crafted / used / broken per item, general counters (`mc-core/src/stats.rs`); EXT-STATS screen (`client/src/modern_stats.rs`, `modern_stats_screen`, default off) with no picked-up / dropped / per-mob columns |
+| 1.6.4 now | Stats: mined / crafted / used / broken per item, general counters (`mc-core/src/stats.rs`); EXT-STATS screen (`client/src/modern_stats.rs`, `modern_stats_screen`, default on; the user kept it on, 2026-11-25) with no picked-up / dropped / per-mob columns |
 | Modern (1.21.7) | Items: mined, broken, crafted, used, picked up, dropped; mobs: killed, killed by; custom: interactions (crafting table, furnace, brewing stand, beacon, dispenser, dropper, hopper), chests / ender chests / trapped chests opened, note blocks played / tuned, flowers potted, records played, items enchanted, cauldron filled / used, bed slept, villager talked / traded, time since death / rest, sneak time, damage dealt / taken / blocked / absorbed, distance per mode |
 | Design | The server counts the new statistics and sends them in packet 200 with ids in the new range (2.1). The client stores them as the existing ones (`stats_store.rs`, per world with `stats_per_world`). The screen gets the Picked Up / Dropped columns and a Mobs table; the General tab lists the custom counters with modern wording. `modern_stats_screen` defaults to on |
 | Assets / Setting | none / `bp_more_stats` "More Statistics", Gameplay; screen: existing in-game row |

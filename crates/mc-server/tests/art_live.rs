@@ -452,6 +452,10 @@ fn the_quota_a_bad_hash_and_garbage_are_refused_over_the_wire_and_the_connection
     let lie = ch::sha256(b"not these bytes");
     let begin = ToServer::Begin(ch::Begin { hash: lie, total: real.len() as u32, window: 13, meta, title: "lie".into() });
     send_payload(&mut other.c, ch::CHANNEL, begin.encode().unwrap());
+    // (packets audit 1125 S1: the second start (below) is a few ticks later: a start inside the 2-tick gap is answered Busy)
+    for _ in 0..3 {
+        rig.serve();
+    }
     send_payload(&mut other.c, ch::CHANNEL, ToServer::Chunk { hash: lie, offset: 0, data: real.clone() }.encode().unwrap());
     // a declaration over the limit, and bytes that are not a message at all
     let huge = ToServer::Begin(ch::Begin { hash: ch::sha256(b"huge"), total: 100 << 20, window: 13, meta, title: String::new() });

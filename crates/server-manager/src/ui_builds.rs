@@ -96,7 +96,7 @@ fn mb(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1_048_576.0)
 }
 
-/// The plan for both places: the newest of each is kept.
+/// The plan for both places: the live one of each and the one before it are kept.
 fn plan_clear(state: &BuildsState) -> ClearPlan {
     ClearPlan { store: state.store.plan_clear_old(), bundles: client_update::plan_clear_bundles(&state.app_dir.join(mc_update::server::FOLDER), state.pubkey.as_ref()) }
 }
@@ -369,10 +369,10 @@ pub fn page(ui: &mut egui::Ui, state: &mut BuildsState, ctx: &egui::Context) {
     ui.strong(format!("Published versions (the last {} are kept)", builds::KEEP));
     let idle = state.task.is_none();
     ui.horizontal(|ui| {
-        if ui.add_enabled(idle && state.clear.is_none(), egui::Button::new("Clear old updates...")).on_hover_text("Keeps only the newest version (by version number) and deletes the older published versions and the files no other kept version uses. Also deletes older signed client updates (.mcu) in the install's updates folder. Asks first.").clicked() {
+        if ui.add_enabled(idle && state.clear.is_none(), egui::Button::new("Clear old updates...")).on_hover_text("Keeps the current (live) version and the one built before it and deletes the other published versions and the files no kept version uses. Also deletes older signed client updates (.mcu) in the install's updates folder. Asks first.").clicked() {
             let plan = plan_clear(state);
             if plan.is_empty() {
-                state.message = Some((true, "Nothing to clear: one version is published and no older client update is in the updates folder.".into()));
+                state.message = Some((true, "Nothing to clear: no published version besides the current and the previous one, and no older client update in the updates folder.".into()));
             } else {
                 state.clear = Some(plan);
             }
@@ -387,7 +387,7 @@ pub fn page(ui: &mut egui::Ui, state: &mut BuildsState, ctx: &egui::Context) {
             ui.horizontal_wrapped(|ui| {
                 if e.current {
                     ui.colored_label(OK, "current");
-                } else if ui.small_button("Make current").on_hover_text("Serve this version instead (a rollback).").clicked() {
+                } else if ui.add_enabled(idle, egui::Button::new("Make current").small()).on_hover_text("Serve this version instead (a rollback). Not while a publish runs.").clicked() {
                     make_current = Some(e.name.clone());
                 }
                 ui.label(format!("{}  commit {}  {}  {} files, {} MB", e.version, e.commit, e.created, e.files, e.bytes >> 20));
@@ -416,10 +416,10 @@ fn clear_dialog(ctx: &egui::Context, state: &mut BuildsState) {
     egui::Window::new("Clear old updates").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
         ui.set_max_width(480.0);
         if !plan.store.kept.is_empty() {
-            ui.label(format!("Published: keep {}, the newest version by number.", plan.store.kept));
+            ui.label(format!("Published: keep {} (current){}.", plan.store.kept, if plan.store.previous.is_empty() { String::new() } else { format!(" and {} (the one before)", plan.store.previous) }));
         }
         if !plan.bundles.kept.is_empty() {
-            ui.label(format!("Client updates: keep {}, the newest by number.", plan.bundles.kept));
+            ui.label(format!("Client updates: keep {} (on offer) and {} (the one before).", plan.bundles.kept, plan.bundles.previous));
         }
         ui.add_space(4.0);
         ui.strong("Delete:");
@@ -440,7 +440,7 @@ fn clear_dialog(ctx: &egui::Context, state: &mut BuildsState) {
         ui.weak("Deleted files cannot be restored. Nothing else is touched: other folders, the game's files and each server's own updates folder stay.");
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button("Delete").clicked() {
+            if ui.add_enabled(state.task.is_none(), egui::Button::new("Delete")).on_hover_text("Not while a publish runs.").clicked() {
                 go = true;
             }
             if ui.button("Cancel").clicked() {
@@ -450,7 +450,7 @@ fn clear_dialog(ctx: &egui::Context, state: &mut BuildsState) {
     });
     if go {
         state.clear = None;
-        let kept: Vec<&str> = [plan.store.kept.as_str(), plan.bundles.kept.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
+        let kept: Vec<&str> = [plan.store.kept.as_str(), plan.store.previous.as_str(), plan.bundles.kept.as_str(), plan.bundles.previous.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
         state.message = Some(match apply_clear(state, &plan) {
             Ok(freed) => (true, format!("Cleared old updates: kept {}. Freed {}.", kept.join(", "), mb(freed))),
             Err(e) => (false, e),

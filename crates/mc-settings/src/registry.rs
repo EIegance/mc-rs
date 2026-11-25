@@ -52,6 +52,8 @@ pub static PAGES: &[Page] = &[
     page(Particles, "Particles", Some(LowEnd), "Particles..."),
     page(Sounds, "Music & Sounds", None, "Music & Sounds..."),
     page(VoiceChat, "Voice Chat", Some(Sounds), "Voice Chat..."),
+    // (SETTINGS-AUDIT: the rules of the voice relay of a world opened to LAN; the dedicated server's `voice-*` keys of the same names)
+    page(VoiceLan, "Voice on LAN", None, "Voice on LAN..."),
     // (a button of the hub, not a child of Music & Sounds: that page holds twelve controls and navs already; the game opens it from its "Villager Sounds..." button)
     page(VillagerSounds, "Villager Sounds", None, "Villager Sounds..."),
     page(QualityOfLife, "Quality of Life", None, "Quality of Life..."),
@@ -60,6 +62,10 @@ pub static PAGES: &[Page] = &[
     page(Hud, "HUD", Some(QualityOfLife), "HUD..."),
     page(InventorySorting, "Sorting", Some(QualityOfLife), "Sorting..."),
     page(Gameplay, "Gameplay", None, "Gameplay..."),
+    // (SETTINGS-AUDIT: the pages of rows the launcher filed under unrelated headings; each holds what the game's list has under the same header)
+    page(Multiplayer, "Multiplayer", None, "Multiplayer..."),
+    page(Simulation, "Simulation", None, "Simulation..."),
+    page(Controls, "Controls", None, "Controls..."),
     page(WorldRules, "World Rules", Some(Gameplay), "World Rules..."),
     // (INTEG 2026-11-12: World Rules was full at 12 with the ruins rows; the world content switches moved to a sub-page)
     page(Structures, "Structures", Some(WorldRules), "Structures..."),
@@ -81,8 +87,9 @@ pub static PAGES: &[Page] = &[
     Page { id: WorldGen, title: "World Gen", parent: None, nav: "World Gen...", dedicated_only: true },
     Page { id: ClientUpdates, title: "Client Updates", parent: None, nav: "Client Updates...", dedicated_only: true },
     Page { id: VoiceServer, title: "Voice Chat", parent: None, nav: "Voice Chat...", dedicated_only: true },
-    Page { id: CustomArtServer, title: "Custom Art", parent: None, nav: "Custom Art...", dedicated_only: true },
-    Page { id: CustomArtFallbacks, title: "Art Fallbacks", parent: Some(CustomArtServer), nav: "Art Fallbacks...", dedicated_only: true },
+    // (SETTINGS-AUDIT: the art store's rules are single-player rows too, so these two pages are no longer the Server Manager's alone)
+    page(CustomArtServer, "Custom Art", None, "Custom Art..."),
+    page(CustomArtFallbacks, "Art Fallbacks", Some(CustomArtServer), "Art Fallbacks..."),
 ];
 
 const fn tog(key: &'static str, page: PageId, label: &'static str, default: &'static str, apply: Apply) -> Setting {
@@ -377,7 +384,9 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Graphics, "Sky and Clouds").cost(C::NoCost),
     tog("sun_moon", FogSkyClouds, "Sun and Moon", "on", Live).env(&["MC_GFX_SUN_MOON"]).hint("Off leaves the sun and the moon out.")
         .at(U::Graphics, "Sky and Clouds").cost(C::NoCost),
-    tog("clouds", FogSkyClouds, "Clouds", "on", Live).env(&["MC_GFX_CLOUDS"]).hint("Off leaves the clouds out, whatever Video Settings says.")
+    // (user 2026-11-25: vanilla's Clouds option does this, so the second off switch is dropped from every screen; the key still parses and the one-time
+    // migration `file::migrate` removes an old `off`)
+    tog("clouds", FogSkyClouds, "Clouds", "on", Live).shown(Shown::FileOnly).env(&["MC_GFX_CLOUDS"]).hint("Off leaves the clouds out, whatever Video Settings says.")
         .at(U::Graphics, "Sky and Clouds").cost(C::LowCost),
     tog("clouds_far", FogSkyClouds, "Far Clouds", "off", Live)
         .env(&["MC_GFX_CLOUDS_FAR"])
@@ -408,10 +417,11 @@ pub static SETTINGS: &[Setting] = &[
         .hint("The cloud layer's height in blocks, 128 being vanilla's; raise it above the mountains of a tall world.")
         .at(U::Graphics, "Sky and Clouds").cost(C::NoCost),
     // FADE-IN (Vulkan only): the fade lives in the native terrain shader
-    tog("chunk_fade_in", Details, "Chunk Fade-In", "off", Live)
+    // (user 2026-11-25: ONE Fade In switch for real chunks and distant terrain, default on; it replaces `lod_fade`, and the one-time migration turns either old key on into on)
+    tog("chunk_fade_in", Details, "Fade In", "on", Live)
         .vk()
         .env(&["MC_GFX_CHUNK_FADE_IN"])
-        .hint("New terrain sections fade in from see-through to solid instead of popping in; a changed block never fades again.")
+        .hint("New terrain, near and distant, fades in from see-through to solid instead of popping in; a changed block never fades again.")
         .at(U::Graphics, "Details").cost(C::LowCost),
     choice("chunk_fade_time", Details, "Fade Time", CHUNK_FADE_TIMES, "0.6", Live)
         .vk()
@@ -447,27 +457,27 @@ pub static SETTINGS: &[Setting] = &[
     // (VULKAN-DEFAULT, user 2026-11-09: Vulkan is the default; a build without the `vulkan` feature, or a machine without a usable Vulkan 1.2 card, starts OpenGL)
     choice("renderer", Performance, "Renderer", RENDERERS, "vulkan", Restart)
         .env(&["MC_GFX_RENDERER"])
-        .hint("Vulkan is the fast one and needs a Vulkan 1.2 graphics card, else OpenGL starts; OpenGL is the original-exact renderer.")
+        .hint("Vulkan is the fast one (needs a Vulkan 1.2 card, else OpenGL starts); OpenGL is the original-exact one; needs a restart.")
         .at(U::Performance, "Renderer").cost(C::SavesTime),
     tog("perf_layer", Performance, "Performance Layer", "on", Restart)
         .ext()
         .env(&["MC_PERF_LAYER"])
-        .hint("Chunk generation, meshing and saving run on several threads; the game behaves the same.")
+        .hint("Chunk generation, meshing and saving run on several threads; the game behaves the same; needs a restart.")
         .at(U::Performance, "Renderer").cost(C::SavesTime),
     choice("fill_order", Performance, "Chunk Fill", FILL_ORDERS, "vanilla", NextWorld)
         .ext()
         .needs("perf_layer")
         .env(&["MC_FILL_ORDER"])
-        .hint("Fastest meshes every section as its chunk arrives; vanilla grows the world as a disc round you.")
+        .hint("Fastest meshes every section as its chunk arrives; vanilla grows the world as a disc; applies when a world opens.")
         .at(U::Performance, "Chunk Loading").cost(C::SavesTime),
-    ends(slider("chunk_send_rate", Performance, "Chunks Per Tick", 5, 40, 1, "", "0", NextWorld), Some(End::Auto), None)
+    ends(slider("chunk_send_rate", Performance, "Chunks Per Tick", 5, 40, 1, "", "0", Live), Some(End::Auto), None)
         .ext()
         .integrated("chunk-send-rate")
         .needs("perf_layer")
         .env(&["MC_CHUNK_SEND_RATE"])
         .hint("Chunks sent a tick while the world fills in; vanilla is 5, Auto follows how fast your game meshes them.")
         .at(U::Performance, "Chunk Loading").cost(C::LowCost),
-    tog("local_chunks_raw", Optimisations, "Raw Local Chunks", "on", NextWorld)
+    tog("local_chunks_raw", Optimisations, "Raw Local Chunks", "on", Live)
         .ext()
         .env(&["MC_LOCAL_CHUNKS_RAW"])
         .hint("Single-player sends the world's chunks to your game without compressing them; the same chunks, less processor time.")
@@ -475,7 +485,7 @@ pub static SETTINGS: &[Setting] = &[
     tog("net_decode_thread", Optimisations, "Network Decode Thread", "on", NextWorld)
         .ext()
         .env(&["MC_NET_DECODE_THREAD"])
-        .hint("Server packets are parsed on a thread of their own; the game only applies them, the same ones in the same order.")
+        .hint("Server packets are parsed on a thread of their own, the same ones in the same order; applies when a world opens.")
         .at(U::PerfAdvanced, "Optimisations").cost(C::SavesTime),
     tog("toroidal_window", Optimisations, "Toroidal Window", "on", Live)
         .ext()
@@ -510,13 +520,13 @@ pub static SETTINGS: &[Setting] = &[
     tog("far_chunks", Performance, "Far Chunks", "on", NextWorld)
         .ext()
         .env(&["MC_FAR_CHUNKS"])
-        .hint("Terrain past the server's view distance is drawn up to your render distance from its save; never simulated.")
+        .hint("Terrain past the server's view distance is drawn from its save, never simulated; applies when a world opens.")
         .at(U::Performance, "Chunk Loading").cost(C::LowCost),
     // ---- Performance > Optimisations (the same picture, faster; the Vulkan-only ones are in Vulkan > Optimisations) ----
     tog("gl_no_error_context", Optimisations, "No-Error Context", "off", Restart)
         .gl()
         .env(&["MC_GFX_GL_NO_ERROR_CONTEXT"])
-        .hint("The OpenGL driver skips its error checks: less CPU per draw call, the same picture; ignored without driver support.")
+        .hint("The OpenGL driver skips its error checks, less CPU per draw call; ignored without driver support; needs a restart.")
         .at(U::PerfAdvanced, "Optimisations").cost(C::SavesTime),
     Setting::new("occlusion_culling", PerfCulling, "Occlusion Culling", Control::Toggle, ByBuild { perf_layer: "on", faithful: "off" }, Live)
         .ext()
@@ -577,8 +587,11 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_BG_FPS"])
         .hint("While the window is unfocused it draws at most this many frames a second; the game still ticks 20 times.")
         .at(U::Performance, "Frame Rate").cost(C::SavesTime),
+    // (user 2026-11-25: Max FPS "Unlimited" plus the vanilla VSync option do this; the row is off every screen, `--uncapped-fps` / `MC_UNCAPPED_FPS` still work for
+    // perf tests, and the one-time migration turns an old `on` into `fps_limit=unlimited`)
     tog("uncapped_fps", FrameRate, "Uncapped FPS", "off", Live)
         .ext()
+        .shown(Shown::FileOnly)
         .env(&["MC_UNCAPPED_FPS"])
         .hint("No vsync and no frame limit, for performance testing.")
         .at(U::Performance, "Frame Rate").cost(C::HighCost),
@@ -586,7 +599,7 @@ pub static SETTINGS: &[Setting] = &[
     choice("vk_tier", Vulkan, "Vulkan Tier", TIERS, "auto", Restart)
         .vk()
         .env(&["MC_GFX_VK_TIER"])
-        .hint("Auto uses the modern paths where the card can; Baseline never does; Modern insists.")
+        .hint("Auto uses the modern paths where the card can; Baseline never does; Modern insists; needs a restart.")
         .at(U::Performance, "Renderer").cost(C::NoCost),
     choice("chunk_audit", Vulkan, "Chunk Self-Check", CHUNK_AUDITS, "light", Live)
         .vk()
@@ -688,11 +701,15 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_CULL_LEAVES"])
         .hint("Fancy leaves skip the faces hidden inside the canopy; the number is how many leaf blocks must lie in front.")
         .at(U::Performance, "Culling").cost(C::SavesTime),
+    // (user 2026-11-25: the two toggles are dropped from every screen, the Particles sliders do the same: an old `off` becomes 0% of that group in the one-time
+    // migration `file::migrate`; the keys still parse)
     tog("far_block_particles", LowEnd, "Far Block Chips", "on", Live)
+        .shown(Shown::FileOnly)
         .env(&["MC_GFX_FAR_BLOCK_PARTICLES"])
         .hint("Off drops the block-break chips farther than 8 blocks from the camera.")
         .at(U::Performance, "Low-End").cost(C::SavesTime),
     tog("potion_particles", LowEnd, "Potion Swirls", "on", Live)
+        .shown(Shown::FileOnly)
         .env(&["MC_GFX_POTION_PARTICLES"])
         .hint("Off drops the swirls of mobs and witches that have a potion effect.")
         .at(U::Performance, "Low-End").cost(C::SavesTime),
@@ -740,25 +757,25 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Skips terrain wholly past the fog's end: Exact where the picture stays the same (the Nether), On everywhere (sky shows).")
         .at(U::Performance, "Culling").cost(C::SavesTime),
     // ---- Low-End > Particles ----
-    pct("particle_amount_block_break", Particles, "Block Break").env(&["MC_GFX_PARTICLE_AMOUNT_BLOCK_BREAK"]).hint(PARTICLE_HINT)
+    pct("particle_amount_block_break", Particles, "Block Break").env(&["MC_GFX_PARTICLE_AMOUNT_BLOCK_BREAK"]).hint("The share of the block-break crumbs that are drawn; 100% is vanilla.")
         .at(U::Performance, "Particles").cost(C::SavesTime),
-    pct("particle_amount_explosion", Particles, "Explosion").env(&["MC_GFX_PARTICLE_AMOUNT_EXPLOSION"]).hint(PARTICLE_HINT)
+    pct("particle_amount_explosion", Particles, "Explosion").env(&["MC_GFX_PARTICLE_AMOUNT_EXPLOSION"]).hint("The share of the explosion puffs that are drawn; 100% is vanilla.")
         .at(U::Performance, "Particles").cost(C::SavesTime),
-    pct("particle_amount_smoke", Particles, "Smoke").env(&["MC_GFX_PARTICLE_AMOUNT_SMOKE"]).hint(PARTICLE_HINT)
+    pct("particle_amount_smoke", Particles, "Smoke").env(&["MC_GFX_PARTICLE_AMOUNT_SMOKE"]).hint("The share of the smoke that are drawn; 100% is vanilla.")
         .at(U::Performance, "Particles").cost(C::SavesTime),
-    pct("particle_amount_water", Particles, "Water and Rain").env(&["MC_GFX_PARTICLE_AMOUNT_WATER"]).hint(PARTICLE_HINT)
+    pct("particle_amount_water", Particles, "Water and Rain").env(&["MC_GFX_PARTICLE_AMOUNT_WATER"]).hint("The share of the splashes and rain drops that are drawn; 100% is vanilla.")
         .at(U::Performance, "Particles").cost(C::SavesTime),
-    pct("particle_amount_potion", Particles, "Potion Swirl").env(&["MC_GFX_PARTICLE_AMOUNT_POTION"]).hint(PARTICLE_HINT)
+    pct("particle_amount_potion", Particles, "Potion Swirl").env(&["MC_GFX_PARTICLE_AMOUNT_POTION"]).hint("The share of the potion swirls that are drawn; 100% is vanilla.")
         .at(U::Performance, "Particles").cost(C::SavesTime),
-    pct("particle_amount_crit", Particles, "Crit").env(&["MC_GFX_PARTICLE_AMOUNT_CRIT"]).hint(PARTICLE_HINT)
+    pct("particle_amount_crit", Particles, "Crit").env(&["MC_GFX_PARTICLE_AMOUNT_CRIT"]).hint("The share of the crit stars that are drawn; 100% is vanilla.")
         .at(U::Performance, "Particles").cost(C::SavesTime),
-    pct("particle_amount_portal", Particles, "Portal").env(&["MC_GFX_PARTICLE_AMOUNT_PORTAL"]).hint(PARTICLE_HINT)
+    pct("particle_amount_portal", Particles, "Portal").env(&["MC_GFX_PARTICLE_AMOUNT_PORTAL"]).hint("The share of the portal swirls that are drawn; 100% is vanilla.")
         .at(U::Performance, "Particles").cost(C::SavesTime),
-    pct("particle_amount_redstone", Particles, "Redstone Dust").env(&["MC_GFX_PARTICLE_AMOUNT_REDSTONE"]).hint(PARTICLE_HINT)
+    pct("particle_amount_redstone", Particles, "Redstone Dust").env(&["MC_GFX_PARTICLE_AMOUNT_REDSTONE"]).hint("The share of the redstone dust that are drawn; 100% is vanilla.")
         .at(U::Performance, "Particles").cost(C::SavesTime),
-    pct("particle_amount_flame", Particles, "Flame and Lava").env(&["MC_GFX_PARTICLE_AMOUNT_FLAME"]).hint(PARTICLE_HINT)
+    pct("particle_amount_flame", Particles, "Flame and Lava").env(&["MC_GFX_PARTICLE_AMOUNT_FLAME"]).hint("The share of the flames and lava sparks that are drawn; 100% is vanilla.")
         .at(U::Performance, "Particles").cost(C::SavesTime),
-    pct("particle_amount_other", Particles, "Other").env(&["MC_GFX_PARTICLE_AMOUNT_OTHER"]).hint(PARTICLE_HINT)
+    pct("particle_amount_other", Particles, "Other").env(&["MC_GFX_PARTICLE_AMOUNT_OTHER"]).hint("The share of the other particles that are drawn; 100% is vanilla.")
         .at(U::Performance, "Particles").cost(C::SavesTime),
     // ---- Music & Sounds ----
     pct("sound_master", Sounds, "Master Volume").env(&["MC_GFX_SOUND_MASTER"]).hint("Scales every sound and the music, on top of the Music and Sound sliders of Options.")
@@ -892,12 +909,6 @@ pub static SETTINGS: &[Setting] = &[
         .needs("lod")
         .hint("How small a block may get on screen before a finer level of detail is used; Fine looks best and draws most.")
         .at(U::Graphics, "Distant Terrain").cost(C::MediumCost),
-    tog("lod_fade", DistantTerrain, "Terrain Fade-In", "on", Live)
-        .store()
-        .vk()
-        .needs("lod")
-        .hint("Distant terrain that appears fades in instead of popping.")
-        .at(U::Graphics, "Distant Terrain").cost(C::LowCost),
     choice("lod_fog", DistantTerrain, "Distant Fog", LOD_FOGS, "far", Live)
         .store()
         .vk()
@@ -1026,9 +1037,19 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_STATS_PER_WORLD"])
         .hint("Each world and server keeps its own achievements and statistics; off is vanilla's one record per user.")
         .at(U::Gameplay, "Statistics"),
-    // The client's half of skin sharing. The server's permission is `share-skins` (a dedicated-server row in the Server section below,
-    // shown by the Server Manager's Extensions tab): the server hands a skin out only when that is on.
-    tog("share_skin", QualityOfLife, "Share My Skin", "on", NextWorld)
+    // (SETTINGS-AUDIT: the two world rules of the server a LAN world runs, single-player rows of the dedicated server's `lod-share-worldgen` and `share-skins`)
+    tog("lod_share_worldgen", Multiplayer, "Share World Generation", "on", NextWorld)
+        .store()
+        .integrated("lod-share-worldgen")
+        .hint("Rust clients are sent the seed and generator settings, so they build the distant terrain of unexplored land themselves.")
+        .at(U::Gameplay, "Multiplayer"),
+    tog("share_skins", Multiplayer, "Share Skins", "on", NextWorld)
+        .store()
+        .integrated("share-skins")
+        .hint("Rust-client players see each other's skins; vanilla clients never do.")
+        .at(U::Gameplay, "Multiplayer"),
+    // The client's half of skin sharing: the server hands a skin out only while its `share-skins` is on.
+    tog("share_skin", Multiplayer, "Share My Skin", "on", NextWorld)
         .ext()
         .hint("Your skin is sent to the server, which hands it to the other Rust players; off sends nothing.")
         .at(U::Gameplay, "Multiplayer"),
@@ -1226,11 +1247,14 @@ pub static SETTINGS: &[Setting] = &[
         .store()
         .hint("With an empty hand the wheel over a stack moves one item to the other part of the window or brings one in.")
         .at(U::Interface, "Mouse Tweaks"),
-    tog("craft_shift_into_grid", InventorySorting, "Shift-Click to Grid", "on", Live)
+    // (SETTINGS-AUDIT: the dedicated server's `craft-shift-into-grid` now has its row; in single player this row is the switch, live: the client asks for the grid
+    // only while it is on, and the single-player server always serves the button)
+    tog("craft_shift_into_grid", Controls, "Shift-Click to Grid", "on", Live)
         .ext()
+        .integrated("craft-shift-into-grid")
         .hint("Shift-clicking at a crafting table fills the grid first, in your worlds and on servers; off is vanilla's shift-click.")
         .at(U::Gameplay, "Controls"),
-    tog("craft_shift_into_inv_grid", InventorySorting, "Shift-Click to 2x2 Grid", "off", Live)
+    tog("craft_shift_into_inv_grid", Controls, "Shift-Click to 2x2 Grid", "off", Live)
         .ext()
         .needs("craft_shift_into_grid")
         .hint("Shift-clicking an item in the inventory screen puts it in its 2x2 crafting grid first; off is vanilla.")
@@ -1252,7 +1276,7 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_INTEGRATED_VIEW"])
         .hint("Single-player: the most chunks around you the world loads, like a server's view distance; farther is drawn from saved chunks.")
         .at(U::World, "Simulation"),
-    tog("tick_limit_to_view", MobRules, "Tick Only Held Chunks", "on", NextWorld)
+    tog("tick_limit_to_view", Simulation, "Tick Only Held Chunks", "on", NextWorld)
         .ext()
         .integrated("tick-limit-to-view")
         .hint("Ticks, lightning and spawning stay inside the view distance; off ticks vanilla's full radius of 7.")
@@ -1262,10 +1286,10 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("announce-achievements")
         .hint("The chat tells everyone when a player earns an achievement for the first time.")
         .at(U::Gameplay, "Statistics"),
-    tog("entity_net_smooth", MobRules, "Smooth Mob Movement", "on", NextWorld)
+    tog("entity_net_smooth", Multiplayer, "Smooth Mob Movement", "on", NextWorld)
         .ext()
         .integrated("entity-net-smooth")
-        .hint("Crowded mobs stop walking through walls and snapping back: exact server positions, in your worlds only.")
+        .hint("Crowded mobs stop walking through walls and snapping back: the server sends exact positions, in your worlds and on servers.")
         .at(U::Gameplay, "Multiplayer"),
     tog("stats_survival_only", Gameplay, "Stats in Survival Only", "on", NextWorld)
         .ext()
@@ -1373,7 +1397,6 @@ pub static SETTINGS: &[Setting] = &[
     tog("dry_nether_end", WorldRules, "Dry Nether and End", "on", NextWorld)
         .ext()
         .integrated("dry-nether-end")
-        .shown(Shown::Launcher)
         .hint("The Nether and the End stay dry when the world starts while it rains; vanilla keeps them raining until the server stops.")
         .at(U::World, "Rules"),
     tog("announce_sleep", WorldRules, "Sleep Announcements", "on", NextWorld)
@@ -1433,9 +1456,11 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("ca-enabled")
         .hint("Adds the Easel and Disc Lathe blocks (recipes, creative entries); off hides them, placed ones keep working.")
         .at(U::World, "Rules"),
+    // (user 2026-11-25: hidden from every screen until SN-3 builds its view; the key and the server's `sonar-block` stay)
     tog("sonar_block", WorldRules, "Sonar Block", "off", NextWorld)
         .ext()
         .integrated("sonar-block")
+        .shown(Shown::FileOnly)
         .hint("Adds the craftable Sonar block (its view of dark cave pockets is not built yet); off hides the recipe.")
         .at(U::World, "Rules"),
     slider("snow_golem_damage", Gameplay, "Snow Golem Damage", 0, 20, 1, "", "1", NextWorld)
@@ -1540,18 +1565,18 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("mob-cap-deep-water")
         .hint("Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on.")
         .at(U::World, "Simulation"),
-    tog("server_relight", MobRules, "Server Relight", "on", NextWorld)
+    tog("server_relight", Simulation, "Server Relight", "on", NextWorld)
         .ext()
         .integrated("server-relight")
         .hint("The server repairs the stale light vanilla leaves (dark patches) and resends it to clients; off is vanilla.")
-        .at(U::World, "Rules"),
-    tog("network_io_threads", MobRules, "Network I/O Threads", "on", NextWorld)
+        .at(U::World, "Simulation"),
+    tog("network_io_threads", Simulation, "Network I/O Threads", "on", NextWorld)
         .ext()
         .integrated("network-io-threads")
         .hint("Connections run on their own threads, shortening the worst tick; read at server start or Open to LAN; off is vanilla.")
         .at(U::World, "Simulation"),
-    // (a single-player row too since the review of batch 3b: the launcher pages of World Rules and Sorting are full, so it sits on Fixes; the game shows it with the sorting rows)
-    tog("sort_assist", Fixes, "Sort Assist", "on", NextWorld)
+    // (a single-player row too since the review of batch 3b; SETTINGS-AUDIT: on the Sorting page, the craft shift rows moved to Controls)
+    tog("sort_assist", InventorySorting, "Sort Assist", "on", NextWorld)
         .ext()
         .integrated("sort-assist")
         .hint("Rust clients with Inventory Sorting can sort a chest or inventory in one step; off, they sort by clicks.")
@@ -1739,18 +1764,15 @@ pub static SETTINGS: &[Setting] = &[
         .hint("Native draws dropped, held and framed items as instances of meshes made once; Emulated batches them.")
         .at(U::PerfAdvanced, "Render Paths"),
     // SRV-UPDATE: the server's half is `serve-client-updates` (Server section below)
-    tog("update_from_servers", Gameplay, "Update From Servers", "on", Live)
+    tog("update_from_servers", Multiplayer, "Update From Servers", "on", Live)
         .store()
         .hint("A server on a newer version says so in the chat when you join, and the launcher offers the update; off says nothing.")
         .at(U::Gameplay, "Multiplayer"),
-    // (the Gameplay page is full at 12 rows: this switch is in the file only; the update prompt and the launcher offer it where it is needed)
-    tog("update_auto", Gameplay, "Update Automatically", "off", Live)
+    tog("update_auto", Multiplayer, "Update Automatically", "off", Live)
         .store()
-        .shown(Shown::FileOnly)
         .hint("After you join a server on a newer version, the update downloads in the background and installs at the next start.")
         .at(U::Gameplay, "Multiplayer"),
     tog("client_relight", Advanced, "Client Relight", "off", Live)
-        .shown(Shown::FileOnly)
         .env(&["MC_GFX_CLIENT_RELIGHT"])
         .hint("The client repairs stale light itself on servers that do not (the server's server-relight does it better).")
         .at(U::Performance, "Diagnostics"),
@@ -1784,14 +1806,6 @@ pub static SETTINGS: &[Setting] = &[
     tog("lod-server-cache", Server, "LOD Server Cache", "false", Restart)
         .dedicated()
         .hint("With Max LOD Distance above 0 the server keeps a distant-terrain store and sends it to Rust clients that ask.")
-        .at(U::Server, "Server"),
-    tog("lod-share-worldgen", Server, "Share World Generation", "true", Restart)
-        .dedicated()
-        .hint("Rust clients are sent the seed and generator settings, so they build the distant terrain of unexplored land themselves.")
-        .at(U::Server, "Server"),
-    tog("share-skins", Server, "Share Skins", "true", Restart)
-        .dedicated()
-        .hint("Rust-client players see each other's skins; vanilla clients never do.")
         .at(U::Server, "Server"),
     slider("max-connections-per-ip", Server, "Connections per IP", 0, 10000, 1, "", "32", Restart)
         .dedicated()
@@ -1831,88 +1845,106 @@ pub static SETTINGS: &[Setting] = &[
         .dedicated()
         .hint("The UDP port of voice (0 is the game port's number); forward it on the router as well as the TCP game port.")
         .at(U::Server, "Voice Chat"),
-    slider("voice-range", VoiceServer, "Talk Range", 8, 64, 1, " blocks", "48", Restart)
-        .dedicated()
+    slider("voice_range", VoiceLan, "Talk Range", 8, 64, 1, " blocks", "48", NextWorld)
+        .store()
+        .integrated("voice-range")
         .hint("How far a normal voice carries; the volume falls to a fifth at this distance.")
-        .at(U::Server, "Voice Chat"),
-    slider("voice-shout-range", VoiceServer, "Shout Range", 96, 128, 1, " blocks", "112", Restart)
-        .dedicated()
+        .at(U::Gameplay, "Voice Chat"),
+    slider("voice_shout_range", VoiceLan, "Shout Range", 96, 128, 1, " blocks", "112", NextWorld)
+        .store()
+        .integrated("voice-shout-range")
         .hint("Past the talk range a voice can still be heard, faint, muffled and echoing, out to this distance.")
-        .at(U::Server, "Voice Chat"),
-    slider("voice-max-bitrate", VoiceServer, "Max Bitrate", 8, 128, 8, " kbit/s", "48", Restart)
-        .dedicated()
+        .at(U::Gameplay, "Voice Chat"),
+    slider("voice_max_bitrate", VoiceLan, "Max Bitrate", 8, 128, 8, " kbit/s", "48", NextWorld)
+        .store()
+        .integrated("voice-max-bitrate")
         .hint("The most a client may encode its voice at; it is also the bandwidth ceiling per talking player.")
-        .at(U::Server, "Voice Chat"),
-    tog("voice-groups", VoiceServer, "Groups", "true", Restart)
-        .dedicated()
+        .at(U::Gameplay, "Voice Chat"),
+    tog("voice_groups", VoiceLan, "Groups", "on", NextWorld)
+        .store()
+        .integrated("voice-groups")
         .hint("Players can make and join voice groups (optional password); members hear each other at any distance.")
-        .at(U::Server, "Voice Chat"),
-    tog("voice-group-cross-dimension", VoiceServer, "Cross-Dim Groups", "false", Restart)
-        .dedicated()
+        .at(U::Gameplay, "Voice Chat"),
+    tog("voice_group_cross_dimension", VoiceLan, "Cross-Dim Groups", "off", NextWorld)
+        .store()
+        .integrated("voice-group-cross-dimension")
         .hint("Members of a group hear each other even when one is in the Nether or the End.")
-        .at(U::Server, "Voice Chat"),
-    // ---- Custom Art (dedicated server.properties only; `ca_enabled` above is the switch; a single-player world uses the defaults) ----
-    choice("ca-uploads", CustomArtServer, "Who Can Upload", CA_UPLOADS, "everyone", Restart)
-        .dedicated()
+        .at(U::Gameplay, "Voice Chat"),
+    // ---- Custom Art (dedicated server.properties only; `ca_enabled` above is the switch; the rows are single-player rows too) ----
+    choice("ca_uploads", CustomArtServer, "Who Can Upload", CA_UPLOADS, "everyone", NextWorld)
+        .store()
+        .integrated("ca-uploads")
         .hint("Who may upload paintings and discs to the world's art store; everyone can see and hear what is stored.")
-        .at(U::Server, "Custom Art"),
+        .at(U::World, "Custom Art"),
     // ART-MANAGE M1: the per-player limits replace `ca-quota-mb` (an old explicit value is still read: it feeds both MB keys). Players with an entry in the world's
-    // `custom_art/players.json` (the `art limit` / `art ban` commands) override them. Single player uses the defaults with everyone an operator, so these rows have no
-    // single-player switch (docs/decisions/pending/art-manage-m1.md).
-    slider("ca-max-paintings", CustomArtServer, "Paintings per Player", 10, 1000, 10, "", "100", Restart)
-        .dedicated()
+    // `custom_art/players.json` (the `art limit` / `art ban` commands) override them. Single player has the same rows (SETTINGS-AUDIT) with everyone an operator.
+    slider("ca_max_paintings", CustomArtServer, "Paintings per Player", 10, 1000, 10, "", "100", NextWorld)
+        .store()
+        .integrated("ca-max-paintings")
         .hint("How many custom paintings one player may keep stored in the world; a file two players uploaded counts for both.")
-        .at(U::Server, "Custom Art"),
-    slider("ca-paintings-mb", CustomArtServer, "Painting Space", 8, 1024, 8, " MB", "32", Restart)
-        .dedicated()
+        .at(U::World, "Custom Art"),
+    slider("ca_paintings_mb", CustomArtServer, "Painting Space", 8, 1024, 8, " MB", "32", NextWorld)
+        .store()
+        .integrated("ca-paintings-mb")
         .hint("How much space the custom paintings of one player may take in the world.")
-        .at(U::Server, "Custom Art"),
-    slider("ca-max-discs", CustomArtServer, "Discs per Player", 1, 100, 1, "", "20", Restart)
-        .dedicated()
+        .at(U::World, "Custom Art"),
+    slider("ca_max_discs", CustomArtServer, "Discs per Player", 1, 100, 1, "", "20", NextWorld)
+        .store()
+        .integrated("ca-max-discs")
         .hint("How many custom discs one player may keep stored in the world.")
-        .at(U::Server, "Custom Art"),
-    slider("ca-discs-mb", CustomArtServer, "Disc Space", 8, 2048, 8, " MB", "128", Restart)
-        .dedicated()
+        .at(U::World, "Custom Art"),
+    slider("ca_discs_mb", CustomArtServer, "Disc Space", 8, 2048, 8, " MB", "128", NextWorld)
+        .store()
+        .integrated("ca-discs-mb")
         .hint("How much space the custom discs of one player may take in the world.")
-        .at(U::Server, "Custom Art"),
-    slider("ca-total-mb", CustomArtServer, "Art Store Cap", 256, 102400, 256, " MB", "2048", Restart)
-        .dedicated()
+        .at(U::World, "Custom Art"),
+    slider("ca_total_mb", CustomArtServer, "Art Store Cap", 256, 102400, 256, " MB", "2048", NextWorld)
+        .store()
+        .integrated("ca-total-mb")
         .hint("The most art the whole world may store, every file counted once; applies to operators too.")
-        .at(U::Server, "Custom Art"),
-    tog("ca-ops-unlimited", CustomArtServer, "Operators Unlimited", "true", Restart)
-        .dedicated()
+        .at(U::World, "Custom Art"),
+    tog("ca_ops_unlimited", CustomArtServer, "Operators Unlimited", "on", NextWorld)
+        .store()
+        .integrated("ca-ops-unlimited")
         .hint("Operators have no per-player art limit (the store cap still applies).")
-        .at(U::Server, "Custom Art"),
-    slider("ca-trash-days", CustomArtServer, "Trash Days", 0, 365, 1, " days", "30", Restart)
-        .dedicated()
+        .at(U::World, "Custom Art"),
+    slider("ca_trash_days", CustomArtServer, "Trash Days", 0, 365, 1, " days", "30", NextWorld)
+        .store()
+        .integrated("ca-trash-days")
         .hint("Deleted art stays in the trash and can be restored for this many days (0: deleted for good at once).")
-        .at(U::Server, "Custom Art"),
-    slider("ca-rate-kbps", CustomArtServer, "Art Speed", 64, 4096, 64, " kB/s", "512", Restart)
-        .dedicated()
+        .at(U::World, "Custom Art"),
+    slider("ca_rate_kbps", CustomArtServer, "Art Speed", 64, 4096, 64, " kB/s", "512", NextWorld)
+        .store()
+        .integrated("ca-rate-kbps")
         .hint("The most art data sent to one player each second, so terrain and entities are never starved.")
-        .at(U::Server, "Custom Art"),
-    choice("ca-max-px", CustomArtServer, "Painting Detail", CA_MAX_PX, "64", Restart)
-        .dedicated()
+        .at(U::World, "Custom Art"),
+    choice("ca_max_px", CustomArtServer, "Painting Detail", CA_MAX_PX, "64", NextWorld)
+        .store()
+        .integrated("ca-max-px")
         .hint("The most pixels per block a custom painting may have; the Easel defaults to 16, like a vanilla painting.")
-        .at(U::Server, "Custom Art"),
-    slider("ca-max-disc-secs", CustomArtServer, "Longest Disc", 60, 900, 30, " s", "360", Restart)
-        .dedicated()
+        .at(U::World, "Custom Art"),
+    slider("ca_max_disc_secs", CustomArtServer, "Longest Disc", 60, 900, 30, " s", "360", NextWorld)
+        .store()
+        .integrated("ca-max-disc-secs")
         .hint("The longest sound a Disc Lathe may write; a longer file is cut there with a fade-out.")
-        .at(U::Server, "Custom Art"),
+        .at(U::World, "Custom Art"),
     // ART-MANAGE M2: what the clients show for art that was removed, is missing or is slow to arrive. An image or sound of the owner's own is set with `art fallback`
-    // (the world's custom_art/fallbacks.json), which overrides these two defaults. No single-player switch (docs/decisions/pending/art-manage-m2.md).
-    slider("ca-fetch-timeout", CustomArtFallbacks, "Fetch Timeout", 0, 120, 5, " s", "20", Restart)
-        .dedicated()
+    // (the world's custom_art/fallbacks.json), which overrides these two defaults. Single player has the same rows (SETTINGS-AUDIT).
+    slider("ca_fetch_timeout", CustomArtFallbacks, "Fetch Timeout", 0, 120, 5, " s", "20", NextWorld)
+        .store()
+        .integrated("ca-fetch-timeout")
         .hint("Seconds a client waits for art to download before showing the fallback; the art replaces it on arrival (0: never).")
-        .at(U::Server, "Custom Art"),
-    choice("ca-fallback-painting", CustomArtFallbacks, "Lost Painting", CA_FALLBACK_PAINTING, "canvas", Restart)
-        .dedicated()
+        .at(U::World, "Custom Art"),
+    choice("ca_fallback_painting", CustomArtFallbacks, "Lost Painting", CA_FALLBACK_PAINTING, "canvas", NextWorld)
+        .store()
+        .integrated("ca-fallback-painting")
         .hint("What a painting shows when its picture is removed, missing or slow: the blank canvas, a canvas with ?, or a vanilla one.")
-        .at(U::Server, "Custom Art"),
-    choice("ca-fallback-disc", CustomArtFallbacks, "Lost Disc", CA_FALLBACK_DISC, "silent", Restart)
-        .dedicated()
+        .at(U::World, "Custom Art"),
+    choice("ca_fallback_disc", CustomArtFallbacks, "Lost Disc", CA_FALLBACK_DISC, "silent", NextWorld)
+        .store()
+        .integrated("ca-fallback-disc")
         .hint("What a disc plays when its sound is removed, missing or slow: silence (the name still shows) or a vanilla record.")
-        .at(U::Server, "Custom Art"),
+        .at(U::World, "Custom Art"),
     // ---- World Gen (dedicated server.properties only) ----
     choice("worldgen-preset", WorldGen, "Preset", WORLDGEN_PRESETS, "vanilla", NextWorld)
         .dedicated()
@@ -1924,4 +1956,3 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Server, "World Generation"),
 ];
 
-const PARTICLE_HINT: &str = "The share of this group's particles that are drawn; 100% is vanilla.";

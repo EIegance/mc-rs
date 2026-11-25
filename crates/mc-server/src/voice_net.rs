@@ -214,8 +214,9 @@ impl Net {
         // A State is always applied (it is idempotent: the last one wins) and only its broadcast waits (`voice_publish` flushes it); a gated group
         // request is answered with a notice (not silence).
         let mut gated = false;
-        if self.hardening && matches!(msg, Some(Message::State { .. } | Message::GroupCreate { .. } | Message::GroupJoin { .. } | Message::GroupLeave)) {
-            if self.ticks.wrapping_sub(self.players[idx].voice_change_tick) < crate::hardening::VOICE_GAP {
+        // (packets audit 1125 S1: a shorter gap without the switch)
+        if matches!(msg, Some(Message::State { .. } | Message::GroupCreate { .. } | Message::GroupJoin { .. } | Message::GroupLeave)) {
+            if self.ticks.wrapping_sub(self.players[idx].voice_change_tick) < crate::hardening::gap(self.hardening, crate::hardening::VOICE_GAP) {
                 if !matches!(msg, Some(Message::State { .. })) {
                     self.voice_write(idx, control::encode_notice(Notice::TooFast));
                     return;
@@ -244,7 +245,10 @@ impl Net {
                 self.voice_group_result(idx, r);
             }
             Some(Message::GroupJoin { name, password }) => {
-                let r = if v.allow_groups { v.groups.join(conn, &name, &password, now) } else { Err(Notice::GroupsOff) };
+                // (voice audit 1125 S1: wrong tries are counted per remote address, so a reconnect or another name does not start again; the
+                // integrated server's owner has no address and is "local")
+                let ip = self.players[idx].ip.as_deref().unwrap_or("local");
+                let r = if v.allow_groups { v.groups.join_from(conn, ip, &name, &password, now) } else { Err(Notice::GroupsOff) };
                 self.voice_group_result(idx, r);
             }
             Some(Message::GroupLeave) => {
@@ -338,7 +342,7 @@ impl Net {
         }
         // (V2: a State the gate held back is announced once the gap has passed: the latest state, whatever came between)
         let due: Vec<usize> = (0..self.players.len())
-            .filter(|&i| self.players[i].voice_state_pending && self.ticks.wrapping_sub(self.players[i].voice_change_tick) >= crate::hardening::VOICE_GAP)
+            .filter(|&i| self.players[i].voice_state_pending && self.ticks.wrapping_sub(self.players[i].voice_change_tick) >= crate::hardening::gap(self.hardening, crate::hardening::VOICE_GAP))
             .collect();
         for i in due {
             self.players[i].voice_state_pending = false;
@@ -371,6 +375,19 @@ mod tests {
     use super::*;
     use crate::ServerPlayer;
     use mc_net::Packet;
+
+    /// `voice_message` as a person sends them: without `server-hardening` the always-on gap (packets audit 1125 S1) is let pass between two messages.
+    trait Say {
+        fn say(&mut self, i: usize, d: Option<&[u8]>);
+    }
+    impl Say for Net {
+        fn say(&mut self, i: usize, d: Option<&[u8]>) {
+            if !self.hardening {
+                self.ticks += 5;
+            }
+            self.voice_message(i, d);
+        }
+    }
 
     fn net(names: &[&str], on: bool) -> Net {
         let mut n = Net::new(10, 10, 0);
@@ -418,7 +435,7 @@ mod tests {
     fn with_voice_off_nothing_is_sent_and_nothing_is_kept() {
         let mut n = net(&["Alice"], false);
         n.voice_register(0, Some(&register_list()));
-        n.voice_message(0, Some(&control::encode_ready(0)));
+        n.say(0, Some(&control::encode_ready(0)));
         n.voice_publish();
         n.voice_pump();
         n.voice_tcp_frame(1, &VoiceFrame::default());
@@ -459,15 +476,15 @@ mod tests {
         let mut n = net(&["Alice", "Bob"], true);
         n.voice_register(0, Some(&register_list()));
         // Bob never registered: his messages are ignored
-        n.voice_message(1, Some(&control::encode_transport(true)));
-        n.voice_message(0, Some(&control::encode_transport(true)));
+        n.say(1, Some(&control::encode_transport(true)));
+        n.say(0, Some(&control::encode_transport(true)));
         assert_eq!(n.voice.as_ref().unwrap().host.transport_of(1).map(|t| t.0), Some(true));
-        n.voice_message(0, Some(&control::encode_transport(false)));
+        n.say(0, Some(&control::encode_transport(false)));
         assert_eq!(n.voice.as_ref().unwrap().host.transport_of(1).map(|t| t.0), Some(false));
         // junk is ignored
-        n.voice_message(0, Some(&[1, 2, 3]));
-        n.voice_message(0, None);
-        n.voice_message(0, Some(&control::encode_ready(0)));
+        n.say(0, Some(&[1, 2, 3]));
+        n.say(0, None);
+        n.say(0, Some(&control::encode_ready(0)));
     }
 
     #[test]
@@ -478,17 +495,17 @@ mod tests {
         outbox(&mut n, 0);
         outbox(&mut n, 1);
         for i in [0usize, 1] {
-            n.voice_message(i, Some(&control::encode_ready(0)));
+            n.say(i, Some(&control::encode_ready(0)));
         }
         // Bob is on the fallback; both are in range
-        n.voice_message(1, Some(&control::encode_transport(true)));
+        n.say(1, Some(&control::encode_transport(true)));
         let v = n.voice.as_mut().unwrap();
         for (c, x) in [(1u32, 0.0f32), (2, 10.0)] {
             v.places.insert(c, Sample { dim: 0, pos: [x, 64.0, 0.0], alive: true });
         }
         n.voice_publish();
         // Alice speaks over the fallback herself too (packet 248 from the socket layer)
-        n.voice_message(0, Some(&control::encode_transport(true)));
+        n.say(0, Some(&control::encode_transport(true)));
         n.voice_tcp_frame(1, &VoiceFrame { speaker: 77, seq: 5, flags: 1, data: vec![9; 40] });
         let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
         let mut got = Vec::new();
@@ -570,7 +587,7 @@ mod tests {
     }
 
     fn create(n: &mut Net, i: usize, kind: control::GroupKind, name: &str, pw: &str) {
-        n.voice_message(i, Some(&control::encode_group_create(kind, name, pw)));
+        n.say(i, Some(&control::encode_group_create(kind, name, pw)));
     }
 
     fn group_of(msgs: &[Message]) -> Option<Option<GroupInfo>> {
@@ -602,7 +619,7 @@ mod tests {
         }
         n.voice_publish();
         assert_eq!(n.voice.as_ref().unwrap().host.snapshot().players.len(), 2);
-        n.voice_message(1, Some(&control::encode_state(true)));
+        n.say(1, Some(&control::encode_state(true)));
         let expect = Message::PlayerStates(vec![PlayerState { eid: 101, flags: STATE_CONNECTED | STATE_DISABLED, name: "Bob".into() }]);
         assert_eq!(messages(&mut n, 0), std::slice::from_ref(&expect));
         assert_eq!(messages(&mut n, 1), [expect], "the player gets its own change too");
@@ -610,9 +627,9 @@ mod tests {
         let snap = n.voice.as_ref().unwrap().host.snapshot();
         assert_eq!(snap.players.iter().map(|p| p.conn).collect::<Vec<_>>(), [1], "a player with voice off is neither heard nor hearing");
         // the same state again is not announced twice; turning it back on is
-        n.voice_message(1, Some(&control::encode_state(true)));
+        n.say(1, Some(&control::encode_state(true)));
         assert!(messages(&mut n, 0).is_empty());
-        n.voice_message(1, Some(&control::encode_state(false)));
+        n.say(1, Some(&control::encode_state(false)));
         assert_eq!(messages(&mut n, 0), [Message::PlayerStates(vec![PlayerState { eid: 101, flags: STATE_CONNECTED, name: "Bob".into() }])]);
         n.voice_publish();
         assert_eq!(n.voice.as_ref().unwrap().host.snapshot().players.len(), 2);
@@ -634,13 +651,13 @@ mod tests {
         assert_eq!(group_of(&a), Some(Some(GroupInfo { kind: control::GroupKind::Normal, name: "Miners".into(), members: vec![100] })));
         assert!(messages(&mut n, 1).is_empty(), "only the members are told");
         // a wrong password and a missing group are refused with a notice, the group is unchanged
-        n.voice_message(1, Some(&control::encode_group_join("Miners", "nope")));
+        n.say(1, Some(&control::encode_group_join("Miners", "nope")));
         assert_eq!(messages(&mut n, 1), [Message::Notice(Notice::WrongPassword)]);
-        n.voice_message(1, Some(&control::encode_group_join("Nobody", "")));
+        n.say(1, Some(&control::encode_group_join("Nobody", "")));
         assert_eq!(messages(&mut n, 1), [Message::Notice(Notice::NoSuchGroup)]);
         assert!(messages(&mut n, 0).is_empty());
         // the right password: both members get the new list
-        n.voice_message(1, Some(&control::encode_group_join("miners", "pw")));
+        n.say(1, Some(&control::encode_group_join("miners", "pw")));
         let want = GroupInfo { kind: control::GroupKind::Normal, name: "Miners".into(), members: vec![100, 101] };
         assert_eq!(group_of(&messages(&mut n, 0)), Some(Some(want.clone())));
         assert_eq!(group_of(&messages(&mut n, 1)), Some(Some(want)));
@@ -648,11 +665,11 @@ mod tests {
         create(&mut n, 2, control::GroupKind::Isolated, "MINERS", "");
         assert_eq!(messages(&mut n, 2), [Message::Notice(Notice::NameTaken)]);
         // Bob leaves: he is told he has no group, Alice sees the group shrink
-        n.voice_message(1, Some(&control::encode_group_leave()));
+        n.say(1, Some(&control::encode_group_leave()));
         assert_eq!(messages(&mut n, 1), [Message::Group(None)]);
         assert_eq!(group_of(&messages(&mut n, 0)).flatten().map(|g| g.members), Some(vec![100]));
         // the last member leaving ends the group (the name is free)
-        n.voice_message(0, Some(&control::encode_group_leave()));
+        n.say(0, Some(&control::encode_group_leave()));
         assert_eq!(messages(&mut n, 0), [Message::Group(None)]);
         create(&mut n, 2, control::GroupKind::Isolated, "Miners", "");
         assert_eq!(group_of(&messages(&mut n, 2)).flatten().map(|g| g.kind), Some(control::GroupKind::Isolated));
@@ -666,11 +683,11 @@ mod tests {
         let Message::Hello(h) = messages(&mut n, 0).remove(0) else { panic!("hello") };
         assert!(!h.groups_allowed());
         create(&mut n, 0, control::GroupKind::Normal, "A", "");
-        n.voice_message(0, Some(&control::encode_group_join("A", "")));
+        n.say(0, Some(&control::encode_group_join("A", "")));
         assert_eq!(messages(&mut n, 0), [Message::Notice(Notice::GroupsOff), Message::Notice(Notice::GroupsOff)]);
         assert!(n.voice.as_ref().unwrap().groups.is_empty());
         // leaving without a group is harmless
-        n.voice_message(0, Some(&control::encode_group_leave()));
+        n.say(0, Some(&control::encode_group_leave()));
         assert!(messages(&mut n, 0).is_empty());
         // and the default server allows them
         let on = net(&["Alice"], true);
@@ -685,7 +702,7 @@ mod tests {
             n.voice.as_mut().unwrap().places.insert(c, Sample { dim: 0, pos: [x, 64.0, 0.0], alive: true });
         }
         create(&mut n, 0, control::GroupKind::Isolated, "Secret", "");
-        n.voice_message(1, Some(&control::encode_group_join("Secret", "")));
+        n.say(1, Some(&control::encode_group_join("Secret", "")));
         n.voice_publish();
         let host = &n.voice.as_ref().unwrap().host;
         let snap = host.snapshot();
@@ -712,7 +729,7 @@ mod tests {
             n.voice.as_mut().unwrap().places.insert(c, Sample { dim: 0, pos: [x, 64.0, 0.0], alive: true });
         }
         create(&mut n, 0, control::GroupKind::Normal, "Team", "");
-        n.voice_message(1, Some(&control::encode_group_join("Team", "")));
+        n.say(1, Some(&control::encode_group_join("Team", "")));
         n.voice_publish();
         let host = &n.voice.as_ref().unwrap().host;
         let mut v = Vec::new();
@@ -725,7 +742,7 @@ mod tests {
     fn a_disconnecting_member_leaves_the_group_and_the_rest_are_told() {
         let mut n = registered(&["Alice", "Bob"]);
         create(&mut n, 0, control::GroupKind::Normal, "Team", "");
-        n.voice_message(1, Some(&control::encode_group_join("Team", "")));
+        n.say(1, Some(&control::encode_group_join("Team", "")));
         messages(&mut n, 0);
         messages(&mut n, 1);
         n.players.remove(1);
@@ -738,6 +755,28 @@ mod tests {
         assert!(n.voice.as_ref().unwrap().groups.is_empty());
     }
 
+    /// Voice audit 1125 S1: five wrong passwords lock the address out of the group, however often it reconnects.
+    #[test]
+    fn wrong_group_passwords_are_counted_per_address_across_reconnects() {
+        let mut n = registered(&["Alice", "Bob", "Carol"]);
+        n.players[1].ip = Some("10.9.9.9".into());
+        n.players[2].ip = Some("10.9.9.9".into());
+        create(&mut n, 0, control::GroupKind::Normal, "Miners", "pw");
+        messages(&mut n, 0);
+        for _ in 0..mc_voice::group::LOCK_AFTER {
+            n.say(1, Some(&control::encode_group_join("Miners", "no")));
+        }
+        assert_eq!(messages(&mut n, 1).last(), Some(&Message::Notice(Notice::WrongPassword)));
+        // Bob drops; the same address comes back as Carol (another connection and name) and is still locked out, even with the right password
+        n.players.remove(1);
+        n.voice_publish();
+        messages(&mut n, 0);
+        messages(&mut n, 1);
+        n.say(1, Some(&control::encode_group_join("Miners", "pw")));
+        assert_eq!(messages(&mut n, 1), [Message::Notice(Notice::TooManyTries)]);
+        assert_eq!(n.voice.as_ref().unwrap().groups.id_of(3), 0);
+    }
+
     #[test]
     fn group_messages_from_a_player_without_a_session_are_ignored() {
         let mut n = net(&["Alice", "Bob"], true);
@@ -747,7 +786,7 @@ mod tests {
         assert!(outbox(&mut n, 1).is_empty());
         assert!(n.voice.as_ref().unwrap().groups.is_empty());
         // junk on the channel is ignored
-        n.voice_message(0, Some(&[1, 5, 9, 9]));
+        n.say(0, Some(&[1, 5, 9, 9]));
         assert!(messages(&mut n, 0).is_empty());
     }
 
@@ -763,7 +802,7 @@ mod tests {
         }
         n.ticks += 1;
         for k in 0..200 {
-            n.voice_message(2, Some(&control::encode_group_join(if k % 2 == 0 { "A" } else { "B" }, "")));
+            n.say(2, Some(&control::encode_group_join(if k % 2 == 0 { "A" } else { "B" }, "")));
         }
         let a = messages(&mut n, 0);
         assert_eq!((a.len(), group_of(&a).flatten().map(|g| g.members)), (1, Some(vec![100, 102])), "A heard of the one join and of nothing else");
@@ -774,7 +813,7 @@ mod tests {
         assert!(own[1..].iter().all(|m| *m == Message::Notice(Notice::TooFast)), "and by nothing but TooFast after it");
         // a second later the next join (a normal player changing groups) is taken
         n.ticks += crate::hardening::VOICE_GAP;
-        n.voice_message(2, Some(&control::encode_group_join("B", "")));
+        n.say(2, Some(&control::encode_group_join("B", "")));
         assert_eq!(group_of(&messages(&mut n, 1)).flatten().map(|g| g.members), Some(vec![101, 102]));
     }
 
@@ -803,10 +842,10 @@ mod tests {
         let mut n = registered(&["Alice", "Bob"]);
         n.hardening = true;
         n.ticks = 100;
-        n.voice_message(1, Some(&control::encode_state(true)));
+        n.say(1, Some(&control::encode_state(true)));
         assert_eq!(messages(&mut n, 0).len(), 1, "the first is broadcast at once");
         n.ticks = 105;
-        n.voice_message(1, Some(&control::encode_state(false)));
+        n.say(1, Some(&control::encode_state(false)));
         assert!(!n.voice.as_ref().unwrap().disabled.contains(&2), "applied although gated");
         assert!(messages(&mut n, 0).is_empty(), "the broadcast waits");
         n.ticks = 110;
@@ -819,9 +858,9 @@ mod tests {
         assert!(messages(&mut n, 0).is_empty(), "announced once");
         // a toggle pair that cancels out inside the gap
         n.ticks += 30;
-        n.voice_message(1, Some(&control::encode_state(true)));
+        n.say(1, Some(&control::encode_state(true)));
         n.ticks += 2;
-        n.voice_message(1, Some(&control::encode_state(false)));
+        n.say(1, Some(&control::encode_state(false)));
         assert!(n.voice.as_ref().unwrap().disabled.is_empty());
     }
 
@@ -833,7 +872,7 @@ mod tests {
         create(&mut n, 0, control::GroupKind::Normal, "A", "");
         n.ticks = 52;
         messages(&mut n, 0);
-        n.voice_message(0, Some(&control::encode_group_leave()));
+        n.say(0, Some(&control::encode_group_leave()));
         assert_eq!(messages(&mut n, 0), [Message::Notice(Notice::TooFast)]);
         assert!(n.voice.as_ref().unwrap().groups.id_of(1) != 0, "the gated leave did not happen");
     }

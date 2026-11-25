@@ -499,6 +499,10 @@ impl World {
         let Some(bell) = v.bell.filter(|b| (b[0], b[1], b[2]) == t) else { return Some(t) };
         let Some(ri) = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a)) else { return Some(t) };
         let Some(vox) = self.vox.as_ref() else { return Some(t) };
+        // (audit S5: the places service is internal to village life and village work: with both off the show, the alarm and the muster walk to the bell as before)
+        if !vox.cfg.parts.village_life && !vox.cfg.parts.work {
+            return Some(t);
+        }
         let (cfg, vid, now, day) = (vox.cfg.clone(), vox.villages[ri].id, self.time, self.day_time / 24000);
         let alarm = ev::alarm_active(vox.rt.alarm.get(&vid).copied(), now);
         let ringer = vox.rt.show_step.get(&key(vid, K_RINGER)).copied();
@@ -514,13 +518,16 @@ impl World {
             _ => None,
         };
         if ringing || consul {
-            return seat(self.place_claim(vk, e.id, AnchorKey { kind: Kind::Rope, at: bell }, Prio::Role, 0, 0));
+            let rope = AnchorKey { kind: Kind::Rope, at: bell };
+            let r = self.place_claim(vk, e.id, rope, Prio::Role, 0, 0);
+            // (audit S6: a bell with no standable cell beside its floor has no rope seat: the ringer walks to the floor, as before the places)
+            return seat(r).or_else(|| (r == Claim::Full && self.places_anchor_empty(vk, rope)).then_some(t));
         }
         if cfg.parts.work {
             self.plaza_ensure(&cfg, bell, day);
         }
         let Some((group, centre)) = self.plaza_show_group(bell, e) else {
-            return seat(self.vox_ring_claim(e, t));
+            return seat(self.vox_ring_claim(e, t)).or_else(|| muster.then_some(t));
         };
         let heart = AnchorKey { kind: Kind::Heart, at: bell };
         let claim = if pair {
@@ -530,7 +537,9 @@ impl World {
         } else {
             self.place_claim(vk, e.id, heart, Prio::Social, group, centre)
         };
-        seat(claim)
+        // (audit S3: a muster with no seat to give (the heart is full of ones that stay, the area has not got its heart yet) lines up at the bell like before the places: the
+        // refresh of the goal asks for a seat again)
+        seat(claim).or_else(|| muster.then_some(t))
     }
 
     /// The cell a show's guest looks at from its seat: the bell for the ringer, the toll and the funeral, the other of the pair at a wedding, outward for the garrison, else
@@ -583,7 +592,22 @@ impl World {
         timer: &mut i32,
     ) {
         let goto = *goto_out;
-        let Some(ri) = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a)) else { return };
+        let Some(ri) = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a)) else {
+            // (audit S9: a villager with no vanilla village object (a lone house: the hurt one resting at its bed) has no show to join: the plain walk to the target, then it stands)
+            if super::schedule::dist2(e, target.0 as f64 + 0.5, target.1 as f64, target.2 as f64 + 0.5) > 25.0 {
+                *timer -= 1;
+                if *timer <= 0 || nav.is_done() {
+                    *timer = 40;
+                    if !self.vox_walk_to(e, l, nav, (target.0 as f64 + 0.5, target.1 as f64, target.2 as f64 + 0.5), self.vox_pace(e, ax), ax.safe_fall) && self.vox_walk_gave_up(e.id) {
+                        self.vox_unreach_set(e.id, super::walk::unreach::EVENT);
+                    }
+                }
+            } else {
+                nav.path = None;
+            }
+            super::show::set_event_activity(ax, act::IDLE);
+            return;
+        };
         let (now, tod) = (self.time, (self.day_time % 24_000) as i32);
         let Some(vox) = self.vox.as_ref() else { return };
         let vid = vox.villages[ri].id;

@@ -33,6 +33,10 @@ const MAX_SPEED: f32 = 80.0;
 const FLOAT_LINE: f64 = 0.12;
 /// Blocks around the body whose boxes are colliders.
 const REACH: f64 = 1.5;
+/// Seconds a server tick simulates ([`SUBSTEPS`] steps of 1/60 s): the colliders cover the body's sweep over this time.
+const TICK_DT: f64 = SUBSTEPS as f64 / 60.0;
+/// Extra blocks added to the swept path (the speed may grow during the tick).
+const SWEEP_MARGIN: f64 = 0.5;
 /// Shrink of every part's half extents (blocks): the model's legs overlap by 0.2 pixel and the arms touch the body.
 const SHRINK: f64 = 0.012;
 
@@ -333,6 +337,14 @@ impl Body {
         let axis = Vector::Y.cross(d);
         let m = rb.mass();
         rb.apply_torque_impulse(axis * m * 0.02, true);
+        // (a hit that reverses a sliding body is a push, not a slam: impact counts speed lost to blocks only)
+        self.last_vel_h = self.torso_vel_h();
+    }
+
+    /// The torso's horizontal speed (blocks per tick).
+    fn torso_vel_h(&self) -> f64 {
+        let l = self.world.bodies[self.parts[self.root()]].linvel();
+        ((l.x as f64).powi(2) + (l.z as f64).powi(2)).sqrt() / 20.0
     }
 
     /// A push of the part nearest to `at` (a walking mob or player bumping it), `dv` blocks per tick.
@@ -349,18 +361,33 @@ impl Body {
         let rb = self.world.bodies.get_mut(self.parts[best.1]).expect("a part");
         let m = rb.mass();
         rb.apply_impulse(v3(dv) * 20.0 * m, true);
+        self.last_vel_h = self.torso_vel_h();
     }
 
     /// The block colliders around the body, rebuilt when the set of boxes changed (the body moved on, a block changed). True when rebuilt.
     fn refresh_blocks(&mut self, env: &mut dyn Env) -> bool {
         let b = self.bounds();
+        // the path of this tick: no part may move through a block that has no collider (a long fall is up to 4 blocks per tick)
+        let mut sweep = [0.0f64; 6];
+        for h in &self.parts {
+            let v = self.world.bodies[*h].linvel();
+            for (k, c) in [v.x, v.y, v.z].into_iter().enumerate() {
+                let d = c as f64 * TICK_DT;
+                if d < 0.0 {
+                    sweep[k] = sweep[k].max(-d);
+                } else {
+                    sweep[k + 3] = sweep[k + 3].max(d);
+                }
+            }
+        }
+        let m = |i: usize| if sweep[i] > 0.5 { sweep[i] + SWEEP_MARGIN } else { 0.0 };
         let area = Aabb::new(
-            (b[0] - REACH).floor(),
-            (b[1] - REACH).floor(),
-            (b[2] - REACH).floor(),
-            (b[3] + REACH).ceil(),
-            (b[4] + REACH).ceil(),
-            (b[5] + REACH).ceil(),
+            (b[0] - REACH - m(0)).floor(),
+            (b[1] - REACH - m(1)).floor(),
+            (b[2] - REACH - m(2)).floor(),
+            (b[3] + REACH + m(3)).ceil(),
+            (b[4] + REACH + m(4)).ceil(),
+            (b[5] + REACH + m(5)).ceil(),
         );
         let boxes = env.boxes(&area);
         if boxes == self.block_key {
@@ -386,6 +413,15 @@ impl Body {
             self.world.wake_up(*h, true);
         }
         true
+    }
+
+    /// The torso's centre is inside one of the block boxes around the body (it never is for a body that rests on or leans on them).
+    fn torso_in_block(&self) -> bool {
+        let t = self.torso();
+        self.block_key.iter().any(|bb| {
+            let b = &bb.b;
+            t[0] > b[0] + 0.01 && t[0] < b[3] - 0.01 && t[1] > b[1] + 0.01 && t[1] < b[4] - 0.01 && t[2] > b[2] + 0.01 && t[2] < b[5] - 0.01
+        })
     }
 
     /// The liquids at the parts' centres: buoyancy and drag (water floats a body, lava lets it sink slowly).
@@ -426,8 +462,21 @@ impl Body {
         }
         self.refresh_blocks(env);
         let in_water = self.liquids(env);
+        // (liquid drag slows a fast body hard: that is not a slam either)
+        let in_liquid = self.in_liquid.iter().any(|l| *l != Liquid::None);
+        let before: Vec<Pose> = self.parts.iter().map(|h| *self.world.bodies[*h].position()).collect();
+        let was_clear = !self.torso_in_block();
         for _ in 0..SUBSTEPS {
             self.world.step();
+        }
+        if was_clear && self.torso_in_block() {
+            // the safety net: the body ended inside a block (a tunnelling the colliders and CCD missed): back to where it was, at rest
+            for (h, pose) in self.parts.iter().zip(&before) {
+                let rb = self.world.bodies.get_mut(*h).expect("a part");
+                rb.set_position(*pose, true);
+                rb.set_linvel(Vector::ZERO, true);
+                rb.set_angvel(Vector::ZERO, true);
+            }
         }
         let mut bad = false;
         for h in &self.parts {
@@ -445,10 +494,9 @@ impl Body {
             return TickOut { broken: true, ..TickOut::default() };
         }
         let t = self.torso();
-        let rb = &self.world.bodies[self.parts[self.root()]];
-        let vel_h = ((rb.linvel().x as f64).powi(2) + (rb.linvel().z as f64).powi(2)).sqrt() / 20.0;
+        let vel_h = self.torso_vel_h();
         let lost = self.last_vel_h - vel_h;
-        let impact = if lost > IMPACT_SPEED { lost } else { 0.0 };
+        let impact = if lost > IMPACT_SPEED && !in_liquid { lost } else { 0.0 };
         let out = TickOut { dy: t[1] - self.last_torso[1], supported: self.supported(), in_water, impact, settled: self.settled(), broken: false };
         self.last_torso = t;
         self.last_vel_h = vel_h;
@@ -473,8 +521,8 @@ impl Body {
 
 /// Where a player stands up from a body whose lowest point is `feet`: the first spot from the feet up (quarter blocks, 2 blocks at most) where the
 /// player's box is free, climbing only while nothing starts above the feet in the column (a ceiling stops it: never onto a roof); else a
-/// half-block step aside; else the feet themselves (vanilla's push-out and suffocation do the rest).
-pub fn stand_spot(feet: [f64; 3], boxes: &mut dyn FnMut(&Aabb) -> Vec<Aabb>) -> [f64; 3] {
+/// half-block step aside; else None (the torso fits gaps a standing player cannot use: the caller puts the player at a spot it knew was free).
+pub fn stand_spot(feet: [f64; 3], boxes: &mut dyn FnMut(&Aabb) -> Vec<Aabb>) -> Option<[f64; 3]> {
     let col = |dx: f64, dz: f64, y0: f64, y1: f64| Aabb::new(feet[0] + dx - 0.3, y0, feet[2] + dz - 0.3, feet[0] + dx + 0.3, y1, feet[2] + dz + 0.3);
     for k in 0..=8 {
         let y = feet[1] + k as f64 * 0.25;
@@ -482,15 +530,15 @@ pub fn stand_spot(feet: [f64; 3], boxes: &mut dyn FnMut(&Aabb) -> Vec<Aabb>) -> 
             break;
         }
         if boxes(&col(0.0, 0.0, y + 0.01, y + 1.8)).is_empty() {
-            return [feet[0], y, feet[2]];
+            return Some([feet[0], y, feet[2]]);
         }
     }
     for (dx, dz) in [(0.5, 0.0), (-0.5, 0.0), (0.0, 0.5), (0.0, -0.5)] {
         if boxes(&col(dx, dz, feet[1] + 0.01, feet[1] + 1.8)).is_empty() {
-            return [feet[0] + dx, feet[1], feet[2] + dz];
+            return Some([feet[0] + dx, feet[1], feet[2] + dz]);
         }
     }
-    feet
+    None
 }
 
 #[cfg(test)]

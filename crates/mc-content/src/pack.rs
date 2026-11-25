@@ -751,7 +751,7 @@ pub fn write_file(path: &Path, pack: &ContentPack) -> Result<(), PackError> {
 /// Write pack bytes to a file atomically.
 pub fn write_bytes_file(path: &Path, bytes: &[u8]) -> Result<(), PackError> {
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| PackError::Io(format!("{}: {e}", tmp.display())))?;
+    wg::write_synced(&tmp, bytes).map_err(|e| PackError::Io(format!("{}: {e}", tmp.display())))?;
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         PackError::Io(format!("{}: {e}", path.display()))

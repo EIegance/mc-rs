@@ -112,6 +112,10 @@ pub fn config() -> ArtConfig {
 pub const PARTIAL_TTL_TICKS: i32 = 6000;
 /// Partial uploads the server holds at once.
 pub const MAX_PARTIALS: usize = 32;
+/// Upload checks (hash, decode, write) that run at the same time; further finished uploads wait in line (audit 1124 S1: a thread per upload starved the tick).
+pub const MAX_CHECKS: usize = 3;
+/// The most bytes the partial uploads may declare in all (audit 1124 S5: 32 partials of 12 MB held 384 MB of RAM for five minutes).
+pub const MAX_PARTIAL_BYTES: u64 = 128 << 20;
 /// Files queued for download per client.
 pub const MAX_QUEUE: usize = 64;
 /// Chunks sent to one client in one tick, at most.
@@ -164,8 +168,24 @@ struct Validation {
     row: Row,
     /// The uploader is an operator (the quota rules of a claim).
     op: bool,
-    rx: mpsc::Receiver<Result<Checked, String>>,
+    /// `None` while the check waits for a free worker (see [`MAX_CHECKS`]).
+    rx: Option<mpsc::Receiver<Result<Checked, String>>>,
+    /// When the check thread started (the timeout counts from here, not from the wait in the queue).
     started: Instant,
+    /// What the check works on while it is queued.
+    job: Option<Job>,
+    /// The bytes the file adds to the store once it is stored (0 for a claim of a stored file): kept free from the cap while the check runs.
+    reserved: u64,
+}
+
+/// A queued check: everything the thread needs.
+struct Job {
+    dir: PathBuf,
+    meta: Meta,
+    max_secs: u32,
+    hex: String,
+    bytes: Vec<u8>,
+    claim: bool,
 }
 
 struct Download {
@@ -406,6 +426,11 @@ impl ArtState {
     /// The uploads waiting for their check.
     pub fn validating(&self) -> usize {
         self.validating.len()
+    }
+
+    /// The checks that run on a thread right now (the others wait for a free worker, see [`MAX_CHECKS`]).
+    pub fn checks_running(&self) -> usize {
+        self.validating.iter().filter(|v| v.rx.is_some()).count()
     }
 
     /// The partial uploads held.
@@ -703,11 +728,19 @@ impl ArtState {
                 }
             }
         }
+        if self.partial_bytes_declared(&name_key).saturating_add(b.total as u64) > MAX_PARTIAL_BYTES {
+            return reply(Code::Busy, 0);
+        }
         // (a new file replaces an older partial upload of the same player)
         let hash = b.hash;
         let ip = if self.hardening { self.caller_ip.clone() } else { None };
         self.partial.insert(name_key, Partial { begin: Begin { title: clean_text(&b.title), ..b }, buf: Vec::new(), last_tick: tick, ip });
         vec![ToClient::Result { hash, code: Code::Continue, offset: 0 }]
+    }
+
+    /// The bytes the partial uploads of everybody but `except` declare.
+    fn partial_bytes_declared(&self, except: &str) -> u64 {
+        self.partial.iter().filter(|(k, _)| k.as_str() != except).map(|(_, p)| p.begin.total as u64).sum()
     }
 
     /// `UploadChunk`: nothing to answer while the file is going well; the final chunk starts the check (the answer comes from [`ArtState::poll_validations`]).
@@ -741,25 +774,54 @@ impl ArtState {
             if let Err(code) = self.check_quota(who, p.begin.meta.kind(), p.begin.total as u64, true) {
                 return fail(code);
             }
+            // (audit 1124 M1: the cap counts the trash and what the running checks will add; the oldest trash is purged to make room, live files never)
+            let need = p.begin.total as u64 + self.validating.iter().map(|v| v.reserved).sum::<u64>();
+            let cap = self.cfg.total_bytes;
+            let Some(store) = self.store.as_mut() else { return fail(Code::Disabled) };
+            match store.make_room(need, cap) {
+                Ok(true) => {}
+                Ok(false) => return fail(Code::ServerFull),
+                Err(e) => {
+                    crate::slog!("[art] could not purge the trash to make room: {e}");
+                    return fail(Code::ServerFull);
+                }
+            }
         }
         let Some(store) = &self.store else { return fail(Code::Disabled) };
         let dir = store.dir().to_path_buf();
         let row = Row::new(key(&hash), p.begin.meta, who.name, self.now(), p.begin.total as u64, p.begin.title.clone());
-        let (tx, rx) = mpsc::channel();
-        let (meta, max_secs, hex) = (p.begin.meta, self.cfg.max_disc_secs, row.hash.clone());
-        let bytes = p.buf;
-        std::thread::spawn(move || {
-            let r = if ch::sha256(&bytes) != hash {
-                Ok(Checked::Mismatch)
-            } else if claim {
-                Ok(Checked::Claim)
-            } else {
-                art_validate::validate(&meta, &bytes, max_secs).and_then(|_| art_store::write_blob(&dir, &hex, meta.kind(), &bytes).map_err(|e| e.to_string())).map(|_| Checked::Stored)
-            };
-            let _ = tx.send(r);
-        });
-        self.validating.push(Validation { conn: who.conn, hash, name_key, row, op: who.op, rx, started: Instant::now() });
+        let job = Job { dir, meta: p.begin.meta, max_secs: self.cfg.max_disc_secs, hex: row.hash.clone(), bytes: p.buf, claim };
+        let reserved = if claim { 0 } else { p.begin.total as u64 };
+        self.validating.push(Validation { conn: who.conn, hash, name_key, row, op: who.op, rx: None, started: Instant::now(), job: Some(job), reserved });
+        self.start_checks();
         Vec::new()
+    }
+
+    /// Starts the queued checks while fewer than [`MAX_CHECKS`] run.
+    fn start_checks(&mut self) {
+        let mut running = self.checks_running();
+        for v in self.validating.iter_mut() {
+            if running >= MAX_CHECKS {
+                break;
+            }
+            let Some(job) = v.job.take() else { continue };
+            let hash = v.hash;
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let Job { dir, meta, max_secs, hex, bytes, claim } = job;
+                let r = if ch::sha256(&bytes) != hash {
+                    Ok(Checked::Mismatch)
+                } else if claim {
+                    Ok(Checked::Claim)
+                } else {
+                    art_validate::validate(&meta, &bytes, max_secs).and_then(|_| art_store::write_blob(&dir, &hex, meta.kind(), &bytes).map_err(|e| e.to_string())).map(|_| Checked::Stored)
+                };
+                let _ = tx.send(r);
+            });
+            v.rx = Some(rx);
+            v.started = Instant::now();
+            running += 1;
+        }
     }
 
     /// `Want`: queues the files for download (the chunks go out in [`ArtState::poll_downloads`]).
@@ -784,10 +846,15 @@ impl ArtState {
     /// The checks that finished: the file is stored (a `Result Ok`) or refused (`Invalid`). Called every tick.
     pub fn poll_validations(&mut self) -> Vec<Finished> {
         let mut done = Vec::new();
+        self.start_checks();
         let mut i = 0;
         while i < self.validating.len() {
             let v = &self.validating[i];
-            let outcome = match v.rx.try_recv() {
+            let Some(rx) = &v.rx else {
+                i += 1;
+                continue;
+            };
+            let outcome = match rx.try_recv() {
                 Ok(r) => Some(r),
                 Err(mpsc::TryRecvError::Disconnected) => Some(Err("the check crashed".to_string())),
                 Err(mpsc::TryRecvError::Empty) if v.started.elapsed().as_secs() > VALIDATION_TIMEOUT_SECS => Some(Err("the check timed out".to_string())),
@@ -813,6 +880,7 @@ impl ArtState {
             };
             done.push(Finished { conn: v.conn, hash: v.hash, code, name: v.row.uploader().to_string() });
         }
+        self.start_checks();
         done
     }
 
@@ -836,11 +904,14 @@ impl ArtState {
                 let Some(row) = store.row(&key(&hash)) else {
                     out.push((conn, ToClient::Missing(hash)));
                     link.queue.pop_front();
+                    // (packets audit 1125 S3: an answer of a miss counts against the tick's budget too)
+                    sent += 1;
                     continue;
                 };
                 if row.state == State::Removed {
                     out.push((conn, ToClient::Removed(hash)));
                     link.queue.pop_front();
+                    sent += 1;
                     continue;
                 }
                 let total = row.bytes.min(u32::MAX as u64) as u32;
@@ -930,14 +1001,11 @@ impl Net {
             ToServer::Begin(b) => {
                 // (audit 1122 #3: every start checks the quota (a pass over the index) and a new one takes a slot: one per player per `ART_START_GAP` ticks, the refused
                 // one is told the server is busy)
-                if self.hardening {
-                    if self.ticks.wrapping_sub(self.players[idx].art_begin_tick) < crate::hardening::ART_START_GAP {
-                        vec![ToClient::Result { hash: b.hash, code: Code::Busy, offset: 0 }]
-                    } else {
-                        self.players[idx].art_begin_tick = self.ticks;
-                        self.art.begin(&who, b, tick)
-                    }
+                // (packets audit 1125 S1: a short gap without the switch too)
+                if self.ticks.wrapping_sub(self.players[idx].art_begin_tick) < crate::hardening::gap(self.hardening, crate::hardening::ART_START_GAP) {
+                    vec![ToClient::Result { hash: b.hash, code: Code::Busy, offset: 0 }]
                 } else {
+                    self.players[idx].art_begin_tick = self.ticks;
                     self.art.begin(&who, b, tick)
                 }
             }
@@ -955,12 +1023,10 @@ impl Net {
             ToServer::WriteDisc { .. } | ToServer::WritePainting { .. } => return,
             ToServer::ListMine => {
                 // (audit 1122 #3: a scan, a sort and up to a thousand rows each; dropped like the other My Art actions)
-                if self.hardening {
-                    if self.ticks.wrapping_sub(self.players[idx].art_list_tick) < crate::hardening::ART_START_GAP {
-                        return;
-                    }
-                    self.players[idx].art_list_tick = self.ticks;
+                if self.ticks.wrapping_sub(self.players[idx].art_list_tick) < crate::hardening::gap(self.hardening, crate::hardening::ART_START_GAP) {
+                    return;
                 }
+                self.players[idx].art_list_tick = self.ticks;
                 self.art.my_list(&who)
             }
             ToServer::DeleteMine(hash) => {
@@ -983,12 +1049,10 @@ impl Net {
             return;
         }
         // (hardening, audit 1115 / 11-13 row 10: each answers with the list and the bars and saves a file)
-        if self.hardening {
-            if self.ticks.wrapping_sub(self.players[idx].art_action_tick) < crate::hardening::ART_ACTION_GAP {
-                return;
-            }
-            self.players[idx].art_action_tick = self.ticks;
+        if self.ticks.wrapping_sub(self.players[idx].art_action_tick) < crate::hardening::gap(self.hardening, crate::hardening::ART_ACTION_GAP) {
+            return;
         }
+        self.players[idx].art_action_tick = self.ticks;
         let (code, changed) = if restore { self.art.restore_mine(who, &hash) } else { self.art.delete_mine(who, &hash) };
         if changed {
             println!("[art] saved");

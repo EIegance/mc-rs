@@ -56,9 +56,31 @@ pub fn valid_name(name: &str) -> Result<(), String> {
     if let Some(c) = name.chars().find(|c| !(c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))) {
         return Err(format!("The name must not contain '{c}'."));
     }
+    if reserved_windows_name(name) {
+        return Err("Windows does not allow this folder name.".into());
+    }
+    Ok(())
+}
+
+fn reserved_windows_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     let stem = upper.split('.').next().unwrap_or("");
-    if matches!(stem, "CON" | "PRN" | "AUX" | "NUL") || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(|c: char| c.is_ascii_digit())) {
+    matches!(stem, "CON" | "PRN" | "AUX" | "NUL") || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(|c: char| c.is_ascii_digit()))
+}
+
+/// A world folder name: any single, safe path component. Wider than [`valid_name`] (a profile name): the folders the manager itself makes
+/// (`world copy (2)`, `<world>.before-restore-<stamp>`) and the ones a user brought in (`Bob's World`) must be backed up AND restored.
+pub fn valid_world_folder(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.chars().count() > 200 {
+        return Err("The name must be 1 to 200 characters.".into());
+    }
+    if name.starts_with('.') || name.ends_with(['.', ' ']) {
+        return Err("The name must not start with a dot or end with a dot or a space.".into());
+    }
+    if let Some(c) = name.chars().find(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')) {
+        return Err(format!("The name must not contain '{}'.", c.escape_default()));
+    }
+    if reserved_windows_name(name) {
         return Err("Windows does not allow this folder name.".into());
     }
     Ok(())
@@ -173,6 +195,11 @@ pub fn copy_tree(src: &Path, dst: &Path, skip: &[&str]) -> Result<(u64, u64), St
             continue;
         }
         let (from, to) = (entry.path(), dst.join(&name));
+        // a link or junction is not followed (a looped one never ends, one to another drive copies that drive): skipped, with a line in the log
+        if entry.file_type().is_ok_and(|t| t.is_symlink()) {
+            eprintln!("copy: skipped the link {}", from.display());
+            continue;
+        }
         if from.is_dir() {
             let (f, b) = copy_tree(&from, &to, skip)?;
             files += f;

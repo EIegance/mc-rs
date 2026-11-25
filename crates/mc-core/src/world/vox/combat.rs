@@ -689,6 +689,11 @@ impl World {
     pub(in crate::world) fn vox_guard_target_keep(&mut self, e: &EntityBase, l: &mut LivingBase, m: &MobBase, nav: &Navigation, ax: &AnimalCtx, blind: &mut i32) -> bool {
         let Some(t) = m.attack_target else { return false };
         let Some((tx, ty, tz, ..)) = self.target_body(t) else { return false };
+        // (audit 1124 M2: creepers never get the sword. A guard that has no bow kit any more - out of arrows, off duty - lets a creeper target go; the menace code then keeps it
+        // out of the blast range, a lit fuse included)
+        if matches!(self.entity_map.get(&t), Some(Entity::PathMob(o)) if o.kind == MobKind::Creeper) && !self.vox_menace_shoots_creepers(ax) {
+            return false;
+        }
         let d = ((e.x - tx).powi(2) + (e.y - ty).powi(2) + (e.z - tz).powi(2)).sqrt();
         // VOX-GUARD-TACTICS: a swordsman under a target 3 blocks above it for 60 ticks gives it up; an archer shoots it from further away
         if self.vox_vantage_above_stall(e, ax, t) == Some(true) {

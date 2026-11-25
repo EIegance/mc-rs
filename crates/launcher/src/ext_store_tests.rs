@@ -38,8 +38,8 @@ fn sample_map() -> HashMap<String, String> {
 /// which is not written (see `launcher_default_on`).
 fn expected() -> HashMap<String, String> {
     let mut m = sample_map();
-    // (defaults are not written: `server_relight` is on by default since the 0.7.13 playtest, the sample still says on)
-    for k in ["announce_achievements", "entity_parallel", "renderer", "server_relight"] {
+    // (defaults are not written: `server_relight` is on by default since the 0.7.13 playtest, `chunk_fade_in` since the one Fade In switch of 2026-11-25; the samples still say on)
+    for k in ["announce_achievements", "chunk_fade_in", "entity_parallel", "renderer", "server_relight"] {
         assert!(m.remove(k).is_some());
     }
     m
@@ -368,11 +368,11 @@ fn defaults_resets_the_keys_of_a_page_only() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = ExtStore::new(dir.path().join(FILE_NAME), HashMap::new(), BuildFeatures { found: true, vulkan: true, perf_layer: true });
     store.set("sky", Some("off"));
-    store.set("clouds", Some("off"));
+    store.set("stars", Some("off"));
     store.set("zoom_amount", Some("6"));
     let details: Vec<&str> = mc_settings::page_settings(mc_settings::PageId::FogSkyClouds).map(|s| s.key).collect();
     assert!(store.reset(&details));
-    assert_eq!((store.get("sky"), store.get("clouds"), store.get("zoom_amount")), (None, None, Some("6")));
+    assert_eq!((store.get("sky"), store.get("stars"), store.get("zoom_amount")), (None, None, Some("6")));
     assert!(!store.reset(&details), "nothing left to reset");
 }
 
@@ -427,7 +427,7 @@ fn the_early_z_reset_runs_once_in_the_launcher_and_a_later_choice_sticks() {
     assert!(store.migrate_once());
     assert_eq!(store.get("vk_solid_split"), None, "auto is the default and is not listed");
     let m = read_map(&dir);
-    assert_eq!((m.get("settings_migration").map(String::as_str), m.get("vk_solid_split"), m.get("sky").map(String::as_str)), (Some("1"), None, Some("off")));
+    assert_eq!((m.get("settings_migration").map(String::as_str), m.get("vk_solid_split"), m.get("sky").map(String::as_str)), (Some("2"), None, Some("off")));
     // a second open changes nothing; a later choice stays
     let (mut again, _) = ExtStore::open(&dir, None, unknown());
     assert!(!again.migrate_once());

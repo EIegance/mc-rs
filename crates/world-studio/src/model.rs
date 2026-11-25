@@ -141,6 +141,10 @@ impl Editor {
     pub fn dirty(&self) -> bool {
         self.cfg != self.saved
     }
+    /// The document was restored from the recovery draft: no file has it, so it counts as modified (unless it is the vanilla config).
+    pub fn mark_unsaved(&mut self) {
+        self.saved = WorldgenConfig::vanilla();
+    }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -282,7 +286,7 @@ pub fn save_pack(path: &Path, cfg: &WorldgenConfig) -> Result<(), String> {
         return Err(format!("{} problem{} to fix first, e.g. {}", issues.len(), if issues.len() == 1 { "" } else { "s" }, issues[0]));
     }
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, cfg.pretty_json()).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    mc_worldgen_config::pack::write_synced(&tmp, cfg.pretty_json().as_bytes()).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("{}: {e}", path.display())
@@ -304,6 +308,22 @@ mod tests {
 
     fn vanilla() -> Editor {
         Editor::new(WorldgenConfig::vanilla())
+    }
+
+    /// S1: a document restored from the recovery draft is modified (no file has it); the vanilla config is not.
+    #[test]
+    fn a_restored_document_counts_as_modified() {
+        let mut cfg = WorldgenConfig::vanilla();
+        cfg.gen.terrain.sea_level = 70;
+        let mut e = Editor::new(cfg);
+        assert!(!e.dirty());
+        e.mark_unsaved();
+        assert!(e.dirty());
+        e.mark_saved();
+        assert!(!e.dirty());
+        let mut v = vanilla();
+        v.mark_unsaved();
+        assert!(!v.dirty());
     }
 
     #[test]

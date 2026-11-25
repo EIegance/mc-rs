@@ -39,6 +39,8 @@ pub const VOID_FREEZE: f64 = -200.0;
 /// A pose is sent when a part moved more than this (blocks) or turned more than about half a degree.
 const SEND_MOVE: f64 = 1.0 / 256.0;
 const SEND_TURN: f32 = 0.004;
+/// A damage's velocity (blocks per tick) under this is not a knock-back (one tick of gravity is 0.08).
+const KICK_MIN: f64 = 0.1;
 
 pub enum Kind {
     Player { get_up: bool, dead: bool },
@@ -52,6 +54,9 @@ pub struct Ragdoll {
     pub kind: Kind,
     /// Where the body put the entity last (a teleport is a move away from it).
     pub last_set: [f64; 3],
+    /// The last spot a standing player fitted at the body's lowest point (the collapse point at first): where a get-up, a save or a quit puts a
+    /// player whose body lies where no one can stand (a slit under a slab).
+    pub safe: [f64; 3],
     /// The last pose sent (late viewers get it), and the frames in it.
     pub last_pose: Option<Vec<u8>>,
     sent: Vec<([f64; 3], [f32; 4])>,
@@ -100,7 +105,7 @@ fn seed(nid: i32, tick: i32) -> u64 {
 impl Ragdoll {
     fn new(body: Body, eid: u64, dim: i32, kind: Kind) -> Ragdoll {
         let last_set = body.feet();
-        Ragdoll { body: Box::new(body), eid, dim, kind, last_set, last_pose: None, sent: Vec::new(), settled_sent: false }
+        Ragdoll { body: Box::new(body), eid, dim, kind, last_set, safe: last_set, last_pose: None, sent: Vec::new(), settled_sent: false }
     }
 
     fn flags(&self) -> u8 {
@@ -161,6 +166,10 @@ impl Net {
                 if self.ragdolls.contains_key(&nid) {
                     return;
                 }
+                if !self.players[idx].teleported {
+                    // (the limp client would never confirm the teleport or setback it still owes: the body would end and snap the player back)
+                    return;
+                }
                 let Some(Entity::Player(p)) = world.entity_map.get(&eid) else { return };
                 if p.is_spectator() || p.living.health <= 0.0 || p.living.sleeping || p.base.vehicle.is_some() {
                     return;
@@ -172,6 +181,7 @@ impl Net {
                 let body = Body::new(&Start { rig: &phys::PLAYER, feet, yaw_deg: p.living.body_yaw as f64, vel, seed: seed(nid, now), boxed: false });
                 let mut rd = Ragdoll::new(body, eid, world.dimension, Kind::Player { get_up: false, dead: false });
                 rd.last_set = feet;
+                world.ragdoll_limp.insert(eid);
                 self.ragdolls.insert(nid, rd);
             }
             ch::Up::GetUp => {
@@ -200,6 +210,10 @@ impl Net {
             with_player(world, eid, |_w, p| {
                 let (yaw, pitch) = (p.base.yaw, p.living.pitch);
                 World::update_position_and_angles(&mut p.base, &mut p.living, x, y, z, yaw, pitch);
+                // (the player's own tick gave it gravity: the body has its own, a hit's knock-back must be the only velocity left)
+                if !p.base.velocity_dirty {
+                    (p.base.velocity_x, p.base.velocity_y, p.base.velocity_z) = (0.0, 0.0, 0.0);
+                }
             });
             self.player_manager_move(world, eid);
         }
@@ -215,9 +229,13 @@ impl Net {
             }
         }
         if self.ragdolls.is_empty() {
+            if !world.ragdoll_limp.is_empty() {
+                world.ragdoll_limp.clear();
+            }
             return;
         }
         let dim = world.dimension;
+        world.ragdoll_limp = self.ragdolls.values().filter(|r| r.dim == dim && matches!(r.kind, Kind::Player { .. })).map(|r| r.eid).collect();
         let nids: Vec<i32> = self.ragdolls.iter().filter(|(_, r)| r.dim == dim).map(|(n, _)| *n).collect();
         for nid in nids {
             let Some(mut rd) = self.ragdolls.remove(&nid) else { continue };
@@ -254,20 +272,24 @@ impl Net {
             };
             // (only a hit's knock-back: `markDamaged` sets the flag; the server's own tick of the player gives it gravity, which is the body's)
             if b.velocity_dirty {
-                rd.body.kick([b.velocity_x, b.velocity_y, b.velocity_z]);
+                // (the velocity is the knock-back alone: it is zeroed after every tick of the player. A damage without knock-back (fire, lava,
+                // a cactus, a fall, suffocation) leaves little or none: no kick, so a burning body still settles)
+                let dv = [b.velocity_x, b.velocity_y, b.velocity_z];
+                if dv.iter().map(|c| c * c).sum::<f64>() > KICK_MIN * KICK_MIN {
+                    rd.body.kick(dv);
+                }
                 b.velocity_dirty = false;
                 (b.velocity_x, b.velocity_y, b.velocity_z) = (0.0, 0.0, 0.0);
             }
         }
         let t = rd.body.torso();
         let near = Aabb::new(t[0] - 1.2, t[1] - 1.2, t[2] - 1.2, t[0] + 1.2, t[1] + 1.2, t[2] + 1.2);
-        let bumps: Vec<([f64; 3], [f64; 3])> = world
-            .entities()
-            .filter(|e| e.base().id != rd.eid && matches!(e, Entity::Player(_) | Entity::PathMob(_)))
-            .filter(|e| {
-                let s = &e.base().shape;
-                s.min_x < near.max_x && s.max_x > near.min_x && s.min_y < near.max_y && s.max_y > near.min_y && s.min_z < near.max_z && s.max_z > near.min_z
-            })
+        // (the section lists: only the walkers near the body, not every entity of the world)
+        let near_ids = world.ragdoll_walkers_in_box(rd.eid, &near);
+        let bumps: Vec<([f64; 3], [f64; 3])> = near_ids
+            .iter()
+            .filter_map(|id| world.entity_map.get(id))
+            .filter(|e| matches!(e, Entity::Player(_) | Entity::PathMob(_)))
             .filter_map(|e| {
                 let b = e.base();
                 let (dx, dz) = (b.x - b.prev_x, b.z - b.prev_z);
@@ -286,8 +308,16 @@ impl Net {
         let eid = rd.eid;
         let Some(Entity::Player(p)) = world.entity_map.get(&eid) else {
             // (the entity is gone: a disconnect, a respawn; the tracker told the viewers)
+            world.ragdoll_hold.remove(&eid);
             return false;
         };
+        if !self.players.iter().any(|sp| sp.eid == eid) {
+            // (the player is gone but its entity is not yet, e.g. kicked for idling this tick: the body ends, nothing is moved)
+            let feet = rd.last_set;
+            world.ragdoll_hold.remove(&eid);
+            self.ragdoll_end_message(eid, nid, feet);
+            return false;
+        }
         let (pos, spectator, riding, health) = ([p.base.x, p.base.y, p.base.z], p.is_spectator(), p.base.vehicle.is_some(), p.living.health);
         let dead_now = health <= 0.0;
         let Kind::Player { get_up, dead } = &mut rd.kind else { unreachable!() };
@@ -325,12 +355,17 @@ impl Net {
             self.ragdoll_end_message(eid, nid, to);
             return false;
         }
+        // (the safety net: the player's position never ends up inside a block; the entity stays where the body last put it)
+        let feet = if Self::feet_in_block(world, feet) { rd.last_set } else { feet };
         rd.last_set = feet;
         let impact = out.impact;
         with_player(world, eid, |w, p| {
             let (yaw, pitch) = (p.base.yaw, p.living.pitch);
             World::update_position_and_angles(&mut p.base, &mut p.living, feet[0], feet[1], feet[2], yaw, pitch);
             p.base.on_ground = out.supported;
+            if !p.base.velocity_dirty {
+                (p.base.velocity_x, p.base.velocity_y, p.base.velocity_z) = (0.0, 0.0, 0.0);
+            }
             if !dead {
                 // vanilla's fall damage from the torso's fall (`Entity.checkFallDamage`)
                 w.player_check_fall(p, out.dy, out.supported);
@@ -348,11 +383,24 @@ impl Net {
         }
         self.drain_entity_events(world);
         self.player_manager_move(world, eid);
+        if !dead && self.ticks % 10 == 0 && out.supported {
+            // (a spot where a standing player fits: for a get-up or a save when the body lies in a slit)
+            let at = rd.body.feet();
+            if let Some(spot) = phys::stand_spot(at, &mut |b| world.get_block_collisions(b)) {
+                rd.safe = spot;
+            }
+        }
         if !dead && matches!(rd.kind, Kind::Player { get_up: true, .. }) && rd.body.can_get_up() {
             self.ragdoll_stand(world, nid, rd);
             return false;
         }
         true
+    }
+
+    /// The point just above `feet` (the player's feet at the body's lowest point) is inside a block's collision box.
+    fn feet_in_block(world: &mut World, feet: [f64; 3]) -> bool {
+        let (x, y, z) = (feet[0], feet[1] + 0.1, feet[2]);
+        !world.get_block_collisions(&Aabb::new(x - 0.01, y, z - 0.01, x + 0.01, y + 0.01, z + 0.01)).is_empty()
     }
 
     /// One tick of a mob corpse; false ends it (released: the entity goes with vanilla's puffs at its next death tick).
@@ -422,7 +470,8 @@ impl Net {
     /// box is free; the client is sent the position (as a teleport) and the end.
     fn ragdoll_stand(&mut self, world: &mut World, nid: i32, rd: &mut Ragdoll) {
         let feet = if rd.body.feet().iter().all(|c| c.is_finite()) { rd.body.feet() } else { rd.last_set };
-        let feet = phys::stand_spot(feet, &mut |b| world.get_block_collisions(b));
+        // (no spot where a standing player fits, e.g. the body slid through a slab slit: back to the last spot that fitted, never into the gap)
+        let feet = phys::stand_spot(feet, &mut |b| world.get_block_collisions(b)).unwrap_or(rd.safe);
         let eid = rd.eid;
         if let Some(idx) = self.players.iter().position(|p| p.eid == eid) {
             let (yaw, pitch) = match world.entity_map.get(&eid) {
@@ -440,6 +489,21 @@ impl Net {
 
     fn ragdoll_end_message(&mut self, eid: u64, nid: i32, feet: [f64; 3]) {
         self.ragdoll_send(eid, nid, ch::encode_down(&ch::Down::End { entity: nid, feet }));
+    }
+
+    /// The player entity of limp player `eid` as it is saved (a quit, the autosave, a stop): standing at the last spot that fitted, not at the body's
+    /// lowest point (a slit, a wall), with no fall in progress. None: not limp.
+    pub(crate) fn ragdoll_saved(&self, p: &mc_core::entity::PlayerEntity) -> Option<mc_core::entity::PlayerEntity> {
+        if self.ragdolls.is_empty() {
+            return None;
+        }
+        let rd = self.ragdolls.values().find(|r| r.eid == p.base.id && matches!(r.kind, Kind::Player { .. }))?;
+        let mut q = p.clone();
+        let [x, y, z] = rd.safe;
+        q.base.set_position(x, y, z);
+        q.base.fall_distance = 0.0;
+        (q.base.velocity_x, q.base.velocity_y, q.base.velocity_z) = (0.0, 0.0, 0.0);
+        Some(q)
     }
 
     /// Player `idx` is teleported (a command, a correction): a living player's body ends where the teleport puts it.

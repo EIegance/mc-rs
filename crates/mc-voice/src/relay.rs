@@ -16,7 +16,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// What the relay runs with.
@@ -148,7 +148,7 @@ impl VoiceHost {
 
     /// A player's session (made at its `MCRS|Voice` registration). Replaces an earlier one of the connection.
     pub fn register(&self, conn: u32, session: u32, key: &[u8; KEY_LEN]) {
-        let mut s = self.shared.sessions.lock().unwrap();
+        let mut s = lock(&self.shared.sessions);
         if let Some(old) = s.by_conn.insert(conn, session) {
             s.by_session.remove(&old);
         }
@@ -157,17 +157,17 @@ impl VoiceHost {
 
     /// The connection ended: its session and queued frames go.
     pub fn unregister(&self, conn: u32) {
-        let mut s = self.shared.sessions.lock().unwrap();
+        let mut s = lock(&self.shared.sessions);
         if let Some(id) = s.by_conn.remove(&conn) {
             s.by_session.remove(&id);
         }
         drop(s);
-        self.shared.tcp_out.lock().unwrap().retain(|(c, _)| *c != conn);
-        self.shared.tcp_in.lock().unwrap().retain(|(c, _)| *c != conn);
+        lock(&self.shared.tcp_out).retain(|(c, _)| *c != conn);
+        lock(&self.shared.tcp_in).retain(|(c, _)| *c != conn);
     }
 
     fn with_entry(&self, conn: u32, f: impl FnOnce(&mut Entry)) {
-        let mut s = self.shared.sessions.lock().unwrap();
+        let mut s = lock(&self.shared.sessions);
         if let Some(id) = s.by_conn.get(&conn).copied() {
             if let Some(e) = s.by_session.get_mut(&id) {
                 f(e);
@@ -187,34 +187,34 @@ impl VoiceHost {
 
     /// Whether a session id is taken.
     pub fn has_session_id(&self, id: u32) -> bool {
-        self.shared.sessions.lock().unwrap().by_session.contains_key(&id)
+        lock(&self.shared.sessions).by_session.contains_key(&id)
     }
 
     /// Whether the connection has a session.
     pub fn has_session(&self, conn: u32) -> bool {
-        self.shared.sessions.lock().unwrap().by_conn.contains_key(&conn)
+        lock(&self.shared.sessions).by_conn.contains_key(&conn)
     }
 
     /// The transport the connection's audio is delivered by, and whether UDP has a bound address (for the Manager's live view): `(tcp, udp_bound)`.
     pub fn transport_of(&self, conn: u32) -> Option<(bool, bool)> {
-        let s = self.shared.sessions.lock().unwrap();
+        let s = lock(&self.shared.sessions);
         let e = s.by_session.get(s.by_conn.get(&conn)?)?;
         Some((e.tcp, e.addr.is_some()))
     }
 
     /// The snapshot routing reads now (the last one published).
     pub fn snapshot(&self) -> Arc<Snapshot> {
-        self.shared.snapshot.lock().unwrap().clone()
+        lock(&self.shared.snapshot).clone()
     }
 
     /// The players' places at the end of a tick.
     pub fn publish(&self, snap: Snapshot) {
-        *self.shared.snapshot.lock().unwrap() = Arc::new(snap);
+        *lock(&self.shared.snapshot) = Arc::new(snap);
     }
 
     /// A `Mic` payload that arrived over the game connection (packet 248) from `conn`.
     pub fn tcp_frame(&self, conn: u32, body: Vec<u8>) {
-        let mut q = self.shared.tcp_in.lock().unwrap();
+        let mut q = lock(&self.shared.tcp_in);
         if q.len() < MAX_TCP_QUEUE && q.iter().filter(|(c, _)| *c == conn).count() < MAX_TCP_QUEUE_PER_CONN {
             q.push_back((conn, body));
         }
@@ -222,7 +222,7 @@ impl VoiceHost {
 
     /// Moves the `Voice` payloads waiting for listeners on the fallback into `out` (the game thread writes each as packet 248).
     pub fn take_tcp_out(&self, out: &mut Vec<(u32, Vec<u8>)>) {
-        let mut q = self.shared.tcp_out.lock().unwrap();
+        let mut q = lock(&self.shared.tcp_out);
         out.extend(q.drain(..));
     }
 
@@ -251,6 +251,15 @@ impl Drop for VoiceHost {
     }
 }
 
+/// Locks `m`; a lock poisoned by a panic of another thread is taken over (the data is a table of sessions and queues: a half-done update is not worse than no relay) with a
+/// log line, so one bug of the relay thread never becomes a panic of the game thread (packets audit 1125 S2).
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|poisoned| {
+        eprintln!("[voice] a relay lock was poisoned by a panic; continuing with its data");
+        poisoned.into_inner()
+    })
+}
+
 /// The buffers of the voice thread (nothing is allocated per frame).
 #[derive(Default)]
 struct Scratch {
@@ -275,7 +284,10 @@ fn run(sh: Arc<Shared>, socket: UdpSocket) {
         match socket.recv_from(&mut buf) {
             Ok((n, from)) => {
                 let t = Instant::now();
-                on_datagram(&sh, &socket, &buf[..n], from, &mut scratch);
+                // (packets audit 1125 S2: a panic on one datagram is logged and the relay goes on)
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_datagram(&sh, &socket, &buf[..n], from, &mut scratch))).is_err() {
+                    eprintln!("[voice] the relay panicked on a datagram; dropped");
+                }
                 sh.counters.busy_ns.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
             }
             Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::ConnectionReset | io::ErrorKind::Interrupted) => {}
@@ -283,9 +295,11 @@ fn run(sh: Arc<Shared>, socket: UdpSocket) {
         }
         // the fallback's frames (the game thread read them off the connections)
         for _ in 0..256 {
-            let Some((conn, body)) = sh.tcp_in.lock().unwrap().pop_front() else { break };
+            let Some((conn, body)) = lock(&sh.tcp_in).pop_front() else { break };
             let t = Instant::now();
-            on_tcp(&sh, &socket, conn, &body, &mut scratch);
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_tcp(&sh, &socket, conn, &body, &mut scratch))).is_err() {
+                eprintln!("[voice] the relay panicked on a fallback frame; dropped");
+            }
             sh.counters.busy_ns.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
         }
     }
@@ -296,7 +310,7 @@ fn on_datagram(sh: &Shared, socket: &UdpSocket, d: &[u8], from: SocketAddr, sc: 
         sh.counters.rejected.fetch_add(1, Ordering::Relaxed);
         return;
     };
-    let mut guard = sh.sessions.lock().unwrap();
+    let mut guard = lock(&sh.sessions);
     let s = &mut *guard;
     let Some(e) = s.by_session.get_mut(&id) else {
         sh.counters.rejected.fetch_add(1, Ordering::Relaxed);
@@ -331,7 +345,7 @@ fn on_datagram(sh: &Shared, socket: &UdpSocket, d: &[u8], from: SocketAddr, sc: 
 
 fn on_tcp(sh: &Shared, socket: &UdpSocket, conn: u32, body: &[u8], sc: &mut Scratch) {
     let Some((seq, flags, opus)) = wire::parse_mic(body) else { return };
-    let mut guard = sh.sessions.lock().unwrap();
+    let mut guard = lock(&sh.sessions);
     let s = &mut *guard;
     if !s.by_conn.contains_key(&conn) {
         return;
@@ -360,7 +374,7 @@ fn forward(sh: &Shared, s: &mut Sessions, socket: &UdpSocket, speaker: u32, seq:
         return;
     }
     sh.counters.frames_in.fetch_add(1, Ordering::Relaxed);
-    let snap = sh.snapshot.lock().unwrap().clone();
+    let snap = lock(&sh.snapshot).clone();
     let Some(place) = snap.place(speaker) else { return };
     tx.to.clear();
     listeners(&snap, speaker, flags & FLAG_WHISPER != 0, &sh.cfg.ranges, &mut tx.to);
@@ -378,7 +392,7 @@ fn forward(sh: &Shared, s: &mut Sessions, socket: &UdpSocket, speaker: u32, seq:
         }
         let body = if by_group { &tx.body_group } else { &tx.body };
         if e.tcp {
-            let mut q = sh.tcp_out.lock().unwrap();
+            let mut q = lock(&sh.tcp_out);
             if q.len() < MAX_TCP_QUEUE {
                 q.push_back((conn, body.clone()));
                 sh.counters.frames_out_tcp.fetch_add(1, Ordering::Relaxed);

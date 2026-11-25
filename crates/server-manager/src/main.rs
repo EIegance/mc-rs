@@ -503,12 +503,8 @@ impl App {
                 let (dir, backups) = (self.layout.profile_dir(&name), self.layout.backups_dir.join(&name));
                 let sender = self.procs.get(&name).map(|p| p.sender());
                 self.spawn_task_for(ctx, Some(name.clone()), format!("Backing up {world}"), move || {
-                    // a running server writes its world: save everything, stop saving, copy, switch saving on again
-                    let saved = sender.as_ref().map(|s| console::save_for_backup(s, std::time::Duration::from_secs(120)));
-                    let r = worlds::backup(&dir, &world, &backups, &worlds::now_stamp());
-                    if let Some(s) = &sender {
-                        s.send("save-on");
-                    }
+                    // a running server writes its world: save everything, stop saving, copy, switch saving on again (in every exit path)
+                    let (r, saved) = console::with_save_off(sender.as_ref(), std::time::Duration::from_secs(120), |saved| (worlds::backup(&dir, &world, &backups, &worlds::now_stamp()), saved));
                     Outcome::Done { select: None, result: backup_result(r, saved) }
                 });
             }

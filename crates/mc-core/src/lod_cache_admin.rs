@@ -219,6 +219,55 @@ pub fn prune_older_than(root: &Path, max_age: Duration, now: SystemTime) -> Vec<
     gone
 }
 
+/// The client-built cache folders (`client-built-<world>`) one server may keep next to each other (audit 1124 S6: a server sending a new world id at every join made
+/// a fresh folder, each up to the cache size).
+pub const KEYED_FOLDERS_PER_SERVER: usize = 4;
+
+/// Deletes the least recently used `client-built-*` folders of the server folder `server_dir` (`<root>/<server>`) beyond `keep` of them; `current` (the folder
+/// being opened) and a folder a running game holds the lock of stay. Returns the entries removed.
+pub fn trim_keyed_folders(root: &Path, server_dir: &Path, keep: usize, current: &Path) -> Vec<CacheEntry> {
+    let mut gone = Vec::new();
+    let mut kept = 0;
+    // (`list` is most recently used first)
+    for e in list(root).into_iter().filter(|e| e.path.parent() == Some(server_dir) && e.world.starts_with("client-built-")) {
+        if e.path == current || kept < keep {
+            kept += 1;
+            continue;
+        }
+        if delete_entry(root, &e).is_ok() {
+            gone.push(e);
+        } else {
+            kept += 1;
+        }
+    }
+    gone
+}
+
+/// The most all cache folders together may take (S8: each folder has its own budget, and every deleted world, restored copy or server address leaves one
+/// behind). 10 GB; the oldest folders go first.
+pub const TOTAL_CAP_BYTES: u64 = 10 << 30;
+
+/// Deletes the least recently used cache folders until the rest fits in `cap` bytes (0 = no cap); returns the entries removed. A folder a running game holds
+/// the lock of stays (and counts), so does anything that cannot be deleted. Independent of the prune age: it also runs with the age set to "never".
+pub fn prune_to_total(root: &Path, cap: u64) -> Vec<CacheEntry> {
+    if cap == 0 {
+        return Vec::new();
+    }
+    let all = list(root); // most recently used first
+    let mut total: u64 = all.iter().map(|e| e.bytes).sum();
+    let mut gone = Vec::new();
+    for e in all.iter().rev() {
+        if total <= cap {
+            break;
+        }
+        if delete_entry(root, e).is_ok() {
+            total = total.saturating_sub(e.bytes);
+            gone.push(e.clone());
+        }
+    }
+    gone
+}
+
 /// The prune age of the launcher setting `lod_cache_prune_days` (0: never).
 pub fn days(d: u32) -> Duration {
     Duration::from_secs(u64::from(d) * 86_400)
@@ -280,6 +329,54 @@ mod tests {
         assert!(!is_locked(&aa.path));
         delete_entry(&root, &aa).unwrap();
         assert!(!aa.path.exists(), "the lock file goes with the folder once it is free");
+    }
+
+    /// Audit 1124 S6: a server that changes its world id at every join keeps at most a few client-built folders; the one in use and a locked one stay.
+    #[test]
+    fn the_keyed_folders_of_one_server_are_trimmed_to_the_newest_few() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = cache_root(dir.path());
+        for i in 0..8u64 {
+            make(&root, "host_25565", &format!("client-built-{i:02}"), 1, Some(10 - i));
+        }
+        make(&root, "host_25565", "other-world", 1, Some(100));
+        make(&root, "elsewhere", "client-built-zz", 1, Some(100));
+        let server = root.join("host_25565");
+        let current = server.join("client-built-00"); // the oldest, but the one being opened
+        let held = try_lock_dir(&server.join("client-built-01")).unwrap();
+        let gone = trim_keyed_folders(&root, &server, 4, &current);
+        assert!(current.is_dir(), "the folder in use stays");
+        assert!(server.join("client-built-01").is_dir(), "a locked folder stays");
+        assert!(server.join("other-world").is_dir() && root.join("elsewhere").join("client-built-zz").is_dir(), "other folders are not touched");
+        for i in [7, 6, 5, 4] {
+            assert!(server.join(format!("client-built-{i:02}")).is_dir(), "{i} is among the newest");
+        }
+        assert_eq!(gone.len(), 2, "{:?}", gone.iter().map(|e| &e.world).collect::<Vec<_>>());
+        drop(held);
+    }
+
+    /// S8: the folders together stay under a cap, the least recently used go first, a locked one stays.
+    #[test]
+    fn the_total_cap_evicts_the_oldest_folders_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = cache_root(dir.path());
+        make(&root, "local", "a", 100, Some(1));
+        make(&root, "host_1", "b", 100, Some(3));
+        make(&root, "host_2", "c", 100, Some(2));
+        make(&root, "host_2", "d", 100, Some(30));
+        let each = list(&root)[0].bytes;
+        assert!(each >= 100 * 1024);
+        assert!(prune_to_total(&root, 0).is_empty(), "0 = no cap");
+        assert!(prune_to_total(&root, each * 4 + 100).is_empty(), "under the cap: nothing goes");
+        let gone = prune_to_total(&root, each * 3 + 100);
+        assert_eq!(gone.iter().map(|e| e.world.as_str()).collect::<Vec<_>>(), ["d"], "the oldest goes");
+        // two more must go; the oldest of what is left is locked by a running game: it stays and the next one goes instead
+        let held = try_lock_dir(&root.join("host_1").join("b")).unwrap();
+        let gone = prune_to_total(&root, each * 2 + 100);
+        assert_eq!(gone.iter().map(|e| e.world.as_str()).collect::<Vec<_>>(), ["c"]);
+        assert!(root.join("host_1").join("b").is_dir() && root.join("local").join("a").is_dir());
+        drop(held);
+        assert_eq!(list(&root).len(), 2);
     }
 
     #[test]

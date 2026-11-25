@@ -139,6 +139,15 @@ fn inbox(n: &mut Net, i: usize) -> Vec<ToClient> {
 }
 
 fn say(n: &mut Net, i: usize, m: &ToServer) {
+    // (packets audit 1125 S1: without `server-hardening` a short gap holds too: each message of a test is a person's, a few ticks after the last)
+    if !n.hardening {
+        n.ticks += 2;
+    }
+    n.art_message(i, Some(&m.encode().unwrap()));
+}
+
+/// A message in the tick as it is, whatever the gap (a flood).
+fn say_now(n: &mut Net, i: usize, m: &ToServer) {
     n.art_message(i, Some(&m.encode().unwrap()));
 }
 
@@ -412,7 +421,13 @@ fn bad_declarations_and_hostile_chunks_are_refused_without_a_panic() {
     for c in many.chunks(16) {
         a.want(5, c);
     }
-    let sent = a.poll_downloads(|_| true);
+    // (packets audit 1125 S3: the answers of misses count against the per-tick budget: CHUNKS_PER_TICK a tick)
+    let mut sent = Vec::new();
+    for _ in 0..MAX_QUEUE {
+        let tick = a.poll_downloads(|_| true);
+        assert!(tick.len() <= CHUNKS_PER_TICK, "{} answers in one tick", tick.len());
+        sent.extend(tick);
+    }
     assert!(sent.iter().all(|(c, m)| *c == 5 && matches!(m, ToClient::Missing(_))));
     assert_eq!(sent.len(), MAX_QUEUE, "the queue holds {MAX_QUEUE}; the rest of the wants were dropped");
     a.housekeeping(1, &HashSet::new());
@@ -1415,13 +1430,16 @@ fn a_flood_of_upload_starts_and_listings_is_one_each_per_ten_ticks_with_hardenin
     let msgs = inbox(&mut n, 0);
     assert!(matches!(msgs[0], ToClient::Result { code: Code::Continue, .. }), "{msgs:?}");
     assert!(matches!(msgs[1], ToClient::MyList { .. }));
-    // without hardening every start is answered as before
+    // without hardening the always-on gap (packets audit 1125 S1: 2 ticks) holds: a flood in one tick is one listing, a message two ticks later is taken
     n.hardening = false;
-    for i in 0..3u8 {
-        say(&mut n, 0, &ToServer::ListMine);
-        say(&mut n, 0, &ToServer::Begin(begin_of(&png(i), PAINTING)));
+    n.ticks += 10;
+    for _ in 0..3u8 {
+        say_now(&mut n, 0, &ToServer::ListMine);
     }
-    assert_eq!(inbox(&mut n, 0).iter().filter(|m| matches!(m, ToClient::MyList { .. })).count(), 3);
+    assert_eq!(inbox(&mut n, 0).iter().filter(|m| matches!(m, ToClient::MyList { .. })).count(), 1, "one listing of three in one tick");
+    n.ticks += 2;
+    say_now(&mut n, 0, &ToServer::ListMine);
+    assert_eq!(inbox(&mut n, 0).iter().filter(|m| matches!(m, ToClient::MyList { .. })).count(), 1, "the next one, two ticks later");
 }
 
 /// #4: with `server-hardening` one address holds at most 3 partial uploads and the last 4 slots are an operator's; the 33rd name still gets a slot when the address holds
@@ -1458,4 +1476,106 @@ fn with_hardening_one_address_cannot_hold_every_upload_slot() {
         let _ = a.begin(&who(&format!("Local{k}"), 200 + k), begin_of(&png(210 + k as u8), PAINTING), 1);
     }
     assert!(a.partials() <= MAX_PARTIALS);
+}
+
+/// The bytes the live files and the trash hold together.
+fn held(a: &ArtState) -> u64 {
+    a.store().unwrap().total_bytes() + a.store().unwrap().trash_stats().1
+}
+
+/// Audit 1124 M1: upload, delete, upload again used to leave every deleted blob in the trash outside the cap.
+#[test]
+fn trashed_files_count_toward_the_cap_and_the_oldest_are_purged_first() {
+    let t = Tmp::new("trash_cap");
+    let (p1, p2, p3) = (png(1), png(2), png(3));
+    let cap = 2 * [&p1, &p2, &p3].iter().map(|p| p.len()).max().unwrap() as u64 + 1;
+    let mut a = state(&t, ArtConfig { total_bytes: cap, ..ArtConfig::default() });
+    a.clock = Some(1_800_000_000);
+    let alice = who("Alice", 1);
+    for (i, p) in [&p1, &p2].into_iter().enumerate() {
+        assert_eq!(upload(&mut a, &alice, p, PAINTING), Code::Ok);
+        let now = a.now() + i as u64;
+        assert!(matches!(a.store_mut().unwrap().remove_owner(&hex_of(p), "alice", now), Ok(crate::art_store::OwnerRemoved::Trashed)));
+    }
+    assert_eq!(a.store().unwrap().trash_stats().0, 2);
+    assert_eq!(upload(&mut a, &alice, &p3, PAINTING), Code::Ok);
+    assert!(held(&a) <= cap, "the trash counts: {} > {cap}", held(&a));
+    assert!(a.store().unwrap().row(&hex_of(&p1)).is_none(), "the oldest trashed file was purged");
+    assert_eq!(a.store().unwrap().row(&hex_of(&p2)).unwrap().state, State::Removed, "the newer one stays");
+    assert_eq!(a.store().unwrap().row(&hex_of(&p3)).unwrap().state, State::Live);
+    assert!(!art_store::trash_path(&t.0, &hex_of(&p1), Kind::Painting).unwrap().exists());
+}
+
+#[test]
+fn a_full_store_of_live_files_purges_no_trash_and_loses_no_art() {
+    let t = Tmp::new("trash_cap_live");
+    let (p1, p2, p3) = (png(1), png(2), png(3));
+    let cap = 2 * [&p1, &p2, &p3].iter().map(|p| p.len()).max().unwrap() as u64 + 1;
+    let mut a = state(&t, ArtConfig { total_bytes: cap, ..ArtConfig::default() });
+    let (alice, bob) = (who("Alice", 1), who("Bob", 2));
+    assert_eq!(upload(&mut a, &alice, &p1, PAINTING), Code::Ok);
+    assert_eq!(upload(&mut a, &bob, &p2, PAINTING), Code::Ok);
+    let now = a.now();
+    assert!(a.store_mut().unwrap().trash(&hex_of(&p2), "Bob", now).unwrap());
+    assert_eq!(upload(&mut a, &bob, &p3, PAINTING), Code::Ok, "the trash made room");
+    assert!(a.store().unwrap().row(&hex_of(&p2)).is_none());
+    assert_eq!(upload(&mut a, &bob, &png(4), PAINTING), Code::ServerFull, "p1 and p3 are live and fill the store");
+    assert_eq!(a.store().unwrap().row(&hex_of(&p1)).unwrap().state, State::Live);
+    assert_eq!(a.store().unwrap().row(&hex_of(&p3)).unwrap().state, State::Live);
+}
+
+/// Audit 1124 S1: parallel uploads overshot the cap by one file each, and every finished upload got its own thread.
+#[test]
+fn parallel_uploads_cannot_overshoot_the_cap_and_only_a_few_checks_run_at_once() {
+    let t = Tmp::new("checks");
+    let files: Vec<Vec<u8>> = (1..=8).map(png).collect();
+    let cap = 2 * files.iter().map(|p| p.len()).max().unwrap() as u64 + 1;
+    let mut a = state(&t, ArtConfig { total_bytes: cap, ..ArtConfig::default() });
+    let mut refused = 0;
+    for (i, p) in files.iter().enumerate() {
+        let name = format!("P{i}");
+        let w = who(&name, i as u32);
+        assert_eq!(only_result(a.begin(&w, begin_of(p, PAINTING), 1)).0, Code::Continue);
+        let early = send_all(&mut a, &w, p, 0, 7000);
+        match early.as_slice() {
+            [] => {}
+            [ToClient::Result { code: Code::ServerFull, .. }] => refused += 1,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(refused, 6, "the cap is held back for the checks that run");
+    finish(&mut a);
+    assert_eq!(a.store().unwrap().len(), 2);
+    assert!(a.store().unwrap().total_bytes() <= cap);
+
+    // more finished uploads than workers: the rest wait and are all checked in the end
+    let t2 = Tmp::new("checks_queue");
+    let mut b = state(&t2, ArtConfig::default());
+    for i in 0..10u8 {
+        let name = format!("Q{i}");
+        let w = who(&name, i as u32);
+        let p = png(100 + i);
+        assert_eq!(only_result(b.begin(&w, begin_of(&p, PAINTING), 1)).0, Code::Continue);
+        assert!(send_all(&mut b, &w, &p, 0, 7000).is_empty());
+        assert!(b.checks_running() <= MAX_CHECKS, "{}", b.checks_running());
+    }
+    assert_eq!(b.validating(), 10);
+    finish(&mut b);
+    assert_eq!(b.store().unwrap().len(), 10);
+}
+
+/// Audit 1124 S5: the partial uploads together hold at most [`MAX_PARTIAL_BYTES`] of declared bytes.
+#[test]
+fn the_partial_uploads_have_a_byte_budget() {
+    let t = Tmp::new("partial_budget");
+    let third = (MAX_PARTIAL_BYTES / 3) as u32;
+    let mut a = state(&t, ArtConfig { max_disc_bytes: third, ..ArtConfig::default() });
+    let disc = Meta::Disc { seconds: 10, signal: 1 };
+    let big = |seed: u8| Begin { hash: ch::sha256(&[seed]), total: third, window: 13, meta: disc, title: String::new() };
+    let w = |n: &'static str, c| Who { conn: c, name: n, op: true };
+    for (i, n) in ["A", "B", "C"].into_iter().enumerate() {
+        assert_eq!(only_result(a.begin(&w(n, i as u32), big(i as u8), 1)).0, Code::Continue);
+    }
+    assert_eq!(only_result(a.begin(&w("D", 9), big(9), 1)).0, Code::Busy, "the budget is spent");
+    assert_eq!(only_result(a.begin(&w("A", 0), big(50), 1)).0, Code::Continue, "a player may replace their own partial");
 }

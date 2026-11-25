@@ -137,8 +137,9 @@ fn the_capture_key_offers_the_letters_f3_does_not_use() {
 #[test]
 fn the_client_choice_and_the_worlds_choice_are_routed_apart() {
     let grid = setting("craft_shift_into_grid").unwrap();
-    assert_eq!((grid.side, grid.apply), (Side::Client, mc_settings::Apply::Live));
-    assert!(!mc_settings::server_keys().contains(&"craft-shift-into-grid"), "no server switch for the player's own click");
+    // (SETTINGS-AUDIT: the dedicated server's `craft-shift-into-grid` has its row now; in single player the row is the switch, live, and the server always serves the button)
+    assert_eq!((grid.side, grid.apply), (Side::Integrated { server_key: "craft-shift-into-grid" }, mc_settings::Apply::Live));
+    assert!(mc_settings::server_keys().contains(&"craft-shift-into-grid"));
     assert!(crate::ext_options::ExtOptions::default().craft_shift_into_grid, "on by default");
     for (key, server_key) in [("illumination_enchant", "illumination-enchant"), ("entity_net_smooth", "entity-net-smooth")] {
         assert_eq!(setting(key).unwrap().side, Side::Integrated { server_key }, "{key}: the single-player switch plus the server's own key");

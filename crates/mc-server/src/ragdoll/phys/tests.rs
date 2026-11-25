@@ -217,12 +217,12 @@ fn the_get_up_never_goes_through_a_ceiling() {
     // a 1-high gap (y 64) under a 1-thick ceiling (y 65), open above it: the player is not put on the roof
     let mut gap = blocks_of(|_, y, _| y < 64 || y == 65);
     let s = stand_spot([0.5, 64.0, 0.5], &mut gap);
-    assert_eq!(s, [0.5, 64.0, 0.5], "stays at the feet (vanilla's push-out does the rest)");
+    assert_eq!(s, None, "no spot: a standing player does not fit (never put into the gap)");
     // open floor: stands at the feet
     let mut open = blocks_of(|_, y, _| y < 64);
-    assert_eq!(stand_spot([0.5, 64.0, 0.5], &mut open), [0.5, 64.0, 0.5]);
+    assert_eq!(stand_spot([0.5, 64.0, 0.5], &mut open), Some([0.5, 64.0, 0.5]));
     // the lowest point a little in the floor block: up onto it
-    let s = stand_spot([0.5, 63.9, 0.5], &mut open);
+    let s = stand_spot([0.5, 63.9, 0.5], &mut open).expect("a spot");
     assert!((s[1] - 64.15).abs() < 1e-9, "{s:?}");
 }
 
@@ -234,4 +234,58 @@ fn a_blown_up_solver_is_reported_and_stops() {
     b.poison();
     assert!(b.tick(&mut env).broken);
     assert!(b.tick(&mut env).broken, "and stays broken");
+}
+
+/// A single block thick floor (top at y 1) and nothing below it.
+fn thin_floor() -> Fake {
+    Fake { solid: Box::new(|_, y, _| y == 0), water: Box::new(|_, _, _| false), extra: Vec::new() }
+}
+
+#[test]
+fn a_fall_from_far_above_lands_on_a_one_block_floor() {
+    for (h, vy) in [(100.0, 0.0), (140.0, 0.0), (20.0, -3.9)] {
+        let mut b = player([0.5, h, 0.5], [0.0, vy, 0.0]);
+        let mut env = thin_floor();
+        let (ticks, _) = run(&mut b, &mut env, 800);
+        let t = b.torso();
+        assert!(ticks < 800, "from {h}: settles");
+        assert!(t[1] > 1.0 && t[1] < 2.5, "from {h}: the torso lies on the floor, not through it: {t:?}");
+        assert!(b.feet()[1] > 0.9, "from {h}: the feet are above the floor's underside: {:?}", b.feet());
+    }
+}
+
+#[test]
+fn a_fast_body_does_not_pass_through_a_wall() {
+    let mut b = player([0.5, 5.0, 0.5], [3.9, 0.0, 0.0]);
+    let mut env = Fake { solid: Box::new(|x, y, _| y == 0 || (x == 8 && (0..12).contains(&y))), water: Box::new(|_, _, _| false), extra: Vec::new() };
+    for _ in 0..200 {
+        b.tick(&mut env);
+        assert!(b.torso()[0] < 8.0, "the torso stays on this side of the wall: {:?}", b.torso());
+    }
+}
+
+/// S6: a hit that reverses a sliding body is a push, not a slam: no impact damage.
+#[test]
+fn a_push_that_reverses_a_sliding_body_is_no_impact() {
+    let mut env = floor_at(64);
+    let mut b = player([0.5, 64.0, 0.5], [1.5, 0.0, 0.0]);
+    for _ in 0..3 {
+        b.tick(&mut env);
+    }
+    let (v, _) = b.torso_motion();
+    assert!(v > 0.6, "still sliding fast: {v}");
+    b.kick([-(v + 0.15), 0.0, 0.0]);
+    let o = b.tick(&mut env);
+    assert_eq!(o.impact, 0.0, "a reversal by a kick is no slam");
+}
+
+/// S6: the drag of a liquid on a fast entry is no slam either.
+#[test]
+fn a_fast_entry_into_water_is_no_impact() {
+    let mut env = Fake { solid: Box::new(|_, y, _| y < 40), water: Box::new(|_, y, _| (58..80).contains(&y)), extra: Vec::new() };
+    let mut b = player([0.5, 64.0, 0.5], [3.0, 0.0, 0.0]);
+    for _ in 0..3 {
+        let o = b.tick(&mut env);
+        assert_eq!(o.impact, 0.0);
+    }
 }

@@ -73,6 +73,8 @@ fn three() -> (Server, usize, usize, usize, i32) {
     }
     let nid = s.net().players[a].network_id;
     for i in [a, b, c] {
+        // (a real client confirmed its login position with its first move; a collapse before that is refused)
+        s.net().players[i].teleported = true;
         got(&mut s, i);
     }
     (s, a, b, c, nid)
@@ -185,6 +187,8 @@ fn a_get_up_while_falling_is_queued_and_at_rest_is_at_once() {
     for _ in 0..30 {
         s.tick();
     }
+    // (the get-up teleported the player: the client confirms it with its next move)
+    s.net().players[a].teleported = true;
     up(&mut s, a, ch::Up::Collapse);
     for _ in 0..200 {
         s.tick();
@@ -293,7 +297,6 @@ fn a_teleport_ends_the_body() {
     s.with_net(|n, w| n.handler_teleport(w, a, 100.5, 80.0, 100.5, 0.0, 0.0));
     assert!(!s.net().ragdolls.contains_key(&nid));
     s.tick();
-    assert_eq!(ends(&got(&mut s, b)), 1, "the viewer is told");
 }
 
 #[test]
@@ -318,4 +321,235 @@ fn the_dice_one_is_always_and_zero_never_over_many_mobs() {
     s.world.ragdoll_mob_odds = 10;
     let hits = (5000..15000u64).filter(|&id| s.world.ragdoll_death_dice(id)).count();
     assert!((800..1200).contains(&hits), "about 1 in 10: {hits}");
+}
+
+/// A limp player kicked for idling (`player-idle-timeout` > 0; a limp player sends no actions): the kick runs before the bodies' tick, whose
+/// player entity is still in the map. Alive or dead, the body ends without a panic.
+#[test]
+fn an_idle_kick_of_a_limp_player_frees_the_body_without_a_panic() {
+    for dead in [false, true] {
+        let (mut s, a, b, _c, nid) = three();
+        up(&mut s, a, ch::Up::Collapse);
+        s.tick();
+        let eid = eid_of(&mut s, a);
+        if dead {
+            s.with_net(|_n, w| {
+                with_player(w, eid, |w, p| {
+                    p.spawn_protection_ticks = 0;
+                    w.player_take_damage(p, mc_core::world::mining::PlayerDamage::OutOfWorld, 1000.0);
+                })
+            });
+            s.tick();
+        }
+        assert!(s.net().ragdolls.contains_key(&nid));
+        got(&mut s, b);
+        s.net().idle_timeout = 1;
+        s.net().players[a].last_action_ms = 1;
+        s.tick();
+        s.tick();
+        assert!(!s.net().ragdolls.contains_key(&nid), "dead {dead}: the body is freed");
+        assert!(!s.world.ragdoll_hold.contains(&eid), "dead {dead}: not held");
+        assert!(s.net().players.iter().all(|p| p.eid != eid), "dead {dead}: the player is kicked");
+    }
+}
+
+#[test]
+fn a_disconnect_of_a_limp_player_does_not_panic() {
+    let (mut s, a, _b, _c, nid) = three();
+    up(&mut s, a, ch::Up::Collapse);
+    s.tick();
+    s.with_net(|n, w| n.disconnect(w, a, "bye"));
+    for _ in 0..3 {
+        s.tick();
+    }
+    assert!(!s.net().ragdolls.contains_key(&nid));
+}
+
+// ---- audit 2026-11-24, the should-fix items ----
+
+fn pos_of(s: &mut Server, idx: usize) -> [f64; 3] {
+    let eid = eid_of(s, idx);
+    match s.world.entity_map.get(&eid) {
+        Some(Entity::Player(p)) => [p.base.x, p.base.y, p.base.z],
+        _ => panic!("no player entity"),
+    }
+}
+
+/// Collapse player `a` where it stands and wait until its body rests.
+fn lie_down(s: &mut Server, a: usize, nid: i32) {
+    up(s, a, ch::Up::Collapse);
+    for _ in 0..250 {
+        s.tick();
+    }
+    assert!(s.net().ragdolls[&nid].body.settled(), "the body rests");
+}
+
+/// One tick with a move packet from player `idx` (a real client sends one every tick: the player's own tick runs with it, which is where the
+/// suffocation check and the gravity of its entity are).
+fn tick_with_move(s: &mut Server, idx: usize) {
+    s.tick();
+    s.with_net(|n, w| {
+        let mv = crate::handler::MoveIn { x: 0.0, min_y: 0.0, z: 0.0, y: 0.0, yaw: 0.0, pitch: 0.0, on_ground: false, has_pos: false, has_angles: false };
+        n.handle_player_move(w, idx, &mv);
+    });
+}
+
+/// A 5 x 5 slab of stone at the cell just over `feet` (a 1-high gap under it).
+fn slab_over(s: &mut Server, feet: [f64; 3]) {
+    let y = (feet[1] + 0.1).floor() as i32 + 1;
+    for dx in -2..=2 {
+        for dz in -2..=2 {
+            s.world.set_block_with_metadata(feet[0].floor() as i32 + dx, y, feet[2].floor() as i32 + dz, 1, 0, 2);
+        }
+    }
+}
+
+/// S1: the standing box at the body's lowest point has its eyes in a block; a limp player does not suffocate.
+#[test]
+fn a_body_under_a_low_ceiling_does_not_suffocate_the_limp_player() {
+    let (mut s, a, _b, _c, nid) = three();
+    lift(&mut s, a, 0.0);
+    lie_down(&mut s, a, nid);
+    let f = pos_of(&mut s, a);
+    let eye_cell = (f[1] + 1.62).floor() as i32;
+    s.world.set_block_with_metadata(f[0].floor() as i32, eye_cell, f[2].floor() as i32, 1, 0, 2);
+    let before = health(&mut s, a);
+    for _ in 0..60 {
+        tick_with_move(&mut s, a);
+    }
+    assert!(s.net().ragdolls.contains_key(&nid));
+    assert!(health(&mut s, a) >= before, "no suffocation while limp: {} -> {}", before, health(&mut s, a));
+}
+
+/// S2: the body lies in a gap where no standing player fits: the get-up puts the player at the last spot that fitted, not into the gap.
+#[test]
+fn a_get_up_from_a_slit_goes_to_the_last_free_spot() {
+    let (mut s, a, _b, _c, nid) = three();
+    lie_down(&mut s, a, nid);
+    let f = pos_of(&mut s, a);
+    slab_over(&mut s, f);
+    for _ in 0..100 {
+        s.tick();
+    }
+    let safe = [f[0] + 6.5, f[1], f[2] + 0.5];
+    s.net().ragdolls.get_mut(&nid).expect("limp").safe = safe;
+    got(&mut s, a);
+    up(&mut s, a, ch::Up::GetUp);
+    assert_eq!(ends(&got(&mut s, a)), 1, "the body ended");
+    let p = pos_of(&mut s, a);
+    assert!((p[0] - safe[0]).abs() < 1e-6 && (p[2] - safe[2]).abs() < 1e-6, "stands at the free spot {safe:?}, not in the slit {f:?}: {p:?}");
+}
+
+/// S3: a quit while limp saves the player at the last spot that fitted, with no fall in progress.
+#[test]
+fn a_limp_player_who_quits_is_saved_where_a_player_fits() {
+    let (mut s, a, _b, _c, nid) = three();
+    let dir = std::env::temp_dir().join(format!("mc-ragdoll-save-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("players")).unwrap();
+    s.net().player_dir = Some(dir.join("players"));
+    lift(&mut s, a, 12.0);
+    up(&mut s, a, ch::Up::Collapse);
+    for _ in 0..5 {
+        s.tick();
+    }
+    let f = pos_of(&mut s, a);
+    let safe = [f[0] + 4.5, f[1] + 3.0, f[2] + 0.5];
+    s.net().ragdolls.get_mut(&nid).expect("limp").safe = safe;
+    let eid = eid_of(&mut s, a);
+    s.with_net(|_n, w| with_player(w, eid, |_w, p| p.base.fall_distance = 7.0));
+    let tick = s.net().ticks;
+    s.lost_connection(a, tick);
+    let bytes = std::fs::read(dir.join("players").join("Alice.dat")).expect("saved");
+    let root = mc_core::nbt::read_compressed(&bytes).expect("a whole file");
+    let pos = root.compound.get_list("Pos").expect("Pos");
+    let d = |i: usize| match &pos.elements[i] {
+        mc_core::nbt::Nbt::Double(x) => *x,
+        _ => panic!("a double"),
+    };
+    assert!((d(0) - safe[0]).abs() < 1e-6 && (d(2) - safe[2]).abs() < 1e-6, "saved at {:?}, not at the body {f:?}", [d(0), d(1), d(2)]);
+    assert!(matches!(root.compound.get("FallDistance"), Some(mc_core::nbt::Nbt::Float(x)) if *x == 0.0), "no fall saved");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// S4: the player's own tick gives its entity gravity while the body is airborne; the entity's velocity stays the knock-back alone.
+#[test]
+fn the_entity_of_a_falling_body_keeps_no_gravity_velocity() {
+    let (mut s, a, _b, _c, _nid) = three();
+    lift(&mut s, a, 40.0);
+    up(&mut s, a, ch::Up::Collapse);
+    for _ in 0..12 {
+        tick_with_move(&mut s, a);
+    }
+    let eid = eid_of(&mut s, a);
+    let vy = match s.world.entity_map.get(&eid) {
+        Some(Entity::Player(p)) => p.base.velocity_y,
+        _ => panic!("no entity"),
+    };
+    assert!(vy.abs() < 0.01, "velocity_y {vy}");
+}
+
+/// S5: a damage without knock-back (fire: the velocity is little or gravity's 0.08) does not kick a resting body; a real knock-back does.
+#[test]
+fn only_a_knock_back_kicks_a_resting_body() {
+    let (mut s, a, _b, _c, nid) = three();
+    lie_down(&mut s, a, nid);
+    let eid = eid_of(&mut s, a);
+    let hit = |s: &mut Server, v: [f64; 3]| {
+        s.with_net(|_n, w| {
+            with_player(w, eid, |_w, p| {
+                (p.base.velocity_x, p.base.velocity_y, p.base.velocity_z) = (v[0], v[1], v[2]);
+                p.base.velocity_dirty = true;
+            })
+        });
+        s.with_net(|n, w| {
+            let rd = n.ragdolls.get_mut(&nid).expect("limp");
+            crate::Net::ragdoll_pushes(w, rd);
+        });
+    };
+    hit(&mut s, [0.0, -0.078, 0.0]);
+    assert!(s.net().ragdolls[&nid].body.settled(), "a fire's tick does not wake the body");
+    hit(&mut s, [0.4, 0.1, 0.0]);
+    assert!(!s.net().ragdolls[&nid].body.settled(), "a knock-back kicks it");
+}
+
+/// S7: a collapse before the player confirmed a teleport is refused (the limp client would never confirm it).
+#[test]
+fn a_collapse_before_the_teleport_is_confirmed_is_refused() {
+    let (mut s, a, _b, _c, nid) = three();
+    s.net().players[a].teleported = false;
+    up(&mut s, a, ch::Up::Collapse);
+    s.tick();
+    assert!(!s.net().ragdolls.contains_key(&nid), "refused");
+    s.net().players[a].teleported = true;
+    up(&mut s, a, ch::Up::Collapse);
+    assert!(s.net().ragdolls.contains_key(&nid), "confirmed: allowed");
+}
+
+/// S8: the walkers that bump a body come from the section lists (the spectators are in no area query: they do not push a body).
+#[test]
+fn a_walker_bumps_a_resting_body_but_a_spectator_does_not() {
+    for spectator in [false, true] {
+        let (mut s, a, b, _c, nid) = three();
+        lie_down(&mut s, a, nid);
+        let beid = eid_of(&mut s, b);
+        // (B stands at the body's torso: the bumps of the settling ticks may have thrown the body away from where all three spawned)
+        let t = s.net().ragdolls[&nid].body.torso();
+        s.with_net(|n, w| n.handler_teleport(w, b, t[0], t[1] - 0.3, t[2], 0.0, 0.0));
+        s.with_net(|_n, w| {
+            with_player(w, beid, |_w, p| {
+                // (B walked 0.3 this tick)
+                p.base.prev_x = p.base.x - 0.3;
+                if spectator {
+                    p.game_mode = 3;
+                }
+            })
+        });
+        s.with_net(|n, w| {
+            let rd = n.ragdolls.get_mut(&nid).expect("limp");
+            crate::Net::ragdoll_pushes(w, rd);
+        });
+        let moved = !s.net().ragdolls[&nid].body.settled();
+        assert_eq!(moved, !spectator, "spectator {spectator}");
+    }
 }

@@ -3626,6 +3626,7 @@ impl App {
             // (Render Distance and Server View are live: the single-player server's view follows them)
             if let Some(ctx) = self.ctx.as_ref() {
                 i.set_view_distance(integrated_start::wanted_view_now(&ctx.options));
+                i.set_tuning(integrated_start::wanted_tuning_now());
             }
         }
     }
@@ -5920,6 +5921,10 @@ fn main() {
     // a panic anywhere in the game (the main thread) ends the program with a crash report in the game folder, as `Minecraft.gameCrashed`
     // does for the original (P7-1: a crash on joining left nothing but a closed window): the message, the place and the backtrace
     mc_server::crash::install_panic_hook();
+    // SAVE-LOAD-FIX S8: Ctrl+C / console close / log-off save the single-player world first (a run started for a human only)
+    if !oracle && !test_window {
+        exit_save::watch_stop_signals();
+    }
     // DEEP-BEACON-2: a crash that leaves no panic to catch (stack overflow, an abort after a panic, the process killed) left no report: the
     // breadcrumb of the last panic, a fatal-exception filter (Windows), and for a run started for a human a session marker that the next start
     // turns into `crash-DATE-client-aborted.txt` if this run did not end cleanly

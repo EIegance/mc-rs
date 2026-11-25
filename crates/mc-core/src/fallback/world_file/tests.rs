@@ -140,9 +140,18 @@ fn a_missing_corrupt_or_newer_file_means_the_built_in_table_only() {
         install(d.path());
         assert_eq!(block_for(3981, 0, FLOOR_LEVEL), (3981, 0), "no row from a bad file");
         assert_eq!(block_for(200, 0, VANILLA_LEVEL), (98, 0), "the built-in table is intact");
-        // and a save over it writes a good file
+        // and a save over it writes a good file, after keeping the bad bytes (SAVE-LOAD-FIX S9); a newer file is not replaced at all
+        let newer = b.starts_with(b"{\"format\": 2");
+        if newer {
+            assert!(write(d.path(), 32, "t").is_err(), "a newer file is left as it is");
+            assert_eq!(std::fs::read(path(d.path())).unwrap(), b);
+            continue;
+        }
         assert!(write(d.path(), 32, "t").unwrap());
         assert!(read(d.path()).is_some());
+        if !b.is_empty() {
+            assert_eq!(std::fs::read(path(d.path()).with_extension("json.corrupt")).unwrap(), b, "{:?}", String::from_utf8_lossy(b));
+        }
     }
     // no file at all, and a directory where the file should be
     let d = tempfile::tempdir().unwrap();
@@ -151,4 +160,5 @@ fn a_missing_corrupt_or_newer_file_means_the_built_in_table_only() {
     assert!(read(d.path()).is_none());
     install(d.path());
     assert!(write(d.path(), 32, "t").is_err(), "an error is returned, not a panic");
+    assert!(path(d.path()).is_dir(), "a file that cannot be read is not replaced");
 }

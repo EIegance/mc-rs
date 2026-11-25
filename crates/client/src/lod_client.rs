@@ -335,6 +335,10 @@ impl LodClient {
             std::thread::sleep(Duration::from_millis(500));
             if marked.is_dir() {
                 mc_core::lod_cache_admin::touch_used(&marked);
+                // (a game not started by the launcher keeps the total in bounds too: `lodcache/<server>/<world>`, the oldest folders go first)
+                if let Some(root) = marked.parent().and_then(Path::parent) {
+                    mc_core::lod_cache_admin::prune_to_total(root, mc_core::lod_cache_admin::TOTAL_CAP_BYTES);
+                }
             }
         });
         let rx = LodIngest::open_in_background(root.clone(), cache_mb as u64 * 1024 * 1024, mc_lod::DEFAULT_TOP_LEVEL, wipe)?;
@@ -420,6 +424,10 @@ impl LodClient {
         let world64 = info.world64();
         let root = server_dir.join(format!("client-built-{world64:016x}"));
         mc_core::lod_cache_admin::touch_used(&root);
+        // (audit 1124 S6: a server that changes its world id at every join does not collect a cache folder each time)
+        if let Some(lodcache) = server_dir.parent() {
+            mc_core::lod_cache_admin::trim_keyed_folders(lodcache, server_dir, mc_core::lod_cache_admin::KEYED_FOLDERS_PER_SERVER, &root);
+        }
         (root, false, Some(world64))
     }
 

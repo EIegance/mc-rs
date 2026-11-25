@@ -140,7 +140,18 @@ impl Producer {
 /// What the worker thread of a record does with its file: decodes up to the place the song starts from (`start` seconds, plus the time this took)
 /// and half a second more, hands the stream to `deliver` with the start it should have, then goes on decoding, paced by the player.
 pub fn run(bytes: Vec<u8>, start: f64, asked: Instant, deliver: impl FnOnce(RecordStream, f64)) -> Result<(), String> {
-    let (stream, mut prod) = open(bytes, 0)?;
+    let (stream, prod) = open(bytes, 0)?;
+    let shared = stream.shared.clone();
+    // (audit 1124 S7: a server-sent file that makes the decoder panic must not leave the window open for ever: the player would wait for samples that never come)
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || run_decoding(stream, prod, start, asked, deliver)));
+    if r.is_err() {
+        shared.win.lock().unwrap_or_else(|e| e.into_inner()).done = true;
+        return Err("the decoder failed on this file".into());
+    }
+    Ok(())
+}
+
+fn run_decoding(stream: RecordStream, mut prod: Producer, start: f64, asked: Instant, deliver: impl FnOnce(RecordStream, f64)) {
     let rate = prod.rate() as usize;
     let at = |asked: Instant| if start > 0.0 { start + asked.elapsed().as_secs_f64() } else { 0.0 };
     loop {
@@ -157,7 +168,6 @@ pub fn run(bytes: Vec<u8>, start: f64, asked: Instant, deliver: impl FnOnce(Reco
     }
     deliver(stream, at(asked));
     while prod.step(true) {}
-    Ok(())
 }
 
 #[cfg(test)]
@@ -171,6 +181,14 @@ pub(crate) mod tests {
             .map(|c| (0..n).map(|i| 0.4 * ((i as f32) * (0.03 + 0.011 * c as f32)).sin() + 0.2 * ((i as f32) * 0.31).sin()).collect())
             .collect();
         mc_disc_audio::encode_vorbis(&chans, rate, 0.3).expect("encodes")
+    }
+
+    /// Audit 1124 S7: a panic in the decoding thread is an error for the caller (it resets the record state), not an unwinding thread.
+    #[test]
+    fn a_panic_while_decoding_is_an_error_and_not_a_dead_thread() {
+        let ogg = test_ogg(44_100, 2, 1.0);
+        let r = run(ogg, 0.0, Instant::now(), |_, _| panic!("the decoder blew up"));
+        assert!(r.is_err(), "{r:?}");
     }
 
     #[test]

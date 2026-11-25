@@ -1042,6 +1042,9 @@ pub struct World {
     /// RAGDOLL V2 (not vanilla; empty = vanilla): living entities whose dead body stays (no removal at the 20th death tick) while a ragdoll
     /// shows it: a player who died limp (until the respawn), a mob corpse (until it rested). The server and the client keep their own.
     pub ragdoll_hold: std::collections::BTreeSet<u64>,
+    /// RAGDOLL V2 (not vanilla; empty = vanilla): the players that are limp now. Their standing box at the body's lowest point is not their body, so the
+    /// eyes in a block (a body under a low ceiling) do not suffocate them. The server fills it each tick.
+    pub ragdoll_limp: std::collections::BTreeSet<u64>,
     /// RAGDOLL V2 easter egg (server): a mob a player kills dies as a ragdoll with odds 1 in this (0 = never, vanilla).
     pub ragdoll_mob_odds: u32,
     /// The mobs that just died as ragdolls (the server takes them each tick).
@@ -1455,6 +1458,7 @@ impl World {
             played_ticks: 0,
             played_active: false,
             ragdoll_hold: Default::default(),
+            ragdoll_limp: Default::default(),
             ragdoll_mob_odds: 0,
             ragdoll_corpses_new: Vec::new(),
             played_net: None,
