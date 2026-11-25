@@ -29,6 +29,10 @@ fn scene() -> (World, u64, u64) {
     (w, g, c)
 }
 
+fn uuid_of(w: &World, id: u64) -> (i64, i64) {
+    w.entity_map[&id].base().uuid
+}
+
 fn minions(w: &World) -> Vec<u64> {
     let mut v: Vec<u64> = w.entity_map.iter().filter(|(_, e)| matches!(e, Entity::PathMob(m) if m.living.minion && !m.base.removed)).map(|(id, _)| *id).collect();
     v.sort_unstable();
@@ -74,7 +78,7 @@ fn no_minions_without_a_village_fight() {
         run(&mut w, t, 1);
         assert!(minions(&w).is_empty(), "tick {t}");
     }
-    assert!(!w.vox.as_ref().unwrap().rt.minions.cd.contains_key(&c));
+    assert!(!w.vox.as_ref().unwrap().rt.minions.cd.contains_key(&uuid_of(&w, c)));
 }
 
 #[test]
@@ -134,7 +138,7 @@ fn a_master_cleric_conjures_spectral_minions_when_guards_fight() {
     // (the cast is 30 ticks and the cleric acts every 10th: not before the cast is over)
     assert!(t0 >= CAST_TICKS, "conjured at {t0}");
     // the cooldown is set from the conjuring
-    let cd = *w.vox.as_ref().unwrap().rt.minions.cd.get(&c).expect("cooldown");
+    let cd = *w.vox.as_ref().unwrap().rt.minions.cd.get(&uuid_of(&w, c)).expect("cooldown");
     assert!(cd >= t0 + COOLDOWN - 10 && cd <= t0 + COOLDOWN + 10, "cooldown {cd} for a conjuring at {t0}");
     let _ = (g, z);
 }
@@ -307,16 +311,173 @@ fn a_minions_arrow_flies_through_friends_and_stops_at_its_target() {
 }
 
 #[test]
-fn the_books_forget_dead_clerics() {
+fn the_books_forget_expired_cooldowns_but_not_a_cleric_that_is_away() {
     let (mut w, _g, c) = scene();
     let now = w.time;
+    let uuid = uuid_of(&w, c);
+    let away = (123, 456);
     {
         let rt = &mut w.vox.as_mut().unwrap().rt.minions;
-        rt.cd.insert(c, now + 5000);
-        rt.cd.insert(987_654, now + 5000);
+        rt.cd.insert(uuid, now + 5000);
+        rt.cd.insert(away, now + 5000);
+        rt.cd.insert((7, 7), now - 1);
         rt.casting.insert(987_654, now + 5000);
     }
     run(&mut w, 200, 1);
     let rt = &w.vox.as_ref().unwrap().rt.minions;
-    assert!(rt.cd.contains_key(&c) && !rt.cd.contains_key(&987_654) && !rt.casting.contains_key(&987_654));
+    assert!(rt.cd.contains_key(&away), "a cleric whose chunk is unloaded keeps its cooldown (audit 1124 S4)");
+    assert!(rt.cd.contains_key(&uuid) && !rt.cd.contains_key(&(7, 7)) && !rt.casting.contains_key(&987_654));
+}
+
+/// Audit 1124 S4: the cooldown follows the cleric's UUID, so a new entity id (its chunk unloaded and loaded again) does not clear it.
+#[test]
+fn a_cleric_reloaded_under_a_new_entity_id_keeps_its_cooldown() {
+    let (mut w, _g, c) = scene();
+    let now = w.time;
+    let uuid = uuid_of(&w, c);
+    w.vox.as_mut().unwrap().rt.minions.cd.insert(uuid, now + 5000);
+    // (the chunk unloads: the entity leaves the map)
+    w.entity_map.remove(&c);
+    run(&mut w, 200, 1);
+    assert_eq!(w.vox.as_ref().unwrap().rt.minions.cd.get(&uuid), Some(&(now + 5000)), "the cooldown outlives the entity id");
+}
+
+/// Audit 1124 M1: a minion in a nether or end portal poofs; nothing crosses (a copy would be a real, saved mob). A real zombie in the nether portal does cross.
+#[test]
+fn a_minion_in_a_portal_poofs_and_nothing_crosses() {
+    for (portal, minion) in [(90, true), (119, true), (90, false)] {
+        let (mut w, _g, _c) = scene();
+        let mut m = w.vox_minion_build(MinionKind::Brute, (20.5, 61.0, 0.5), 0.0);
+        m.living.minion = minion;
+        let id = w.add_entity_id(Entity::PathMob(Box::new(m))).expect("added");
+        let now = w.time;
+        if minion {
+            w.vox.as_mut().unwrap().rt.minions.live.insert(id, Minion { owner: 0, centre: (0, 61, 0), expiry: now + LIFETIME, idle_since: None });
+        }
+        super::walk_tests::put(&mut w, 20, 61, 0, portal, 0);
+        let mut sent = false;
+        for t in 0..6 {
+            if let Some(e) = w.entity_map.get_mut(&id) {
+                e.base_mut().in_portal = portal == 90;
+            }
+            run(&mut w, t, 1);
+            sent |= !w.pending_transfers.is_empty();
+            if minion {
+                assert!(w.pending_transfers.is_empty(), "portal {portal}: nothing crosses (tick {t})");
+            }
+        }
+        if minion {
+            assert!(w.entity_map.get(&id).is_none_or(|e| e.base().removed), "portal {portal}: the minion is gone");
+            assert!(w.vox.as_ref().unwrap().rt.minions.live.is_empty());
+        } else {
+            assert!(sent, "control: a real zombie in a portal block does cross");
+        }
+    }
+}
+
+/// Audit 1124 M1: a minion has no saved form, whoever asks (the dimension copy asks `write_entity`).
+#[test]
+fn a_minion_has_no_nbt_at_all() {
+    let (mut w, _g, _c) = scene();
+    let m = w.vox_minion_build(MinionKind::Brute, (0.5, 61.0, 6.5), 0.0);
+    let id = w.add_entity_id(Entity::PathMob(Box::new(m))).expect("added");
+    assert!(crate::entity_nbt::write_entity(&w.entity_map[&id]).is_none());
+    assert!(crate::entity_nbt::write_entity_with_rider(&w.entity_map[&id]).is_none());
+}
+
+/// Audit 1124 S1: the revenge of a hit zombie calls the idle zombies of 40 blocks, and no idle minion among them (it would turn on the guard or the player).
+#[test]
+fn a_hit_zombies_call_does_not_turn_an_idle_minion_on_the_attacker() {
+    for minion in [true, false] {
+        let (mut w, _g, _c) = scene();
+        let hit = zombie_at(&mut w, 24.5, 0.5);
+        let mut m = w.vox_minion_build(MinionKind::Brute, (26.5, 61.0, 0.5), 0.0);
+        m.living.minion = minion;
+        let idle = w.add_entity_id(Entity::PathMob(Box::new(m))).expect("added");
+        let p = player_at(&mut w, "Hitter", 24.5, 3.5);
+        if let Some(Entity::PathMob(z)) = w.entity_map.get_mut(&hit) {
+            z.living.attacker = Some(p);
+            z.living.last_attacked_time = 3;
+        }
+        for t in 0..4 {
+            run(&mut w, t, 1);
+        }
+        let Some(Entity::PathMob(i)) = w.entity_map.get(&idle) else { panic!("the idle mob") };
+        assert_eq!(i.mob.attack_target.is_none(), minion, "minion {minion}: the zombie's call reaches only real zombies ({:?})", i.mob.attack_target);
+    }
+}
+
+/// Audit 1124 S2: a brute or a spider minion never melees a creeper (it would blow up in the village); an archer minion shoots one.
+#[test]
+fn only_an_archer_minion_takes_a_creeper() {
+    let (mut w, _g, _c) = scene();
+    let mut make = |k: MinionKind| {
+        let m = w.vox_minion_build(k, (0.5, 61.0, 0.5), 0.0);
+        w.add_entity_id(Entity::PathMob(Box::new(m))).expect("added")
+    };
+    let (brute, archer, spider) = (make(MinionKind::Brute), make(MinionKind::Archer), make(MinionKind::Spider));
+    let c = super::fight_polish_tests::creeper_at(&mut w, 8.5, 0.5);
+    let pos = (0.5, 61.0, 0.5);
+    assert_eq!(w.vox_minion_pick(archer, pos, (0, 61, 0)), Some(c));
+    assert_eq!(w.vox_minion_pick(brute, pos, (0, 61, 0)), None, "a brute leaves the creeper");
+    assert_eq!(w.vox_minion_pick(spider, pos, (0, 61, 0)), None, "a spider too");
+    // (the creeper it already has is let go as well)
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&brute) {
+        m.mob.attack_target = Some(c);
+    }
+    assert_eq!(w.vox_minion_pick(brute, pos, (0, 61, 0)), None);
+    let z = zombie_at(&mut w, 8.5, 2.5);
+    assert_eq!(w.vox_minion_pick(brute, pos, (0, 61, 0)), Some(z), "a zombie it takes");
+}
+
+/// Audit 1124 S3: a minion takes hostiles near its village (radius + 24 of the centre) and does not chain-chase mobs out into the wild.
+#[test]
+fn a_minion_does_not_chase_a_hostile_beyond_the_villages_edge() {
+    let (mut w, _g, _c) = scene();
+    // (the village: radius 32 at the origin: the edge reach is 56)
+    let m = w.vox_minion_build(MinionKind::Brute, (50.5, 61.0, 0.5), 0.0);
+    let id = w.add_entity_id(Entity::PathMob(Box::new(m))).expect("added");
+    let wild = zombie_at(&mut w, 62.5, 0.5);
+    let near = zombie_at(&mut w, 54.5, 0.5);
+    let pos = (50.5, 61.0, 0.5);
+    assert_eq!(w.vox_minion_pick(id, pos, (0, 61, 0)), Some(near), "the one at the edge");
+    w.entity_map.remove(&near);
+    assert!(w.entity_map.contains_key(&wild));
+    assert_eq!(w.vox_minion_pick(id, pos, (0, 61, 0)), None, "nothing beyond the edge");
+}
+
+/// Audit 1124 S5: a minion's arrow flies through animals, pets and livestock; only its target and the hostile mobs stop it.
+#[test]
+fn a_minions_arrow_flies_through_animals_and_pets() {
+    let (mut w, _g, _c) = scene();
+    let m = w.vox_minion_build(MinionKind::Archer, (0.5, 61.0, 2.5), 0.0);
+    let id = w.add_entity_id(Entity::PathMob(Box::new(m))).expect("added");
+    for k in [MobKind::Wolf, MobKind::Pig, MobKind::Ocelot, MobKind::Horse, MobKind::Cow] {
+        let a = w.new_animal(k, 0.5, 61.0, 6.5);
+        w.add_loaded_entity(Entity::PathMob(Box::new(a)));
+        let a = w.next_entity_id;
+        assert!(w.vox_arrow_passes(Some(id), a), "{k:?}");
+    }
+    let z = zombie_at(&mut w, 0.5, 8.5);
+    assert!(!w.vox_arrow_passes(Some(id), z), "a hostile mob stops it");
+}
+
+/// Audit 1124 S6: a minion pushed into a moving empty minecart does not climb in (a cart with a minion rider would not be saved).
+#[test]
+fn a_minion_does_not_mount_a_minecart() {
+    for minion in [true, false] {
+        let (mut w, _g, _c) = scene();
+        let mut m = w.vox_minion_build(MinionKind::Brute, (10.5, 61.0, 0.5), 0.0);
+        m.living.minion = minion;
+        let id = w.add_entity_id(Entity::PathMob(Box::new(m))).expect("added");
+        let cart_e = w.new_minecart(0, 10.5, 61.0, 0.5);
+        let cart = w.add_entity_id(cart_e).expect("a cart");
+        for t in 0..6 {
+            if let Some(c) = w.entity_map.get_mut(&cart) {
+                c.base_mut().velocity_x = 0.5;
+            }
+            run(&mut w, t, 1);
+        }
+        assert_eq!(w.entity_map[&id].base().vehicle.is_some(), !minion, "minion {minion}");
+    }
 }

@@ -271,6 +271,11 @@ impl World {
             l.last_yaw = e.yaw;
             // the portal timers; a mob that stood in a portal changes dimension (the caller carries it over). Not sprinting.
             let change = Self::portal_step(e, false, self.nether_allowed);
+            if change && l.minion {
+                // VOX-CLERIC-SUMMON (audit 1124 M1): a minion never crosses; it poofs at the portal (a copy would be a real, saved mob)
+                self.vox_minion_portal_poof(e);
+                return;
+            }
             if change {
                 e.pending_dimension = Some(if self.dimension == -1 { 0 } else { -1 });
                 return;
@@ -1315,7 +1320,7 @@ impl World {
             }
             if matches!(other, Entity::Minecart(_)) {
                 // MinecartEntity.push(entity)
-                self.minecart_push_living(id, e, l.is_iron_golem || e.portal_player);
+                self.minecart_push_living(id, e, l.is_iron_golem || e.portal_player || l.minion);
                 continue;
             }
             // IronGolemEntity.pushAway(entity): a monster in the way is attacked now and then
@@ -1777,6 +1782,11 @@ impl World {
             if op == crate::entity::HazardOp::EndPortal {
                 // (`Entity.changeDimension` does nothing for an entity that is removed already: the old object of a transfer, in the rest of its tick)
                 if e.removed {
+                    continue;
+                }
+                if l.minion {
+                    // VOX-CLERIC-SUMMON (audit 1124 M1): no minion crosses, it poofs
+                    self.vox_minion_portal_poof(e);
                     continue;
                 }
                 // EndPortalBlock.onEntityCollision -> Entity.changeDimension(1): the mob's tick ends in `animal_tick`
