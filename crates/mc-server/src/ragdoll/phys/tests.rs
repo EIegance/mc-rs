@@ -235,3 +235,31 @@ fn a_blown_up_solver_is_reported_and_stops() {
     assert!(b.tick(&mut env).broken);
     assert!(b.tick(&mut env).broken, "and stays broken");
 }
+
+/// A single block thick floor (top at y 1) and nothing below it.
+fn thin_floor() -> Fake {
+    Fake { solid: Box::new(|_, y, _| y == 0), water: Box::new(|_, _, _| false), extra: Vec::new() }
+}
+
+#[test]
+fn a_fall_from_far_above_lands_on_a_one_block_floor() {
+    for (h, vy) in [(100.0, 0.0), (140.0, 0.0), (20.0, -3.9)] {
+        let mut b = player([0.5, h, 0.5], [0.0, vy, 0.0]);
+        let mut env = thin_floor();
+        let (ticks, _) = run(&mut b, &mut env, 800);
+        let t = b.torso();
+        assert!(ticks < 800, "from {h}: settles");
+        assert!(t[1] > 1.0 && t[1] < 2.5, "from {h}: the torso lies on the floor, not through it: {t:?}");
+        assert!(b.feet()[1] > 0.9, "from {h}: the feet are above the floor's underside: {:?}", b.feet());
+    }
+}
+
+#[test]
+fn a_fast_body_does_not_pass_through_a_wall() {
+    let mut b = player([0.5, 5.0, 0.5], [3.9, 0.0, 0.0]);
+    let mut env = Fake { solid: Box::new(|x, y, _| y == 0 || (x == 8 && (0..12).contains(&y))), water: Box::new(|_, _, _| false), extra: Vec::new() };
+    for _ in 0..200 {
+        b.tick(&mut env);
+        assert!(b.torso()[0] < 8.0, "the torso stays on this side of the wall: {:?}", b.torso());
+    }
+}

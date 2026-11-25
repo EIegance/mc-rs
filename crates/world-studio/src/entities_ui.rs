@@ -168,6 +168,14 @@ impl EntityContent {
         self.base_fp = self.fingerprint();
     }
 
+    /// A page restored from the recovery draft: what it holds is not in any file, so it stays modified (a page with nothing on it stays clean).
+    pub fn mark_unsaved(&mut self) {
+        let fp = self.fingerprint();
+        if fp != 0 {
+            self.base_fp = fp.wrapping_add(1);
+        }
+    }
+
     /// Add what the world's pack `pack_id` holds (the variants, textures and rules the page does not have yet).
     pub fn load_from_world(&mut self, folder: &Path, pack_id: &str) -> Result<String, String> {
         let Some(c) = mc_content::world::open(folder)? else { return Err("This world has no content packs.".into()) };

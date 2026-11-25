@@ -476,7 +476,8 @@ impl World {
                             _ => false,
                         };
                         if let Some(Entity::PathMob(o)) = self.entity_map.get_mut(&id) {
-                            if o.kind == kind && o.mob.attack_target.is_none() && !same_team {
+                            // (VOX-CLERIC-SUMMON, audit 1124 S1: an idle spectral minion is not called by the zombies' revenge; false for every vanilla mob)
+                            if o.kind == kind && o.mob.attack_target.is_none() && !same_team && !o.living.minion {
                                 Self::wolf_set_attack_target(&mut o.mob, &mut o.tame, o.kind == MobKind::Wolf, l.attacker);
                             }
                         }
