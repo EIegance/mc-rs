@@ -81,7 +81,7 @@ pub fn class_table() -> &'static ClassTable {
                     t.set_thin(id, true);
                 }
                 // (vanilla `canConnectFenceTo`: an opaque material that renders as a normal block, not a pumpkin; the gate by id)
-                if (b.solid_render && !matches!(b.material, Material::Pumpkin | Material::Lava)) || b.class == "FenceGateBlock" {
+                if (b.solid_render && !matches!(b.material, Material::Pumpkin | Material::Lava | Material::Leaves)) || b.class == "FenceGateBlock" {
                     t.set_link(id, true);
                 }
             }
