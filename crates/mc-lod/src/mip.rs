@@ -7,7 +7,7 @@
 //! 3. Otherwise the highest [`Class`] present wins: opaque, then translucent.
 //! 4. Among the candidates of that class the most frequent state wins; ties go to the upper layer first, then to the lower index in the
 //!    order x, z (deterministic).
-//! 5. Biome = the most frequent biome of the group (same tie order); light (V2-4, the LK-5 rule of f8153b77c) = the **mean** sky and block light of the group's
+//! 5. Biome = the most frequent biome of the group's blocks (of its water children for a water group; of all eight for a group of air; same tie order); light (V2-4, the LK-5 rule of f8153b77c) = the **mean** sky and block light of the group's
 //!    non-opaque children (air, plants, water, leaves; rounded half up), so a forest floor or an overhang's underside keeps its shade at distance instead of taking
 //!    the brightest child's light; a group of nothing but opaque voxels (the interior, never seen) takes the maximum.
 //! 6. (LK-1) A water group stores its fill height in its meta nibble ([`crate::mesh::water_fill`]: n/16 of the voxel, 0 = full), from the highest water
@@ -113,10 +113,15 @@ pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -
     let (mut sky, blk) = if open == 0 { (sky_max, blk_max) } else { (((2 * sky_sum + open) / (2 * open)) as u8, ((2 * blk_sum + open) / (2 * open)) as u8) };
     let best = *cls.iter().max().unwrap();
     let mut st = 0u16;
+    // lod-colours: the children that vote for the group's biome. A group that holds a block (or water) takes the biome of the blocks, not of the air above them: the
+    // surface map's biome is the one the distant terrain's tint reads, and with 3D biome cells the air over a lake can be another biome than the water (a tie
+    // between four water and four air voxels went to the upper layer: a stripe of the wrong water colour). A group of air votes with all its voxels.
+    let mut voters = [true; 8];
     if best != Class::Air {
         let wet_top = (4..8).filter(|&i| water[i]).count();
         let dry_top = (4..8).filter(|&i| cls[i] == Class::Opaque).count();
         let use_water = wet_top >= 2 && wet_top > dry_top;
+        voters = if use_water { water } else { cls.map(|c| c != Class::Air) };
         // (seam fix) leaves over trunk: a group with leaves is leaves unless four of its children are opaque
         let leaf_mode = !use_water && cls.iter().filter(|&&c| c == Class::Opaque).count() < 4 && (0..8).any(|i| cls[i] == Class::Translucent && table.is_leaves(g[i]));
         let eligible = |i: usize| if use_water { water[i] } else if leaf_mode { cls[i] == Class::Translucent && table.is_leaves(g[i]) } else { cls[i] == best };
@@ -163,13 +168,13 @@ pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -
     let mut bio = 0u8;
     let mut best_count = 0;
     // (the "no data" biome 255 of `voxel::OPEN_AIR` casts no vote when any voxel of the group has a real biome; a group of nothing else stays "no data")
-    let known = g.iter().any(|&x| voxel::biome(x) != voxel::NO_DATA_BIOME);
+    let known = (0..8).any(|i| voters[i] && voxel::biome(g[i]) != voxel::NO_DATA_BIOME);
     for &i in &ORDER {
         let b = voxel::biome(g[i]);
-        if known && b == voxel::NO_DATA_BIOME {
+        if !voters[i] || (known && b == voxel::NO_DATA_BIOME) {
             continue;
         }
-        let count = g.iter().filter(|&&x| voxel::biome(x) == b).count();
+        let count = (0..8).filter(|&j| voters[j] && voxel::biome(g[j]) == b && !(known && b == voxel::NO_DATA_BIOME)).count();
         if count > best_count {
             best_count = count;
             bio = b;
@@ -774,10 +779,13 @@ mod tests {
         let b = pack(STONE << 4, 7, 0xF0);
         let g = grp([a, a, b, AIR], [a, pack(0, 7, 0x05), AIR, AIR]);
         let r = reduce_group(&g, &t);
-        assert_eq!(voxel::biome(r), 3, "3 x a ties with 3 air voxels of biome 0; the upper layer (a) comes first");
+        assert_eq!(voxel::biome(r), 3, "3 x a beats the one b (the air votes for nothing in a group with blocks)");
         // (V2-4: the mean of the four air children: sky 0 everywhere, block light 5 over four rounded)
         assert_eq!(voxel::sky_light(r), 0);
         assert_eq!(voxel::block_light(r), 1);
+        // lod-colours: the air above votes for nothing when the group holds a block: 1 stone of biome 3 and seven air voxels of biome 7 are biome 3
+        let g = grp([a, AIR, AIR, AIR], [pack(0, 7, 0xF0), pack(0, 7, 0xF0), pack(0, 7, 0xF0), pack(0, 7, 0xF0)]);
+        assert_eq!(voxel::biome(reduce_group(&g, &t)), 3, "the block's biome, not the air's");
         // an air group keeps light and biome
         let air = pack(0, 9, 0xF0);
         let r = reduce_group(&[air; 8], &t);
