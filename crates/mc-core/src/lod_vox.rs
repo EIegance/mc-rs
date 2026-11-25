@@ -75,6 +75,16 @@ pub fn class_table() -> &'static ClassTable {
             if shape != Shape::None && t.class(mc_lod::voxel::pack(id << 4, 0, 0)) == Class::Opaque {
                 t.set_shape(id, shape);
             }
+            // (LOD-RAILS: the fences and walls get rails toward their connected neighbours at the near levels; a fence connects to a full opaque cube and to a fence gate)
+            if let Some(b) = block::by_id(id as i32) {
+                if matches!(b.render_type, 11 | 32) && !b.solid_render {
+                    t.set_thin(id, true);
+                }
+                // (vanilla `canConnectFenceTo`: an opaque material that renders as a normal block, not a pumpkin; the gate by id)
+                if (b.solid_render && !matches!(b.material, Material::Pumpkin | Material::Lava)) || b.class == "FenceGateBlock" {
+                    t.set_link(id, true);
+                }
+            }
             // (LK-6: the plants drawn as crossed squares get cards at level 0)
             if block::by_id(id as i32).is_some_and(|b| !b.solid_render && matches!(b.render_type, 1 | 6)) && t.class(mc_lod::voxel::pack(id << 4, 0, 0)) == Class::Plant {
                 t.set_card(id, true);
@@ -395,6 +405,26 @@ mod tests {
         assert_eq!(c(TALLGRASS), Class::Plant);
         assert_eq!(c(TORCH), Class::Plant);
         assert_eq!(c(78), Class::Opaque, "snow layer");
+    }
+
+    /// LOD-RAILS: the fences and the wall are thin posts; a fence connects to full cubes and fence gates, not to glass, other fences, plants or air.
+    #[test]
+    fn fences_and_walls_are_thin_and_cubes_and_gates_are_what_they_link_to() {
+        let t = class_table();
+        let st = |id: i32| voxel::pack((id << 4) as u16, 0, 0);
+        for thin in [85, 113, 139] {
+            assert!(t.is_thin(st(thin)), "block {thin}");
+            assert_eq!(t.class(st(thin)), Class::Translucent, "block {thin} keeps its class");
+        }
+        assert!(!t.is_thin(st(1)) && !t.is_thin(st(GLASS)) && !t.is_thin(0));
+        for linked in [1, 4, 5, 107] {
+            assert!(t.connects(st(85), st(linked)), "block {linked}");
+        }
+        assert!(t.connects(st(85), st(85)) && t.connects(st(139), st(139)));
+        for not in [GLASS, 113, 139, 44, 10, 31, 18, 86, 78] {
+            assert!(!t.connects(st(85), st(not)), "block {not}");
+        }
+        assert!(!t.connects(st(85), 0));
     }
 
     /// LOD-SHAPES: the half slabs and the stairs of the registry (vanilla's and the backports') are shaped opaque ground; the double slabs, panes and the rest are not.
