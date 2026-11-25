@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 /// Seconds between two draft writes while something is modified.
 pub const INTERVAL: f64 = 30.0;
 /// The pack id the pages' content is stored under in `pages.mcsp`.
-pub const PAGES_ID: &str = "studio-draft";
+pub const PAGES_ID: &str = "studio_draft";
 
 const FILE: &str = "draft.json";
 const PAGES: &str = "pages.mcsp";
