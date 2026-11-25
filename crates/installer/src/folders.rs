@@ -57,11 +57,11 @@ pub fn locations(os: &dyn Os, drives: &[Drive]) -> Vec<Location> {
     v
 }
 
-/// What Browse... picked becomes the install folder: a new `Minecraft 1.6.4 RS` folder inside it, unless it is already named so, empty, or an install.
+/// What Browse... picked becomes the install folder: a new `Minecraft 1.6.4 RS` folder inside it, unless it is already named so, empty, an install, or the kept data of an earlier uninstall.
 pub fn browse_target(picked: &Path) -> PathBuf {
     let named = picked.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(NAME));
     let empty = std::fs::read_dir(picked).map(|mut rd| rd.next().is_none()).unwrap_or(false);
-    if named || empty || picked.join(INSTALL_INFO).is_file() {
+    if named || empty || picked.join(INSTALL_INFO).is_file() || is_kept_data_folder(picked) {
         picked.to_path_buf()
     } else {
         picked.join(NAME)
@@ -99,6 +99,37 @@ pub fn is_failed_first_install(dir: &Path) -> bool {
     any
 }
 
+/// Whether `dir` is what our own uninstall leaves when the user keeps the data (the default): only the `data` folder (and the odd leftover of the setup),
+/// and that folder holds something the launcher made (installer audit 2026-11-25, M1). A new setup may install into it again and the worlds, settings and
+/// screenshots are simply there. A folder with anything else in it, or a `data` folder of something else, is not recognised.
+pub fn is_kept_data_folder(dir: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else { return false };
+    let mut has_data = false;
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+        let Ok(ft) = e.file_type() else { return false };
+        let ok = match name.as_str() {
+            n if n == DATA_DIR => {
+                has_data = ft.is_dir() && !ft.is_symlink() && holds_launcher_data(&e.path());
+                has_data
+            }
+            n if n == STAGING_DIR => ft.is_dir(),
+            "uninstall.exe" | "uninstall.exe.part" | "update-apply.log" | "launcher-update.log" | "elevated-update-error.txt" => ft.is_file(),
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    has_data
+}
+
+/// Whether a `data` folder has at least one of the things the launcher and the game keep there.
+fn holds_launcher_data(data: &Path) -> bool {
+    const KNOWN: [&str; 9] = ["launcher.json", "profiles.json", "profiles", "client-rust", "server-rust", "servers", "backups", "resourcepacks", "run"];
+    std::fs::read_dir(data).is_ok_and(|rd| rd.flatten().any(|e| KNOWN.iter().any(|k| e.file_name().to_string_lossy().eq_ignore_ascii_case(k))))
+}
+
 /// Checks a folder before installing `need` bytes there. Err = the reason, shown to the user.
 pub fn check_folder(dir: &Path, need: u64, drives: &[Drive]) -> Result<(), String> {
     if drive_letter(dir).is_none() && !dir.is_absolute() {
@@ -110,7 +141,7 @@ pub fn check_folder(dir: &Path, need: u64, drives: &[Drive]) -> Result<(), Strin
     if dir.is_file() {
         return Err("That path is a file.".into());
     }
-    if dir.is_dir() && !dir.join(INSTALL_INFO).is_file() && !is_failed_first_install(dir) {
+    if dir.is_dir() && !dir.join(INSTALL_INFO).is_file() && !is_failed_first_install(dir) && !is_kept_data_folder(dir) {
         let empty = std::fs::read_dir(dir).map(|mut rd| rd.next().is_none()).unwrap_or(false);
         if !empty {
             return Err("That folder already has files in it and is not an installation of this program. Pick an empty or new folder.".into());
@@ -235,6 +266,29 @@ mod tests {
         let empty = t.path().join("empty");
         std::fs::create_dir_all(&empty).unwrap();
         assert!(!is_failed_first_install(&empty) && check_folder(&empty, 1, &[]).is_ok());
+    }
+
+    #[test]
+    fn a_folder_with_only_the_kept_data_of_an_earlier_uninstall_is_accepted_but_other_folders_are_not() {
+        let t = tempfile::tempdir().unwrap();
+        let kept = t.path().join("kept");
+        std::fs::create_dir_all(kept.join("data/client-rust/saves/W")).unwrap();
+        std::fs::write(kept.join("data/client-rust/saves/W/level.dat"), b"world").unwrap();
+        std::fs::write(kept.join("data/launcher.json"), b"{}").unwrap();
+        assert!(is_kept_data_folder(&kept));
+        assert!(check_folder(&kept, 1, &[]).is_ok(), "setup installs into the folder an uninstall kept the data in");
+        assert_eq!(browse_target(&kept), kept, "browsing to it reuses it");
+        // setup leftovers next to the data are fine
+        std::fs::write(kept.join("uninstall.exe"), b"MZ").unwrap();
+        assert!(is_kept_data_folder(&kept));
+        // a user's own file, or a data folder of something else, is foreign
+        std::fs::write(kept.join("notes.txt"), b"x").unwrap();
+        assert!(!is_kept_data_folder(&kept) && check_folder(&kept, 1, &[]).unwrap_err().contains("already has files"));
+        let other = t.path().join("other");
+        std::fs::create_dir_all(other.join("data")).unwrap();
+        std::fs::write(other.join("data/export.csv"), b"x").unwrap();
+        assert!(!is_kept_data_folder(&other) && check_folder(&other, 1, &[]).is_err());
+        assert!(!is_kept_data_folder(&t.path().join("missing")));
     }
 
     #[test]

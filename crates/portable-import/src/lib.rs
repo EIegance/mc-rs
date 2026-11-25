@@ -1,7 +1,8 @@
 //! INST-5: bringing the data of an old portable install (the personal zip, unpacked somewhere) into the new install's `data\` folder.
 //! [`find_portable_installs`] looks in the usual places (drive roots, Downloads, Desktop, the build folders of the project) or the user points at
 //! one; [`describe`] lists what would be copied, with sizes, for the user to confirm; [`copy`] copies it. The old folder is only ever read, and a
-//! file that already exists in the new data folder is never overwritten (the one exception is the setup's own first-start `launcher.json`).
+//! file that already exists in the new data folder is never overwritten (the one exception is the setup's own first-start `launcher.json`); a world whose
+//! name is taken is imported under a new name ("World (imported)"), never merged into the existing one.
 
 use mc_update::suite::INSTALL_INFO;
 use std::path::{Component, Path, PathBuf};
@@ -200,6 +201,8 @@ pub struct CopyReport {
     /// Links and other things that are not plain files or folders.
     pub skipped_other: usize,
     pub failed: Vec<String>,
+    /// Worlds whose name was already taken in the new install: (name in the old install, name they were imported as). Never merged, never overwritten.
+    pub renamed_worlds: Vec<(String, String)>,
 }
 
 fn safe_rel(rel: &Path) -> bool {
@@ -217,10 +220,79 @@ pub fn copy(items: &[Item], data: &Path, cancel: &AtomicBool, on_progress: &mut 
                 rep.failed.push(format!("{}: unsafe destination", rel.display()));
                 continue;
             }
-            copy_tree(src, &data.join(rel), rel, cancel, &mut rep, &mut done, total, on_progress);
+            if rel == Path::new("client-rust").join("saves") && std::fs::symlink_metadata(src).is_ok_and(|m| m.is_dir()) {
+                copy_worlds(src, &data.join(rel), cancel, &mut rep, &mut done, total, on_progress);
+            } else {
+                copy_tree(src, &data.join(rel), rel, cancel, &mut rep, &mut done, total, on_progress);
+            }
         }
     }
     rep
+}
+
+/// The first of `name`, `name (imported)`, `name (imported 2)`, ... that is not in `saves` yet.
+fn free_world_name(saves: &Path, name: &str) -> String {
+    let taken = |n: &str| std::fs::symlink_metadata(saves.join(n)).is_ok();
+    if !taken(name) {
+        return name.to_string();
+    }
+    let first = format!("{name} (imported)");
+    if !taken(&first) {
+        return first;
+    }
+    (2u32..).map(|i| format!("{name} (imported {i})")).find(|n| !taken(n)).unwrap_or(first)
+}
+
+/// Copies each world of an old `saves` folder as a unit: into a temporary folder first, renamed into place when complete, so a world is never a mix of
+/// two worlds (files of one merged into the other) or a half copy. A name already taken in the new install gets "(imported)" added; nothing is overwritten.
+fn copy_worlds(src: &Path, saves: &Path, cancel: &AtomicBool, rep: &mut CopyReport, done: &mut u64, total: u64, on_progress: &mut dyn FnMut(u64, u64)) {
+    if let Err(e) = std::fs::create_dir_all(saves) {
+        rep.failed.push(format!("{}: {e}", saves.display()));
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(src) else {
+        rep.failed.push(format!("{}: cannot be read", src.display()));
+        return;
+    };
+    let mut names: Vec<_> = rd.flatten().map(|e| e.file_name()).collect();
+    names.sort();
+    for n in names {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let from = src.join(&n);
+        let Ok(md) = std::fs::symlink_metadata(&from) else { continue };
+        let name = n.to_string_lossy().into_owned();
+        if !md.is_dir() {
+            // (a stray file in saves: copied if free, never overwritten)
+            let rel = Path::new("client-rust").join("saves").join(&n);
+            copy_tree(&from, &saves.join(&n), &rel, cancel, rep, done, total, on_progress);
+            continue;
+        }
+        let target = free_world_name(saves, &name);
+        let tmp = saves.join(format!("{target}.importing"));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (files_before, bytes_before, failed_before) = (rep.files_copied, rep.bytes_copied, rep.failed.len());
+        copy_tree(&from, &tmp, &Path::new("client-rust").join("saves").join(&n), cancel, rep, done, total, on_progress);
+        if cancel.load(Ordering::Relaxed) || rep.failed.len() > failed_before {
+            // (an incomplete world is not left behind as a real one)
+            let _ = std::fs::remove_dir_all(&tmp);
+            rep.files_copied = files_before;
+            rep.bytes_copied = bytes_before;
+            continue;
+        }
+        match std::fs::rename(&tmp, saves.join(&target)) {
+            Ok(()) => {
+                if target != name {
+                    rep.renamed_worlds.push((name, target));
+                }
+            }
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&tmp);
+                rep.failed.push(format!("{}: {e}", from.display()));
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -379,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn existing_files_and_worlds_in_the_new_data_folder_are_never_overwritten() {
+    fn existing_files_in_the_new_data_folder_are_never_overwritten_and_a_clashing_world_is_imported_under_a_new_name() {
         let t = tempfile::tempdir().unwrap();
         let old = t.path().join("old");
         portable(&old);
@@ -387,10 +459,41 @@ mod tests {
         w(&data.join("client-rust/saves/World1/level.dat"), b"NEWER");
         w(&data.join("launcher.json"), b"{\"build\":\"Rust\",\"mine\":true}");
         let rep = copy(&describe(&old).items, &data, &AtomicBool::new(false), &mut |_, _| {});
-        assert_eq!(std::fs::read(data.join("client-rust/saves/World1/level.dat")).unwrap(), b"NEWER");
+        assert!(rep.failed.is_empty(), "{:?}", rep.failed);
+        let saves = data.join("client-rust/saves");
+        assert_eq!(std::fs::read(saves.join("World1/level.dat")).unwrap(), b"NEWER");
+        assert!(!saves.join("World1/region").exists(), "the existing world gets nothing from the old one");
+        assert_eq!(std::fs::read(saves.join("World1 (imported)/level.dat")).unwrap(), b"level1");
+        assert_eq!(std::fs::read(saves.join("World1 (imported)/region/r.0.0.mca")).unwrap().len(), 100);
+        assert_eq!(rep.renamed_worlds, vec![("World1".to_string(), "World1 (imported)".to_string())]);
         assert_eq!(std::fs::read(data.join("launcher.json")).unwrap(), b"{\"build\":\"Rust\",\"mine\":true}");
-        assert!(rep.skipped_existing >= 2);
-        assert_eq!(std::fs::read(data.join("client-rust/saves/World1/region/r.0.0.mca")).unwrap().len(), 100, "the missing files of a world still arrive");
+        assert!(rep.skipped_existing >= 1);
+        assert!(!std::fs::read_dir(&saves).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".importing")), "no temp folder is left");
+    }
+
+    #[test]
+    fn two_old_folders_with_a_world_of_the_same_name_become_two_worlds_not_one_mixed_world() {
+        let t = tempfile::tempdir().unwrap();
+        let old = t.path().join("old");
+        w(&old.join("mc-launcher.exe"), b"MZ");
+        // the launcher's run folder and play.bat's game folder both have "New World", with different level.dat and different region files
+        w(&old.join("run/client-rust/saves/New World/level.dat"), b"seedA");
+        w(&old.join("run/client-rust/saves/New World/region/r.0.0.mca"), b"A00");
+        w(&old.join("game/saves/New World/level.dat"), b"seedB");
+        w(&old.join("game/saves/New World/region/r.0.0.mca"), b"B00");
+        w(&old.join("game/saves/New World/region/r.1.0.mca"), b"B10");
+        let data = t.path().join("data");
+        let rep = copy(&describe(&old).items, &data, &AtomicBool::new(false), &mut |_, _| {});
+        assert!(rep.failed.is_empty(), "{:?}", rep.failed);
+        let saves = data.join("client-rust/saves");
+        assert_eq!(std::fs::read(saves.join("New World/level.dat")).unwrap(), b"seedA");
+        assert_eq!(std::fs::read(saves.join("New World/region/r.0.0.mca")).unwrap(), b"A00");
+        assert!(!saves.join("New World/region/r.1.0.mca").exists(), "nothing of the other world is mixed in");
+        assert_eq!(std::fs::read(saves.join("New World (imported)/level.dat")).unwrap(), b"seedB");
+        assert_eq!(std::fs::read(saves.join("New World (imported)/region/r.0.0.mca")).unwrap(), b"B00");
+        assert_eq!(std::fs::read(saves.join("New World (imported)/region/r.1.0.mca")).unwrap(), b"B10");
+        // a third clash gets the next free name
+        assert_eq!(free_world_name(&saves, "New World"), "New World (imported 2)");
     }
 
     #[test]
