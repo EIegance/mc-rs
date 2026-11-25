@@ -46,7 +46,8 @@ pub fn read_existing_retry(path: &Path, tries: u32, pause: std::time::Duration) 
     loop {
         match std::fs::read(path) {
             Ok(b) => return Ok(Some(b)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            // (a path below a plain file cannot exist either)
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(None),
             Err(e) if attempt >= tries.max(1) => return Err(e),
             Err(_) => {
                 attempt += 1;
