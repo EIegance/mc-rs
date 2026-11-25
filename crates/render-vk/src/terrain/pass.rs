@@ -956,11 +956,12 @@ mod tests {
         let mut book = Book::new();
         let key = (1, 2, 3);
         let counts = [Some(8), Some(8)];
-        let first = book.insert(key, 0, counts, [LayerShape::default(); 2], book.first_drawn_for(key, 10.0), 1);
-        let remesh = book.insert(key, 0, counts, [LayerShape::default(); 2], book.first_drawn_for(key, 500.0), 2);
-        let fresh = book.insert((9, 9, 9), 0, counts, [LayerShape::default(); 2], book.first_drawn_for((9, 9, 9), 900.0), 3);
-        for (slot, now) in [(first.slot, 10.0), (remesh.slot, 500.0), (fresh.slot, 900.0)] {
-            let fd = book.section(slot).unwrap().first_drawn;
+        let mut seen = Vec::new();
+        for (k, now) in [(key, 10.0), (key, 500.0), ((9, 9, 9), 900.0)] {
+            let ins = book.insert(k, 0, counts, [LayerShape::default(); 2], book.first_drawn_for(k, now), 1);
+            seen.push((book.section(ins.slot).unwrap().first_drawn, now));
+        }
+        for (fd, now) in seen {
             for dt in [0.0, 0.05, 0.3] {
                 assert_eq!(fade_amount(now + dt, fd, secs), 1.0, "no fade at {now} + {dt}");
             }
