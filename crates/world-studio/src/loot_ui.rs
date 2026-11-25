@@ -188,6 +188,14 @@ impl LootPage {
         self.base_fp = self.fingerprint();
     }
 
+    /// A page restored from the recovery draft: what it holds is not in any file, so it stays modified (a page with nothing on it stays clean).
+    pub fn mark_unsaved(&mut self) {
+        let fp = self.fingerprint();
+        if fp != 0 {
+            self.base_fp = fp.wrapping_add(1);
+        }
+    }
+
     /// Takes back what [`Self::add_imported`] added.
     pub fn remove_imported(&mut self, added: &[(String, LootTable)]) {
         self.items.retain(|i| !added.iter().any(|(n, t)| *n == i.name && *t == i.table));

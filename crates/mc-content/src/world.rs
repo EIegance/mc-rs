@@ -88,6 +88,26 @@ fn io<T>(path: &Path, r: std::io::Result<T>) -> Result<T, String> {
     r.map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// A move of packs that was cut short (a crash, a locked file) leaves `<pack>.moving` files, which no list sees: give each its name back (a
+/// number bumped when the name is taken by another pack) so the world does not run without that content.
+fn recover_moving(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut moving: Vec<String> = rd.flatten().filter(|e| e.path().is_file()).filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".moving")).map(str::to_string)).collect();
+    moving.sort();
+    for name in moving {
+        let from = dir.join(format!("{name}.moving"));
+        let mut target = name.clone();
+        let mut n = name.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<u32>().unwrap_or(10);
+        while dir.join(&target).exists() && n < 99 {
+            n += 1;
+            target = format!("{n:02}-{}", rest_of(&name));
+        }
+        if !dir.join(&target).exists() {
+            let _ = std::fs::rename(&from, dir.join(&target));
+        }
+    }
+}
+
 /// The pack files of a folder: `*.mcsp` and `*.mcwg`, by name.
 fn pack_files(dir: &Path) -> Vec<String> {
     let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
@@ -111,6 +131,7 @@ pub fn open(world: &Path) -> Result<Option<WorldContent>, String> {
     if !root.is_dir() {
         return Ok(None);
     }
+    recover_moving(&packs_dir(world));
     let lock_file = lock_path(world);
     let old_lock = match std::fs::read_to_string(&lock_file) {
         Ok(text) => Some(Lock::parse(&text)?),
@@ -289,7 +310,7 @@ fn write_text(path: &Path, text: &str) -> Result<(), String> {
         io(parent, std::fs::create_dir_all(parent))?;
     }
     let tmp = path.with_extension("tmp");
-    io(&tmp, std::fs::write(&tmp, text))?;
+    io(&tmp, mc_worldgen_config::pack::write_synced(&tmp, text.as_bytes()))?;
     io(path, std::fs::rename(&tmp, path))
 }
 
@@ -449,12 +470,30 @@ pub fn move_pack(world: &Path, file: &str, delta: i32) -> Result<(), String> {
     backup(world, "order")?;
     let dir = packs_dir(world);
     let renamed: Vec<(String, String)> = order.iter().enumerate().map(|(i, f)| (f.clone(), format!("{:02}-{}", (i + 1) * 10, rest_of(f)))).collect();
-    // via temporary names, so two files never meet on one name
-    for (old, _) in &renamed {
-        io(&dir, std::fs::rename(dir.join(old), dir.join(format!("{old}.moving"))))?;
-    }
-    for (old, new) in &renamed {
-        io(&dir, std::fs::rename(dir.join(format!("{old}.moving")), dir.join(new)))?;
+    // via temporary names, so two files never meet on one name; a failure in between puts every file back (S4: a half-done move left packs
+    // under `.moving`, which no list sees, and the world ran without them)
+    let mut at_moving: Vec<&(String, String)> = Vec::new();
+    let mut at_new: Vec<&(String, String)> = Vec::new();
+    let result = (|| -> Result<(), String> {
+        for p in &renamed {
+            io(&dir, std::fs::rename(dir.join(&p.0), dir.join(format!("{}.moving", p.0))))?;
+            at_moving.push(p);
+        }
+        for p in &renamed {
+            io(&dir, std::fs::rename(dir.join(format!("{}.moving", p.0)), dir.join(&p.1)))?;
+            at_moving.retain(|q| q.0 != p.0);
+            at_new.push(p);
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        for p in at_new.iter().rev() {
+            let _ = std::fs::rename(dir.join(&p.1), dir.join(&p.0));
+        }
+        for p in at_moving.iter().rev() {
+            let _ = std::fs::rename(dir.join(format!("{}.moving", p.0)), dir.join(&p.0));
+        }
+        return Err(format!("{e} (the packs were put back in their old order)"));
     }
     // the lock records follow the names
     let mut lock = c.lock.clone();
