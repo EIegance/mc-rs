@@ -29,6 +29,8 @@ pub const RETRY_AFTER: Duration = Duration::from_secs(60);
 /// The most rows of a player's list the client keeps (the server sends at most this many).
 pub const MAX_MY_ROWS_TOTAL: usize = 1000;
 /// A `.part` file nobody touched for this long is deleted.
+/// The most files one connection waits for at once (audit 1124 S4).
+pub const MAX_WANTS: usize = 256;
 const PART_MAX_AGE: Duration = Duration::from_secs(3 * 24 * 3600);
 /// A temporary file of a cache write that a crash interrupted is deleted once it is this old (A3, audit 1122: a newer one may be another game's write).
 const TMP_MAX_AGE: Duration = Duration::from_secs(3600);
@@ -201,6 +203,9 @@ impl ArtCache {
             if name.ends_with(".part") {
                 if now.duration_since(mtime).is_ok_and(|age| age > PART_MAX_AGE) {
                     let _ = std::fs::remove_file(&path);
+                } else {
+                    // (audit 1124 S4: partial files stayed outside the cap, a server could fill the disk with the first bytes of random hashes)
+                    files.push((mtime, md.len(), path));
                 }
                 continue;
             }
@@ -378,6 +383,11 @@ impl ArtClient {
         }
         if self.cache.check(&hash, kind) {
             self.events.push_back(ArtEvent::Ready { hash, kind });
+            return;
+        }
+        if self.wants.len() >= MAX_WANTS {
+            // (audit 1124 S4: a server naming endless hashes; the game shows the fallback for this one)
+            self.events.push_back(ArtEvent::Missing(hash));
             return;
         }
         if let Some(why) = self.gone.get(&hash) {
@@ -780,6 +790,36 @@ mod tests {
         std::fs::write(t.0.join(format!("{}.{}", ch::hex(&oh), Kind::Disc.ext())), b"wrong").unwrap();
         c.want(oh, Kind::Disc);
         assert!(c.take_events().is_empty() && c.is_wanted(&oh));
+    }
+
+    /// Audit 1124 S4: partial downloads count toward the cache cap, and a server cannot make the client wait for endless hashes.
+    #[test]
+    fn partial_files_count_toward_the_cache_cap_and_the_wants_are_bounded() {
+        let t = Tmp::new();
+        std::fs::create_dir_all(&t.0).unwrap();
+        let cache = ArtCache::new(&t.0, 5000);
+        let mk = |name: &str, len: usize, secs: u64| {
+            let p = t.0.join(name);
+            std::fs::write(&p, vec![1u8; len]).unwrap();
+            let f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
+            f.set_modified(SystemTime::now() - Duration::from_secs(secs)).unwrap();
+            p
+        };
+        let a = mk(&format!("{}.part", ch::hex(&ch::sha256(b"a"))), 3000, 300);
+        let b = mk(&format!("{}.part", ch::hex(&ch::sha256(b"b"))), 3000, 200);
+        let c = mk(&format!("{}.png", ch::hex(&ch::sha256(b"c"))), 3000, 100);
+        cache.evict(None);
+        assert!(!a.exists() && !b.exists() && c.exists(), "the oldest parts went first: {} {} {}", a.exists(), b.exists(), c.exists());
+
+        let t2 = Tmp::new();
+        let mut cl = client(&t2);
+        for i in 0..MAX_WANTS + 10 {
+            cl.want(ch::sha256(&(i as u32).to_le_bytes()), Kind::Painting);
+        }
+        let evs = cl.take_events();
+        assert_eq!(evs.len(), 10, "the wants past the limit get the fallback");
+        assert!(evs.iter().all(|e| matches!(e, ArtEvent::Missing(_))));
+        assert_eq!(wants_of(&cl.poll()).len(), MAX_WANTS);
     }
 
     #[test]

@@ -219,6 +219,30 @@ pub fn prune_older_than(root: &Path, max_age: Duration, now: SystemTime) -> Vec<
     gone
 }
 
+/// The client-built cache folders (`client-built-<world>`) one server may keep next to each other (audit 1124 S6: a server sending a new world id at every join made
+/// a fresh folder, each up to the cache size).
+pub const KEYED_FOLDERS_PER_SERVER: usize = 4;
+
+/// Deletes the least recently used `client-built-*` folders of the server folder `server_dir` (`<root>/<server>`) beyond `keep` of them; `current` (the folder
+/// being opened) and a folder a running game holds the lock of stay. Returns the entries removed.
+pub fn trim_keyed_folders(root: &Path, server_dir: &Path, keep: usize, current: &Path) -> Vec<CacheEntry> {
+    let mut gone = Vec::new();
+    let mut kept = 0;
+    // (`list` is most recently used first)
+    for e in list(root).into_iter().filter(|e| e.path.parent() == Some(server_dir) && e.world.starts_with("client-built-")) {
+        if e.path == current || kept < keep {
+            kept += 1;
+            continue;
+        }
+        if delete_entry(root, &e).is_ok() {
+            gone.push(e);
+        } else {
+            kept += 1;
+        }
+    }
+    gone
+}
+
 /// The prune age of the launcher setting `lod_cache_prune_days` (0: never).
 pub fn days(d: u32) -> Duration {
     Duration::from_secs(u64::from(d) * 86_400)
@@ -280,6 +304,30 @@ mod tests {
         assert!(!is_locked(&aa.path));
         delete_entry(&root, &aa).unwrap();
         assert!(!aa.path.exists(), "the lock file goes with the folder once it is free");
+    }
+
+    /// Audit 1124 S6: a server that changes its world id at every join keeps at most a few client-built folders; the one in use and a locked one stay.
+    #[test]
+    fn the_keyed_folders_of_one_server_are_trimmed_to_the_newest_few() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = cache_root(dir.path());
+        for i in 0..8u64 {
+            make(&root, "host_25565", &format!("client-built-{i:02}"), 1, Some(10 - i));
+        }
+        make(&root, "host_25565", "other-world", 1, Some(100));
+        make(&root, "elsewhere", "client-built-zz", 1, Some(100));
+        let server = root.join("host_25565");
+        let current = server.join("client-built-00"); // the oldest, but the one being opened
+        let held = try_lock_dir(&server.join("client-built-01")).unwrap();
+        let gone = trim_keyed_folders(&root, &server, 4, &current);
+        assert!(current.is_dir(), "the folder in use stays");
+        assert!(server.join("client-built-01").is_dir(), "a locked folder stays");
+        assert!(server.join("other-world").is_dir() && root.join("elsewhere").join("client-built-zz").is_dir(), "other folders are not touched");
+        for i in [7, 6, 5, 4] {
+            assert!(server.join(format!("client-built-{i:02}")).is_dir(), "{i} is among the newest");
+        }
+        assert_eq!(gone.len(), 2, "{:?}", gone.iter().map(|e| &e.world).collect::<Vec<_>>());
+        drop(held);
     }
 
     #[test]

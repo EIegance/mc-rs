@@ -420,6 +420,10 @@ impl LodClient {
         let world64 = info.world64();
         let root = server_dir.join(format!("client-built-{world64:016x}"));
         mc_core::lod_cache_admin::touch_used(&root);
+        // (audit 1124 S6: a server that changes its world id at every join does not collect a cache folder each time)
+        if let Some(lodcache) = server_dir.parent() {
+            mc_core::lod_cache_admin::trim_keyed_folders(lodcache, server_dir, mc_core::lod_cache_admin::KEYED_FOLDERS_PER_SERVER, &root);
+        }
         (root, false, Some(world64))
     }
 
