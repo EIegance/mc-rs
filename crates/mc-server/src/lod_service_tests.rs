@@ -551,6 +551,31 @@ fn reads_finished_while_the_brake_is_high_are_claimed_and_the_player_keeps_its_s
     assert!(collect_answers(&mut s, &want));
 }
 
+/// Audit S5: the first LOD player of a world does not make the tick thread open the store (an old store is deleted there, a big one scanned): the service is
+/// made on a thread of its own and the Hello is answered when it is there.
+#[test]
+fn the_store_is_opened_off_the_tick_thread() {
+    let tmp = Temp::new("openbg");
+    save_world(&tmp.0, 2);
+    // a store of another format: opening it empties it
+    let old = tmp.0.join("lod");
+    std::fs::create_dir_all(old.join("d0")).unwrap();
+    std::fs::write(old.join("version.txt"), "an older format\n").unwrap();
+    std::fs::write(old.join("d0").join("r.0.0.lod"), b"junk").unwrap();
+    let mut s = stage(&tmp.0, 12, true);
+    say(&mut s, lc::ToServer::Hello { distance_chunks: 12 });
+    tick(&mut s);
+    assert!(s.server.net().lod_svc_none(), "the first tick only started the opening");
+    assert!(!s.server.net().lod_idle(), "and the service is not idle while it opens");
+    let mut caps = false;
+    assert!(tick_until(&mut s, 30, |s| {
+        caps |= lod_sent(s).iter().any(|m| matches!(m, lc::ToClient::Caps { .. }));
+        caps
+    }));
+    assert!(!s.server.net().lod_svc_none());
+    assert!(!old.join("d0").join("r.0.0.lod").exists(), "the old store was emptied");
+}
+
 /// The channel's VERSION must move with the codec FORMAT (the sections go out as the store's own bytes): a peer of another codec
 /// format ignores every message, so it gets (and is sent) no LOD data instead of sections it cannot decode.
 #[test]
