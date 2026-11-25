@@ -360,6 +360,11 @@ impl Net {
                             exists |= bit(sy);
                         }
                     }
+                    // (LOD-HIGH-PENDING: a column whose core reaches the ceiling and whose high band is bare gets an open-sky air section 16 as the
+                    // "nothing above" marker: the client otherwise waits for a band that never comes; `send_band_sections` makes the section)
+                    if window & bit(16) != 0 && exists & bit(16) == 0 && chunk.section_at(256).is_none() && chunk.high_band_bare() {
+                        exists |= bit(16);
+                    }
                 }
                 let to_send = exists & !had;
                 let to_drop = had & !window;
@@ -392,7 +397,12 @@ impl Net {
     pub(crate) fn send_band_sections(&mut self, world: &mut World, idx: usize, col: (i32, i32), list: &[i32]) {
         let tick = self.ticks;
         let Some(chunk) = world.chunk(col.0, col.1) else { return };
-        let secs: Vec<(i32, &mc_core::chunk::Section)> = list.iter().filter_map(|&sy| chunk.section_at(sy << 4).map(|s| (sy, s))).collect();
+        let mut secs: Vec<(i32, &mc_core::chunk::Section)> = list.iter().filter_map(|&sy| chunk.section_at(sy << 4).map(|s| (sy, s))).collect();
+        // (the "nothing above y 255" marker of a bare high band, see the window pass)
+        let marker = (list.contains(&16) && chunk.section_at(256).is_none() && chunk.high_band_bare()).then(|| mc_core::chunk_bands::new_band_section(16, world.has_sky_light));
+        if let Some(m) = &marker {
+            secs.push((16, m));
+        }
         if secs.is_empty() {
             return;
         }

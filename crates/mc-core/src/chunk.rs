@@ -1078,10 +1078,22 @@ impl Chunk {
     /// LOD-HIGH-PENDING: is a high band expected for this column and not here yet? True in a world with bands when no high section is in memory
     /// (not even a light-only one: the server sends those only where its window passed) and the core's top layer (y 255) holds a block: terrain
     /// that reaches the core's ceiling goes on above it. A column whose terrain ends under y 255 has nothing coming, so nothing is waited for.
-    /// (A plateau exactly at y 255 with an empty band over it keeps waiting: the LOD stays under the real terrain there, which only costs a draw.)
+    /// (A plateau exactly at y 255 with an empty band over it would wait for ever: the server sends it an empty open-sky section as the
+    /// "nothing above" marker, see [`Chunk::high_band_bare`].)
     pub fn high_band_expected(&self) -> bool {
         let Some(ext) = self.ext.as_ref() else { return false };
         if ext.sections().any(|(sy, _)| sy >= 16) {
+            return false;
+        }
+        (0..16).any(|x| (0..16).any(|z| self.get_block(x, 255, z) != 0))
+    }
+
+    /// Server side of LOD-HIGH-PENDING: the core's top layer (y 255) holds a block and the high band holds nothing a client would be sent (no
+    /// section with blocks or light). Such a column (a plateau at the ceiling) has no high band coming, so the server sends the client an open-sky
+    /// air section at 256 as the "nothing above" marker (`proto2_net`); without it the client waits for the band for ever.
+    pub fn high_band_bare(&self) -> bool {
+        let Some(ext) = self.ext.as_ref() else { return false };
+        if ext.sections().any(|(sy, s)| sy >= 16 && (!s.is_empty() || s.carries_light(sy))) {
             return false;
         }
         (0..16).any(|x| (0..16).any(|z| self.get_block(x, 255, z) != 0))
@@ -2086,6 +2098,35 @@ mod tests {
         c.set_block(1, 300, 2, 1, 0, true);
         c.refresh_high_pending();
         assert!(!c.high_pending, "the high band arrived: cleared");
+    }
+
+    /// AUDIT-0721 (3): a plateau exactly at y 255 has nothing a window pass would send (an open-sky air section carries no light), so the client waits
+    /// for ever; `high_band_bare` is the server's test for "send the marker".
+    #[test]
+    fn a_plateau_at_the_ceiling_is_bare_and_the_marker_section_ends_the_wait() {
+        let mut c = Chunk::empty(0, 0);
+        c.adopt_bounds(WorldBounds::TALL);
+        assert!(!c.high_band_bare(), "no terrain at the ceiling");
+        c.set_block(1, 255, 2, 1, 0, true);
+        assert!(c.high_band_bare());
+        let marker = crate::chunk_bands::new_band_section(16, true);
+        assert!(marker.is_empty() && !marker.carries_light(16), "the marker is a section no window pass would send by itself");
+        // the client's side: with the marker in, nothing is expected any more
+        c.refresh_high_pending();
+        assert!(c.high_pending);
+        c.ext.as_mut().unwrap().insert_generated(16, marker);
+        c.refresh_high_pending();
+        assert!(!c.high_pending);
+        // a section with blocks (or light) up there is the normal path: not bare
+        let mut peak = Chunk::empty(1, 0);
+        peak.adopt_bounds(WorldBounds::TALL);
+        peak.set_block(1, 255, 2, 1, 0, true);
+        peak.set_block(1, 300, 2, 1, 0, true);
+        assert!(!peak.high_band_bare());
+        // a vanilla chunk has no bands
+        let mut v = Chunk::empty(2, 0);
+        v.set_block(1, 255, 2, 1, 0, true);
+        assert!(!v.high_band_bare());
     }
 
     /// Slice M0 (`MC_MEMSTAT`): the byte account of a section: the block array and the dense nibble arrays, nothing for the uniform ones.

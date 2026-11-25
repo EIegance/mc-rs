@@ -404,7 +404,7 @@ impl ExtBands {
 }
 
 /// A section the bands create when a block is first written there: air; sky light is full above the core band (open sky) and zero below.
-fn new_band_section(sy: i32, has_sky_light: bool) -> Section {
+pub fn new_band_section(sy: i32, has_sky_light: bool) -> Section {
     let mut s = Section::new(sy << 4, has_sky_light);
     if has_sky_light && sy >= 16 {
         if let Some(sky) = s.sky_light.as_mut() {
