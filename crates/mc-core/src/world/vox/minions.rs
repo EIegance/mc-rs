@@ -109,8 +109,6 @@ pub struct Minion {
 #[derive(Clone, Debug, Default)]
 pub struct MinionRt {
     pub live: HashMap<u64, Minion>,
-    /// The world time each cleric (by UUID: a chunk that unloads and loads again gives the cleric a new entity id, not a new cooldown; audit 1124 S4) may cast again.
-    pub cd: HashMap<(i64, i64), i64>,
     /// The world time each casting cleric (entity id) is done.
     pub casting: HashMap<u64, i64>,
 }
@@ -160,7 +158,8 @@ impl World {
         }
         let now = self.time;
         let until = self.vox.as_ref().and_then(|v| v.rt.minions.casting.get(&e.id).copied());
-        let ready = self.vox.as_ref().is_some_and(|v| v.rt.minions.cd.get(&e.uuid).is_none_or(|&t| now >= t));
+        // (the cooldown is the cleric's own saved `summon_cd`: a chunk that unloads or a world that reloads keeps it; audit 1124 S4)
+        let ready = ax.vil.vox.as_ref().is_some_and(|v| now >= v.summon_cd);
         if until.is_none() && !ready {
             if casting {
                 self.vox_cast_end(e, ax);
@@ -186,9 +185,7 @@ impl World {
                 self.vox_cast_end(e, ax);
                 let kinds = mix(&sc.threat);
                 self.vox_conjure(e, &sc, &kinds);
-                if let Some(v) = self.vox.as_mut() {
-                    v.rt.minions.cd.insert(e.uuid, now + COOLDOWN);
-                }
+                super::schedule::vox_mut(ax).summon_cd = now + COOLDOWN;
             }
         }
     }
@@ -351,11 +348,9 @@ impl World {
             return;
         }
         if now % 200 == 0 {
-            // (a cleric that died or went with its chunk keeps no cooldown or cast)
+            // (a cleric that died or went with its chunk keeps no cast; its cooldown is saved with it)
             let map = &self.entity_map;
             if let Some(v) = self.vox.as_mut() {
-                // (a cooldown runs out by the clock, not with the cleric's chunk)
-                v.rt.minions.cd.retain(|_, t| *t > now);
                 v.rt.minions.casting.retain(|id, _| map.contains_key(id));
             }
         }

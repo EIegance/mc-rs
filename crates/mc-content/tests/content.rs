@@ -478,3 +478,22 @@ fn the_client_pack_cache_is_capped_and_evicts_the_oldest_files_first() {
     assert!(fresh.exists());
     assert!(!old[4].exists());
 }
+
+/// Audit leftovers 1125 (S3 of 1124): a server that offers over and over is read only so often; a join and a few publishes are never held back, and the
+/// window frees the slots again.
+#[test]
+fn the_client_reads_only_so_many_offers_a_minute() {
+    use mc_content::wire::{OfferLimiter, MAX_OFFERS_PER_WINDOW, OFFER_WINDOW};
+    use std::time::{Duration, Instant};
+    let t0 = Instant::now();
+    let mut l = OfferLimiter::default();
+    for i in 0..MAX_OFFERS_PER_WINDOW {
+        assert!(l.allow(t0 + Duration::from_millis(i as u64 * 10)), "offer {i} (a join and its live publishes) is read");
+    }
+    assert!(!l.allow(t0 + Duration::from_secs(1)), "the next one in the same minute is ignored");
+    assert!(!l.allow(t0 + OFFER_WINDOW - Duration::from_millis(1)), "still inside the window of the first");
+    assert!(l.allow(t0 + OFFER_WINDOW), "the first one has left the window");
+    assert!(l.allow(t0 + OFFER_WINDOW + Duration::from_millis(100)), "and so have the ones after it");
+    // a clock that went backwards never panics
+    let _ = l.allow(t0);
+}

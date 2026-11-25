@@ -369,6 +369,8 @@ pub struct Remote {
     pub ench_ack: bool,
     /// `MCRS|Content` (ST-3): this join's download of the server's content packs (None until the server offered any).
     content: Option<mc_content::wire::ClientSession>,
+    /// Audit 1124 S3: the cap on how often a server's offer is read.
+    content_offers: mc_content::wire::OfferLimiter,
     /// `MCRS|Art` (CUSTOM-ART A2): this connection's custom art downloads and uploads (the disk cache outlives it). Nothing is sent until the server's `Hello`.
     art: mc_net::art_client::ArtClient,
     /// A server we joined over the network (not the integrated one): its `Hello` decides whether Custom Art content is offered in this game.
@@ -555,6 +557,7 @@ impl Remote {
             vanilla: false,
             ench_ack: true,
             content: None,
+            content_offers: Default::default(),
             art: {
                 crate::custom_disc::new_connection();
                 crate::custom_painting::new_connection();
@@ -1059,6 +1062,9 @@ impl Remote {
                 crate::content_entities::set_packs(&self.content_packs);
                 crate::atmos_client::set_packs(&self.content_packs);
                 self.note(format!("{}: the server offers no packs any more", wire::CHANNEL));
+            }
+            Message::Offer(_) if !self.content_offers.allow(std::time::Instant::now()) => {
+                self.note(format!("{}: an offer ignored (too many in a minute)", wire::CHANNEL));
             }
             Message::Offer(items) => {
                 let mut session = wire::ClientSession::new(content_cache_dir());

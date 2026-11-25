@@ -29,8 +29,11 @@ fn scene() -> (World, u64, u64) {
     (w, g, c)
 }
 
-fn uuid_of(w: &World, id: u64) -> (i64, i64) {
-    w.entity_map[&id].base().uuid
+fn summon_cd(w: &World, id: u64) -> i64 {
+    match w.entity_map.get(&id) {
+        Some(Entity::PathMob(m)) => m.vil.vox.as_ref().map_or(0, |v| v.summon_cd),
+        _ => 0,
+    }
 }
 
 fn minions(w: &World) -> Vec<u64> {
@@ -78,7 +81,7 @@ fn no_minions_without_a_village_fight() {
         run(&mut w, t, 1);
         assert!(minions(&w).is_empty(), "tick {t}");
     }
-    assert!(!w.vox.as_ref().unwrap().rt.minions.cd.contains_key(&uuid_of(&w, c)));
+    assert_eq!(summon_cd(&w, c), 0);
 }
 
 #[test]
@@ -138,7 +141,8 @@ fn a_master_cleric_conjures_spectral_minions_when_guards_fight() {
     // (the cast is 30 ticks and the cleric acts every 10th: not before the cast is over)
     assert!(t0 >= CAST_TICKS, "conjured at {t0}");
     // the cooldown is set from the conjuring
-    let cd = *w.vox.as_ref().unwrap().rt.minions.cd.get(&uuid_of(&w, c)).expect("cooldown");
+    let cd = summon_cd(&w, c);
+    assert_ne!(cd, 0, "cooldown");
     assert!(cd >= t0 + COOLDOWN - 10 && cd <= t0 + COOLDOWN + 10, "cooldown {cd} for a conjuring at {t0}");
     let _ = (g, z);
 }
@@ -311,22 +315,43 @@ fn a_minions_arrow_flies_through_friends_and_stops_at_its_target() {
 }
 
 #[test]
-fn the_books_forget_expired_cooldowns_but_not_a_cleric_that_is_away() {
-    let (mut w, _g, c) = scene();
+fn the_books_forget_the_casts_of_clerics_that_are_gone() {
+    let (mut w, _g, _c) = scene();
     let now = w.time;
-    let uuid = uuid_of(&w, c);
-    let away = (123, 456);
-    {
-        let rt = &mut w.vox.as_mut().unwrap().rt.minions;
-        rt.cd.insert(uuid, now + 5000);
-        rt.cd.insert(away, now + 5000);
-        rt.cd.insert((7, 7), now - 1);
-        rt.casting.insert(987_654, now + 5000);
-    }
+    w.vox.as_mut().unwrap().rt.minions.casting.insert(987_654, now + 5000);
     run(&mut w, 200, 1);
-    let rt = &w.vox.as_ref().unwrap().rt.minions;
-    assert!(rt.cd.contains_key(&away), "a cleric whose chunk is unloaded keeps its cooldown (audit 1124 S4)");
-    assert!(rt.cd.contains_key(&uuid) && !rt.cd.contains_key(&(7, 7)) && !rt.casting.contains_key(&987_654));
+    assert!(!w.vox.as_ref().unwrap().rt.minions.casting.contains_key(&987_654));
+}
+
+/// Audit leftovers 1125 (S4 of 1124): the summoning cooldown is saved with the cleric, so a world reload (the entity written and read back, with a new entity id)
+/// does not give a fresh cast at once.
+#[test]
+fn the_summon_cooldown_survives_a_save_and_a_reload() {
+    use crate::world::vox::nbt::{vox_from_nbt, vox_to_nbt};
+    let (mut w, _g, c) = scene();
+    let until = w.time + COOLDOWN;
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&c) {
+        Arc::make_mut(m.vil.vox.as_mut().unwrap()).summon_cd = until;
+    }
+    let saved = match w.entity_map.get(&c) {
+        Some(Entity::PathMob(m)) => vox_to_nbt(m.vil.vox.as_ref().unwrap()),
+        _ => unreachable!(),
+    };
+    let back = vox_from_nbt(&saved).expect("reads");
+    assert_eq!(back.summon_cd, until, "the cooldown is in the record");
+    // a V6 record (no key) loads ready
+    let mut old = saved.clone();
+    old.remove("Summon");
+    assert_eq!(vox_from_nbt(&old).unwrap().summon_cd, 0);
+    // and a cleric loaded with it does not cast while it runs
+    if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&c) {
+        *Arc::make_mut(m.vil.vox.as_mut().unwrap()) = back;
+    }
+    zombie_at(&mut w, 14.5, 0.5);
+    for t in 0..400 {
+        run(&mut w, t, 1);
+        assert!(minions(&w).is_empty(), "tick {t}: the cooldown has not run out");
+    }
 }
 
 /// Audit 1124 M1: a minion in a nether or end portal poofs; nothing crosses (a copy would be a real, saved mob). A real zombie in the nether portal does cross.
