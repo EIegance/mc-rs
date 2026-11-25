@@ -245,7 +245,10 @@ impl Net {
                 self.voice_group_result(idx, r);
             }
             Some(Message::GroupJoin { name, password }) => {
-                let r = if v.allow_groups { v.groups.join(conn, &name, &password, now) } else { Err(Notice::GroupsOff) };
+                // (voice audit 1125 S1: wrong tries are counted per remote address, so a reconnect or another name does not start again; the
+                // integrated server's owner has no address and is "local")
+                let ip = self.players[idx].ip.as_deref().unwrap_or("local");
+                let r = if v.allow_groups { v.groups.join_from(conn, ip, &name, &password, now) } else { Err(Notice::GroupsOff) };
                 self.voice_group_result(idx, r);
             }
             Some(Message::GroupLeave) => {
@@ -750,6 +753,27 @@ mod tests {
         n.players.clear();
         n.voice_publish();
         assert!(n.voice.as_ref().unwrap().groups.is_empty());
+    }
+
+    /// Voice audit 1125 S1: five wrong passwords lock the address out of the group, however often it reconnects.
+    #[test]
+    fn wrong_group_passwords_are_counted_per_address_across_reconnects() {
+        let mut n = registered(&["Alice", "Bob", "Carol"]);
+        n.players[1].ip = Some("10.9.9.9".into());
+        n.players[2].ip = Some("10.9.9.9".into());
+        create(&mut n, 0, control::GroupKind::Normal, "Miners", "pw");
+        messages(&mut n, 0);
+        for _ in 0..mc_voice::group::LOCK_AFTER {
+            n.say(1, Some(&control::encode_group_join("Miners", "no")));
+        }
+        assert_eq!(messages(&mut n, 1).last(), Some(&Message::Notice(Notice::WrongPassword)));
+        // Bob drops; the same address comes back as Carol (another connection and name) and is still locked out, even with the right password
+        n.players.remove(1);
+        n.voice_publish();
+        messages(&mut n, 0);
+        n.say(1, Some(&control::encode_group_join("Miners", "pw")));
+        assert_eq!(messages(&mut n, 1), [Message::Notice(Notice::TooManyTries)]);
+        assert_eq!(n.voice.as_ref().unwrap().groups.id_of(3), 0);
     }
 
     #[test]

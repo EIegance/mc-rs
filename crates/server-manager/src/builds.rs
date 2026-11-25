@@ -17,6 +17,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// Versions kept in the store (the current one is always among them).
 pub const KEEP: usize = 3;
@@ -68,6 +70,18 @@ pub enum SetupState {
 #[derive(Clone, Debug)]
 pub struct Store {
     root: PathBuf,
+    /// Set while a publish, a rollback or a clean-up changes the store (shared by the clones the UI and its worker thread hold): the others are refused
+    /// meanwhile (suite publishing audit 2026-11-25 S5).
+    busy: Arc<AtomicBool>,
+}
+
+/// Holds [`Store::busy`] until dropped.
+struct BusyGuard(Arc<AtomicBool>);
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 /// A name that is safe as a folder: letters, digits, `.`, `-`, `_`.
@@ -152,10 +166,15 @@ fn dir_size(p: &Path) -> u64 {
 
 /// "Clear old updates" of the store: what it deletes. Made by [`Store::plan_clear_old`], shown to the user, then applied by [`Store::clear_old`]
 /// only when a fresh plan still equals it. Empty (`kept` is empty) when there is at most one version: nothing is deleted then.
+/// Suite publishing audit 2026-11-25 S2: what is kept is what is live (the current version) and the one before it, never "the newest number": after a
+/// rollback the newest build is the broken one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StoreClear {
-    /// The version kept: the newest by version number. It becomes the current version.
+    /// The version kept: the current one (the live one stays live). When no listed version is current, the newest by version number, which then
+    /// becomes the current one.
     pub kept: String,
+    /// The version kept as the next rollback target: the newest published before `kept` (empty when there is none).
+    pub previous: String,
     /// Version folders to delete, with their bytes (sorted).
     pub versions: Vec<(String, u64)>,
     /// Blob files no kept manifest lists (and half-copied `.part` files), with their bytes (sorted).
@@ -174,7 +193,7 @@ impl StoreClear {
 
 impl Store {
     pub fn new(app_dir: &Path) -> Self {
-        Self { root: app_dir.join(STORE_DIR) }
+        Self { root: app_dir.join(STORE_DIR), busy: Arc::new(AtomicBool::new(false)) }
     }
 
     #[cfg(test)]
@@ -225,8 +244,21 @@ impl Store {
         Some((fs::read(d.join(suite::MANIFEST_FILE)).ok()?, fs::read(d.join(suite::SIGNATURE_FILE)).ok()?))
     }
 
+    /// Takes the store for a change; Err while a publish, a rollback or a clean-up is running.
+    fn claim(&self) -> Result<BusyGuard, String> {
+        if self.busy.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            return Err("A publish or clean-up is running; try again when it is done.".into());
+        }
+        Ok(BusyGuard(self.busy.clone()))
+    }
+
     pub fn set_current(&self, name: &str) -> Result<(), String> {
-        if name != clean(name) || !self.versions().join(name).join(suite::MANIFEST_FILE).is_file() {
+        let _busy = self.claim()?;
+        self.set_current_claimed(name)
+    }
+
+    fn set_current_claimed(&self, name: &str) -> Result<(), String> {
+        if name != clean(name) || name.starts_with('.') || !self.versions().join(name).join(suite::MANIFEST_FILE).is_file() {
             return Err(format!("There is no published version {name}."));
         }
         fs::create_dir_all(&self.root).map_err(|e| e.to_string())?;
@@ -254,7 +286,8 @@ impl Store {
     pub fn list(&self) -> Vec<Entry> {
         let current = self.current_name();
         let mut v: Vec<Entry> = fs::read_dir(self.versions())
-            .map(|rd| rd.flatten().filter(|e| e.path().is_dir()).filter_map(|e| self.read_entry(&e.file_name().to_string_lossy(), current.as_deref())).collect())
+            // (`.tmp-X` / `.old-X` are what a failed republish left: not versions, not rollback targets, not a KEEP slot; audit 2026-11-25 S4)
+            .map(|rd| rd.flatten().filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.')).filter_map(|e| self.read_entry(&e.file_name().to_string_lossy(), current.as_deref())).collect())
             .unwrap_or_default();
         v.sort_by(|a, b| (b.created.as_str(), b.name.as_str()).cmp(&(a.created.as_str(), a.name.as_str())));
         v
@@ -263,6 +296,7 @@ impl Store {
     /// Publishes the suite folder `src`: verifies, copies the blobs the store lacks, makes the version visible and current, prunes.
     /// `progress` gets (bytes done, bytes to copy) while blobs are copied.
     pub fn publish(&self, src: &Path, pubkey: Option<&[u8; 32]>, progress: &mut dyn FnMut(u64, u64)) -> Result<Published, String> {
+        let _busy = self.claim()?;
         let v: SuiteVerified = suite::read_dir_verified(src, pubkey).map_err(|e| format!("{}: not published: {e}", src.display()))?;
         let m = &v.manifest;
         let name = version_name(m).ok_or_else(|| "The manifest has no usable version.".to_string())?;
@@ -314,7 +348,7 @@ impl Store {
             return Err(e.to_string());
         }
         let _ = fs::remove_dir_all(&aside);
-        self.set_current(&name)?;
+        self.set_current_claimed(&name)?;
         // INST-4: the web setup package_personal.py leaves in the suite folder is what `/setup.exe` serves (best effort, via a .part + rename)
         // (verified against the SIGNED manifest first; a stored setup of an older version that this manifest does not name is removed)
         let setup = src.join(SETUP_FILE);
@@ -341,12 +375,19 @@ impl Store {
                 let _ = fs::remove_file(self.root.join(SETUP_FILE));
             }
         }
-        let pruned = self.prune();
+        let pruned = self.prune_claimed();
         Ok(Published { name, files: m.files.len(), new_blobs: wanted.len(), new_bytes: total, pruned, setup: setup_state })
     }
 
     /// Keeps the current version and the newest others up to [`KEEP`]; deletes the rest and every blob no kept version lists.
     pub fn prune(&self) -> Vec<String> {
+        match self.claim() {
+            Ok(_busy) => self.prune_claimed(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn prune_claimed(&self) -> Vec<String> {
         let current = self.current_name();
         let list = self.list();
         let mut keep: Vec<&Entry> = list.iter().filter(|e| e.current).collect();
@@ -377,20 +418,36 @@ impl Store {
         Some(m.files.into_iter().map(|f| f.sha256).collect())
     }
 
-    /// "Clear old updates": keeps the newest version by version number (the rest of the published versions go), and the blobs only it lists.
-    /// Nothing is planned with fewer than two listed versions, or when the kept manifest cannot be read.
+    /// "Clear old updates": keeps the current (live) version and the one published before it, deletes the other published versions and the blobs only
+    /// they list. With no current version among the listed ones the newest by version number is kept (and becomes current). Nothing is planned with
+    /// fewer than two listed versions, or when a kept manifest cannot be read.
     pub fn plan_clear_old(&self) -> StoreClear {
         let list = self.list();
         if list.len() < 2 {
             return StoreClear::default();
         }
-        let Some(kept) = list.iter().max_by_key(|e| (version_key(&e.version), e.created.clone(), e.name.clone())).map(|e| e.name.clone()) else {
+        let kept = match list.iter().position(|e| e.current) {
+            Some(i) => i,
+            None => {
+                let Some(i) = (0..list.len()).max_by_key(|&i| (version_key(&list[i].version), list[i].created.clone(), list[i].name.clone())) else {
+                    return StoreClear::default();
+                };
+                i
+            }
+        };
+        // (`list` is newest first by build time: the previous one is the next entry)
+        let previous = list.get(kept + 1).map(|e| e.name.clone()).unwrap_or_default();
+        let kept = list[kept].name.clone();
+        let Some(mut kept_blobs) = self.manifest_blobs(&kept) else {
             return StoreClear::default();
         };
-        let Some(kept_blobs) = self.manifest_blobs(&kept) else {
-            return StoreClear::default();
-        };
-        let mut versions: Vec<(String, u64)> = list.iter().filter(|e| e.name != kept).map(|e| (e.name.clone(), dir_size(&self.versions().join(&e.name)))).collect();
+        if !previous.is_empty() {
+            let Some(b) = self.manifest_blobs(&previous) else {
+                return StoreClear::default();
+            };
+            kept_blobs.extend(b);
+        }
+        let mut versions: Vec<(String, u64)> = list.iter().filter(|e| e.name != kept && e.name != previous).map(|e| (e.name.clone(), dir_size(&self.versions().join(&e.name)))).collect();
         versions.sort();
         let mut blobs = Vec::new();
         if let Ok(rd) = fs::read_dir(self.blobs()) {
@@ -403,23 +460,30 @@ impl Store {
             }
         }
         blobs.sort();
-        StoreClear { kept, versions, blobs }
+        StoreClear { kept, previous, versions, blobs }
     }
 
-    /// Applies a plan from [`Store::plan_clear_old`]. Refuses when the store changed since the plan was made. The kept version becomes current
-    /// first, then the old folders and the unlisted blobs go. Returns the bytes freed.
+    /// Applies a plan from [`Store::plan_clear_old`]. Refuses while a publish runs and when the store changed since the plan was made. The current version
+    /// stays current (a plan made with none current makes its kept one current first), then the old folders and the unlisted blobs go. Returns the
+    /// bytes freed.
     pub fn clear_old(&self, plan: &StoreClear) -> Result<u64, String> {
         if plan.is_empty() {
             return Ok(0);
         }
+        let _busy = self.claim()?;
         if self.plan_clear_old() != *plan {
             return Err("The published versions changed since the list was made. Open Clear old updates again.".into());
         }
-        let kept_blobs = self.manifest_blobs(&plan.kept).ok_or_else(|| format!("{} has no readable manifest; nothing was deleted.", plan.kept))?;
-        self.set_current(&plan.kept)?;
+        let mut kept_blobs = self.manifest_blobs(&plan.kept).ok_or_else(|| format!("{} has no readable manifest; nothing was deleted.", plan.kept))?;
+        if !plan.previous.is_empty() {
+            kept_blobs.extend(self.manifest_blobs(&plan.previous).ok_or_else(|| format!("{} has no readable manifest; nothing was deleted.", plan.previous))?);
+        }
+        if self.current_name().as_deref() != Some(plan.kept.as_str()) {
+            self.set_current_claimed(&plan.kept)?;
+        }
         let (mut freed, mut failed) = (0u64, 0usize);
         for (name, size) in &plan.versions {
-            if *name == plan.kept || *name != clean(name) {
+            if *name == plan.kept || *name == plan.previous || *name != clean(name) {
                 continue;
             }
             match fs::remove_dir_all(self.versions().join(name)) {
@@ -443,16 +507,26 @@ impl Store {
         Ok(freed)
     }
 
-    /// Deletes blobs (and half-copied `.part` files) that no version in the store lists.
+    /// Deletes blobs (and half-copied `.part` files) that no version in the store lists. Does nothing when a version's manifest cannot be read (a
+    /// transient failure must not delete the blobs the live version needs; audit 2026-11-25 S6): a folder with no manifest at all, and the leftovers
+    /// of a failed republish (`.tmp-` / `.old-`), are not versions and are skipped.
     fn collect_garbage(&self) {
         let mut used = BTreeSet::new();
-        if let Ok(rd) = fs::read_dir(self.versions()) {
-            for e in rd.flatten() {
-                if let Ok(b) = fs::read(e.path().join(suite::MANIFEST_FILE)) {
-                    if let Ok(m) = serde_json::from_slice::<SuiteManifest>(&b) {
-                        used.extend(m.files.into_iter().map(|f| f.sha256));
-                    }
-                }
+        let Ok(rd) = fs::read_dir(self.versions()) else { return };
+        for e in rd {
+            let Ok(e) = e else { return };
+            if !e.path().is_dir() {
+                continue;
+            }
+            let leftover = e.file_name().to_string_lossy().starts_with('.');
+            match fs::read(e.path().join(suite::MANIFEST_FILE)) {
+                Ok(b) => match serde_json::from_slice::<SuiteManifest>(&b) {
+                    Ok(m) => used.extend(m.files.into_iter().map(|f| f.sha256)),
+                    Err(_) if leftover => {}
+                    Err(_) => return,
+                },
+                Err(err) if leftover || err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return,
             }
         }
         if let Ok(rd) = fs::read_dir(self.blobs()) {
@@ -825,11 +899,11 @@ mod tests {
     }
 
     #[test]
-    fn clearing_keeps_the_newest_version_by_number_and_the_files_it_uses() {
+    fn clearing_keeps_the_current_and_the_previous_version_and_the_files_they_use() {
         let t = tempfile::tempdir().unwrap();
         let s = Store::new(&t.path().join("app"));
         let common: &[u8] = b"shared asset";
-        // the highest number has the OLDEST file date: the newest by number is 0.7.10, not the last published
+        // the highest number has the OLDEST file date; the last published (0.7.3) is current
         let plan_files: [(&str, &str, &[u8]); 3] = [("0.7.2", "2026-10-31T10:03:00Z", b"own two"), ("0.7.10", "2026-10-31T10:01:00Z", b"own ten"), ("0.7.3", "2026-10-31T10:02:00Z", b"own three")];
         for (v, created, own) in plan_files {
             let files: Vec<(&str, &[u8])> = vec![("shared.bin", common), ("own.txt", own)];
@@ -838,34 +912,132 @@ mod tests {
         let stray = "f".repeat(64);
         fs::write(s.blobs().join(&stray), b"stale").unwrap();
         let plan = s.plan_clear_old();
-        assert_eq!(plan.kept, "0.7.10-abcd1234");
-        assert_eq!(plan.versions.len(), 2);
-        assert_eq!(plan.blobs.len(), 3, "two own files and the stray one; the shared blob stays");
+        assert_eq!((plan.kept.as_str(), plan.previous.as_str()), ("0.7.3-abcd1234", "0.7.10-abcd1234"), "the live version and the one built before it");
+        assert_eq!(plan.versions, [("0.7.2-abcd1234".to_string(), plan.versions[0].1)]);
+        assert_eq!(plan.blobs.len(), 2, "its own file and the stray one; the shared blob and the kept versions' own files stay");
         // a publish after the list was made (it keeps the store's 3 newest by date, so 0.7.10 goes): the clear refuses the old list
         let late = make_src(t.path(), "late", "0.7.11", "2026-10-31T10:09:00Z", &[("shared.bin", common), ("own.txt", b"late")]);
         publish(&s, &late).unwrap();
         let before = s.list();
         assert!(s.clear_old(&plan).unwrap_err().contains("changed since"));
         assert_eq!(s.list(), before, "the refused clear deleted nothing");
-        // the fresh plan keeps 0.7.11 (the newest number) and drops the rest
+        // the fresh plan keeps the live 0.7.11 and the version built before it (0.7.2) and drops the rest
         let plan = s.plan_clear_old();
-        assert_eq!(plan.kept, "0.7.11-abcd1234");
+        assert_eq!((plan.kept.as_str(), plan.previous.as_str()), ("0.7.11-abcd1234", "0.7.2-abcd1234"));
         let freed = s.clear_old(&plan).unwrap();
-        assert!(freed >= b"own two".len() as u64 + b"own three".len() as u64, "{freed}");
+        assert!(freed >= b"own three".len() as u64, "{freed}");
         let l = s.list();
-        assert_eq!(l.len(), 1);
-        assert!(l[0].current && l[0].version == "0.7.11");
+        assert_eq!(l.iter().map(|e| e.version.as_str()).collect::<Vec<_>>(), ["0.7.11", "0.7.2"]);
+        assert!(l[0].current);
         assert_eq!(s.current_name().as_deref(), Some("0.7.11-abcd1234"));
-        assert!(s.current_manifest().is_some());
-        // the kept version's files are all still there
+        // both kept versions' files are all still there
+        for name in ["0.7.11-abcd1234", "0.7.2-abcd1234"] {
+            for sha in s.manifest_blobs(name).unwrap() {
+                assert!(s.blob_path(&sha).is_some(), "{name} {sha}");
+            }
+        }
+        assert_eq!(fs::read_dir(s.blobs()).unwrap().count(), 3, "the shared blob and the two own files");
+        assert!(s.blob_path(&stray).is_none());
+        assert!(s.plan_clear_old().is_empty(), "nothing left to clear");
+    }
+
+    /// Suite publishing audit 2026-11-25 S2: "Make current" on an older build (the newest is broken), then "Clear old updates": the rollback stays live.
+    #[test]
+    fn clearing_after_a_rollback_keeps_the_live_build_not_the_newest_number() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(&t.path().join("app"));
+        for (v, created, own) in [("0.9", "2026-10-31T09:00:00Z", &b"nine"[..]), ("1.0", "2026-10-31T10:00:00Z", b"good"), ("1.1", "2026-10-31T11:00:00Z", b"broken")] {
+            publish(&s, &make_src(t.path(), &format!("s{v}"), v, created, &[("own.txt", own)])).unwrap();
+        }
+        s.set_current("1.0-abcd1234").unwrap();
+        let plan = s.plan_clear_old();
+        assert_eq!((plan.kept.as_str(), plan.previous.as_str()), ("1.0-abcd1234", "0.9-abcd1234"));
+        assert_eq!(plan.versions.iter().map(|v| v.0.as_str()).collect::<Vec<_>>(), ["1.1-abcd1234"], "the broken newest build is what goes");
+        s.clear_old(&plan).unwrap();
+        assert_eq!(s.current_name().as_deref(), Some("1.0-abcd1234"), "the rollback is still live");
         let (m, _) = s.current_manifest().unwrap();
         let m: SuiteManifest = serde_json::from_slice(&m).unwrap();
         for f in &m.files {
-            assert!(s.blob_path(&f.sha256).is_some(), "{}", f.path);
+            assert!(s.blob_path(&f.sha256).is_some(), "the live build's file {}", f.path);
         }
-        assert_eq!(fs::read_dir(s.blobs()).unwrap().count(), 2, "the shared blob and the late own file");
-        assert!(s.blob_path(&stray).is_none());
-        assert!(s.plan_clear_old().is_empty(), "nothing left to clear");
+        assert_eq!(s.list().iter().map(|e| e.version.as_str()).collect::<Vec<_>>(), ["1.0", "0.9"]);
+        // rolled back to the oldest: nothing older to keep as previous
+        s.set_current("0.9-abcd1234").unwrap();
+        let plan = s.plan_clear_old();
+        assert_eq!((plan.kept.as_str(), plan.previous.as_str()), ("0.9-abcd1234", ""));
+        s.clear_old(&plan).unwrap();
+        assert_eq!(s.current_name().as_deref(), Some("0.9-abcd1234"));
+        assert_eq!(s.list().len(), 1);
+    }
+
+    /// Audit S4: what a failed republish leaves aside is not a published version.
+    #[test]
+    fn leftover_aside_and_temp_folders_are_not_versions() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(&t.path().join("app"));
+        publish(&s, &make_src(t.path(), "a", "1.0", "2026-10-31T10:00:00Z", &[("a", b"aaa")])).unwrap();
+        for left in [".old-1.0-abcd1234", ".tmp-1.0-abcd1234"] {
+            fs::create_dir_all(s.versions().join(left)).unwrap();
+            fs::copy(s.versions().join("1.0-abcd1234").join(suite::MANIFEST_FILE), s.versions().join(left).join(suite::MANIFEST_FILE)).unwrap();
+        }
+        assert_eq!(s.list().len(), 1, "no rollback target is offered for them");
+        assert!(s.set_current(".old-1.0-abcd1234").is_err());
+        // they take no keep slot: three real versions after them all stay
+        for (i, v) in ["1.1", "1.2"].iter().enumerate() {
+            publish(&s, &make_src(t.path(), &format!("s{v}"), v, &format!("2026-10-31T1{}:00:00Z", i + 1), &[("a", v.as_bytes())])).unwrap();
+        }
+        assert_eq!(s.list().len(), 3);
+    }
+
+    /// Audit S5: a rollback or a clean-up cannot run while a publish copies (the plan check passes before the new blobs exist).
+    #[test]
+    fn a_clean_up_or_rollback_is_refused_while_a_publish_runs() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(&t.path().join("app"));
+        let common: &[u8] = b"shared with the old one";
+        publish(&s, &make_src(t.path(), "a", "1.0", "2026-10-31T09:00:00Z", &[("c", common), ("o", b"old only")])).unwrap();
+        publish(&s, &make_src(t.path(), "b", "1.1", "2026-10-31T10:00:00Z", &[("n", b"b only")])).unwrap();
+        // a third version that shares a file with 1.0 only; while it copies its new blob, the clear and the rollback come in
+        let third = make_src(t.path(), "c", "1.2", "2026-10-31T11:00:00Z", &[("c", common), ("x", b"brand new blob")]);
+        let mut seen = Vec::new();
+        s.publish(&third, Some(&key()), &mut |_, _| {
+            seen.push((s.clear_old(&StoreClear { kept: "1.1-abcd1234".into(), versions: vec![("1.0-abcd1234".into(), 1)], ..StoreClear::default() }), s.set_current("1.0-abcd1234")));
+        })
+        .unwrap();
+        assert!(!seen.is_empty());
+        for (clear, cur) in seen {
+            assert!(clear.unwrap_err().contains("running"));
+            assert!(cur.unwrap_err().contains("running"));
+        }
+        assert_eq!(s.current_name().as_deref(), Some("1.2-abcd1234"));
+        // afterwards the store is free again
+        assert!(s.set_current("1.1-abcd1234").is_ok());
+    }
+
+    /// Audit S6: a manifest that cannot be read for a moment must not make the clean-up delete the blobs of that version.
+    #[test]
+    fn an_unreadable_manifest_stops_the_blob_clean_up() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(&t.path().join("app"));
+        publish(&s, &make_src(t.path(), "a", "1.0", "2026-10-31T09:00:00Z", &[("o", b"old only")])).unwrap();
+        publish(&s, &make_src(t.path(), "b", "1.1", "2026-10-31T10:00:00Z", &[("n", b"live only")])).unwrap();
+        let live = s.manifest_blobs("1.1-abcd1234").unwrap();
+        let mf = s.versions().join("1.1-abcd1234").join(suite::MANIFEST_FILE);
+        let good = fs::read(&mf).unwrap();
+        fs::write(&mf, b"{ half written").unwrap();
+        s.prune();
+        for sha in &live {
+            assert!(s.blobs().join(sha).is_file(), "the live version's blob {sha} survived");
+        }
+        // readable again: the clean-up works as before (a stray blob goes)
+        fs::write(&mf, good).unwrap();
+        let stray = "d".repeat(64);
+        fs::write(s.blobs().join(&stray), b"stale").unwrap();
+        s.prune();
+        assert!(!s.blobs().join(&stray).exists());
+        for sha in &live {
+            assert!(s.blobs().join(sha).is_file());
+        }
     }
 
     #[test]

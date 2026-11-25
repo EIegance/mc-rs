@@ -69,6 +69,44 @@ pub struct Shared {
 }
 
 impl Shared {
+    fn new(settings: Settings) -> Shared {
+        Shared {
+            stop: AtomicBool::new(false),
+            key_down: AtomicBool::new(false),
+            whisper_down: AtomicBool::new(false),
+            whispering: AtomicBool::new(false),
+            names: Mutex::new(HashMap::new()),
+            settings: Mutex::new(settings),
+            out_gain: AtomicU32::new(1.0f32.to_bits()),
+            level_x10: AtomicI32::new(-1200),
+            talking: AtomicBool::new(false),
+            places: Mutex::new(HashMap::new()),
+            heard: Mutex::new(Vec::new()),
+            transmitting: AtomicBool::new(false),
+            transport: AtomicU8::new(0),
+            rtt_ms: AtomicU32::new(0),
+            prefs: Mutex::new(HashMap::new()),
+            prefs_gen: AtomicU64::new(0),
+            speaking: Mutex::new(HashSet::new()),
+            mic_state: AtomicU8::new(0),
+            stats: Default::default(),
+        }
+    }
+
+    /// The voice thread ended (a normal stop or a panic): nothing is talking, sent, heard or connected any more, so no icon stays lit and the HUD does not
+    /// claim a microphone (voice audit 2026-11-25 S7). Poisoned locks are cleared too.
+    fn clear_live_state(&self) {
+        use std::sync::PoisonError;
+        self.talking.store(false, Ordering::Relaxed);
+        self.transmitting.store(false, Ordering::Relaxed);
+        self.whispering.store(false, Ordering::Relaxed);
+        self.heard.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.speaking.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.transport.store(0, Ordering::Relaxed);
+        self.rtt_ms.store(0, Ordering::Relaxed);
+        self.mic_state.store(0, Ordering::Relaxed);
+    }
+
     /// Push-to-talk and whisper are up (the window lost the focus: the key-up would never arrive).
     pub fn release_keys(&self) {
         self.key_down.store(false, Ordering::Relaxed);
@@ -177,31 +215,35 @@ pub static HOST: Mutex<Option<Engine>> = Mutex::new(None);
 
 impl Engine {
     pub fn start(settings: Settings, mixer: Option<Arc<Mixer>>) -> Engine {
-        let shared = Arc::new(Shared {
-            stop: AtomicBool::new(false),
-            key_down: AtomicBool::new(false),
-            whisper_down: AtomicBool::new(false),
-            whispering: AtomicBool::new(false),
-            names: Mutex::new(HashMap::new()),
-            settings: Mutex::new(settings),
-            out_gain: AtomicU32::new(1.0f32.to_bits()),
-            level_x10: AtomicI32::new(-1200),
-            talking: AtomicBool::new(false),
-            places: Mutex::new(HashMap::new()),
-            heard: Mutex::new(Vec::new()),
-            transmitting: AtomicBool::new(false),
-            transport: AtomicU8::new(0),
-            rtt_ms: AtomicU32::new(0),
-            prefs: Mutex::new(HashMap::new()),
-            prefs_gen: AtomicU64::new(0),
-            speaking: Mutex::new(HashSet::new()),
-            mic_state: AtomicU8::new(0),
-            stats: Default::default(),
-        });
+        let shared = Arc::new(Shared::new(settings));
         crate::audio_stats::global().engine_starts.fetch_add(1, Ordering::Relaxed);
         let s2 = shared.clone();
-        let thread = std::thread::Builder::new().name("voice".into()).spawn(move || run(s2, mixer)).ok();
+        let thread = std::thread::Builder::new().name("voice".into()).spawn(move || supervise(&s2, RESTART_DELAY, || run(s2.clone(), mixer.clone()))).ok();
         Engine { shared, thread }
+    }
+}
+
+/// How often the voice loop is started again after a panic before voice stays off for the session, and the wait before each start.
+const MAX_RESTARTS: u32 = 3;
+const RESTART_DELAY: Duration = Duration::from_secs(1);
+
+/// Runs the voice loop `body` until it returns; a panic in it (a decoder, a parse) is caught, its state cleared and the loop started afresh (its
+/// microphone, link and decoders are all local to `body`), at most [`MAX_RESTARTS`] times. Returns the panics seen.
+fn supervise(shared: &Shared, delay: Duration, mut body: impl FnMut()) -> u32 {
+    let mut panics = 0;
+    loop {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut body));
+        shared.clear_live_state();
+        if r.is_ok() || shared.stop.load(Ordering::Relaxed) {
+            return panics;
+        }
+        panics += 1;
+        eprintln!("[voice] the voice thread panicked ({panics}): {}", if panics > MAX_RESTARTS { "voice stays off" } else { "starting it again" });
+        crate::flight::event("voice", format_args!("voice thread panicked ({panics})"));
+        if panics > MAX_RESTARTS {
+            return panics;
+        }
+        std::thread::sleep(delay);
     }
 }
 
@@ -509,8 +551,9 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
         }
 
         // a microphone whose stream failed (unplugged, its driver went away) is dropped, and opened again after the first delay
-        if mic.as_ref().is_some_and(|m| m.is_dead()) {
-            eprintln!("[voice] the microphone stream failed: reopening");
+        // (or delivers nothing at all for a while: a device unplugged on a driver that reports no error; audit S8)
+        if mic.as_ref().is_some_and(|m| m.is_dead() || m.is_stalled()) {
+            eprintln!("[voice] the microphone stream failed or went silent: reopening");
             crate::flight::event("voice", format_args!("microphone lost"));
             mic = None;
             capture = None;
@@ -629,11 +672,10 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
 
         // the network: the link reads its socket, the bridge carries the fallback's frames and the control messages to and from the connection
         if let Some(l) = link.as_mut() {
-            {
-                let mut b = BRIDGE.lock().unwrap();
-                for body in std::mem::take(&mut b.tcp_in) {
-                    l.on_tcp_voice(&body);
-                }
+            // (taken out first: the parse runs outside the lock, so a panic in it cannot poison the bridge the game thread uses; audit S7)
+            let frames = std::mem::take(&mut BRIDGE.lock().unwrap().tcp_in);
+            for body in frames {
+                l.on_tcp_voice(&body);
             }
             l.poll(now_ms);
             let control = l.take_control();
@@ -650,13 +692,16 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
                 if !speakers.contains_key(&v.speaker) && !may_open_speaker(known.contains_key(&v.speaker) || names.contains_key(&v.speaker), v.flags & FLAG_GROUP != 0, speakers.len()) {
                     continue;
                 }
-                let sp = speakers.entry(v.speaker).or_insert_with(|| {
+                if !speakers.contains_key(&v.speaker) {
+                    // (no decoder: this voice is dropped, the loop goes on)
+                    let Ok(decoder) = SpeakerStream::new() else { continue };
                     let ring = Ring::new(FRAME_SAMPLES * 16);
                     if let Some(m) = &mixer {
                         m.open_stream(v.speaker as i64, ring.clone(), StreamParams { gain: 0.0, pos: None, range });
                     }
-                    Speaker { stream: SpeakerStream::new().expect("a decoder"), ring, last_packet_ms: now_ms, group: false, whisper: false }
-                });
+                    speakers.insert(v.speaker, Speaker { stream: decoder, ring, last_packet_ms: now_ms, group: false, whisper: false });
+                }
+                let Some(sp) = speakers.get_mut(&v.speaker) else { continue };
                 sp.last_packet_ms = now_ms;
                 sp.group = v.flags & FLAG_GROUP != 0;
                 sp.whisper = v.flags & FLAG_WHISPER != 0;
@@ -796,6 +841,50 @@ mod tests {
     }
 
     use super::*;
+
+    /// Voice audit 2026-11-25 S7: a panic in the voice loop is caught, the shared state is cleared (no stuck talking icon) and the loop starts again.
+    #[test]
+    fn a_panic_in_the_voice_loop_clears_the_live_state_and_starts_the_loop_again() {
+        let shared = Shared::new(Settings::from_words(&|_| None));
+        let light_up = || {
+            shared.talking.store(true, Ordering::Relaxed);
+            shared.transmitting.store(true, Ordering::Relaxed);
+            shared.whispering.store(true, Ordering::Relaxed);
+            shared.heard.lock().unwrap().push(7);
+            shared.speaking.lock().unwrap().insert("bob".into());
+            shared.transport.store(2, Ordering::Relaxed);
+            shared.mic_state.store(1, Ordering::Relaxed);
+        };
+        let calls = std::sync::atomic::AtomicU32::new(0);
+        let panics = supervise(&shared, Duration::ZERO, || {
+            light_up();
+            if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                panic!("a decoder blew up");
+            }
+        });
+        assert_eq!((panics, calls.load(Ordering::Relaxed)), (1, 2), "one panic, the loop ran again and ended normally");
+        assert!(!shared.talking() && !shared.transmitting() && !shared.whispering(), "nothing stays lit");
+        assert!(shared.heard().is_empty() && !shared.is_speaking("bob"));
+        assert_eq!((shared.transport(), shared.mic_ok()), ((0, 0), None));
+    }
+
+    #[test]
+    fn a_voice_loop_that_keeps_panicking_is_given_up_after_a_few_restarts() {
+        let shared = Shared::new(Settings::from_words(&|_| None));
+        let calls = std::sync::atomic::AtomicU32::new(0);
+        let panics = supervise(&shared, Duration::ZERO, || {
+            shared.transmitting.store(true, Ordering::Relaxed);
+            calls.fetch_add(1, Ordering::Relaxed);
+            panic!("always");
+        });
+        assert_eq!(panics, MAX_RESTARTS + 1);
+        assert_eq!(calls.load(Ordering::Relaxed), MAX_RESTARTS + 1);
+        assert!(!shared.transmitting(), "the mic indicator is off");
+        // a stop during a panic ends the supervision at once
+        let shared = Shared::new(Settings::from_words(&|_| None));
+        shared.stop.store(true, Ordering::Relaxed);
+        assert_eq!(supervise(&shared, Duration::ZERO, || panic!("once")), 1);
+    }
 
     fn table(entries: &[(&str, u32, bool)]) -> HashMap<String, Pref> {
         entries.iter().map(|(n, v, m)| (n.to_string(), Pref { volume: *v, muted: *m })).collect()

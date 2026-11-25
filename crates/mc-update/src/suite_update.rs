@@ -512,6 +512,19 @@ fn lay_out_and_swap(
 
 /// Moves laid-out files of `files_dir` back to `blobs_dir/<sha256>` where the blob is missing (the size must match; the hash is checked when the blob
 /// is used). Used after a failed swap and for what an earlier run (a crash) left laid out, so the download is not repeated.
+/// Deletes what is in `blobs_dir` and is neither a blob of `changed` nor its `.part` file.
+fn drop_unneeded_blobs(blobs_dir: &Path, changed: &[SuiteFile]) {
+    let wanted: BTreeSet<&str> = changed.iter().map(|f| f.sha256.as_str()).collect();
+    let Ok(rd) = std::fs::read_dir(blobs_dir) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let stem = name.strip_suffix(".part").unwrap_or(&name);
+        if !wanted.contains(stem) && e.metadata().is_ok_and(|m| m.is_file()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 fn restage(files_dir: &Path, blobs_dir: &Path, changed: &[SuiteFile]) {
     for f in changed {
         let blob = blobs_dir.join(&f.sha256);
@@ -558,6 +571,9 @@ fn run_locked(
         // (files an earlier failed or killed run had laid out are blobs again, and the stale copy is deleted before it is counted)
         restage(&files_dir, &blobs_dir, &p.changed);
         let _ = std::fs::remove_dir_all(&files_dir);
+        // (blobs and half downloads of an earlier plan that this one does not name are deleted: they would count as "already staged" below, and one
+        // failed attempt per superseded build would pile up; suite publishing audit 2026-11-25 S3)
+        drop_unneeded_blobs(&blobs_dir, &p.changed);
         // (what is already staged does not count again: a resumed download needs only the rest)
         let staged = dir_bytes(&blobs_dir);
         check_space(total.saturating_sub(staged), crate::sysutil::free_space(install), install)?;
@@ -965,6 +981,24 @@ mod tests {
         assert_eq!(read(&inst, "mc-client.exe").unwrap(), b"client v2 NEW");
         assert_eq!(read(&inst, "docs/new.txt").unwrap(), b"brand new file");
         assert!(!inst.join(STAGING_DIR).exists());
+    }
+
+    /// Suite publishing audit 2026-11-25 S3: blobs of an older failed attempt are not "already staged" for a newer build.
+    #[test]
+    fn staged_files_of_an_older_plan_are_deleted_before_the_space_check() {
+        let d = tempfile::tempdir().unwrap();
+        let inst = install_v1(d.path());
+        let m = manifest_for("2", &V2);
+        write_host_dir(&d.path().join("host"), &SEED, &m, &V2);
+        let host = Host::start(d.path().join("host"), vec![]);
+        let blobs = inst.join(STAGING_DIR).join("blobs");
+        std::fs::create_dir_all(&blobs).unwrap();
+        let (stale, stale_part) = ("ab".repeat(32), "cd".repeat(32));
+        std::fs::write(blobs.join(&stale), vec![7u8; 4096]).unwrap();
+        std::fs::write(blobs.join(format!("{stale_part}.part")), vec![8u8; 2048]).unwrap();
+        assert!(matches!(failed_swap(&inst, &host, &m), UpdateError::Io(_)));
+        assert!(!blobs.join(&stale).exists() && !blobs.join(format!("{stale_part}.part")).exists(), "the old plan's files are gone");
+        assert_eq!(std::fs::read_dir(&blobs).unwrap().count(), 2, "only the two blobs of this plan stay");
     }
 
     #[test]
