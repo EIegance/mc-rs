@@ -1,4 +1,4 @@
-//! The hostile village's kit (VOX alpha 2, package E5, `docs/extensions/villagers/ALPHA2.md`): about 1 village in 20 (`hostile.one-in`) is a bandit village.
+//! The hostile village's kit (VOX alpha 2, package E5, `docs/extensions/villagers/ALPHA2.md`): about 1 village in 40 (`hostile.one-in`, user 2026-11-25; it was 1 in 20) is a bandit village.
 //! Which one is a hash of the world seed and the start chunk (`vox_ext::hostile::start_is_hostile`), so **no number is drawn from the vanilla Random** and a
 //! village's blocks are the same whether it is hostile or not except for the skulls on its well; only while the overhaul and `vox_hostile` are on, and only
 //! in chunks that generate from now on (an old village is never turned hostile). Its villagers are spawned as bandits (`World::vox_hostile_spawned`); the
