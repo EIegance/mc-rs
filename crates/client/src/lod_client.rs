@@ -229,6 +229,9 @@ struct SeedLink {
     age: u32,
     /// The first moment the view had nodes for the source (the debug line of the fill time).
     busy_since: Option<Instant>,
+    /// LOD-ORDER (user 2026-11-25, "quick land, then details"): the near nodes (level 0 and 1) the source made as the quick statistical land; their populated version
+    /// is asked next, and replaces the quick land when it is there (only with a populating source).
+    quick_done: std::collections::HashSet<(u8, i32, i32)>,
 }
 
 /// SEEDGEN-LOD: the seed's work that runs off the frame thread: reading the save's seed and config, making the source (the generator is built there), and the sources that
@@ -618,7 +621,7 @@ impl LodClient {
                 match result {
                     Some(src) => {
                         eprintln!("[lod] terrain from the seed: {} worker threads", src.threads());
-                        self.seed = Some(SeedLink { src, setting, populate, made_from, age: 0, busy_since: None });
+                        self.seed = Some(SeedLink { src, setting, populate, made_from, age: 0, busy_since: None, quick_done: Default::default() });
                     }
                     None => {
                         eprintln!("[lod] terrain from the seed: this world's generator is not supported yet");
@@ -682,9 +685,15 @@ impl LodClient {
         if s.src.limit() != limit {
             s.src.set_limit(limit);
         }
+        // (LOD-ORDER: a source that populates makes a near node as the quick land first: its landing asks the populated version next, which replaces the quick land
+        // when it is there; the node stays drawn meanwhile (the stale rule))
+        let two_phase = s.src.populates() && crate::lod_render::v22();
         for (dim, level, x, z) in ingest.take_remote_done() {
             if dim == 0 {
                 d.node_landed((level, x, z));
+                if two_phase && level <= 1 && s.quick_done.insert((level, x, z)) {
+                    d.node_stale((level, x, z));
+                }
             }
         }
         s.age = s.age.wrapping_add(1);
@@ -692,11 +701,12 @@ impl LodClient {
         if !s.age.is_multiple_of(if crate::lod_render::v22() { 8 } else { 4 }) {
             return;
         }
-        // (V2-2: more nodes are listed, so what is seen can come before coarse hidden land; the order is the view's)
+        // (V2-2: more nodes are listed, so what is seen can come before coarse hidden land; the order is the view's. LOD-ORDER: the whole plan is ordered, ring by ring,
+        // then cut to the cap: before, the first 1500 in the plan's pyramid order went first, the coarsest levels of the whole view before the near ring)
         let asks = if crate::lod_render::v22() { SEED_ASKS_V22 } else { SEED_ASKS };
-        let mut nodes: Vec<(u8, i32, i32)> = d.asks(&|_| false, asks).into_iter().map(|(n, _)| n).collect();
         let c = self.center;
-        d.order_seed_asks(&mut nodes, c);
+        let items = d.seed_asks(c, asks, two_phase.then_some(&s.quick_done));
+        let nodes: Vec<(u8, i32, i32)> = items.iter().map(|i| i.0).collect();
         if nodes.is_empty() {
             if let Some(t) = s.busy_since.take() {
                 if s.src.idle() && std::env::var_os("MC_LOD_LOG").is_some() {
@@ -722,7 +732,7 @@ impl LodClient {
         } else {
             s.busy_since.get_or_insert_with(Instant::now);
         }
-        s.src.want(&nodes);
+        s.src.want_modes(&items);
     }
 
     /// A server fills the cache.

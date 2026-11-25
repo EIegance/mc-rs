@@ -829,6 +829,13 @@ impl Sampler {
         self.near_stats = true;
     }
 
+    /// LOD-ORDER: switches the near levels between the quick statistical land (`quick`: [`Sampler::near_statistics`]) and the populated one, node by node (a source
+    /// that makes both: the quick land first, the populated version after).
+    pub fn set_near_quick(&mut self, quick: bool) {
+        self.populate = !quick && !cfg!(test);
+        self.near_stats = quick;
+    }
+
     /// The stamp of the sections of `level` this sampler makes ([`level_stamp`]).
     pub fn level_stamp(&self, level: u8) -> u32 {
         level_stamp(self.stamp, level, !self.near_stats)

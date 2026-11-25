@@ -175,7 +175,7 @@ and spawn as the LK-0..LK-4 truth at 32, so a view is comparable with `truth/<sc
 3. **Level 0 (next to the real chunks, one voxel per block): real block textures (per block, as before), NO noise / grain at all.**
 4. **Coarse leaves: opaque far leaves** instead of the hashed-alpha speckle, if it looks right.
 5. (cache slice) **Client-built LOD on servers without the LOD service: keep on disk per server + seed stamp, regenerate only stale.**
-6. **(2026-11-19, load-in) Nearby LODs are invisible until they are resolved to more detail than the big blocks; the big blocks are for further away.** User:
+6. **(2026-11-19, load-in; SUPERSEDED 2026-11-25 by the stand-in decision in V2-PLAN.md: a node with unready children draws its finest ready ancestor at any level) Nearby LODs are invisible until they are resolved to more detail than the big blocks; the big blocks are for further away.** User:
    "otherwise the illusion is broken." While the fine meshes of a near node load, nothing is drawn there (sky / fog; the real chunks or the far ring still draw). A coarse
    ancestor may stand in for missing children only where it is the right size for the ground: at most ONE level coarser than the distance allows and itself level 3 or
    more (`render-vk` `CullPass::too_coarse`, mirrored in `lod_cull.wgsl`); levels 0 to 2 never stand in. Loading order: the near ground first (the mesh queue orders the

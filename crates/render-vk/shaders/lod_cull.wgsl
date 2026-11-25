@@ -212,7 +212,8 @@ fn fade_band(level: u32, nx: i32, nz: i32) -> bool {
 const COARSE_SLACK: f32 = 32.0;
 
 fn too_coarse(level: u32, nx: i32, nz: i32) -> bool {
-    if (level == 0u) {
+    // (user 2026-11-25, "never a gap": u.sel.w < 0 = the rule is off, a node with unready children stands in at any level; cull.rs `Selection::hide_coarse`)
+    if (level == 0u || u.sel.w < 0.0) {
         return false;
     }
     let d = node_dist(level, nx, nz) + COARSE_SLACK;

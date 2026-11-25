@@ -176,3 +176,16 @@ default by Q3. Lossless or dev-only paths get `MC_LOD_*` knobs, no row: `MC_LOD_
 The user answered: "(1) duplicates: keep one each - drop potion_particles and far_block_particles toggles (slider 0 % = off, map an old `off` to 0 %), drop our `clouds` row (vanilla Clouds does it), drop `uncapped_fps` (Max FPS Unlimited + a vsync switch); (2) one "Fade In" switch for both real chunks and LOD pieces, default ON (old configs: either key on -> on); (3) hide `sonar_block` until SN-3 (FileOnly); (4) keep today's defaults (vk_gpu_pose on, lod_plants on, modern_stats_screen on; entity_parallel stays off) and fix the design docs to match."
 
 For this plan: `lod_fade` ("Terrain Fade-In") is gone; the one Fade In switch is `chunk_fade_in` (Video > Details, "Fade In", default on) and the LOD walk reads it too (`lod_cfg`: `fade_in` follows `lod` and `chunk_fade_in`). `settings_migration` 2 folds an old file: on when either old key was on, `chunk_fade_in=off` only when both were off. `lod_plants` stays default on.
+
+## User decisions 2026-11-25 (LOD load order and stand-in; diagnosis `U:/mcwt/reports/lod-0721-diag.md`)
+
+**These replace the 2026-11-19 rule "nearby LODs invisible until they are resolved to more detail than the big blocks" (LOOK-PLAN.md answer 6).**
+
+- **Stand-in = "Yes, never a gap".** A node with unready children draws its finest ready ancestor at any level, with the existing birth dither, until the children are ready.
+  Built: `CullPass::too_coarse` / `lod_cull.wgsl too_coarse` are off (`Selection::hide_coarse` false; `MC_LOD_HIDE_COARSE=1` brings the old rule back for an A/B).
+- **Near detail = "Quick land, then details".** Each near ring is first drawn from the quick statistical land (the existing `lod_seed_populate=off` making), then the
+  populated version (trees, structures) replaces it with the fade when ready; no ring waits for population. Built: one populating seed source makes level 0 and 1 nodes in
+  two passes (`SeedSource::want_modes`), the populated pass sorts `POPULATE_LAG` (2) rings further out.
+- **Load order.** Ring priority key `(ring, in_view_first, level_finest_first, distance)` for seed asks, mesh jobs and uploads; one cheap coarse base (level >= 4) first;
+  a ring starts when the previous is >= 95 % ready (local seed only; a server round trip is not gated); the horizon class and "behind" only reorder inside a ring;
+  the asks are no longer capped in pyramid order (the whole plan is ordered, then cut). Code: `client/src/lod_order.rs`, `LodView::seed_asks`, `prio_of`.
