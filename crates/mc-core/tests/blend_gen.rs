@@ -900,3 +900,38 @@ fn a_short_config_blends_with_tall_old_chunks_without_a_wall() {
         assert_eq!(far.blocks.len(), 256 * 128);
     });
 }
+
+/// Audit 1125 M1: a frontier chunk whose region file cannot be read at this moment (an autosave rewrite) is waited for, never taken
+/// for "not foreign": the neighbour that generates meanwhile still blends toward it.
+#[test]
+fn an_unreadable_frontier_chunk_is_waited_for_not_taken_for_absent() {
+    big(|| {
+        let f = fixture();
+        let path = f.world_dir.join("region").join("r.0.0.mca");
+        let good = std::fs::read(&path).unwrap();
+        let reference = f.context(|_, _| true).field(3, 1).expect("blend zone");
+        // the file is junk for 200 ms, then the real one is back
+        std::fs::write(&path, b"torn").unwrap();
+        let (p2, g2) = (path.clone(), good.clone());
+        let restore = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            std::fs::write(p2, g2).unwrap();
+        });
+        let ctx = f.context(|_, _| true);
+        let field = ctx.field(3, 1).expect("blend zone");
+        restore.join().unwrap();
+        let near = |x: &mc_core::blend::BlendField| x.points.iter().filter(|p| !p.nearest.is_none()).count();
+        assert_eq!(near(&field), near(&reference), "the unreadable chunk still counts as foreign");
+        assert!(field.points.iter().any(|p| p.old_height >= 0), "old heights came from the summary");
+        // a chunk that stays unreadable counts as gone after the budget (once; not retried at every query)
+        std::fs::write(&path, b"torn").unwrap();
+        let mut fr = Frontier::new();
+        fr.insert(1, 1);
+        let gone = BlendContext::new(f.world_dir.clone(), f.world_dir.join("worldgen").join("blend2"), fr, Some(f.setup.stamp.clone()))
+            .with_read_budget(std::time::Duration::from_millis(40));
+        assert!(gone.summary(1, 1).is_none());
+        let t = std::time::Instant::now();
+        assert!(gone.summary(1, 1).is_none());
+        assert!(t.elapsed() < std::time::Duration::from_millis(20), "the budget is paid once");
+    });
+}

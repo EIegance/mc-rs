@@ -433,6 +433,15 @@ impl Layer {
         (grow, shrink)
     }
 
+    /// Audit 1125 M2: whether chunk (cx, cz) is populated by the Beta 1.7.3 populator of a region whose `structures` is off (the chunk then
+    /// places no structure piece). A pure function of the chunk; `false` for every stack without a Beta region (the vanilla one).
+    pub(crate) fn beta_skips_structures(&mut self, cx: i32, cz: i32) -> bool {
+        match &mut self.kind {
+            Kind::BetaBlock(_, set) => set.beta_weight(f64::from(cx) * 16.0 + 16.0, f64::from(cz) * 16.0 + 16.0).is_some_and(|(w, _, structures)| w >= 1.0 && !structures),
+            _ => false,
+        }
+    }
+
     /// `setLocalWorldSeed`: parents first (the mixer seeds both inputs), then this layer.
     pub fn set_local_world_seed(&mut self, world_seed: i64) {
         self.rng.local_world_seed = world_seed;

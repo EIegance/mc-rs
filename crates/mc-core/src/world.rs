@@ -3550,6 +3550,8 @@ impl ChunkSource {
         for f in self.structures.iter_mut().flatten() {
             f.apply_config(&config.structures);
             f.apply_custom_biomes(&config);
+            // (audit 1125 M3: a world with versions keeps its stronghold positions across pack switches and restarts)
+            f.set_pin_positions(true);
         }
         // (WG-BETA-1: the Beta 1.7.3 mode makes its own chunks and has no structures)
         self.beta = config.beta.as_ref().map(|_| std::sync::Arc::new(crate::beta::BetaGenerator::new(self.seed)));
