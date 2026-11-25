@@ -698,7 +698,10 @@ impl World {
                         release_hold(vp, o);
                     }
                     let an = &mut vp.anchors[idx];
-                    (an.seats.clear(), an.queue.clear(), an.waiting.clear(), an.dead.clear());
+                    an.seats.clear();
+                    an.queue.clear();
+                    an.waiting.clear();
+                    an.dead.clear();
                     an.by_centre = vec![Vec::new()];
                     an.day = day;
                     vp.blocks.insert(a, -1);
