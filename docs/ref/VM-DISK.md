@@ -38,6 +38,10 @@ errors, dead flake gates), and one target was deleted by hand in the middle of a
    - GC order when a VM is under 150 GB free: (a) idle dirs of agents with no PC worktree, as before; (b) new: the target
      dirs (not the snapshot) of agents that still have a worktree, when no lease holds them, 45 min idle, and the worktree
      has `vm_disk.py` (a checkout from before this change cannot take leases and keeps the old protection).
+   - (a2) orphans (gc_orphans): between (a) and (b), the dead `target-s-agent-<id>*` dirs (no `s-agent-<id>*` workspace left) and every
+     `cross-out-s-agent-<id>*` / other `<kind>-s-agent-<id>*` dir of an agent id with NO lease, whatever its PC worktree, 120 min idle,
+     no process, no unpromoted overlay. `remote.py gc` (manual) takes all of them, the automatic GC only until the target is free.
+     `s-Minecraft_Rewrite*`, `target-s-Minecraft_Rewrite*`, jobs, reports, goldens and symlinks are never touched (`rm -rf --one-file-system`).
    - `remote.py gc --vm X [--dry-run] [--target-gb N]` runs this GC by hand and lists the leases. **Use it instead of
      `rm -rf` over ssh.**
 4. **Admission** (holes 2, 3). Before a job is let onto a VM, off its free disk go: the VM's floor (`VMS[vm]["floor_gb"]`:

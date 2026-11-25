@@ -898,8 +898,8 @@ LIST_DIRS = IN_USE_SH + r"""
 df -B1 -P "$HOME" | tail -1 | sed 's/^/DF /'
 now=$(date +%s)
 cd "$HOME/mcwt" 2>/dev/null || exit 0
-for d in target[0-9]* target-s-agent-* s-agent-*; do
-  [ -d "$d" ] || continue
+for d in target[0-9]* *s-agent-*; do
+  [ -d "$d" ] && [ ! -L "$d" ] || continue
   newest=$(nice -n 19 find "$d" -maxdepth 2 -printf '%T@\n' 2>/dev/null | sort -n | tail -1); newest=${newest%.*}
   kb=$(nice -n 19 du -sk "$d" 2>/dev/null | cut -f1)
   if in_use "$d"; then u=1; else u=0; fi
@@ -1805,11 +1805,13 @@ done
 MERGED_REMOVE_SH = IN_USE_SH + r"""
 cd "$HOME/mcwt" 2>/dev/null || exit 0
 for d in $NAMES; do
+  case "$d" in */*|.*|*s-Minecraft_Rewrite*) echo "kept $d (not an agent dir)"; continue;; *s-agent-*) ;; *) echo "kept $d (not an agent dir)"; continue;; esac
   [ -e "$d" ] || continue
+  if [ -L "$d" ]; then echo "kept $d (a symlink)"; continue; fi
   if in_use "$d"; then echo "kept $d (a process uses it)"; continue; fi
   ov="$d/oracle/golden-overlay"
   if [ -d "$ov" ] && [ ! -L "$ov" ] && [ -n "$(ls -A "$ov" 2>/dev/null)" ]; then echo "kept $d (unpromoted golden overlay)"; continue; fi
-  if [ -e "$d/.git" ]; then git -C "$HOME/mc-rs" worktree remove --force "$HOME/mcwt/$d" 2>/dev/null || rm -rf "$d"; else rm -rf "$d"; fi
+  if [ -e "$d/.git" ]; then git -C "$HOME/mc-rs" worktree remove --force "$HOME/mcwt/$d" 2>/dev/null || rm -rf --one-file-system "$d"; else rm -rf --one-file-system "$d"; fi
   echo "removed $d"
 done
 git -C "$HOME/mc-rs" worktree prune
@@ -1908,8 +1910,55 @@ def clean_branch_dirs(vm, branches):
     return remove_vm_dirs(vm, gone)
 
 
+GC_ORPHAN_IDLE_MIN = 120  # an orphan dir (gc_orphans) untouched this long (minutes) may go: nothing modified in the last 2 hours is removed
+PER_AGENT_DIR = re.compile(r"((?:[A-Za-z0-9_]+-)*?)s-agent-([A-Za-z0-9_]+)(?:-.*)?")  # [prefix-]s-agent-<id>[-suffix]
+
+
+def per_agent_dir(name):
+    """(prefix, agent id) of any per-agent dir under ~/mcwt: the snapshot s-agent-<id> (prefix ""), its target dir
+    (target-), cross-out-s-agent-<id>-x* and the other `<kind>-s-agent-<id>*` outputs. None for the coordinator's
+    s-Minecraft_Rewrite* / target-s-Minecraft_Rewrite*, target-verify, jobs, reports and every other name.
+    >>> [per_agent_dir(n) for n in ("s-agent-a1-x", "target-s-agent-a1-clippy", "cross-out-s-agent-a1-x-v2", "atm6-scene-s-agent-a1", "s-Minecraft_Rewrite", "target-s-Minecraft_Rewrite-x", "jobs", "target-verify")]
+    [('', 'a1'), ('target-', 'a1'), ('cross-out-', 'a1'), ('atm6-scene-', 'a1'), None, None, None, None]
+    """
+    m = PER_AGENT_DIR.fullmatch(name)
+    return (m.group(1), m.group(2)) if m else None
+
+
+def gc_orphans(entries, leased=(), protected=(), min_idle=GC_ORPHAN_IDLE_MIN):
+    """The orphan per-agent dirs among `entries` ({name, idle, bytes, in_use}), oldest first, whatever their agent's PC worktree:
+    a target-s-agent-<id>* dir with no s-agent-<id>* snapshot dir it belongs to (its workspace is gone) and every other
+    `<kind>-s-agent-<id>*` dir (cross-out-..., atm6-scene-...). An agent id with ANY lease in `leased` (snapshot names:
+    vm_disk.leased_names) keeps all its dirs; so does a dir a process uses, one in `protected` (unpromoted golden overlays)
+    or one modified in the last `min_idle` minutes. The snapshots themselves are no orphans (gc_plan's other tiers), and the
+    coordinator's s-Minecraft_Rewrite* dirs never match (per_agent_dir). Pure: [(name, bytes)].
+    >>> e = lambda n, idle=999, gb=1, use=False: {"name": n, "idle": idle, "bytes": gb * GB, "in_use": use}
+    >>> es = [e("s-agent-a"), e("target-s-agent-a"), e("target-s-agent-b", 500), e("target-s-agent-b-clippy", 600), e("cross-out-s-agent-a-x", 700), e("cross-out-s-agent-c-x", 119), e("target-s-Minecraft_Rewrite"), e("target-s-agent-d", use=True), e("cross-out-s-agent-l-x"), e("target-verify")]
+    >>> [n for n, _ in gc_orphans(es, leased={"s-agent-l-x"})]
+    ['cross-out-s-agent-a-x', 'target-s-agent-b-clippy', 'target-s-agent-b']
+    """
+    snaps = {}
+    for e in entries:
+        k = per_agent_dir(e["name"])
+        if k and k[0] == "":
+            snaps.setdefault(k[1], []).append(e["name"])
+    lease_ids = {k[1] for k in map(per_agent_dir, leased) if k}
+    out = []
+    for e in entries:
+        k = per_agent_dir(e["name"])
+        if k is None or k[0] == "" or k[1] in lease_ids or e["in_use"] or e["idle"] < min_idle or e["name"] in protected:
+            continue
+        if vm_disk.lease_owns(leased, e["name"]):
+            continue
+        if k[0] == "target-" and any(e["name"] == "target-" + s or e["name"].startswith("target-" + s + "-") for s in snaps.get(k[1], ())):
+            continue  # its workspace is still there
+        out.append(e)
+    out.sort(key=lambda e: -e["idle"])
+    return [(e["name"], e["bytes"]) for e in out]
+
+
 def gc_plan(entries, free, live, protected=(), target=GC_TARGET_GB * GB, min_idle=GC_MIN_IDLE_MIN, leased=(), aware=(),
-            worktree_idle=GC_WORKTREE_IDLE_MIN):
+            worktree_idle=GC_WORKTREE_IDLE_MIN, orphans=False, all_orphans=False):
     """The agent dirs to delete, oldest first, until `target` bytes are free: an s-agent-* / target-s-agent-* dir (agent_dir_id)
     whose agent id is not in `live` (has a PC worktree), that no process uses, that is untouched for `min_idle` minutes and whose
     snapshot is not in `protected` (unpromoted golden overlays). Result: [(name, bytes)].
@@ -1918,6 +1967,9 @@ def gc_plan(entries, free, live, protected=(), target=GC_TARGET_GB * GB, min_idl
     target dirs (never the snapshot) of agents that still have a PC worktree, when that worktree is in `aware` (its scripts
     take leases, so "no lease" means "no job": an older checkout cannot say that and keeps the old protection) and the dir is
     untouched for `worktree_idle` minutes. Each dir goes whole: the agent's next job builds it again from sccache.
+    `orphans` (gc_agent_dirs sets it) adds gc_orphans as a tier between the two: the dead target / cross-out dirs of agents
+    with no lease, whatever their worktree (a PC worktree stays long after its VM workspace is gone); `all_orphans` (the
+    manual `remote.py gc`) takes every one of them even past `target`.
     >>> e2 = lambda n, idle, gb, use=0: {"name": n, "idle": idle, "bytes": gb * GB, "in_use": bool(use)}
     >>> es = [e2("target-s-agent-a", 60, 50), e2("s-agent-a", 60, 1), e2("target-s-agent-b", 60, 50), e2("target-s-agent-c", 60, 50), e2("target-s-agent-d", 40, 50), e2("s-agent-z", 60, 5)]
     >>> [n for n, _ in gc_plan(es, 0, {"a", "b", "c", "d"}, target=500 * GB, leased={"s-agent-b"}, aware={"a", "b", "d"})]
@@ -1938,11 +1990,27 @@ def gc_plan(entries, free, live, protected=(), target=GC_TARGET_GB * GB, min_idl
     cands.sort(key=lambda e: -e["idle"])  # oldest first (the sort is stable: a target dir follows its snapshot of the same age)
     second.sort(key=lambda e: -e["idle"])
     out, got = [], free
-    for e in cands + second:
+    for e in cands:
         if got >= target:
             break
         out.append((e["name"], e["bytes"]))
         got += e["bytes"]
+    if orphans:
+        taken = {n for n, _ in out}
+        for n, b in gc_orphans(entries, leased, protected):
+            if n in taken:
+                continue
+            if got >= target and not all_orphans:
+                break
+            out.append((n, b))
+            got += b
+    taken = {n for n, _ in out}
+    for e in second:
+        if got >= target:
+            break
+        if e["name"] not in taken:
+            out.append((e["name"], e["bytes"]))
+            got += e["bytes"]
     return out
 
 
@@ -1973,7 +2041,7 @@ def gc_agent_dirs(vm, free, root=ROOT, force=False, dry=False, target_gb=GC_TARG
     text = out.decode(errors="replace")
     free2, entries = parse_listing(text)
     plan = gc_plan(entries, free if free2 is None else free2, live, {o["snap"] for o in parse_overlays(text)}, target=target_gb * GB,
-                   leased=leased, aware=lease_aware_worktrees(root, live))
+                   leased=leased, aware=lease_aware_worktrees(root, live), orphans=True, all_orphans=force)
     kept = sorted(e["name"] for e in entries if vm_disk.lease_owns(leased, e["name"]))
     print(f"[remote] {vm}: {free / GB:.1f} GB free" + ("" if force else f", under {GC_TRIGGER_GB} GB") + ": "
           + (f"removing {len(plan)} idle agent dir(s) to reach {target_gb} GB" if plan else "no idle agent dir to remove")
@@ -1981,6 +2049,7 @@ def gc_agent_dirs(vm, free, root=ROOT, force=False, dry=False, target_gb=GC_TARG
     if dry:
         for n, b in plan:
             print(f"[remote]   would remove {n} ({b / GB:.1f} GB)", flush=True)
+        print(f"[remote] {vm}: would remove {len(plan)} dir(s), {sum(b for _, b in plan) / GB:.1f} GB in all", flush=True)
         return free
     if not plan:
         return free
