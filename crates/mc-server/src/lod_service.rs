@@ -1085,7 +1085,9 @@ mod tests {
         assert_eq!(st.pending.len(), MAX_INFLIGHT, "not yet");
         st.expire_reads(READ_TIMEOUT_TICKS);
         assert!(st.pending.is_empty());
-        assert_eq!(st.pick_reads((0, 0), READ_TIMEOUT_TICKS, |_| true).len(), 1, "a read starts again");
+        let got = st.pick_reads((0, 0), READ_TIMEOUT_TICKS, |_| true);
+        assert_eq!(got.len(), 1, "a read starts again");
+        st.begin_read(got[0].0, got[0].1, READ_TIMEOUT_TICKS);
         // the answer of an expired read finds no entry: it is dropped, it does not free a slot of another read
         assert!(st.finish_read((0, 90_000, 0)).is_none());
         assert_eq!(st.pending.len(), 1);

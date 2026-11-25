@@ -255,7 +255,8 @@ fn a_node_the_client_has_current_is_answered_with_same_and_an_empty_one_too() {
     assert!(again.iter().any(|m| matches!(m, lc::ToClient::Same { nodes, .. } if nodes.contains(&n0))), "the same version: nothing to send");
     assert!(!again.iter().any(|m| matches!(m, lc::ToClient::Section { .. })));
     // a node over land the save never had: nothing to have is the same as nothing there
-    let far = (0u8, 500, 500);
+    // (not asked from beyond the LOD distance: 12 nodes = 24 chunks off, past the 6 chunks the save has)
+    let far = (0u8, n0.1 + 12, n0.2);
     let empty = ask(&mut s, &[(far, 0)]);
     assert!(empty.iter().any(|m| matches!(m, lc::ToClient::Same { nodes, .. } if nodes.contains(&far))));
 }
