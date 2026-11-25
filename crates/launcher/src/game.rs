@@ -395,6 +395,25 @@ pub struct Settings {
     pub lod_cache_prune_days: u32,
 }
 
+impl Settings {
+    /// Reads the launcher settings from `path`. A missing file gives the defaults; a file that does not parse (a hand edit, a downgrade with a value this
+    /// version does not know) is kept as `launcher.json.bad` before the defaults replace it at the next save (installer audit 2026-11-25, S2). In an
+    /// installed suite (`installed`: it has no Java builds) the defaults start on the Rust port, as the setup's own first-start file does.
+    pub fn load_from(path: &Path, installed: bool) -> Self {
+        let defaults = || Self { build: if installed { Build::Rust } else { Build::Named }, ..Self::default() };
+        let Ok(text) = std::fs::read_to_string(path) else { return defaults() };
+        match serde_json::from_str(&text) {
+            Ok(s) => s,
+            Err(_) => {
+                let mut bad = path.as_os_str().to_owned();
+                bad.push(".bad");
+                let _ = std::fs::copy(path, bad);
+                defaults()
+            }
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -557,6 +576,11 @@ impl Running {
     }
 }
 
+/// The message for a launch that must not happen because a client of this launcher is still running (two clients on one save), else None.
+pub fn refuse_second_client(client: &mut Option<Running>) -> Option<String> {
+    client.as_mut().is_some_and(|c| c.is_running()).then(|| "The game is already running. Close it before opening a world.".to_string())
+}
+
 impl Drop for Running {
     fn drop(&mut self) {
         self.stop_reader.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -690,6 +714,35 @@ pub(crate) mod tests {
     }
 
     /// Installer audit 2026-11-25, M3: the game's output must not go through pipes that break when the launcher closes.
+    #[cfg(unix)]
+    #[test]
+    fn a_second_client_is_refused_while_one_runs_but_not_after_it_ended() {
+        let t = tempfile::tempdir().unwrap();
+        let mut none: Option<Running> = None;
+        assert!(refuse_second_client(&mut none).is_none());
+        let mut one = Some(Running::spawn("t".into(), sh("sleep 30", t.path()), || {}).unwrap());
+        assert!(refuse_second_client(&mut one).is_some());
+        one.as_mut().unwrap().kill();
+        let started = std::time::Instant::now();
+        while refuse_second_client(&mut one).is_some() {
+            assert!(started.elapsed().as_secs() < 20);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_missing_or_unreadable_settings_file_starts_the_rust_port_in_an_install_and_keeps_a_bad_copy() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("launcher.json");
+        assert_eq!(Settings::load_from(&f, true).build, Build::Rust);
+        assert_eq!(Settings::load_from(&f, false).build, Build::Named, "a project checkout keeps its default");
+        std::fs::write(&f, "{\"build\": \"FromTheFuture\", \"x\"").unwrap();
+        assert_eq!(Settings::load_from(&f, true).build, Build::Rust);
+        assert_eq!(std::fs::read_to_string(t.path().join("launcher.json.bad")).unwrap(), "{\"build\": \"FromTheFuture\", \"x\"", "the user's file is not lost");
+        std::fs::write(&f, "{\"build\": \"Rust\", \"memory_mb\": 2048}").unwrap();
+        assert_eq!(Settings::load_from(&f, false).memory_mb, 2048);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_games_console_is_a_file_not_a_pipe_so_closing_the_launcher_cannot_break_its_printing() {

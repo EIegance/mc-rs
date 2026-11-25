@@ -220,7 +220,7 @@ pub fn copy(items: &[Item], data: &Path, cancel: &AtomicBool, on_progress: &mut 
                 rep.failed.push(format!("{}: unsafe destination", rel.display()));
                 continue;
             }
-            if rel == Path::new("client-rust").join("saves") && std::fs::symlink_metadata(src).is_ok_and(|m| m.is_dir()) {
+            if rel.as_path() == Path::new("client-rust").join("saves") && std::fs::symlink_metadata(src).is_ok_and(|m| m.is_dir()) {
                 copy_worlds(src, &data.join(rel), cancel, &mut rep, &mut done, total, on_progress);
             } else {
                 copy_tree(src, &data.join(rel), rel, cancel, &mut rep, &mut done, total, on_progress);

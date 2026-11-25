@@ -36,11 +36,12 @@ pub fn read_info(install: &Path) -> Option<InstallInfo> {
     serde_json::from_slice(&std::fs::read(install.join(INSTALL_INFO)).ok()?).ok()
 }
 
-/// Program Files means everybody's (and admin); any other folder is the user's.
+/// Program Files (and Program Files (x86)) mean everybody's (and admin); any other folder is the user's.
 pub fn scope_for(os: &dyn Os, dir: &Path) -> Scope {
-    match os.env_dir(EnvDir::ProgramFiles) {
-        Some(pf) if path_starts_with_ci(dir, &pf) => Scope::Machine,
-        _ => Scope::User,
+    if [EnvDir::ProgramFiles, EnvDir::ProgramFilesX86].iter().any(|d| os.env_dir(*d).is_some_and(|pf| path_starts_with_ci(dir, &pf))) {
+        Scope::Machine
+    } else {
+        Scope::User
     }
 }
 
@@ -114,6 +115,22 @@ pub fn install(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(&Progress),
 ) -> Result<Outcome, String> {
+    install_with(os, opts, v, source, self_exe, pubkey, cancel, progress, &|p| mc_update::swap::exe_in_use(p))
+}
+
+/// [`install`] with the "does this program file run" check right before the swap injected (the offline and the web source both use it).
+#[allow(clippy::too_many_arguments)]
+fn install_with(
+    os: &dyn Os,
+    opts: &Options,
+    v: &SuiteVerified,
+    source: &Source,
+    self_exe: &Path,
+    pubkey: Option<&[u8; 32]>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&Progress),
+    in_use: &dyn Fn(&Path) -> bool,
+) -> Result<Outcome, String> {
     let dir = &opts.dir;
     let scope = scope_for(os, dir);
     if scope == Scope::Machine && !os.is_elevated() {
@@ -139,9 +156,11 @@ pub fn install(
     let report = match source {
         Source::Offline(p) => {
             seed_staging(p, dir, v, pubkey, cancel, progress)?;
-            suite_update::update(dir, NO_HOST, v, pubkey, &[], cancel, progress).map_err(|e| e.to_string())?
+            // (the extract above takes minutes: a game started from the old shortcut meanwhile is caught here, as it is for the web source;
+            // installer audit 2026-11-25, S4)
+            suite_update::update_guarded(dir, NO_HOST, v, pubkey, &[], cancel, progress, in_use).map_err(|e| e.to_string())?
         }
-        Source::Web(addr) => suite_update::update_guarded(dir, addr, v, pubkey, &[], cancel, progress, &|p| mc_update::swap::exe_in_use(p)).map_err(|e| e.to_string())?,
+        Source::Web(addr) => suite_update::update_guarded(dir, addr, v, pubkey, &[], cancel, progress, in_use).map_err(|e| e.to_string())?,
     };
     suite::write_installed(dir, v).map_err(|e| format!("could not write the install record: {e}"))?;
     let mut warnings = Vec::new();
@@ -436,6 +455,31 @@ mod tests {
         let os = FakeOs::new(t.path());
         let out = run(&os, &t.path().join("A"), &v, &p, &exe, false).unwrap();
         assert!(!out.info.shortcuts.iter().any(|s| s.ends_with("World Studio.lnk")));
+    }
+
+    #[test]
+    fn an_offline_setup_stops_when_a_program_starts_while_it_extracts_and_changes_nothing() {
+        // (installer audit 2026-11-25, S4: only the web source had the check right before the swap)
+        let t = tempfile::tempdir().unwrap();
+        let (v, p, exe) = offline(t.path(), &suite_files());
+        let os = FakeOs::new(t.path());
+        let dir = t.path().join("A");
+        let k = key();
+        let opts = Options { dir: dir.clone(), desktop_shortcut: false, allow_older: false };
+        let busy = |p: &Path| p.ends_with("mc-client.exe") || p.ends_with("mc-client");
+        let e = install_with(&os, &opts, &v, &Source::Offline(p.clone()), &exe, Some(&k), &AtomicBool::new(false), &mut |_| {}, &busy).unwrap_err();
+        assert!(e.to_lowercase().contains("running") || e.contains("mc-client") || e.contains("game"), "{e}");
+        assert!(!dir.join("mc-launcher.exe").exists() && !dir.join("mc-launcher").exists(), "no program file was swapped in");
+        // and with nothing running it installs
+        install_with(&os, &opts, &v, &Source::Offline(p), &exe, Some(&k), &AtomicBool::new(false), &mut |_| {}, &|_| false).unwrap();
+    }
+
+    #[test]
+    fn program_files_x86_is_admin_only_too() {
+        let t = tempfile::tempdir().unwrap();
+        let os = FakeOs::new(t.path());
+        assert_eq!(scope_for(&os, &t.path().join("Program Files (x86)").join(NAME)), Scope::Machine);
+        assert_eq!(ensure_elevated(&os, &t.path().join("Program Files (x86)").join(NAME), &["--auto".to_string()]), Ok(true));
     }
 
     #[test]

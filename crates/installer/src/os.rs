@@ -31,6 +31,8 @@ pub enum Folder {
 pub enum EnvDir {
     LocalAppData,
     ProgramFiles,
+    /// `C:\Program Files (x86)`: admin-only as well.
+    ProgramFilesX86,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -261,6 +263,7 @@ impl Os for WinOs {
         let var = match which {
             EnvDir::LocalAppData => "LOCALAPPDATA",
             EnvDir::ProgramFiles => "ProgramFiles",
+            EnvDir::ProgramFilesX86 => "ProgramFiles(x86)",
         };
         std::env::var_os(var).map(PathBuf::from).filter(|p| !p.as_os_str().is_empty())
     }
@@ -372,6 +375,7 @@ mod fake {
         pub fail_shortcuts: bool,
         pub local_app_data: PathBuf,
         pub program_files: PathBuf,
+        pub program_files_x86: PathBuf,
     }
 
     impl FakeOs {
@@ -389,6 +393,7 @@ mod fake {
                 fail_shortcuts: false,
                 local_app_data: base.join("LocalAppData"),
                 program_files: base.join("Program Files"),
+                program_files_x86: base.join("Program Files (x86)"),
             }
         }
 
@@ -406,6 +411,7 @@ mod fake {
             Some(match which {
                 EnvDir::LocalAppData => self.local_app_data.clone(),
                 EnvDir::ProgramFiles => self.program_files.clone(),
+                EnvDir::ProgramFilesX86 => self.program_files_x86.clone(),
             })
         }
 
