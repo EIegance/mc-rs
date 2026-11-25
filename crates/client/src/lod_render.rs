@@ -1622,7 +1622,7 @@ fn note_no_plane(k: SectionKey) {
     }
 }
 
-#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+#[cfg(test)]
 fn clear_no_plane() {
     if let Ok(mut g) = NO_PLANE.lock() {
         *g = None;
