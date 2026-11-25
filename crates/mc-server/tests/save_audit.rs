@@ -56,3 +56,32 @@ fn a_process_that_lost_the_session_lock_writes_no_player_file() {
     mc_core::session_lock::release(&dir);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// SAVE-LOAD-FIX M2: a player file that exists but cannot be read (a directory stands in for a file a scanner holds) is not a new player.
+#[test]
+fn an_unreadable_player_file_refuses_the_login_and_is_never_written() {
+    let (mut server, dir) = server("unreadable");
+    let dat = dir.join("players").join("carol.dat");
+    std::fs::create_dir(&dat).unwrap();
+    let reason = server.net().can_login("127.0.0.1", "carol").expect("the login is refused");
+    assert!(reason.contains("could not be read"), "{reason}");
+    // another player is not affected
+    assert!(server.net().can_login("127.0.0.1", "dave").is_none());
+    // a login that happens anyway (a memory connection) starts without data but writes nothing over the real file
+    server.login("carol");
+    std::fs::remove_dir(&dat).unwrap();
+    server.save_players();
+    assert!(!dat.exists(), "the unreadable file is never replaced by this session's data");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A missing file is a new player (nothing refused, and it is written at the save).
+#[test]
+fn a_missing_player_file_is_a_new_player() {
+    let (mut server, dir) = server("missing");
+    assert!(server.net().can_login("127.0.0.1", "erin").is_none());
+    server.login("erin");
+    server.save_players();
+    assert!(dir.join("players").join("erin.dat").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

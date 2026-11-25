@@ -20,7 +20,15 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
         f.write_all(data)?;
         f.sync_all()?;
         drop(f);
-        std::fs::rename(&tmp, path)?;
+        // (SAVE-LOAD-FIX S5: Windows refuses a rename over a file a scanner or backup tool holds open for a moment: retried a few times)
+        let mut attempt = 1;
+        while let Err(e) = std::fs::rename(&tmp, path) {
+            if attempt >= 4 {
+                return Err(e);
+            }
+            attempt += 1;
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
         sync_parent(path);
         Ok(())
     })();
@@ -28,6 +36,29 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// SAVE-LOAD-FIX: reads a file that may legitimately not exist. `Ok(None)` is only "not found"; any other error (a sharing violation
+/// of an antivirus / backup tool, a permission error, a directory in its place) is retried a few times (`tries` reads, `pause` apart)
+/// and then returned, so a caller never mistakes an existing-but-unreadable file for an absent one (and never overwrites it).
+pub fn read_existing_retry(path: &Path, tries: u32, pause: std::time::Duration) -> std::io::Result<Option<Vec<u8>>> {
+    let mut attempt = 1;
+    loop {
+        match std::fs::read(path) {
+            Ok(b) => return Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if attempt >= tries.max(1) => return Err(e),
+            Err(_) => {
+                attempt += 1;
+                std::thread::sleep(pause);
+            }
+        }
+    }
+}
+
+/// [`read_existing_retry`] with the retry the game uses (4 reads, 150 ms apart: a scanner holds a file for a moment).
+pub fn read_existing(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    read_existing_retry(path, 4, std::time::Duration::from_millis(150))
 }
 
 /// Makes a rename durable (a no-op on Windows, where a folder cannot be opened for it).
@@ -52,6 +83,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn read_existing_tells_absent_from_unreadable() {
+        let d = temp("readex");
+        let none = d.join("nope.dat");
+        assert!(read_existing_retry(&none, 2, std::time::Duration::ZERO).unwrap().is_none());
+        let f = d.join("a.dat");
+        std::fs::write(&f, b"x").unwrap();
+        assert_eq!(read_existing_retry(&f, 2, std::time::Duration::ZERO).unwrap().unwrap(), b"x");
+        // a directory where the file should be: exists, cannot be read
+        let dir = d.join("b.dat");
+        std::fs::create_dir(&dir).unwrap();
+        assert!(read_existing_retry(&dir, 2, std::time::Duration::ZERO).is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
