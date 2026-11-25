@@ -74,8 +74,8 @@ fn no_start_of_any_kind_is_made_in_a_beta_core_without_structures() {
             let mut f = StructureFeature::from_config(StartKind::Mineshaft, &cfg.structures);
             let mut ctx = StartContext { seed, biome_source: &mut source, world_random: &wr };
             let mut in_core = 0;
-            for dx in -1..=1 {
-                for dz in -1..=1 {
+            for dx in -3..=3 {
+                for dz in -3..=3 {
                     f.generate(seed, mx + dx * 17, mz + dz * 17, &mut ctx);
                 }
             }
