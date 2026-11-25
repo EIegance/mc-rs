@@ -874,6 +874,83 @@ mod tests {
         assert_eq!((-5..10).map(|x| c.colour(0, 0, x, 5)).collect::<Vec<_>>(), kept);
     }
 
+    /// The biome map the incremental test paints: patches of forest and swamp.
+    fn patches(x: i32, z: i32) -> u8 {
+        if (x.div_euclid(40) + z.div_euclid(24)) & 1 == 0 { FOREST } else { SWAMP }
+    }
+
+    /// The surface map of section column `(sx, sz)` at level `k`: every column has its top, the biome of the patch at the column's corner.
+    fn patch_surface(k: u8, sx: i32, sz: i32) -> Box<Surface> {
+        let mut s = Box::new(Surface { biome: [0; 1024], mask: [u32::MAX; 32] });
+        for lz in 0..32 {
+            for lx in 0..32 {
+                s.biome[lz * 32 + lx] = patches((sx * 32 + lx as i32) << k, (sz * 32 + lz as i32) << k);
+            }
+        }
+        s
+    }
+
+    /// The texels the shader reads (within 120 texels of the camera's column, `lod.wgsl` CLIP_HALF_VALID) of every level, keyed by level, kind and absolute texel.
+    fn valid_texels(c: &TintClip, cam: (i32, i32)) -> std::collections::BTreeMap<(usize, usize, i32, i32), u32> {
+        let mut out = std::collections::BTreeMap::new();
+        for k in 0..LEVELS {
+            let Some((ox, oz)) = c.origin(k) else { continue };
+            let (cx, cz) = (cam.0 >> k, cam.1 >> k);
+            for kind in 0..KINDS {
+                for z in (cz - 119).max(oz)..(cz + 119).min(oz + EDGE) {
+                    for x in (cx - 119).max(ox)..(cx + 119).min(ox + EDGE) {
+                        out.insert((k, kind, x, z), raw(c, k, kind, x, z));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// lod-colours (the stripes of water tint in the user's 0.7.21 shots): a clipmap that got its surfaces, moves and real chunks piece by piece, with the rows computed a few at a time
+    /// in between, holds what one made in a single go holds (no row left stale, no texel from the window before).
+    #[test]
+    fn an_incremental_clipmap_equals_one_built_in_one_go() {
+        let sections = |c: &mut TintClip| {
+            for k in 0..4u8 {
+                let reach = 3i32 << (3 - k).min(2);
+                for sz in -reach..reach {
+                    for sx in -reach..reach {
+                        c.set_surface(k, sx, 0, sz, Some(patch_surface(k, sx, sz)));
+                    }
+                }
+            }
+        };
+        let end = (97, -61);
+        let mut a = clip_at(end.0, end.1);
+        sections(&mut a);
+        feed(&mut a, 0..=12, -9..=-1, patches);
+        drain(&mut a);
+        // the walk: from the origin to `end` in steps of 7 blocks, 40000 samples of rows a step, the surfaces and the chunks arriving on the way
+        let mut b = clip_at(0, 0);
+        let mut now = (0, 0);
+        let mut n = 0;
+        while now != end {
+            now = ((now.0 + 7).min(end.0), (now.1 - 5).max(end.1));
+            b.move_to(now.0, now.1);
+            if n == 3 {
+                sections(&mut b);
+            }
+            if n == 5 {
+                feed(&mut b, -3..=4, -9..=2, patches);
+            }
+            b.process(40_000);
+            n += 1;
+        }
+        feed(&mut b, 0..=12, -9..=-1, patches);
+        drain(&mut b);
+        let (wa, wb) = (valid_texels(&a, end), valid_texels(&b, end));
+        let bad: Vec<_> = wa.iter().filter(|(k, v)| wb.get(k).is_some_and(|w| w != *v)).collect();
+        let shared = wa.keys().filter(|k| wb.contains_key(k)).count();
+        assert!(shared > 1_000_000, "the windows overlap: {shared}");
+        assert!(bad.is_empty(), "{} of {} texels differ, first: {:x?}", bad.len(), shared, &bad[..bad.len().min(6)]);
+    }
+
     #[test]
     fn the_highest_surface_of_a_column_gives_its_biome_and_a_removed_one_gives_it_back() {
         let surf = |biome: u8, cols: &[(usize, usize)]| {
