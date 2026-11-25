@@ -180,7 +180,11 @@ fn with_hardening_a_repeated_register_and_a_repeated_echo_do_not_poke_the_pass_e
         n.players[0].v2.sent.insert((1, 1), 1);
         n.players[0].v2.last_key = Some((0, 0, 0, 1));
         n.proto2_message(0, Some(&echo));
-        assert_eq!(n.players[0].v2.sent.len(), usize::from(hardening), "hardening {hardening}: a second echo of the same bounds {}", if hardening { "is ignored" } else { "resends as vanilla" });
-        assert_eq!(n.players[0].v2.last_key.is_some(), hardening);
+        // (packets audit 1125 S1: ignored without the switch too, for `BOUNDS_ECHO_GAP` ticks; with it, for good)
+        assert_eq!(n.players[0].v2.sent.len(), 1, "hardening {hardening}: a second echo of the same bounds is ignored");
+        assert!(n.players[0].v2.last_key.is_some());
+        n.ticks += crate::hardening::BOUNDS_ECHO_GAP;
+        n.proto2_message(0, Some(&echo));
+        assert_eq!(n.players[0].v2.sent.len(), usize::from(hardening), "hardening {hardening}: an echo after the gap {}", if hardening { "is still ignored" } else { "is taken" });
     }
 }
