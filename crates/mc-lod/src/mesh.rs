@@ -2060,7 +2060,7 @@ mod tests {
 
     #[test]
     fn a_skirt_keeps_the_hidden_wall_of_the_exposed_top_two_voxels_per_side() {
-        sealed(false, || exposed_two_skirts());
+        sealed(false, exposed_two_skirts);
     }
 
     fn exposed_two_skirts() {
@@ -2086,7 +2086,7 @@ mod tests {
 
     #[test]
     fn a_side_without_a_neighbour_section_has_no_skirt_and_a_step_has_its_wall_skirted_at_the_neighbours_top() {
-        sealed(false, || step_skirt());
+        sealed(false, step_skirt);
     }
 
     fn step_skirt() {
@@ -2412,10 +2412,10 @@ mod tests {
                     }
                 }
             }
-            for y in 0..32 {
-                for z in 0..32 {
+            for (y, row) in covered.iter().enumerate() {
+                for (z, &c) in row.iter().enumerate() {
                     let both = t.class(s.get(31, y, z)) == Class::Opaque && t.class(east.get(0, y, z)) == Class::Opaque;
-                    assert_eq!(covered[y][z], u8::from(both), "section {sy}: border cell y {y} z {z}");
+                    assert_eq!(c, u8::from(both), "section {sy}: border cell y {y} z {z}");
                     solid_cells += both as usize;
                 }
             }
