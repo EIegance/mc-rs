@@ -771,6 +771,7 @@ mod tests {
         n.players.remove(1);
         n.voice_publish();
         messages(&mut n, 0);
+        messages(&mut n, 1);
         n.say(1, Some(&control::encode_group_join("Miners", "pw")));
         assert_eq!(messages(&mut n, 1), [Message::Notice(Notice::TooManyTries)]);
         assert_eq!(n.voice.as_ref().unwrap().groups.id_of(3), 0);

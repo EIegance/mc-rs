@@ -880,10 +880,15 @@ mod tests {
         assert_eq!(panics, MAX_RESTARTS + 1);
         assert_eq!(calls.load(Ordering::Relaxed), MAX_RESTARTS + 1);
         assert!(!shared.transmitting(), "the mic indicator is off");
-        // a stop during a panic ends the supervision at once
+        // a stop during a panic ends the supervision at once (no restart)
         let shared = Shared::new(Settings::from_words(&|_| None));
         shared.stop.store(true, Ordering::Relaxed);
-        assert_eq!(supervise(&shared, Duration::ZERO, || panic!("once")), 1);
+        let calls = std::sync::atomic::AtomicU32::new(0);
+        supervise(&shared, Duration::ZERO, || {
+            calls.fetch_add(1, Ordering::Relaxed);
+            panic!("once")
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 
     fn table(entries: &[(&str, u32, bool)]) -> HashMap<String, Pref> {
