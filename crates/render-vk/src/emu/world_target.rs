@@ -532,6 +532,13 @@ fn idle_tick(idle: &mut u32, wanted: bool, present: bool, in_use: bool) -> bool 
 
 /// One frame of the light shafts' idle count (ATM-7): a frame they ran resets it; after [`crate::emu::TAAU_IDLE_FRAMES`] frames without them a present set
 /// is to be released (`true`) and a failure latch opens (a failed build is tried again at most that often).
+/// Whether a frame keeps the light shafts' passes alive (ATM-7): the shafts ran, or the option is on and the light merely does not show this frame (under
+/// water, Blindness, the sky or sun and moon hidden, no sun in the dimension), so surfacing or toggling the sky does not rebuild the pipelines. Only a frame
+/// with the option off (the client sends nothing) or a light that shows but did not draw counts towards freeing them.
+fn shafts_held(ran: bool, option_on: bool, light_shows: bool) -> bool {
+    ran || (option_on && !light_shows)
+}
+
 fn shafts_idle_step(idle: &mut u32, failed: &mut bool, ran: bool, present: bool) -> bool {
     if ran {
         *idle = 0;
@@ -732,13 +739,13 @@ impl Inner {
     /// [`world_end`] on the state at hand.
     pub fn world_end(&mut self, upscaler: Upscaler) {
         self.flush_batches();
-        let Inner { gpu, frame, world, post, taau, taau_in, taau_idle, taau_rects, shafts_in, shafts_idle, shafts_failed, unsup, .. } = self;
+        let Inner { gpu, frame, world, post, taau, taau_in, taau_idle, taau_rects, shafts_in, shafts_option, shafts_idle, shafts_failed, unsup, .. } = self;
         let (Some(gpu), Some(frame)) = (gpu.as_ref(), frame.as_mut()) else { return };
         let device = Arc::clone(&gpu.device);
         let Some(scope) = frame.world else {
             // (no scope: the shafts did not run; the option is off, or the frame has none)
-            shafts_in.take();
-            if shafts_idle_step(shafts_idle, shafts_failed, false, post.as_ref().is_some_and(|p| p.shafts.is_some())) {
+            let held = shafts_held(false, std::mem::take(shafts_option), shafts_in.take().is_some());
+            if shafts_idle_step(shafts_idle, shafts_failed, held, post.as_ref().is_some_and(|p| p.shafts.is_some())) {
                 if let Some(z) = post.as_mut().and_then(|p| p.shafts.take()) {
                     device.retire(move |_| drop(z));
                 }
@@ -784,6 +791,7 @@ impl Inner {
         // ATM-7: the light shafts, added to the world's colour (and the depth left readable for the passes below); a frame the client sent none for, or a scope
         // that was not made for them, records nothing
         let asked = shafts_in.take();
+        let option_on = std::mem::take(shafts_option);
         let mut depth_readable = false;
         if let (true, Some(params)) = (scope.shafts, asked) {
             let p = post.get_or_insert_with(Post::default);
@@ -804,7 +812,7 @@ impl Inner {
                 }
             }
         }
-        if shafts_idle_step(shafts_idle, shafts_failed, depth_readable, post.as_ref().is_some_and(|p| p.shafts.is_some())) {
+        if shafts_idle_step(shafts_idle, shafts_failed, shafts_held(depth_readable, option_on, asked.is_some()), post.as_ref().is_some_and(|p| p.shafts.is_some())) {
             if let Some(z) = post.as_mut().and_then(|p| p.shafts.take()) {
                 device.retire(move |_| drop(z));
             }
@@ -1091,7 +1099,10 @@ impl super::Emu {
 
     /// ATM-7: the light shafts of the frame about to end, at this point of the GL stream (`None`: none this frame); taken by the frame's `world_end`.
     pub fn shafts_frame(&self, frame: Option<crate::post::shafts::ShaftParams>) {
-        self.in_stream(move |inner| inner.shafts_in = frame);
+        self.in_stream(move |inner| {
+            inner.shafts_in = frame;
+            inner.shafts_option = true;
+        });
     }
 
     /// Ends the world scope at this point of the GL stream: the world target is filtered (FXAA) and stretched over the frame (`upscaler`), the
@@ -1194,6 +1205,28 @@ mod tests {
         for _ in 0..crate::emu::TAAU_IDLE_FRAMES {
             assert!(!shafts_idle_step(&mut idle, &mut failed, false, false));
         }
+    }
+
+    #[test]
+    fn a_light_that_does_not_show_with_the_option_on_does_not_free_the_shafts_but_the_option_off_does() {
+        let (mut idle, mut failed) = (0, false);
+        // option on, light hidden (surfaced from water, sky toggled): held for any number of frames, nothing freed
+        for i in 0..crate::emu::TAAU_IDLE_FRAMES * 5 {
+            assert!(!shafts_idle_step(&mut idle, &mut failed, shafts_held(false, true, false), true), "frame {i}");
+        }
+        // option off (the client sends nothing): freed after the idle frames
+        let mut freed = 0;
+        for _ in 0..crate::emu::TAAU_IDLE_FRAMES {
+            freed += u32::from(shafts_idle_step(&mut idle, &mut failed, shafts_held(false, false, false), true));
+        }
+        assert_eq!(freed, 1);
+        // a light that shows but did not draw still counts (a failed build is retried after the idle frames)
+        idle = 0;
+        failed = true;
+        for _ in 0..crate::emu::TAAU_IDLE_FRAMES {
+            shafts_idle_step(&mut idle, &mut failed, shafts_held(false, true, true), false);
+        }
+        assert!(!failed);
     }
 
     #[test]

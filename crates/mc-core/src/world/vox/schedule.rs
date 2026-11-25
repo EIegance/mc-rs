@@ -154,6 +154,10 @@ impl World {
         // (AI-1: each kind of target has its own expiry, `walk.rs` `unreach`)
         let blocked = self.vox_unreach_mask(e.id);
         let mut act = rules::activity(&cfg, st);
+        // VOX places P6: the hurt rest at home through the work hours (`attend.rs`)
+        if let Some(r) = self.vox_sick_pick(&cfg, v, act, blocked) {
+            return r;
+        }
         let mut base = self.vox_activity_pick(&cfg, e, v, ax, act, blocked, none);
         // AI-3 (M4): a walk that cannot end before the activity does is not started: the next activity's target is picked now (a villager far from the bell with
         // 100 ticks of the gathering left goes on to the meal, or home, instead of walking there and turning round)
@@ -386,7 +390,9 @@ impl World {
                 },
             },
             PHASE_EVENT => self.vox_event_goto(e, ax, t),
-            PHASE_PATROL | PHASE_SUPPORT | PHASE_MUSTER | PHASE_PEN | PHASE_POST | PHASE_DELIVER | PHASE_FARM | PHASE_FISH | PHASE_REPAIR | PHASE_ALERT => Some(t),
+            // (VOX places P6: the muster line-up at the own bell stands on the heart's outer seats, like the garrison)
+            PHASE_MUSTER => self.vox_event_goto_as(e, ax, t, true),
+            PHASE_PATROL | PHASE_SUPPORT | PHASE_PEN | PHASE_POST | PHASE_DELIVER | PHASE_FARM | PHASE_FISH | PHASE_REPAIR | PHASE_ALERT => Some(t),
             PHASE_SLEEP => Some(self.vox_approach(t)),
             PHASE_BEAT => self.vox_beat_goto(e, ax, t),
             // (a work, a claim or a gear visit: the owner's cell beside the station, nearest to the walker)
@@ -534,7 +540,7 @@ impl World {
                 let mine = match *phase {
                     PHASE_GATHER | PHASE_MEAL => held.kind == Kind::Ring,
                     // (VOX places P3: the show's seat at the own bell: the heart, the rope, the wedding pair's front, the ring of a village with no area)
-                    PHASE_EVENT => own_bell && matches!(held.kind, Kind::Heart | Kind::Rope | Kind::Front | Kind::Ring),
+                    PHASE_EVENT | PHASE_MUSTER => own_bell && matches!(held.kind, Kind::Heart | Kind::Rope | Kind::Front | Kind::Ring),
                     PHASE_BEAT => matches!(held.kind, Kind::Station | Kind::Spot | Kind::Door | Kind::BedFoot),
                     PHASE_WORK | PHASE_CLAIM | PHASE_GEAR => held.kind == Kind::Station,
                     _ => true,
@@ -545,7 +551,7 @@ impl World {
                     _ => self.vox_goto(&*e, &*ax, *phase, *target),
                 };
                 // (only the phases whose `goto` is the seat: the chest and the delivery keep their own state in the goal's fields)
-                if let Some(c) = moved.filter(|c| c != goto && matches!(*phase, PHASE_WORK | PHASE_CLAIM | PHASE_GEAR | PHASE_BEAT | PHASE_GATHER | PHASE_MEAL | PHASE_EVENT)) {
+                if let Some(c) = moved.filter(|c| c != goto && matches!(*phase, PHASE_WORK | PHASE_CLAIM | PHASE_GEAR | PHASE_BEAT | PHASE_GATHER | PHASE_MEAL | PHASE_EVENT | PHASE_MUSTER)) {
                     *goto = c;
                     *repath = 0;
                     *crop = None;
@@ -584,7 +590,7 @@ impl World {
                 return;
             }
             PHASE_MUSTER => {
-                self.vox_muster_tick(&cfg, e, l, nav, ax, (tx, ty, tz), crop, repath);
+                self.vox_muster_tick(&cfg, e, l, nav, ax, (tx, ty, tz), *goto, crop, repath);
                 return;
             }
             PHASE_EVENT => {

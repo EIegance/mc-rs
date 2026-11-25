@@ -896,13 +896,13 @@ pub static SETTINGS: &[Setting] = &[
         .store()
         .vk()
         .needs("lod")
-        .hint("Distant terrain that appears or gets finer fades in instead of popping.")
+        .hint("Distant terrain that appears fades in instead of popping.")
         .at(U::Graphics, "Distant Terrain").cost(C::LowCost),
     choice("lod_fog", DistantTerrain, "Distant Fog", LOD_FOGS, "far", Live)
         .store()
         .vk()
         .needs("lod")
-        .hint("Where the fog starts when distant terrain is drawn; Far keeps the nearby land clear and fogs the last quarter.")
+        .hint("Far fogs the last quarter of the distant terrain, Scaled starts the fog as near as usual, Off draws none.")
         .at(U::Graphics, "Distant Terrain").cost(C::NoCost),
     // LOD-HAZE (user 2026-11-24, lod-look-audit finding 5): aerial perspective from the real chunks' edge outward, off by default
     tog("lod_haze", DistantTerrain, "Distance Haze", "off", Live)

@@ -1058,3 +1058,7 @@ mod places_p34_tests;
 #[cfg(test)]
 #[path = "places_fix_tests.rs"]
 mod places_fix_tests;
+
+#[cfg(test)]
+#[path = "places_p6_tests.rs"]
+mod places_p6_tests;

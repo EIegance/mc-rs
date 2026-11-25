@@ -250,7 +250,7 @@ fn dither_threshold(pix: vec2<f32>) -> f32 {
 
 // the parent level's share of the band at the camera-relative horizontal position `h`; `scale` the blocks a voxel of the child level spans (look.rs `dither_band`)
 fn dither_weight(h: vec2<f32>, scale: f32) -> f32 {
-    // (V2-6: the band is on with the Fade-In option; a start of 0 leaves the pattern to the birth fade)
+    // (V2-6: the band follows the Level Blend slider alone (not the Fade-In option, which is the birth fade); a start of 0 leaves the pattern to the birth fade)
     if (frame.dither.y <= 0.0) {
         return 0.0;
     }

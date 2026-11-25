@@ -39,6 +39,20 @@ pub enum Fog {
     Off,
 }
 
+/// The linear fog range (start, end) of the real chunks' fog while the distant terrain is drawn: `far` is the distance the fog ends at (the land's
+/// extent), `ease` 0..1 how far the fog has moved out to it. Far starts at 75 % of it, Scaled at a quarter (vanilla's ratio), Off pushes both
+/// out of the world as `ease` reaches 1 (no fog on the distant terrain).
+pub fn fog_range(fog: Fog, far: f32, ease: f32) -> (f32, f32) {
+    match fog {
+        Fog::Far => (far * (0.25 + 0.5 * ease), far),
+        Fog::Scaled => (far * 0.25, far),
+        Fog::Off => {
+            let k = 1.0 / (1.0 - ease.clamp(0.0, 1.0)).max(1.0e-4);
+            (far * 0.25 * k, far * k)
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Params {
     pub enabled: bool,
@@ -160,6 +174,34 @@ pub fn words() -> Vec<(String, String)> {
 mod tests {
     use super::*;
     use mc_settings::{setting, Control};
+
+    /// AUDIT-0721 (1): Distant Fog does what its row says. Far = the shipped look (75 % start, ends at the extent), Scaled starts at vanilla's quarter,
+    /// Off pushes the fog out of the world once the ease is done and never fogs the range (each ease step stays finite and ordered).
+    #[test]
+    fn distant_fog_ranges_follow_the_option() {
+        assert_eq!(fog_range(Fog::Far, 400.0, 0.0), (100.0, 400.0));
+        assert_eq!(fog_range(Fog::Far, 400.0, 1.0), (300.0, 400.0));
+        assert_eq!(fog_range(Fog::Scaled, 400.0, 0.0), (100.0, 400.0));
+        assert_eq!(fog_range(Fog::Scaled, 400.0, 1.0), (100.0, 400.0), "vanilla's quarter, moved out to the extent");
+        assert_eq!(fog_range(Fog::Off, 400.0, 0.0), (100.0, 400.0), "before the distant terrain comes in: vanilla's fog");
+        let (s, e) = fog_range(Fog::Off, 400.0, 1.0);
+        assert!(s > 1.0e5 && e > s, "after: beyond any view ({s}, {e})");
+        let mut last = 400.0;
+        for i in 1..=10 {
+            let (s, e) = fog_range(Fog::Off, 400.0, i as f32 / 10.0);
+            assert!(e.is_finite() && e > s && e >= last);
+            last = e;
+        }
+    }
+
+    /// The row's words reach `Params::fog`.
+    #[test]
+    fn distant_fog_words_read() {
+        for (w, f) in [("far", Fog::Far), ("scaled", Fog::Scaled), ("off", Fog::Off)] {
+            let p = Params::from_words(&|k| (k == "lod_fog").then(|| w.to_string()));
+            assert_eq!(p.fog, f);
+        }
+    }
 
     /// CLI-CPU-SMALL: the cached `params()` is the uncached read, before and after every kind of change of the store.
     #[test]
