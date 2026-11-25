@@ -5,7 +5,7 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::Sample;
 use mc_voice::ring::Ring;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -93,6 +93,40 @@ fn null_mic() -> Option<NullMic> {
     }
 }
 
+/// How long an open microphone may deliver no samples at all before it counts as dead (voice audit 2026-11-25 S8: a headset unplugged on a driver
+/// that reports no stream error would stay "OK" and silent until the game restarted).
+pub(crate) const STALL: Duration = Duration::from_secs(2);
+
+/// When the stream last delivered samples.
+pub(crate) struct Feed {
+    opened: Instant,
+    /// Milliseconds since `opened` of the last delivery, plus one (0: none yet).
+    last: AtomicU64,
+}
+
+impl Feed {
+    fn new() -> Arc<Feed> {
+        Arc::new(Feed { opened: Instant::now(), last: AtomicU64::new(0) })
+    }
+
+    /// A callback delivered samples at `at`.
+    fn touch_at(&self, at: Instant) {
+        self.last.store(at.saturating_duration_since(self.opened).as_millis() as u64 + 1, Ordering::Relaxed);
+    }
+
+    fn touch(&self) {
+        self.touch_at(Instant::now());
+    }
+
+    /// Nothing was delivered for [`STALL`] before `now` (counted from the opening while nothing came yet).
+    pub(crate) fn stalled_at(&self, now: Instant) -> bool {
+        let last = self.last.load(Ordering::Relaxed);
+        let since_open = now.saturating_duration_since(self.opened);
+        let quiet = since_open.saturating_sub(Duration::from_millis(last.saturating_sub(1)));
+        quiet > STALL
+    }
+}
+
 pub struct MicInput {
     /// The device's sample rate; the samples in `ring` are mono at this rate.
     pub rate: u32,
@@ -104,11 +138,13 @@ pub struct MicInput {
     pub fell_back: bool,
     /// The stream reported an error (the device was unplugged or its driver went away): the engine drops this microphone and opens again.
     dead: Arc<AtomicBool>,
+    /// When samples last arrived: a stream that stops delivering without an error is dead too ([`MicInput::is_stalled`]).
+    feed: Arc<Feed>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
-fn build<T>(device: &cpal::Device, config: &cpal::StreamConfig, ring: Arc<Ring>, dead: Arc<AtomicBool>) -> Result<cpal::Stream, String>
+fn build<T>(device: &cpal::Device, config: &cpal::StreamConfig, ring: Arc<Ring>, dead: Arc<AtomicBool>, feed: Arc<Feed>) -> Result<cpal::Stream, String>
 where
     T: cpal::SizedSample + Send + 'static,
     f32: cpal::FromSample<T>,
@@ -119,6 +155,7 @@ where
         .build_input_stream(
             config,
             move |data: &[T], _: &cpal::InputCallbackInfo| {
+                feed.touch();
                 mono.clear();
                 mono.extend(data.chunks_exact(channels).map(|f| f.iter().map(|s| f32::from_sample(*s)).sum::<f32>() / channels as f32));
                 ring.push(&mono);
@@ -142,6 +179,11 @@ impl MicInput {
         self.dead.load(Ordering::Relaxed)
     }
 
+    /// The stream is open but has delivered no samples for [`STALL`] (the device went away without an error callback).
+    pub fn is_stalled(&self) -> bool {
+        self.feed.stalled_at(Instant::now())
+    }
+
     /// Marks the stream failed, as its error callback does (tests).
     #[allow(dead_code)] // (tests)
     pub fn mark_dead(&self) {
@@ -163,6 +205,8 @@ impl MicInput {
         let stop = Arc::new(AtomicBool::new(false));
         let ring = Ring::new(48_000);
         let (r2, stop2) = (ring.clone(), stop.clone());
+        let feed = Feed::new();
+        let feed2 = feed.clone();
         let thread = std::thread::Builder::new()
             .name("voice-mic".into())
             .spawn(move || {
@@ -171,6 +215,7 @@ impl MicInput {
                 let mut done = 0u64;
                 let mut buf = [0.0f32; 480];
                 while !stop2.load(Ordering::Relaxed) {
+                    feed2.touch();
                     // (10 ms blocks on the clock, like a device's period)
                     while (done + 1) * 10 <= t0.elapsed().as_millis() as u64 {
                         for v in buf.iter_mut() {
@@ -188,7 +233,7 @@ impl MicInput {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(MicInput { rate: 48_000, ring, name: "null microphone".into(), device, fell_back: false, dead: Arc::new(AtomicBool::new(false)), stop, thread: Some(thread) })
+        Ok(MicInput { rate: 48_000, ring, name: "null microphone".into(), device, fell_back: false, dead: Arc::new(AtomicBool::new(false)), feed, stop, thread: Some(thread) })
     }
 
     fn open_inner(device: DeviceSel) -> Result<MicInput, String> {
@@ -204,6 +249,8 @@ impl MicInput {
         let stop2 = stop.clone();
         let dead = Arc::new(AtomicBool::new(false));
         let (dead2, device2) = (dead.clone(), device.clone());
+        let feed = Feed::new();
+        let feed2 = feed.clone();
         let thread = std::thread::Builder::new()
             .name("voice-mic".into())
             .spawn(move || {
@@ -229,9 +276,9 @@ impl MicInput {
                     // one second of room: the voice thread drains it every 20 ms
                     let ring = Ring::new(rate as usize);
                     let stream = match format {
-                        cpal::SampleFormat::F32 => build::<f32>(&dev, &config, ring.clone(), dead2.clone()),
-                        cpal::SampleFormat::I16 => build::<i16>(&dev, &config, ring.clone(), dead2.clone()),
-                        cpal::SampleFormat::U16 => build::<u16>(&dev, &config, ring.clone(), dead2.clone()),
+                        cpal::SampleFormat::F32 => build::<f32>(&dev, &config, ring.clone(), dead2.clone(), feed2.clone()),
+                        cpal::SampleFormat::I16 => build::<i16>(&dev, &config, ring.clone(), dead2.clone(), feed2.clone()),
+                        cpal::SampleFormat::U16 => build::<u16>(&dev, &config, ring.clone(), dead2.clone(), feed2.clone()),
                         other => Err(format!("unsupported sample format {other:?}")),
                     }?;
                     stream.play().map_err(|e| e.to_string())?;
@@ -265,7 +312,11 @@ impl MicInput {
                 e.to_string()
             })?;
         match rx.recv_timeout(Duration::from_secs(10)) {
-            Ok(Ok((rate, name, ring, fell_back))) => Ok(MicInput { rate, ring, name, device, fell_back, dead, stop, thread: Some(thread) }),
+            Ok(Ok((rate, name, ring, fell_back))) => {
+                // (the open may have taken seconds: the grace for the first samples starts now)
+                feed.touch();
+                Ok(MicInput { rate, ring, name, device, fell_back, dead, feed, stop, thread: Some(thread) })
+            }
             Ok(Err(e)) => {
                 let _ = thread.join();
                 Err(e)
@@ -317,6 +368,34 @@ mod tests {
         assert_eq!(resolve_device(&DeviceSel::Default, &[]), Resolved::Default);
         // plugged back in: found again by name
         assert_eq!(resolve_device(&DeviceSel::Named("C".into()), &names(&["A", "C"])), Resolved::At(1));
+    }
+
+    /// Voice audit 2026-11-25 S8: a stream that stops delivering samples without an error is a dead microphone after STALL.
+    #[test]
+    fn a_stream_that_stops_delivering_is_stalled_after_two_seconds() {
+        let f = Feed::new();
+        let t0 = f.opened;
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        assert!(!f.stalled_at(at(1_900)), "a device may take a moment to deliver the first samples");
+        assert!(f.stalled_at(at(2_100)), "nothing ever came");
+        f.touch_at(at(5_000));
+        assert!(!f.stalled_at(at(6_900)) && f.stalled_at(at(7_100)), "counted from the last delivery");
+        f.touch_at(at(7_000));
+        assert!(!f.stalled_at(at(7_100)), "samples again: alive");
+        // the engine's thread-less clock going backwards never reports a stall
+        assert!(!f.stalled_at(at(0)));
+    }
+
+    #[test]
+    fn a_microphone_whose_producer_stops_is_stalled_and_a_running_one_is_not() {
+        let mut m = MicInput::open_null(NullMic::Silence, DeviceSel::Default).expect("a null microphone opens");
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!m.is_stalled() && !m.is_dead());
+        // the producer stops without any error (the device went away silently)
+        m.stop.store(true, Ordering::Relaxed);
+        m.thread.take().unwrap().join().unwrap();
+        assert!(!m.feed.stalled_at(Instant::now() + Duration::from_millis(500)));
+        assert!(m.feed.stalled_at(Instant::now() + STALL + Duration::from_millis(500)), "no samples for longer than the limit: dead");
     }
 
     #[test]
