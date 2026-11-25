@@ -107,9 +107,9 @@ mod tests {
     }
 
     #[test]
-    fn on_gives_the_time_in_seconds() {
+    fn the_time_is_kept_for_the_file_but_gives_real_chunks_no_fade() {
         let (o, w) = opts(&[("chunk_fade_in", "on"), ("chunk_fade_time", "1.5")]);
-        assert_eq!((o.seconds(), w.len()), (1.5, 0));
+        assert_eq!((o.time_cs, o.native_seconds(), w.len()), (150, 0.0, 0));
     }
 
     #[test]
