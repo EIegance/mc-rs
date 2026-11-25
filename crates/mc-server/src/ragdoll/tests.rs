@@ -319,3 +319,46 @@ fn the_dice_one_is_always_and_zero_never_over_many_mobs() {
     let hits = (5000..15000u64).filter(|&id| s.world.ragdoll_death_dice(id)).count();
     assert!((800..1200).contains(&hits), "about 1 in 10: {hits}");
 }
+
+/// A limp player kicked for idling (`player-idle-timeout` > 0; a limp player sends no actions): the kick runs before the bodies' tick, whose
+/// player entity is still in the map. Alive or dead, the body ends without a panic.
+#[test]
+fn an_idle_kick_of_a_limp_player_frees_the_body_without_a_panic() {
+    for dead in [false, true] {
+        let (mut s, a, b, _c, nid) = three();
+        up(&mut s, a, ch::Up::Collapse);
+        s.tick();
+        let eid = eid_of(&mut s, a);
+        if dead {
+            s.with_net(|_n, w| {
+                with_player(w, eid, |w, p| {
+                    p.spawn_protection_ticks = 0;
+                    w.player_take_damage(p, mc_core::world::mining::PlayerDamage::OutOfWorld, 1000.0);
+                })
+            });
+            s.tick();
+        }
+        assert!(s.net().ragdolls.contains_key(&nid));
+        got(&mut s, b);
+        s.net().idle_timeout = 1;
+        s.net().players[a].last_action_ms = 1;
+        s.tick();
+        s.tick();
+        assert!(!s.net().ragdolls.contains_key(&nid), "dead {dead}: the body is freed");
+        assert!(!s.world.ragdoll_hold.contains(&eid), "dead {dead}: not held");
+        assert!(s.net().players.iter().all(|p| p.eid != eid), "dead {dead}: the player is kicked");
+        assert!(ends(&got(&mut s, b)) >= 1, "dead {dead}: the viewer is told");
+    }
+}
+
+#[test]
+fn a_disconnect_of_a_limp_player_does_not_panic() {
+    let (mut s, a, _b, _c, nid) = three();
+    up(&mut s, a, ch::Up::Collapse);
+    s.tick();
+    s.with_net(|n, w| n.disconnect(w, a, "bye"));
+    for _ in 0..3 {
+        s.tick();
+    }
+    assert!(!s.net().ragdolls.contains_key(&nid));
+}
