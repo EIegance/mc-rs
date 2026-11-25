@@ -2,7 +2,6 @@
 //! server's `updates/` folder, after checking that it is signed by the key this program trusts. The server (extension `serve-client-updates`)
 //! offers the newest bundle there to Rust clients that are too old for it; it looks at the folder again every half minute, no restart needed.
 
-use crate::builds::version_key;
 use mc_update::announce::clean_version;
 use mc_update::bundle;
 use mc_update::server::{read_downloads, Offer, UpdateServer};
@@ -88,12 +87,15 @@ pub fn add_client_update(server_dir: &Path, src: &Path, pubkey: Option<&[u8; 32]
     Ok(format!("Added {name}: v{} (compat {}, {} MB). Clients that are too old are offered it when they join.", m.version, m.compat, len.div_ceil(1 << 20).max(1)))
 }
 
-/// "Clear old updates" for the install's `updates/` folder: the signed `.mcu` bundles, the newest version (by number) kept. Only bundles that
-/// verify with this program's key are candidates: any other file in the folder is left alone.
+/// "Clear old updates" for the install's `updates/` folder: the signed `.mcu` bundles; the one the server offers (the newest by (compat, version),
+/// like `UpdateServer::best`) and the one before it in that order are kept. Only bundles that verify with this program's key are candidates: any
+/// other file in the folder is left alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BundleClear {
-    /// The bundle file kept ("" when there is at most one signed bundle).
+    /// The bundle file kept: the one on offer ("" when there are at most two signed bundles).
     pub kept: String,
+    /// The bundle file kept besides it: the one before it ("" when there is none).
+    pub previous: String,
     /// Bundle files to delete, with their bytes (sorted by name).
     pub files: Vec<(String, u64)>,
 }
@@ -112,23 +114,27 @@ pub fn plan_clear_bundles(dir: &Path, pubkey: Option<&[u8; 32]>) -> BundleClear 
     let Ok(rd) = std::fs::read_dir(dir) else {
         return BundleClear::default();
     };
-    let mut found: Vec<(Vec<u64>, String, u64)> = rd
+    // the server's order (`UpdateServer::best`): compat, then version, then the newer file; the name makes it deterministic
+    type Key = (u32, (u32, u32, u32), std::time::SystemTime, String);
+    let mut found: Vec<(Key, u64)> = rd
         .flatten()
         .filter(|e| e.path().is_file() && e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("mcu")))
         .filter_map(|e| {
             let v = bundle::open_verified(&e.path(), pubkey).ok()?;
-            let size = e.metadata().map(|m| m.len()).unwrap_or(0);
-            Some((version_key(&v.manifest.version), e.file_name().to_string_lossy().into_owned(), size))
+            let meta = e.metadata().ok()?;
+            let key = (v.manifest.compat, mc_update::server::version_tuple(&v.manifest.version), meta.modified().unwrap_or(std::time::UNIX_EPOCH), e.file_name().to_string_lossy().into_owned());
+            Some((key, meta.len()))
         })
         .collect();
-    if found.len() < 2 {
+    if found.len() < 3 {
         return BundleClear::default();
     }
-    found.sort();
-    let (_, kept, _) = found.pop().unwrap_or_default();
-    let mut files: Vec<(String, u64)> = found.into_iter().map(|(_, n, s)| (n, s)).collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    let kept = found[0].0 .3.clone();
+    let previous = found[1].0 .3.clone();
+    let mut files: Vec<(String, u64)> = found.into_iter().skip(2).map(|(k, s)| (k.3, s)).collect();
     files.sort();
-    BundleClear { kept, files }
+    BundleClear { kept, previous, files }
 }
 
 /// Applies a plan from [`plan_clear_bundles`]; refuses when the folder changed since. Returns the bytes freed.
@@ -141,7 +147,7 @@ pub fn clear_bundles(dir: &Path, plan: &BundleClear, pubkey: Option<&[u8; 32]>) 
     }
     let (mut freed, mut failed) = (0u64, 0usize);
     for (name, size) in &plan.files {
-        if *name == plan.kept || name.contains(['/', '\\']) {
+        if *name == plan.kept || *name == plan.previous || name.contains(['/', '\\']) {
             continue;
         }
         match std::fs::remove_file(dir.join(name)) {
@@ -150,7 +156,7 @@ pub fn clear_bundles(dir: &Path, plan: &BundleClear, pubkey: Option<&[u8; 32]>) 
         }
     }
     if failed > 0 {
-        return Err(format!("{failed} client update files could not be deleted (the kept one is {}).", plan.kept));
+        return Err(format!("{failed} client update files could not be deleted (the kept ones are {} and {}).", plan.kept, plan.previous));
     }
     Ok(freed)
 }
@@ -164,7 +170,7 @@ mod tests {
     const SEED: [u8; 32] = [71; 32];
 
     #[test]
-    fn clearing_the_bundles_keeps_the_newest_by_number_and_leaves_foreign_files() {
+    fn clearing_the_bundles_keeps_the_live_and_the_previous_one_and_leaves_foreign_files() {
         let d = tempfile::tempdir().unwrap();
         let dir = d.path().join("updates");
         std::fs::create_dir_all(&dir).unwrap();
@@ -176,16 +182,40 @@ mod tests {
         std::fs::write(dir.join("notes.txt"), b"keep").unwrap();
         let pk = ed25519::public_key(&SEED);
         let plan = plan_clear_bundles(&dir, Some(&pk));
-        assert_eq!(plan.kept, "update-0.7.1-abcd1234.mcu", "0.7.1 is newer than 0.6.30 by number");
-        assert_eq!(plan.files.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["client-0.6.23.mcu", "update-0.6.30-abcd1234.mcu"]);
+        assert_eq!((plan.kept.as_str(), plan.previous.as_str()), ("update-0.7.1-abcd1234.mcu", "update-0.6.30-abcd1234.mcu"), "0.7.1 is newer than 0.6.30 by number");
+        assert_eq!(plan.files.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["client-0.6.23.mcu"]);
         let freed = clear_bundles(&dir, &plan, Some(&pk)).unwrap();
         assert!(freed > 0 && freed == plan.bytes());
         let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         left.sort();
-        assert_eq!(left, ["foreign.mcu", "notes.txt", "update-0.7.1-abcd1234.mcu"]);
+        assert_eq!(left, ["foreign.mcu", "notes.txt", "update-0.6.30-abcd1234.mcu", "update-0.7.1-abcd1234.mcu"]);
         assert!(plan_clear_bundles(&dir, Some(&pk)).is_empty(), "nothing left to clear");
         // with no key this build trusts nothing: nothing is planned
         assert!(plan_clear_bundles(&dir, None).is_empty());
+    }
+
+    /// The server offers the newest by (compat, version): a higher compat with a lower version number is the live bundle and must not be cleared.
+    #[test]
+    fn the_bundle_on_offer_is_never_cleared_even_when_its_version_number_is_lower() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("updates");
+        std::fs::create_dir_all(&dir).unwrap();
+        let pk = ed25519::public_key(&SEED);
+        good_bundle(&dir.join("live.mcu"), &SEED, "0.6.30", 3);
+        good_bundle(&dir.join("big-number.mcu"), &SEED, "0.7.1", 2);
+        good_bundle(&dir.join("older.mcu"), &SEED, "0.7.0", 2);
+        good_bundle(&dir.join("oldest.mcu"), &SEED, "0.6.1", 2);
+        let srv = mc_update::server::UpdateServer::new(dir.clone(), 2, Some(pk));
+        let on_offer = srv.offer().unwrap().file_name;
+        assert_eq!(on_offer, "live.mcu", "the server offers the higher compat");
+        let plan = plan_clear_bundles(&dir, Some(&pk));
+        assert_eq!((plan.kept.as_str(), plan.previous.as_str()), ("live.mcu", "big-number.mcu"));
+        assert_eq!(plan.files.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["older.mcu", "oldest.mcu"]);
+        clear_bundles(&dir, &plan, Some(&pk)).unwrap();
+        assert!(dir.join("live.mcu").is_file() && dir.join("big-number.mcu").is_file());
+        assert!(!dir.join("older.mcu").exists() && !dir.join("oldest.mcu").exists());
+        let srv = mc_update::server::UpdateServer::new(dir.clone(), 2, Some(pk));
+        assert_eq!(srv.offer().unwrap().file_name, on_offer, "the offer did not change");
     }
 
     #[test]
@@ -197,6 +227,8 @@ mod tests {
         good_bundle(&dir.join("only.mcu"), &SEED, "0.7.1", 2);
         assert!(plan_clear_bundles(&dir, Some(&pk)).is_empty());
         good_bundle(&dir.join("older.mcu"), &SEED, "0.6.1", 2);
+        assert!(plan_clear_bundles(&dir, Some(&pk)).is_empty(), "the live one and the one before it are both kept");
+        good_bundle(&dir.join("oldest.mcu"), &SEED, "0.5.1", 2);
         let plan = plan_clear_bundles(&dir, Some(&pk));
         assert_eq!(plan.files.len(), 1);
         good_bundle(&dir.join("newer.mcu"), &SEED, "0.8.0", 2);

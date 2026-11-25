@@ -19,3 +19,8 @@
 - S8: an open microphone that delivers no samples for 2 s is treated as dead (reopened with the usual backoff); the 2 s grace starts when the
   open returns.
 - No packet or format change, so no `COMPAT` bump.
+
+## voice-manager-2 (leftovers)
+- Client-update bundle clear: keeps the bundle the server offers (newest by (compat, version), same order as UpdateServer::best) and the one before it, never just the newest number. BundleClear got `previous`; fewer than 3 signed bundles clear nothing.
+- Group password tries: an IPv6 address is keyed by its /64, an IPv4-mapped IPv6 address as the IPv4 address; IPv4 and non-IP keys (local, conn7) per address as before. Supersedes the S1 note "IPv6 keyed whole".
+- Blob clean-up: a non-current version whose manifest does not parse is renamed to `.corrupt-<name>` (logged to stderr) and the clean-up goes on with the readable manifests. Still stops: the CURRENT version manifest not parsing (its blobs cannot be known; deleting them is unrecoverable) and a read error other than not-found (transient).
