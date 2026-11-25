@@ -14,3 +14,6 @@ The branch name `vox-places-p5` was taken (a stale worktree holds a one-commit m
 4. **Bench.** The spec's "section 8 bench row" (a 40-villager gather start vs bell-spread's `plaza_seat` scan) measures the seat service, already done in P1; P5 moves three maps and
    adds no seat work, so no bench row was added. `village_state_after_n_ticks_is_unchanged_by_the_perf_rewrites`: state hashes unchanged (no re-record needed) unless the preland says otherwise.
 5. No COMPAT bump (runtime only, never saved), no setting.
+6. **Screenshots** (`tools/scripts/voxplaces_shots.py`, world `voxplaces` in `tools/screens/build_world.py`, Vulkan, low power, via bgproc): POSED scenes (the scene renderer does not run
+   the village simulation): three farmers on three field cells, three fishermen on three shore spots, eight children at one play place and a ninth wandering. The simulation
+   behaviour itself is asserted by `places_p5_tests.rs` and the farm / fisher / kids tests. PNGs: `D:/mc-offload/scratch/agent-a66c6b12be37ebfe9/shots/places_p5_{field,shore,play}_vulkan.png`.
