@@ -218,7 +218,7 @@ impl Engine {
         let shared = Arc::new(Shared::new(settings));
         crate::audio_stats::global().engine_starts.fetch_add(1, Ordering::Relaxed);
         let s2 = shared.clone();
-        let thread = std::thread::Builder::new().name("voice".into()).spawn(move || supervise(&s2, RESTART_DELAY, || run(s2.clone(), mixer.clone()))).ok();
+        let thread = std::thread::Builder::new().name("voice".into()).spawn(move || drop(supervise(&s2, RESTART_DELAY, || run(s2.clone(), mixer.clone())))).ok();
         Engine { shared, thread }
     }
 }
