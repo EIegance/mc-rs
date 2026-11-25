@@ -574,6 +574,9 @@ impl OverworldGenerator {
     /// The filter of formation `fi` at a candidate: the ground y when it stands, `None` when the filter refuses it.
     fn formation_verdict(&mut self, fs: &mut FormationSet, fi: usize, d: &Draft, rows: i32) -> Option<i32> {
         let c = &fs.forms[fi];
+        if self.feature_near_foreign(d.wx, d.wz, c.reach) {
+            return None;
+        }
         let fl = &c.f.filter;
         if !fl.biomes.is_empty() {
             let b = self.biome_source.get_biomes(d.wx, d.wz, 1, 1);

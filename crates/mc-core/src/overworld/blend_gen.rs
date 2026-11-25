@@ -74,6 +74,12 @@ impl BlendGen {
         Self { link, olds: HashMap::new(), last_blended: false }
     }
 
+    /// Audit 1125 S1: whether a feature of `reach` blocks centred at (wx, wz) is too near a chunk another config made (see
+    /// [`BlendContext::foreign_within`]): its ground is blended there and the seam would cut it, so it is not placed.
+    pub(super) fn too_near_foreign(&self, wx: i32, wz: i32, reach: i32) -> bool {
+        self.link.ctx.foreign_within(wx, wz, reach + MAX_BLEND_BLOCKS)
+    }
+
     /// The config an old chunk's stamp names.
     fn config_of(&self, stamp: &Option<GenStamp>) -> Option<Arc<GenConfig>> {
         match stamp {

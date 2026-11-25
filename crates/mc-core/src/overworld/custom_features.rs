@@ -313,7 +313,7 @@ impl OverworldGenerator {
     /// The anchor of a surface, sea floor or floating point, `None` when a placement rule refuses it.
     fn custom_surface_verdict(&mut self, fs: &mut FeatureSet, fi: usize, cand: &Candidate, grid: &FeatureGrid, rows: i32) -> Option<Anchor> {
         let pl = fs.feats[fi].f.placement.clone();
-        if !self.custom_biome_ok(&pl, cand.wx, cand.wz) {
+        if self.feature_near_foreign(cand.wx, cand.wz, fs.feats[fi].reach) || !self.custom_biome_ok(&pl, cand.wx, cand.wz) {
             return None;
         }
         let ground = self.custom_ground(&mut fs.grounds, cand.wx, cand.wz, rows)?;
@@ -357,7 +357,7 @@ impl OverworldGenerator {
     /// The anchor of a cave point: one of the caves of the centre column, picked by the point's draw.
     fn custom_cave_verdict(&mut self, fs: &mut FeatureSet, fi: usize, cand: &Candidate, height: i32) -> Option<Anchor> {
         let pl = fs.feats[fi].f.placement.clone();
-        if !self.custom_biome_ok(&pl, cand.wx, cand.wz) {
+        if self.feature_near_foreign(cand.wx, cand.wz, fs.feats[fi].reach) || !self.custom_biome_ok(&pl, cand.wx, cand.wz) {
             return None;
         }
         let (cx, cz) = (cand.wx >> 4, cand.wz >> 4);

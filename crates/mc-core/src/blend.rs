@@ -576,7 +576,12 @@ pub struct BlendContext {
     /// chunk is approximated from its summary.
     loader: Option<ConfigLoader>,
     configs: Mutex<HashMap<String, Option<Arc<GenConfig>>>>,
+    /// How long a frontier chunk that cannot be read is retried before it counts as gone (see [`summary`](Self::summary)).
+    read_budget: std::time::Duration,
 }
+
+/// The default of [`BlendContext::with_read_budget`]: far longer than the autosave's rewrite of one region file takes.
+const READ_BUDGET: std::time::Duration = std::time::Duration::from_secs(4);
 
 impl BlendContext {
     pub fn new(world_dir: PathBuf, blend_dir: PathBuf, frontier: Frontier, current: Option<GenStamp>) -> Self {
@@ -589,7 +594,14 @@ impl BlendContext {
             chunks_read: 0.into(),
             loader: None,
             configs: Mutex::new(HashMap::new()),
+            read_budget: READ_BUDGET,
         }
+    }
+
+    /// Change how long an unreadable frontier chunk is retried (tests).
+    pub fn with_read_budget(mut self, budget: std::time::Duration) -> Self {
+        self.read_budget = budget;
+        self
     }
 
     /// The context of the store's active version: `None` when that version has no frontier (nothing to blend with).
@@ -616,7 +628,9 @@ impl BlendContext {
     }
 
     /// The summary of a frontier chunk (built from the chunk on disk on first use, then cached); `None` for a chunk that is not on
-    /// the frontier or cannot be read.
+    /// the frontier or is gone. A frontier chunk that cannot be read right now (the autosave is rewriting its region file) is retried
+    /// with a growing pause for [`with_read_budget`](Self::with_read_budget) before it counts as gone: it must not be taken for "not
+    /// foreign", or the new chunk next to it would be made without blending toward it (a cliff, a structure cut at the seam).
     pub fn summary(&self, cx: i32, cz: i32) -> Option<Arc<BlendSummary>> {
         if !self.frontier.contains(cx, cz) {
             return None;
@@ -634,19 +648,36 @@ impl BlendContext {
             }
         }
         // built outside the lock (a decompression); two threads racing build the same values, the first insert wins
-        let built = read_chunk_from_disk(&self.world_dir, cx, cz).map(|c| Arc::new(BlendSummary::from_chunk(&c)));
+        let built = self.read_with_retry(cx, cz).map(|c| Arc::new(BlendSummary::from_chunk(&c)));
         self.chunks_read.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut regions = self.regions.lock().unwrap_or_else(PoisonError::into_inner);
         let region = regions.get_mut(&(rx, rz)).expect("inserted above and never removed");
-        // (an unreadable chunk is not remembered: it may only have been caught while a save rewrote its region file)
-        if built.is_none() {
-            return region.sums.get(&key).cloned().flatten();
-        }
+        let Some(built) = built else {
+            // gone for good (not readable after the whole budget): remembered for this run so the budget is paid once, never saved
+            return region.sums.entry(key).or_insert(None).clone();
+        };
         let slot = region.sums.entry(key).or_insert_with(|| {
             region.dirty = true;
-            built
+            Some(built)
         });
         slot.clone()
+    }
+
+    /// Read frontier chunk (cx, cz) from disk, trying again for the read budget when it fails (the file may be caught in the middle of
+    /// an autosave rewrite; the chunk exists, so a failed read is not an answer yet).
+    fn read_with_retry(&self, cx: i32, cz: i32) -> Option<Chunk> {
+        let start = std::time::Instant::now();
+        let mut pause = std::time::Duration::from_millis(1);
+        loop {
+            if let Some(c) = read_chunk_from_disk(&self.world_dir, cx, cz) {
+                return Some(c);
+            }
+            if start.elapsed() >= self.read_budget {
+                return None;
+            }
+            std::thread::sleep(pause.min(self.read_budget.saturating_sub(start.elapsed())));
+            pause = (pause * 2).min(std::time::Duration::from_millis(100));
+        }
     }
 
     /// The config an old chunk's generator used, when it can be run again: a stamp of the current engine version whose version file is
@@ -709,6 +740,16 @@ impl BlendContext {
             return false;
         }
         (sz - r..=sz + r).any(|z| (sx - r..=sx + r).any(|x| self.frontier.contains(x, z) && self.foreign_stamp(x, z).is_some()))
+    }
+
+    /// Whether a foreign frontier chunk lies within `blocks` blocks (a square window) of block column (wx, wz): a formation or custom feature
+    /// centred there would sit on ground the blend has not shaped, or reach into a chunk that is already made (audit 1125 S1).
+    pub fn foreign_within(&self, wx: i32, wz: i32, blocks: i32) -> bool {
+        let (x0, z0, x1, z1) = ((wx - blocks) >> 4, (wz - blocks) >> 4, (wx + blocks) >> 4, (wz + blocks) >> 4);
+        if !self.frontier.may_touch(x0, z0, x1, z1) {
+            return false;
+        }
+        (z0..=z1).any(|z| (x0..=x1).any(|x| self.frontier.contains(x, z) && self.foreign_stamp(x, z).is_some()))
     }
 
     /// The blend input for the new chunk (cx, cz): `None` when no foreign frontier chunk is within [`MAX_BLEND_BLOCKS`] of any

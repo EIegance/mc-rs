@@ -856,6 +856,10 @@ pub struct StructureFeature {
     /// Strongholds: `positionsFound`, `positions` (3 chunks), `spread` (changed while finding them).
     stronghold_positions: Option<Vec<(i32, i32)>>,
     stronghold_spread: i32,
+    /// Audit 1125 M3 (extension `worldgen`): the positions are kept in the saved data and never found again with another config's biomes.
+    pin_positions: bool,
+    /// The positions in `stronghold_positions` are the pinned ones (found under `pin_positions`, or read from the saved data).
+    positions_pinned: bool,
     /// `SavedFeatureData.features` (the compound "Features" of `data/<name>.dat`: every start as `toNbt` last wrote it, under
     /// "[chunkX,chunkZ]") and whether it is dirty (`markDirty` by `saveStructure`; cleared by `SavedDataStorage.save()`).
     features: NbtCompound,
@@ -971,6 +975,8 @@ impl StructureFeature {
             starts: Vec::new(),
             stronghold_positions: None,
             stronghold_spread: 3,
+            pin_positions: false,
+            positions_pinned: false,
             features: NbtCompound::new(),
             dirty: false,
             opts: StructOptions::default(),
@@ -1070,7 +1076,18 @@ impl StructureFeature {
     pub fn saved_data_nbt(&self) -> NbtCompound {
         let mut c = NbtCompound::new();
         c.put("Features", Nbt::Compound(self.features.clone()));
+        // (not vanilla: the stronghold positions of a world with a version store, see `set_pin_positions`)
+        if let Some(p) = self.stronghold_positions.as_ref().filter(|_| self.positions_pinned) {
+            c.put("Positions", Nbt::IntArray(p.iter().flat_map(|&(x, z)| [x, z]).collect()));
+        }
         c
+    }
+
+    /// Audit 1125 M3 (extension `worldgen`, for a world with a version store): the stronghold positions are found once, saved with the
+    /// feature's data and read back, so a pack switch (other biomes, other `stronghold_*` numbers) never moves them: a position that
+    /// moved would be a start whose chunks are all old (populated), a stronghold that is never built, with an eye of ender leading to it.
+    pub fn set_pin_positions(&mut self, on: bool) {
+        self.pin_positions = on;
     }
 
     /// `SavedDataStorage.save()` wrote the data: `setDirty(false)` (whether or not the file was written).
@@ -1082,6 +1099,13 @@ impl StructureFeature {
     /// then every compound child with `ChunkX` and `ChunkZ` becomes a start in `structures`, in the compound's iteration order.
     pub fn load_saved_data(&mut self, data: &NbtCompound) {
         self.features = data.get_compound("Features").cloned().unwrap_or_default();
+        // (read whether or not `set_pin_positions` came first: only a pinned world ever wrote it)
+        if self.kind == StartKind::Stronghold {
+            if let Some(Nbt::IntArray(p)) = data.get("Positions") {
+                self.stronghold_positions = Some((0..p.len() / 2).map(|i| (p[2 * i], p[2 * i + 1])).collect());
+                self.positions_pinned = true;
+            }
+        }
         let compounds: Vec<&NbtCompound> = self.features.iter().filter_map(|(_, v)| if let Nbt::Compound(c) = v { Some(c) } else { None }).collect();
         let mut loaded = Vec::new();
         for c in compounds {
@@ -1187,7 +1211,8 @@ impl StructureFeature {
         let mut found = None;
         for i in self.in_map_order() {
             let s = &self.starts[i];
-            if s.is_valid() {
+            // (a stronghold start in a chunk that is never built, saved before the rule existed, is not a place an eye can lead to)
+            if s.is_valid() && !(self.kind == StartKind::Stronghold && ctx.biome_source.beta_skips_structures(s.chunk_x, s.chunk_z)) {
                 let (cx, cy, cz) = s.pieces[0].center_pos();
                 let d = dist2(cx, cy, cz);
                 if d < best {
@@ -1203,6 +1228,9 @@ impl StructureFeature {
             let mut near = None;
             // (`getPotentialPositions`: the chunks found so far; none when every chunk asked about was a loaded start)
             for &(px, pz) in self.stronghold_positions.iter().flatten() {
+                if ctx.biome_source.beta_skips_structures(px, pz) {
+                    continue;
+                }
                 let (cx, cy, cz) = ((px << 4) + 8, 64, (pz << 4) + 8);
                 let d = dist2(cx, cy, cz);
                 if d < best {
@@ -1277,6 +1305,11 @@ impl StructureFeature {
         }
         self.random.next_int();
         if self.is_feature_chunk(sx, sz, ctx) {
+            // a chunk the Beta populator of a structure-less region fills never places a piece: a start there would never be built (and for a
+            // stronghold, an eye of ender would lead to it)
+            if ctx.biome_source.beta_skips_structures(sx, sz) {
+                return;
+            }
             // chunk blending: no new start within reach of a chunk the previous config made (its pieces would be cut at the seam).
             // Strongholds are exempt: their three positions are fixed and a lost one cannot come back (the End must stay reachable).
             if self.kind != StartKind::Stronghold && self.blend.as_ref().is_some_and(|b| b.blocks_new_start(sx, sz)) {
@@ -1321,6 +1354,10 @@ impl StructureFeature {
                         self.opts.stronghold_distance,
                         &self.opts.custom.strongholds,
                     ));
+                    if self.pin_positions {
+                        self.positions_pinned = true;
+                        self.dirty = true;
+                    }
                 }
                 self.stronghold_positions.as_ref().unwrap().iter().any(|&(x, z)| x == sx && z == sz)
             }
@@ -1492,6 +1529,12 @@ fn java_round(a: f64) -> i64 {
     if a == 0.49999999999999994 { 0 } else { (a + 0.5).floor() as i64 }
 }
 
+/// Whether chunk (x, z) or one 8 chunks away (the reach of a stronghold's pieces) is populated by Beta with structures off.
+fn beta_zone_near(ctx: &mut StartContext, x: i32, z: i32) -> bool {
+    const REACH: i32 = 8;
+    [(0, 0), (-REACH, -REACH), (0, -REACH), (REACH, -REACH), (-REACH, 0), (REACH, 0), (-REACH, REACH), (0, REACH), (REACH, REACH)].iter().any(|&(dx, dz)| ctx.biome_source.beta_skips_structures(x + dx, z + dz))
+}
+
 /// `StrongholdStructure.isFeatureChunk`'s position search: 3 strongholds on a ring at 32 chunks (scaled by 1.25 plus
 /// a random part), moved to a valid biome within 112 blocks by `findBiome`. Vanilla quirk kept: the ring grows when
 /// the stronghold index equals `spread` (never, with 3 strongholds and spread 3).
@@ -1510,7 +1553,28 @@ fn stronghold_positions(ctx: &mut StartContext, spread: &mut i32, count: usize, 
             x = bx >> 4;
             z = bz >> 4;
         }
-        out.push((x, z));
+        // Audit 1125 M2: a position in (or within reach of) the core of a Beta region without structures would be a start that is never built:
+        // it moves outward along its direction to the first spot clear of the core (none within 1024 chunks: the stronghold is skipped)
+        let mut keep = true;
+        if beta_zone_near(ctx, x, z) {
+            let len = (f64::from(x) * f64::from(x) + f64::from(z) * f64::from(z)).sqrt().max(1.0);
+            let (ux, uz) = (f64::from(x) / len, f64::from(z) / len);
+            let step = |k: i32| (x + java_round(ux * f64::from(k) * 4.0) as i32, z + java_round(uz * f64::from(k) * 4.0) as i32);
+            match (1..=256).map(step).find(|&(mx, mz)| !beta_zone_near(ctx, mx, mz)) {
+                Some((mut mx, mut mz)) => {
+                    if let Some((bx, bz)) = ctx.biome_source.find_biome((mx << 4) + 8, (mz << 4) + 8, 112, &valid, &random) {
+                        if !beta_zone_near(ctx, bx >> 4, bz >> 4) {
+                            (mx, mz) = (bx >> 4, bz >> 4);
+                        }
+                    }
+                    (x, z) = (mx, mz);
+                }
+                None => keep = false,
+            }
+        }
+        if keep {
+            out.push((x, z));
+        }
         angle += std::f64::consts::PI * 2.0 * ring as f64 / *spread as f64;
         if i == *spread {
             ring += 2 + random.next_int_bounded(5);
@@ -1524,3 +1588,5 @@ fn stronghold_positions(ctx: &mut StartContext, spread: &mut i32, count: usize, 
 mod f4_tests;
 #[cfg(test)]
 mod nested_tests;
+#[cfg(test)]
+mod audit_1125_tests;

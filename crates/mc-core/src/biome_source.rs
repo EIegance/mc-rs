@@ -77,6 +77,12 @@ impl BiomeSource {
         self.custom.get(ids[((x & 15) | (z & 15) << 4) as usize])
     }
 
+    /// Audit 1125 M2: chunk (cx, cz) is populated by Beta with structures off, so no structure piece is ever placed in it (see
+    /// [`Layer::beta_skips_structures`](crate::biome_layer::Layer)); always `false` without Beta regions.
+    pub fn beta_skips_structures(&mut self, cx: i32, cz: i32) -> bool {
+        self.biomes.as_mut().is_some_and(|l| l.beta_skips_structures(cx, cz))
+    }
+
     /// `getDownfalls`: `scaledDownfall / 65536`, capped at 1.
     pub fn get_downfalls(&mut self, x: i32, z: i32, sx: i32, sz: i32) -> Vec<f32> {
         let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Biomes);

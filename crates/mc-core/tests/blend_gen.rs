@@ -900,3 +900,67 @@ fn a_short_config_blends_with_tall_old_chunks_without_a_wall() {
         assert_eq!(far.blocks.len(), 256 * 128);
     });
 }
+
+/// Audit 1125 M1: a frontier chunk whose region file cannot be read at this moment (an autosave rewrite) is waited for, never taken
+/// for "not foreign": the neighbour that generates meanwhile still blends toward it.
+#[test]
+fn an_unreadable_frontier_chunk_is_waited_for_not_taken_for_absent() {
+    big(|| {
+        let f = fixture();
+        let path = f.world_dir.join("region").join("r.0.0.mca");
+        let good = std::fs::read(&path).unwrap();
+        let reference = f.context(|_, _| true).field(3, 1).expect("blend zone");
+        // the file is junk for 200 ms, then the real one is back
+        std::fs::write(&path, b"torn").unwrap();
+        let (p2, g2) = (path.clone(), good.clone());
+        let restore = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            std::fs::write(p2, g2).unwrap();
+        });
+        let ctx = f.context(|_, _| true);
+        let field = ctx.field(3, 1).expect("blend zone");
+        restore.join().unwrap();
+        let near = |x: &mc_core::blend::BlendField| x.points.iter().filter(|p| !p.nearest.is_none()).count();
+        assert_eq!(near(&field), near(&reference), "the unreadable chunk still counts as foreign");
+        assert!(field.points.iter().any(|p| p.old_height >= 0), "old heights came from the summary");
+        // a chunk that stays unreadable counts as gone after the budget (once; not retried at every query)
+        std::fs::write(&path, b"torn").unwrap();
+        let mut fr = Frontier::new();
+        fr.insert(1, 1);
+        let gone = BlendContext::new(f.world_dir.clone(), f.world_dir.join("worldgen").join("blend2"), fr, Some(f.setup.stamp.clone()))
+            .with_read_budget(std::time::Duration::from_millis(40));
+        assert!(gone.summary(1, 1).is_none());
+        let t = std::time::Instant::now();
+        assert!(gone.summary(1, 1).is_none());
+        assert!(t.elapsed() < std::time::Duration::from_millis(20), "the budget is paid once");
+    });
+}
+
+/// Audit 1125 S1: a formation whose ground or reach meets a chunk another config made is not placed (it would float, be buried, or be
+/// painted in the new chunks only); the ones farther away are exactly the plain generator's.
+#[test]
+fn formations_keep_clear_of_foreign_frontier_chunks() {
+    use mc_worldgen_config::{Formation, FormationKind, FormationMaterial};
+    big(|| {
+        let f = fixture();
+        let mut form = Formation::new(FormationKind::Spire);
+        form.material = FormationMaterial::Block { block: 57, meta: 0 };
+        form.spacing = 48;
+        form.chance = 1.0;
+        let reach = form.reach();
+        let cfg = Arc::new(GenConfig { formations: vec![form], ..GenConfig::default() });
+        let mut plain = OverworldGenerator::with_config(SEED, cfg.clone());
+        let mut blended = OverworldGenerator::with_config(SEED, cfg);
+        blended.set_blend(Some(BlendLink { ctx: f.context(|_, _| true), unstamped: Arc::new(GenConfig::vanilla(BaseKind::VanillaDefault)) }));
+        // (the saved chunks are x, z in 0..3: blocks 0..48)
+        let win = (-400, -400, 450, 450);
+        let (a, b) = (plain.formation_sites(win.0, win.1, win.2, win.3, 128), blended.formation_sites(win.0, win.1, win.2, win.3, 128));
+        let dist = |s: &mc_core::overworld::FormationSite| (s.x - 24).abs().max((s.z - 24).abs()) - 24;
+        let limit = reach + mc_core::blend::MAX_BLEND_BLOCKS - 32;
+        assert!(a.iter().any(|s| dist(s) < limit), "control: the plain generator has sites near the saved chunks");
+        assert!(b.iter().all(|s| dist(s) >= limit), "no site within reach of the foreign chunks: {:?}", b.iter().map(dist).min());
+        let far = |v: &[mc_core::overworld::FormationSite]| v.iter().filter(|s| dist(s) >= limit + 64).map(|s| (s.x, s.z, s.ground)).collect::<Vec<_>>();
+        assert_eq!(far(&a), far(&b), "far sites are the plain generator's");
+        assert!(!far(&a).is_empty());
+    });
+}
