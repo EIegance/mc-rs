@@ -143,7 +143,7 @@ fn is_raining_at_matches_the_vanilla_reads() {
         w.weather.rain = if rain { 1.0 } else { 0.0 };
         w.weather.prev_rain = w.weather.rain;
         let mut asked = 0;
-        for _ in 0..4000 {
+        for _ in 0..12000 {
             // (x and z also beyond the loaded square: the unloaded columns take the vanilla path in both)
             let (x, z, y) = (next(80) - 32, next(80) - 32, next(90) - 5);
             if !w.is_chunk_loaded_at(x >> 4, z >> 4) {
