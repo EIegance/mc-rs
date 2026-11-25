@@ -108,9 +108,8 @@ impl Net {
             self.content_send(idx, offer.offer_payload());
             let p = &mut self.players[idx];
             let mut session = ServerSession::new(offer.clone());
-            if hardening {
-                session.limit_to_twice_the_packs();
-            }
+            // (packets audit 1125 S1: a cap without the switch too, four times the packs)
+            session.limit_to_packs_times(if hardening { 2 } else { 4 });
             p.content.session = Some(session);
             p.content.ready = false;
             p.content_offer = Some(offer);

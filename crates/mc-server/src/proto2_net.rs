@@ -201,8 +201,9 @@ impl Net {
             let player = &mut self.players[idx];
             // (`server-hardening`, audit 1122 #5: a REGISTER listing the channel pokes the pass throttle like a toggle; the first one at join is free, a repeat is taken
             // once per `DEEP_TOGGLE_GAP` ticks)
-            if hardening && player.v2.registered {
-                if ticks.wrapping_sub(player.deep_toggle_tick) < crate::hardening::DEEP_TOGGLE_GAP {
+            // (packets audit 1125 S1: a shorter gap without the switch)
+            if player.v2.registered {
+                if ticks.wrapping_sub(player.deep_toggle_tick) < crate::hardening::gap(hardening, crate::hardening::DEEP_TOGGLE_GAP) {
                     return;
                 }
                 player.deep_toggle_tick = ticks;
@@ -216,11 +217,11 @@ impl Net {
     pub(crate) fn proto2_message(&mut self, idx: usize, data: Option<&[u8]>) {
         let (ticks, hardening) = (self.ticks, self.hardening);
         let player = &mut self.players[idx];
-        let (v2, last) = (&mut player.v2, &mut player.deep_toggle_tick);
+        let (v2, last, echo) = (&mut player.v2, &mut player.deep_toggle_tick, &mut player.bounds_echo_tick);
         if let Some([p2::VERSION, flags]) = data {
             let on = flags & p2::DEEP_VIEW_FLAG != 0;
             // (`server-hardening`: a toggle resets the pass throttle, so a client toggling every tick had a window pass every tick)
-            if v2.registered && v2.deep_view != on && !(hardening && ticks.wrapping_sub(*last) < crate::hardening::DEEP_TOGGLE_GAP) {
+            if v2.registered && v2.deep_view != on && ticks.wrapping_sub(*last) >= crate::hardening::gap(hardening, crate::hardening::DEEP_TOGGLE_GAP) {
                 *last = ticks;
                 v2.deep_view = on;
                 v2.poke();
@@ -228,7 +229,10 @@ impl Net {
             return;
         }
         // (`server-hardening`, audit 1122 #5: the echo of bounds that are active already clears `sent` and so resends every band section: once is enough)
-        if v2.registered && data.and_then(p2::decode_bounds) == Some(v2.told) && !v2.told.is_vanilla() && !(hardening && v2.active == Some(v2.told)) {
+        // (packets audit 1125 S1: without the switch a repeat of the echo is taken once per `BOUNDS_ECHO_GAP` ticks)
+        let repeat_ok = if hardening { v2.active != Some(v2.told) } else { v2.active != Some(v2.told) || ticks.wrapping_sub(*echo) >= crate::hardening::BOUNDS_ECHO_GAP };
+        if v2.registered && data.and_then(p2::decode_bounds) == Some(v2.told) && !v2.told.is_vanilla() && repeat_ok {
+            *echo = ticks;
             v2.active = Some(v2.told);
             v2.sent.clear();
             v2.poke();

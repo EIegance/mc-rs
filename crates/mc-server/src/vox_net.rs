@@ -829,13 +829,11 @@ impl Net {
     fn vox_edit(&mut self, world: &mut World, idx: usize, village: i32, op: u8, text: &str) {
         let Some(edit) = edit_of(op, text) else { return };
         let hardening = self.hardening;
-        if hardening {
-            // (audit 1115 #4: every edit, refused ones too, answered with the village's whole state)
-            if self.ticks.wrapping_sub(self.players[idx].vox_edit_tick) < crate::hardening::VOX_EDIT_GAP {
-                return;
-            }
-            self.players[idx].vox_edit_tick = self.ticks;
+        // (audit 1115 #4: every edit, refused ones too, answered with the village's whole state; packets audit 1125 S1: a short gap without the switch too)
+        if self.ticks.wrapping_sub(self.players[idx].vox_edit_tick) < crate::hardening::gap(hardening, crate::hardening::VOX_EDIT_GAP) {
+            return;
         }
+        self.players[idx].vox_edit_tick = self.ticks;
         let Some(vox) = world.vox.as_mut() else { return };
         let Some(vi) = vox.villages.iter().position(|v| v.id == village) else { return };
         let name = self.players[idx].name.clone();

@@ -301,6 +301,8 @@ pub struct ServerPlayer {
     pub art_list_tick: i32,
     /// `server-hardening`: the tick of the last accepted Proto2 deep-view toggle, and the tab completions answered in the tick `tab_tick`.
     pub deep_toggle_tick: i32,
+    /// Packets audit 1125 S1: the tick of the last Proto2 bounds echo taken.
+    pub bounds_echo_tick: i32,
     pub tab_tick: i32,
     pub tab_count: u8,
     /// `server-hardening` (audit 1122 #6): the REGISTER messages of the connection taken so far.
@@ -334,6 +336,11 @@ pub struct ServerPlayer {
     /// The real stacks of the creative slots this (stand-in-holding) client cleared lately: what it sends back as a stand-in is put back as the real stack (`menu_net`).
     pub fb_creative_cleared: Vec<mc_core::item::ItemStack>,
     pub fb_level: u32,
+    /// Packets audit 1125 M1: the lowest level a rise since the last resend came from (the resend is pending), the tick of the last resend, the rises taken and the resends done.
+    pub fb_resend_from: Option<u32>,
+    pub fb_resend_tick: i32,
+    pub fb_rises: u8,
+    pub fb_resends: u32,
     /// The entities (ids) that are not sent to this client (`EntityFallback::Marker`): none of their later packets is sent either.
     pub fb_hidden: std::collections::HashSet<i32>,
     /// ENCH-5: the last anvil quote line sent to a vanilla client as chat and the tick it was sent (at most one line a second).
@@ -442,6 +449,7 @@ impl ServerPlayer {
             art_begin_tick: i32::MIN / 2,
             art_list_tick: i32::MIN / 2,
             deep_toggle_tick: i32::MIN / 2,
+            bounds_echo_tick: i32::MIN / 2,
             tab_tick: i32::MIN / 2,
             tab_count: 0,
             register_count: 0,
@@ -462,6 +470,10 @@ impl ServerPlayer {
             fb_vox: false,
             fb_creative_cleared: Vec::new(),
             fb_level: mc_core::fallback::VANILLA_LEVEL,
+            fb_resend_from: None,
+            fb_resend_tick: i32::MIN / 2,
+            fb_rises: 0,
+            fb_resends: 0,
             fb_hidden: Default::default(),
             ench_quote_text: String::new(),
             ench_quote_tick: i32::MIN,
@@ -1696,6 +1708,10 @@ impl Net {
                     kicked_while_handling = true;
                 }
             }
+        }
+        // (packets audit 1125 M1: the level rises of this tick's packets make one resend)
+        if let Some(i) = self.players.iter().position(|p| p.conn == conn) {
+            self.ids_flush(world, i);
         }
         if memory && handled_count >= MEMORY_PACKETS_PER_TICK - 1 {
             // (`readQueue.size() > n` after the loop: a log line only)

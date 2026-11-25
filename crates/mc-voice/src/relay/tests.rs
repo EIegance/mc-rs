@@ -458,3 +458,20 @@ fn a_flooding_connection_cannot_fill_the_fallback_queue_for_the_others() {
     fx.host.tcp_frame(2, body);
     assert!(fx.host.shared.tcp_in.lock().unwrap().iter().any(|(c, _)| *c == 2), "the other player's frame is queued");
 }
+
+/// Packets audit 1125 S2: a panic of another thread while it held the sessions lock does not make the game thread's `register` / `unregister` panic.
+#[test]
+fn a_poisoned_lock_does_not_crash_the_game_thread() {
+    let host = VoiceHost::start(loopback(), cfg()).unwrap();
+    let shared = host.shared.clone();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = shared.sessions.lock().unwrap();
+        panic!("test: the relay thread panics holding the sessions lock");
+    });
+    assert!(poisoner.join().is_err());
+    assert!(host.shared.sessions.is_poisoned());
+    host.register(7, 1007, &key_of(7));
+    assert!(host.has_session(7));
+    host.unregister(7);
+    assert!(!host.has_session(7));
+}
