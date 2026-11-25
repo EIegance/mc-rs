@@ -439,8 +439,12 @@ impl Host {
         // (the backports are known before the first chunk is read: 1.6.4's loader erases ids without a block, and the stonecutter must not be one of them)
         mc_core::bp_ext::blocks::set_keep_on_load(!cfg.backports.is_empty());
         // (the backport blocks this world stored keep their ids on load with the switches off too: the world's stamp names them)
-        let stamped = mc_backports::stamp::Stamp::load(&dir).ok().flatten().map(|s| s.blocks.values().map(|&id| i32::from(id)).collect::<Vec<_>>());
-        mc_core::bp_ext::blocks::set_stamped_on_load(stamped.unwrap_or_default());
+        // (SAVE-LOAD-FIX S10: a stamp that is bad or cannot be read keeps every backport block, instead of erasing them with the switches off)
+        let (stamped, _, stamp_problem) = mc_backports::stamp::Stamp::open_view(&dir);
+        if let Some(problem) = stamp_problem {
+            crate::slog!("The backports stamp of the world cannot be used ({problem}); every backport block of the world is kept, and the stamp is written again at the next save");
+        }
+        mc_core::bp_ext::blocks::set_stamped_on_load(stamped.into_iter().map(i32::from));
         // (F5: the stand-ins this world's file declares for ids this build lacks; every save writes the rows back)
         mc_core::fallback::world_file::install(&dir);
         // (SAVE-LOAD-FIX M1: a level.dat that exists but cannot be read - a sharing violation of an antivirus / backup tool - is not "no file":
@@ -681,7 +685,7 @@ impl Host {
         server.set_modern_trapdoors(cfg.modern_trapdoors);
         server.set_craft_shift_grid(cfg.craft_shift_grid);
         server.set_backports(cfg.backports);
-        server.set_bp_mounts_used(mc_backports::stamp::Stamp::load(&dir).ok().flatten().is_some_and(|s| s.mounts));
+        server.set_bp_mounts_used(mc_backports::stamp::Stamp::open_view(&dir).1);
         server.set_enderman_griefing(cfg.enderman_griefing);
         server.set_announce_sleep(cfg.announce_sleep);
         server.set_weather_rule(cfg.modern_commands);
@@ -1032,6 +1036,10 @@ fn save_villages(server: &mut Server, dir: &std::path::Path) {
     if !server.world.villages.dirty {
         return;
     }
+    if skip_unread_data_file(&dir.join("data").join("villages.dat"), "the villages") {
+        server.world.villages.dirty = false;
+        return;
+    }
     use mc_core::nbt::{Nbt, NbtCompound};
     let mut root = NbtCompound::new();
     root.put("data", Nbt::Compound(server.world.villages.to_nbt()));
@@ -1061,13 +1069,53 @@ static VOX_LOAD_FAILED: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::M
 
 /// Keeps a copy of an undecodable `mcrs_villages.dat` beside it (`.corrupt`, as the player files do) before it is replaced.
 fn keep_corrupt_vox_villages(path: &std::path::Path, bytes: &[u8]) {
-    let bad = path.with_extension("dat.corrupt");
+    keep_corrupt_copy(path, bytes);
+}
+
+/// Keeps a copy of an undecodable data file beside it (`<name>.corrupt`; an earlier copy is never replaced) before the next save replaces it.
+fn keep_corrupt_copy(path: &std::path::Path, bytes: &[u8]) {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let bad = path.with_file_name(format!("{name}.corrupt"));
     if !bad.exists() {
         match std::fs::write(&bad, bytes) {
-            Ok(()) => crate::slog!("(the unreadable mcrs_villages.dat is kept as {})", bad.display()),
-            Err(e) => crate::slog!("(the unreadable mcrs_villages.dat could not be kept: {e})"),
+            Ok(()) => crate::slog!("(the undecodable {name} is kept as {})", bad.display()),
+            Err(e) => crate::slog!("(the undecodable {name} could not be kept: {e})"),
         }
     }
+}
+
+/// SAVE-LOAD-FIX S4: whether a data file (`map_N.dat`, `scoreboard.dat`, `villages.dat`) exists but could not be read at the load ([`VOX_LOAD_FAILED`]):
+/// the world started without its content, so a save must not replace the file with that empty set.
+fn load_failed(path: &std::path::Path) -> bool {
+    VOX_LOAD_FAILED.lock().is_ok_and(|v| v.iter().any(|p| p == path))
+}
+
+/// SAVE-LOAD-FIX S4: reads a data file at the load. `None` is "not found" or "could not be read": an unreadable one (after a few retries, a scanner or a
+/// backup tool holds it for a moment) is reported and marked, and every save of it is skipped (`load_failed`) so the file stays as it is.
+fn read_data_file(path: &std::path::Path) -> Option<Vec<u8>> {
+    if let Ok(mut failed) = VOX_LOAD_FAILED.lock() {
+        failed.retain(|p| p != path);
+    }
+    match mc_core::atomic_io::read_existing(path) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            crate::slog!("Failed to read {name}: {e} (it is left as it is: this session's changes to it are not saved)");
+            if let Ok(mut failed) = VOX_LOAD_FAILED.lock() {
+                failed.push(path.to_path_buf());
+            }
+            None
+        }
+    }
+}
+
+/// SAVE-LOAD-FIX S4: a save of a data file that could not be read at the load is skipped (said once per change); true when it is.
+fn skip_unread_data_file(path: &std::path::Path, what: &str) -> bool {
+    if load_failed(path) {
+        crate::slog!("Not saving {what}: {} could not be read at the start, so it is left as it is", path.display());
+        return true;
+    }
+    false
 }
 
 /// VOX: `data/mcrs_villages.dat` (gzip NBT, versioned) is written while the extension is on. A file of a newer version is left alone, and so is
@@ -1178,6 +1226,10 @@ fn save_scoreboard(server: &mut Server, dir: &std::path::Path) {
     if !server.world.scoreboard.dirty {
         return;
     }
+    if skip_unread_data_file(&dir.join("data").join("scoreboard.dat"), "the scoreboard") {
+        server.world.scoreboard.dirty = false;
+        return;
+    }
     use mc_core::nbt::{Nbt, NbtCompound};
     let mut root = NbtCompound::new();
     root.put("data", Nbt::Compound(server.world.scoreboard.to_nbt()));
@@ -1207,6 +1259,10 @@ pub fn save_maps(server: &mut Server, dir: &std::path::Path) {
     let data = dir.join("data");
     let ids: Vec<i32> = server.world.maps.iter().filter(|(_, m)| m.dirty).map(|(id, _)| *id).collect();
     for id in ids {
+        if skip_unread_data_file(&data.join(format!("map_{id}.dat")), &format!("map_{id}")) {
+            server.world.maps.get_mut(&id).expect("the map").dirty = false;
+            continue;
+        }
         let mut root = NbtCompound::new();
         root.put("data", Nbt::Compound(server.world.maps[&id].to_nbt()));
         let raw = match mc_core::nbt::write(&mc_core::nbt::NamedCompound { name: mc_jvm::JString::new(), compound: root }) {
@@ -1295,58 +1351,93 @@ fn has_nether(server: &mut Server) -> bool {
 
 /// `World.<init>` / `SavedDataStorage`: `idcounts.dat` and every `data/map_N.dat` (the original loads a map when an item asks
 /// for it; the result is the same).
+///
+/// SAVE-LOAD-FIX S3: the next map id is never below the highest `map_N.dat` on disk (whatever its readability): a missing, locked or undecodable
+/// `idcounts.dat` would otherwise hand out id 0 again and replace `map_0.dat`, then `map_1.dat`, ... S4: a map / scoreboard / villages file that
+/// cannot be read is marked and never replaced (`read_data_file`); one that does not decode is kept as `.corrupt` before it is replaced.
 fn load_maps(world: &mut World, dir: &std::path::Path) {
     let data = dir.join("data");
-    if let Ok(bytes) = std::fs::read(data.join("idcounts.dat")) {
+    let counts = data.join("idcounts.dat");
+    if let Some(bytes) = read_data_file(&counts) {
         match mc_core::nbt::read(&bytes) {
             Ok(root) => {
                 if let Some(mc_core::nbt::Nbt::Short(c)) = root.compound.get("map") {
                     world.map_count = Some(*c);
                 }
             }
-            Err(e) => crate::slog!("Failed to load idcounts.dat: {e:?}"),
+            Err(e) => {
+                crate::slog!("Failed to load idcounts.dat: {e:?}");
+                keep_corrupt_copy(&counts, &bytes);
+            }
         }
     }
+    // (the counter file is rewritten with the right number at the next map: nothing to protect there)
+    if let Ok(mut failed) = VOX_LOAD_FAILED.lock() {
+        failed.retain(|p| p != &counts);
+    }
     let Ok(entries) = std::fs::read_dir(&data) else { return };
+    let mut highest: Option<i16> = None;
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         let Some(id) = name.strip_prefix("map_").and_then(|n| n.strip_suffix(".dat")).and_then(|n| n.parse::<i32>().ok()) else { continue };
-        let Ok(bytes) = std::fs::read(e.path()) else { continue };
+        if let Ok(short) = i16::try_from(id) {
+            if short >= 0 {
+                highest = highest.max(Some(short));
+            }
+        }
+        let Some(bytes) = read_data_file(&e.path()) else { continue };
         match mc_core::nbt::read_compressed(&bytes) {
             Ok(root) => {
                 if let Some(m) = root.compound.get_compound("data").and_then(mc_core::world::MapData::from_nbt) {
                     world.maps.insert(id, m);
                 }
             }
-            Err(e) => crate::slog!("Failed to load map_{id}.dat: {e:?}"),
+            Err(err) => {
+                crate::slog!("Failed to load map_{id}.dat: {err:?}");
+                keep_corrupt_copy(&e.path(), &bytes);
+            }
+        }
+    }
+    if let Some(top) = highest {
+        if world.map_count.is_none_or(|c| c < top) {
+            crate::slog!("(idcounts.dat is missing or behind: the next map id continues after map_{top}.dat)");
+            world.map_count = Some(top);
         }
     }
 }
 
 /// `ServerWorld.<init>`: `savedDataStorage.load(SavedScoreboardData.class, "scoreboard")`.
 fn load_scoreboard(world: &mut World, dir: &std::path::Path) {
-    if let Ok(bytes) = std::fs::read(dir.join("data").join("scoreboard.dat")) {
+    let path = dir.join("data").join("scoreboard.dat");
+    if let Some(bytes) = read_data_file(&path) {
         match mc_core::nbt::read_compressed(&bytes) {
             Ok(root) => {
                 if let Some(d) = root.compound.get_compound("data") {
                     world.scoreboard.read_nbt(d);
                 }
             }
-            Err(e) => crate::slog!("Failed to load scoreboard.dat: {e:?}"),
+            Err(e) => {
+                crate::slog!("Failed to load scoreboard.dat: {e:?}");
+                keep_corrupt_copy(&path, &bytes);
+            }
         }
     }
 }
 
 /// `World.<init>`: `savedDataStorage.load(SavedVillageData.class, "villages")`.
 fn load_villages(world: &mut World, dir: &std::path::Path) {
-    if let Ok(bytes) = std::fs::read(dir.join("data").join("villages.dat")) {
+    let path = dir.join("data").join("villages.dat");
+    if let Some(bytes) = read_data_file(&path) {
         match mc_core::nbt::read_compressed(&bytes) {
             Ok(root) => {
                 if let Some(d) = root.compound.get_compound("data") {
                     world.villages = mc_core::village::VillageSet::from_nbt(d);
                 }
             }
-            Err(e) => crate::slog!("Failed to load villages.dat: {e:?}"),
+            Err(e) => {
+                crate::slog!("Failed to load villages.dat: {e:?}");
+                keep_corrupt_copy(&path, &bytes);
+            }
         }
     }
 }
@@ -1541,6 +1632,96 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), marked, "not replaced while the load failed");
         load_vox_villages(&mut host.server.world, &cfg.dir);
         assert!(!VOX_LOAD_FAILED.lock().unwrap().contains(&path), "a load that reads clears the mark");
+        host.shutdown();
+    }
+
+    /// SAVE-LOAD-FIX S3: a missing, behind or undecodable `idcounts.dat` does not hand out the id of a map that exists (it would replace `map_N.dat`).
+    #[test]
+    fn the_next_map_id_continues_after_the_highest_map_file_on_disk() {
+        let tmp = Temp::new("mapids");
+        let mut host = open(&tmp.0);
+        let data = tmp.0.join("world").join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("map_0.dat"), b"x").unwrap();
+        std::fs::write(data.join("map_7.dat"), b"y").unwrap();
+        // no idcounts.dat
+        host.server.world.map_count = None;
+        load_maps(&mut host.server.world, &tmp.0.join("world"));
+        assert_eq!(host.server.world.saved_data_count_map(), 8, "map_7.dat is not replaced");
+        // an idcounts.dat that is behind (it says 2)
+        host.server.world.map_count = None;
+        let mut c = mc_core::nbt::NbtCompound::new();
+        c.put("map", mc_core::nbt::Nbt::Short(2));
+        std::fs::write(data.join("idcounts.dat"), mc_core::nbt::write_ref(&mc_jvm::JString::new(), &c).unwrap()).unwrap();
+        load_maps(&mut host.server.world, &tmp.0.join("world"));
+        assert_eq!(host.server.world.map_count, Some(7));
+        // an idcounts.dat that does not decode: the highest map on disk, and the bad file is kept
+        host.server.world.map_count = None;
+        std::fs::write(data.join("idcounts.dat"), b"garbage").unwrap();
+        load_maps(&mut host.server.world, &tmp.0.join("world"));
+        assert_eq!(host.server.world.map_count, Some(7));
+        assert_eq!(std::fs::read(data.join("idcounts.dat.corrupt")).unwrap(), b"garbage");
+        // a lone, valid counter above every file is kept
+        host.server.world.map_count = None;
+        c.put("map", mc_core::nbt::Nbt::Short(20));
+        std::fs::write(data.join("idcounts.dat"), mc_core::nbt::write_ref(&mc_jvm::JString::new(), &c).unwrap()).unwrap();
+        load_maps(&mut host.server.world, &tmp.0.join("world"));
+        assert_eq!(host.server.world.map_count, Some(20));
+        host.shutdown();
+    }
+
+    /// SAVE-LOAD-FIX S4: a map / scoreboard / villages file that does not decode is kept as `.corrupt`; one that cannot be read is marked at the load and
+    /// the save leaves it as it is.
+    #[test]
+    fn map_scoreboard_and_village_files_are_kept_when_they_cannot_be_loaded() {
+        let tmp = Temp::new("datafiles");
+        let mut host = open(&tmp.0);
+        let w = tmp.0.join("world");
+        let data = w.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        // undecodable: a copy is kept before the file is replaced
+        for name in ["map_3.dat", "scoreboard.dat", "villages.dat"] {
+            std::fs::write(data.join(name), b"not gzip at all").unwrap();
+        }
+        load_maps(&mut host.server.world, &w);
+        load_scoreboard(&mut host.server.world, &w);
+        load_villages(&mut host.server.world, &w);
+        for name in ["map_3.dat", "scoreboard.dat", "villages.dat"] {
+            assert_eq!(std::fs::read(data.join(format!("{name}.corrupt"))).unwrap(), b"not gzip at all", "{name}");
+        }
+        // cannot be read (here: a folder where the file is): marked, and a save does not touch it
+        for name in ["scoreboard.dat", "villages.dat"] {
+            std::fs::remove_file(data.join(name)).unwrap();
+            std::fs::create_dir(data.join(name)).unwrap();
+        }
+        load_scoreboard(&mut host.server.world, &w);
+        load_villages(&mut host.server.world, &w);
+        assert!(load_failed(&data.join("scoreboard.dat")) && load_failed(&data.join("villages.dat")), "an unreadable file is marked at the load");
+        // (a real file that is marked: the save of its data is skipped and the file stays as it is)
+        for name in ["scoreboard.dat", "villages.dat", "map_3.dat"] {
+            let f = data.join(name);
+            let _ = std::fs::remove_dir(&f);
+            std::fs::write(&f, b"precious").unwrap();
+            VOX_LOAD_FAILED.lock().unwrap().push(f);
+        }
+        host.server.world.scoreboard.dirty = true;
+        host.server.world.villages.dirty = true;
+        save_scoreboard(&mut host.server, &w);
+        save_villages(&mut host.server, &w);
+        host.server.world.client_map_data(3).dirty = true;
+        save_maps(&mut host.server, &w);
+        crate::save_writer::drain();
+        for name in ["scoreboard.dat", "villages.dat", "map_3.dat"] {
+            assert_eq!(std::fs::read(data.join(name)).unwrap(), b"precious", "{name} was left alone");
+        }
+        // a load that reads clears the mark, and the data is saved again
+        std::fs::remove_file(data.join("scoreboard.dat")).unwrap();
+        load_scoreboard(&mut host.server.world, &w);
+        assert!(!load_failed(&data.join("scoreboard.dat")));
+        host.server.world.scoreboard.dirty = true;
+        save_scoreboard(&mut host.server, &w);
+        crate::save_writer::drain();
+        assert!(mc_core::nbt::read_compressed(&std::fs::read(data.join("scoreboard.dat")).unwrap()).is_ok());
         host.shutdown();
     }
 

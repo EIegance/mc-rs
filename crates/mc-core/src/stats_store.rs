@@ -68,9 +68,13 @@ fn write_rotating(file: &Path, temp: &Path, old: &Path, text: &str) -> std::io::
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(temp, text.as_bytes())?;
-    if old.exists() {
-        let _ = std::fs::remove_file(old);
+    // (SAVE-LOAD-FIX S6: the temporary file is synced before it is renamed, and the old copy is not deleted first: `rename` replaces it, so a
+    // failure in between leaves the previous `.old` instead of none, and a power cut leaves no zero-filled file under the real name)
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(temp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
     }
     if file.exists() {
         let _ = std::fs::rename(file, old);
@@ -88,8 +92,25 @@ fn load_file(file: &Path, uuids: &UuidMap) -> Option<HashMap<i32, i32>> {
     }
 }
 
+/// Whether the file holds a statistics record that can be used (it reads, is JSON and passes the checksum).
+fn parses(file: &Path, uuids: &UuidMap) -> bool {
+    let Ok(bytes) = std::fs::read(file) else { return false };
+    let text = String::from_utf8_lossy(&bytes).replace(['\r', '\n'], "");
+    crate::stats_json::parse(&text).is_ok() && matches!(stats::deserialize(&text, uuids), Deserialized::Stats(_))
+}
+
 /// `loadStats(file, tempFile, oldFile)`: the file, else the old one, else the temp one.
 fn load_any(file: &Path, temp: &Path, old: &Path, uuids: &UuidMap) -> Option<HashMap<i32, i32>> {
+    // SAVE-LOAD-FIX S6: a file that exists but does not parse (zero-filled after a power cut, a cut-off write) is not "no statistics": the old copy, then the
+    // temporary one, are used when they parse (the original reads an unparseable file as an empty record, and the next save then replaced the good `.old`)
+    if file.exists() && !parses(file, uuids) {
+        for alt in [old, temp] {
+            if alt.exists() && parses(alt, uuids) {
+                eprintln!("[stats] {} does not parse: using {}", file.display(), alt.display());
+                return load_file(alt, uuids);
+            }
+        }
+    }
     if file.exists() {
         load_file(file, uuids)
     } else if old.exists() {
@@ -462,6 +483,41 @@ mod tests {
 
     fn cfg(dir: &Path, per_scope: bool) -> StatsConfig {
         StatsConfig { game_dir: dir.join("game"), user: "Steve".into(), profile_dir: Some(dir.join("profiles/Steve/stats")), per_scope }
+    }
+
+    /// SAVE-LOAD-FIX S6: a statistics file that exists but is zero-filled / cut off falls back to the `.old` copy instead of reading as an empty record.
+    #[test]
+    fn a_zero_filled_statistics_file_falls_back_to_the_old_copy() {
+        let d = temp("zerofill");
+        std::fs::create_dir_all(d.join("game")).unwrap();
+        {
+            let mut s = StatsStore::new(cfg(&d, false), uuids());
+            s.increment(JUMPS, 3, false);
+            s.save();
+            s.increment(JUMPS, 4, false);
+            s.save();
+        }
+        let dir = d.join("game/stats");
+        let file = dir.join("stats_steve_unsent.dat");
+        let old = dir.join("stats_steve_unsent.old");
+        assert!(old.exists(), "the second save rotated the first file to .old");
+        let good = std::fs::read(&old).unwrap();
+        // a power cut: the real name holds zeros
+        std::fs::write(&file, vec![0u8; 400]).unwrap();
+        let uuids = uuids();
+        let want = load_file(&old, &uuids).expect("the old copy parses");
+        assert!(want.get(&JUMPS).is_some_and(|&j| j >= 3), "it holds the jumps");
+        let got = load_any(&file, &dir.join("stats_steve_unsent.tmp"), &old, &uuids).expect("the old copy is used");
+        assert_eq!(got, want);
+        // a cut-off file as well, and the good copy is not touched by the load
+        std::fs::write(&file, &std::fs::read(&old).unwrap()[..40]).unwrap();
+        assert_eq!(load_any(&file, &dir.join("stats_steve_unsent.tmp"), &old, &uuids).unwrap(), want);
+        assert_eq!(std::fs::read(&old).unwrap(), good);
+        // a good file is read as before, whatever the old copy says
+        let mut s = StatsStore::new(cfg(&d, false), uuids.clone());
+        s.increment(JUMPS, 1, false);
+        s.save();
+        assert!(load_any(&file, &dir.join("stats_steve_unsent.tmp"), &old, &uuids).unwrap().get(&JUMPS).is_some_and(|&j| j >= 1));
     }
 
     #[test]
