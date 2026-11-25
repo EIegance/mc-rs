@@ -31,6 +31,7 @@ pub mod cull;
 pub mod gpu;
 pub mod look;
 pub mod replay;
+pub mod side;
 pub mod tiles;
 
 use std::collections::HashMap;
@@ -44,6 +45,7 @@ use crate::device::Device;
 use crate::error::{VkCtx, VkError};
 use crate::particles::tex::HostBuffer;
 use crate::terrain::alloc::RangeAlloc;
+use side::{SideAlloc, SideBudget};
 use crate::terrain::octree::{Class, Frustum};
 use crate::terrain::pass::{self, Fog};
 use cull::{CullPass, NodeSet, Part, Selection, ENTRY_WORDS, MAX_LAYER_ARENAS, MAX_SECTIONS};
@@ -71,9 +73,7 @@ pub const TINT_ENTRIES: usize = 256 * 8;
 /// LK-4: words of the tint clipmap buffer: 16 header words (the origins of the six windows, `lod.wgsl` `clip_org`), then 18 layers (level * 3 + kind - 1) of 256 x 256
 /// `0xFFRRGGBB` texels, row `z & 255`, column `x & 255`.
 pub const TINT_CLIP_WORDS: usize = 16 + 18 * 65536;
-/// LK-5: words of the side-data buffer (96 MiB since V2-5, binding 9 of `lod.wgsl`): per section with occupancy [`SIDE_SECTION_WORDS`], the sections of the smoothed levels
-/// (0 and 1) with their light plane [`SIDE_LIGHT_SECTION_WORDS`] on top.
-pub const SIDE_WORDS: u32 = 24 << 20;
+/// LK-5: the side-data buffer (binding 9 of `lod.wgsl`) is sized by [`SideBudget`] (LOD-SIDEBUF: occupancy slots for the AO levels, plane slots for the near level-0 sections).
 /// LK-5: the words one section takes in the side buffer: a flags word (bit 0: the occupancy follows) and the occupancy bits (`mc_lod::mesh::OCC_WORDS`).
 pub const SIDE_SECTION_WORDS: u32 = 1 + mc_lod::mesh::OCC_WORDS as u32;
 /// V2-5: the words of a section that has the light plane too: the flags word, the occupancy, then `mc_lod::mesh::LIGHT_WORDS` words of the light cells, four to a word (cell
@@ -153,6 +153,10 @@ pub struct LodStats {
     /// LK-5: words of the side buffer in use (sections' occupancy), and how many sections have some.
     pub side_words: u64,
     pub side_sections: u32,
+    /// LOD-SIDEBUF: sections that hold a light plane.
+    pub side_planes: u32,
+    /// LOD-SIDEBUF: uploads of a mesh made with the plane's merge key that found no free plane slot (they are asked to be meshed again with the light in the key).
+    pub no_plane: u64,
     /// LOD-FIX-C / P19-5: the side buffer was full: sections that gave their occupancy up to a finer one, and uploads that got none (they draw without AO).
     pub side_evicted: u64,
     pub side_dropped: u64,
@@ -278,6 +282,11 @@ struct PendingSec {
     entry: [u32; ENTRY_WORDS],
     /// (layer, arena, byte offset in the arena, the quads)
     copies: Vec<(usize, u32, u64, Vec<u8>)>,
+    /// LOD-ATOMIC: the sections of one `upload_batch` share a non-zero number; their copies and entries go in the same frame (0: alone).
+    batch: u32,
+    /// LOD-ATOMIC: the section this one replaces: it stays drawn (its entry untouched) until the copies are recorded, then it is retired in the same step as the
+    /// new entry is set (before, the old entry was zeroed at the upload and the new one set a frame or more later: a missing section).
+    old: Option<Sec>,
 }
 
 /// The first size of the quad staging buffer of a frame slot (grown for a bigger section).
@@ -360,7 +369,12 @@ struct Inner {
     clip: HostBuffer,
     /// LK-5: the side data of the sections (occupancy for the ambient occlusion), sub-allocated like the arenas (frees held back `FRAMES_IN_FLIGHT`).
     side: HostBuffer,
-    side_alloc: RangeAlloc,
+    side_alloc: SideAlloc,
+    /// LOD-SIDEBUF: keys of uploads refused for want of a plane slot (taken by `take_no_plane_uploads`), the count, the batch in progress and the batch counter.
+    no_plane: Vec<u64>,
+    no_plane_count: u64,
+    cur_batch: u32,
+    batch_clock: u32,
     /// LOD-FIX-C / P19-5: sections whose side data was taken away for a finer one when the side buffer was full, and uploads that got none at all (no AO): the counters
     /// of the debug line.
     side_evicted: u64,
@@ -714,6 +728,15 @@ fn arena_quads(index: usize) -> u32 {
     ARENA_QUADS << index.min(2)
 }
 
+/// One entry of [`LodRenderer::upload_batch`].
+pub struct BatchItem<'a> {
+    pub key: u64,
+    pub origin: [i64; 3],
+    pub level: u8,
+    /// `None`: remove the section.
+    pub mesh: Option<&'a mc_lod::mesh::SectionMesh>,
+}
+
 impl LodRenderer {
     pub fn new(device: &Arc<Device>) -> Result<LodRenderer, VkError> {
         Self::with_arena_mode(device, ArenaMode::auto(device))
@@ -721,6 +744,12 @@ impl LodRenderer {
 
     /// [`LodRenderer::new`] with the memory of the quad arenas chosen (the tests make both).
     pub fn with_arena_mode(device: &Arc<Device>, arena_mode: ArenaMode) -> Result<LodRenderer, VkError> {
+        let discrete = device.instance().caps().device_type == "DISCRETE_GPU";
+        Self::with_options(device, arena_mode, SideBudget::for_device(discrete))
+    }
+
+    /// [`LodRenderer::with_arena_mode`] with the side buffer's size chosen too (LOD-SIDEBUF; the tests make small ones).
+    pub fn with_options(device: &Arc<Device>, arena_mode: ArenaMode, side: SideBudget) -> Result<LodRenderer, VkError> {
         let d = device.raw();
         let spirv = lod_spirv();
         let shader = unsafe { d.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&spirv), None) }.ctx("vkCreateShaderModule")?;
@@ -749,8 +778,12 @@ impl LodRenderer {
             tiles: HostBuffer::new(device, (MAX_TILES * 16) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "lod tile table")?,
             tints: HostBuffer::new(device, (TINT_ENTRIES * 4) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "lod tint table")?,
             clip: HostBuffer::new(device, (TINT_CLIP_WORDS * 4) as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "lod tint clipmap")?,
-            side: HostBuffer::new(device, SIDE_WORDS as u64 * 4, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "lod side data")?,
-            side_alloc: RangeAlloc::new(SIDE_WORDS),
+            side: HostBuffer::new(device, side.words() as u64 * 4, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "lod side data")?,
+            side_alloc: SideAlloc::new(side),
+            no_plane: Vec::new(),
+            no_plane_count: 0,
+            cur_batch: 0,
+            batch_clock: 0,
             side_evicted: 0,
             side_dropped: 0,
             side_wait: Vec::new(),
@@ -880,6 +913,29 @@ impl LodRenderer {
     #[allow(clippy::too_many_arguments)]
     pub fn upload_with_side(&self, key: u64, origin: [i64; 3], level: u8, solid: &[[u32; 2]], water: &[[u32; 2]], occupancy: Option<&[u32; mc_lod::mesh::OCC_WORDS]>, light: Option<&[u8; mc_lod::mesh::LIGHT_CELLS]>) -> bool {
         self.lock().upload(key, origin, level, solid, water, occupancy, light)
+    }
+
+    /// LOD-ATOMIC: uploads and removals of several sections in one step (one lock, so no frame sees half of them; the copies of device-local arenas are recorded in one
+    /// frame). A section that is replaced stays drawn until its new data is set. `mesh: None` removes the section.
+    pub fn upload_batch(&self, items: &[BatchItem<'_>]) {
+        let mut g = self.lock();
+        g.batch_clock = g.batch_clock.wrapping_add(1).max(1);
+        g.cur_batch = if items.len() > 1 { g.batch_clock } else { 0 };
+        for it in items {
+            match it.mesh {
+                Some(m) => {
+                    g.upload(it.key, it.origin, it.level, &m.solid, &m.water, m.occupancy.as_deref(), m.light.as_deref());
+                }
+                None => g.remove(it.key),
+            }
+        }
+        g.cur_batch = 0;
+    }
+
+    /// LOD-SIDEBUF: the keys of the uploads refused since the last call because the plane region was full: their mesh was made with the light plane's merge key and cannot be
+    /// drawn without the plane; the caller meshes them again with the light in the key. What was drawn of the section before stays.
+    pub fn take_no_plane_uploads(&self) -> Vec<u64> {
+        std::mem::take(&mut self.lock().no_plane)
     }
 
     /// LK-5: the distant terrain's ambient occlusion (vanilla's corner rule) is on or off (the Smooth Lighting option); live.
@@ -1246,7 +1302,7 @@ impl Inner {
             Some(g) => g.table.buffer,
             None => self.tints.buffer,
         };
-        let sd = [vk::DescriptorBufferInfo::default().buffer(self.side.buffer).offset(0).range(SIDE_WORDS as u64 * 4)];
+        let sd = [vk::DescriptorBufferInfo::default().buffer(self.side.buffer).offset(0).range(self.side_alloc.words() as u64 * 4)];
         let tc = [vk::DescriptorBufferInfo::default().buffer(self.clip.buffer).offset(0).range((TINT_CLIP_WORDS * 4) as u64)];
         let ts = [vk::DescriptorBufferInfo::default().buffer(table_buffer).offset(0).range(if self.gpu.is_some() { (MAX_SECTIONS * cull::ENTRY_BYTES) as u64 } else { (TINT_ENTRIES * 4) as u64 })];
         let (point, tri) = tiles::make_samplers(&self.device)?;
@@ -1375,8 +1431,17 @@ impl Inner {
         let mut off = self.quad_used[fs].1;
         let mut regions: Vec<(vk::Buffer, vk::BufferCopy)> = Vec::new();
         let mut taken = 0;
-        for p in &self.pending_quads {
-            let total: u64 = p.copies.iter().map(|c| c.3.len() as u64).sum();
+        let n = self.pending_quads.len();
+        // (LOD-ATOMIC: the sections of a batch are taken together or not at all)
+        while taken < n {
+            let batch = self.pending_quads[taken].batch;
+            let mut end = taken + 1;
+            if batch != 0 {
+                while end < n && self.pending_quads[end].batch == batch {
+                    end += 1;
+                }
+            }
+            let total: u64 = self.pending_quads[taken..end].iter().flat_map(|p| p.copies.iter()).map(|c| c.3.len() as u64).sum();
             if off + total > self.quad_stage[fs].size {
                 if off != 0 || total <= self.quad_stage[fs].size {
                     break;
@@ -1390,25 +1455,31 @@ impl Inner {
                 }
             }
             let mut ok = true;
-            for (l, arena, dst, bytes) in &p.copies {
-                if self.quad_stage[fs].write(off, bytes).is_err() {
-                    ok = false;
-                    break;
+            'copies: for p in &self.pending_quads[taken..end] {
+                for (l, arena, dst, bytes) in &p.copies {
+                    if self.quad_stage[fs].write(off, bytes).is_err() {
+                        ok = false;
+                        break 'copies;
+                    }
+                    if let Some(a) = self.layers[*l].arenas.get(*arena as usize) {
+                        regions.push((a.buf.buffer(), vk::BufferCopy { src_offset: off, dst_offset: *dst, size: bytes.len() as u64 }));
+                    }
+                    off += bytes.len() as u64;
                 }
-                if let Some(a) = self.layers[*l].arenas.get(*arena as usize) {
-                    regions.push((a.buf.buffer(), vk::BufferCopy { src_offset: off, dst_offset: *dst, size: bytes.len() as u64 }));
-                }
-                off += bytes.len() as u64;
             }
             if !ok {
                 break;
             }
-            taken += 1;
+            taken = end;
         }
         self.quad_used[fs] = (serial, off);
         let done: Vec<PendingSec> = self.pending_quads.drain(..taken).collect();
         for p in done {
             self.set_entry(p.slot, p.entry);
+            // (LOD-ATOMIC: the replaced section goes in the same step as the new entry comes)
+            if let Some(o) = p.old {
+                self.retire(o);
+            }
         }
         if regions.is_empty() {
             return;
@@ -1443,22 +1514,58 @@ impl Inner {
     }
 
     fn remove(&mut self, key: u64) {
-        self.pending_quads.retain(|p| p.key != key);
         self.side_wait.retain(|w| w.key != key);
-        if let Some(s) = self.sections.remove(&key) {
-            for (l, part) in s.parts.iter().enumerate() {
-                if part.count > 0 {
-                    self.layers[l].arenas[part.arena as usize].alloc.free_after(part.first, part.count, self.serial);
-                    self.layers[l].live[part.arena as usize] -= 1;
-                    self.resident_quads -= part.count as u64;
-                }
+        if let Some(i) = self.pending_quads.iter().position(|p| p.key == key) {
+            if let Some(o) = self.pending_quads.remove(i).old {
+                self.retire(o);
             }
-            if let Some((first, len)) = s.side {
-                self.side_alloc.free_after(first, len, self.serial);
-            }
-            self.set_entry(s.slot, [0; ENTRY_WORDS]);
-            self.free_slots.push(s.slot);
         }
+        if let Some(s) = self.sections.remove(&key) {
+            self.retire(s);
+        }
+    }
+
+    /// Gives a section's quad ranges, side range and table slot back (the ranges after the frames in flight).
+    fn retire(&mut self, s: Sec) {
+        for (l, part) in s.parts.iter().enumerate() {
+            if part.count > 0 {
+                self.layers[l].arenas[part.arena as usize].alloc.free_after(part.first, part.count, self.serial);
+                self.layers[l].live[part.arena as usize] -= 1;
+                self.resident_quads -= part.count as u64;
+            }
+        }
+        if let Some((first, len)) = s.side {
+            self.side_alloc.free_after(first, len, self.serial);
+        }
+        self.set_entry(s.slot, [0; ENTRY_WORDS]);
+        self.free_slots.push(s.slot);
+    }
+
+    /// LOD-ATOMIC: the section a new upload of `key` replaces, taken out of the books but still drawn (the caller retires it when the new entry is set): the one that is
+    /// visible, which is the pending upload's own `old` when the key is waiting for its copy (that pending upload is dropped).
+    fn take_replaced(&mut self, key: u64) -> Option<Sec> {
+        self.side_wait.retain(|w| w.key != key);
+        if let Some(i) = self.pending_quads.iter().position(|p| p.key == key) {
+            let p = self.pending_quads.remove(i);
+            if let Some(unseen) = self.sections.remove(&key) {
+                self.retire(unseen);
+            }
+            return p.old;
+        }
+        self.sections.remove(&key)
+    }
+
+    /// An upload that failed after it took the section it replaces: the old one goes too (as before the keep-until-replaced swap), and the key is reported.
+    fn fail_upload(&mut self, key: u64, old: Option<Sec>, pre_side: Option<(u32, u32)>) -> bool {
+        if let Some(o) = old {
+            self.retire(o);
+        }
+        if let Some((first, len)) = pre_side {
+            self.side_alloc.free_now(first, len);
+        }
+        self.dropped += 1;
+        self.failed.push(key);
+        false
     }
 
     /// Room for `len` quads in a layer: the first arena that has it, else a new arena while the layer's budget allows.
@@ -1520,38 +1627,49 @@ impl Inner {
 
     #[allow(clippy::too_many_arguments)]
     fn upload(&mut self, key: u64, origin: [i64; 3], level: u8, solid: &[[u32; 2]], water: &[[u32; 2]], occupancy: Option<&[u32; mc_lod::mesh::OCC_WORDS]>, light: Option<&[u8; mc_lod::mesh::LIGHT_CELLS]>) -> bool {
-        self.remove(key);
         if solid.is_empty() && water.is_empty() {
+            self.remove(key);
             return true;
+        }
+        // (LOD-SIDEBUF: a mesh that comes with a light plane was made with the plane's merge key (its quads do not carry the light of the faces they cover): without the
+        // plane it would draw with a wrong light. So the plane is taken first; no slot: nothing changes, the key is reported and the caller meshes it with the light in the key)
+        let mut pre_side = None;
+        if let (false, Some(o), Some(l)) = (solid.is_empty(), occupancy, light) {
+            let first = if self.side_alloc.plane_free() { self.side_alloc.alloc_plane() } else { None };
+            match first {
+                Some(first) if self.write_side(first, o, Some(l)) => pre_side = Some((first, SIDE_LIGHT_SECTION_WORDS)),
+                _ => {
+                    self.no_plane_count += 1;
+                    if self.no_plane_count.is_power_of_two() {
+                        eprintln!("[render-vk] lod: no light-plane slot ({} planes live): {} near sections were meshed again without the plane so far", self.side_alloc.planes_live(), self.no_plane_count);
+                    }
+                    self.no_plane.push(key);
+                    return false;
+                }
+            }
         }
         // (LOD-G6: the solid quads sorted by face, the offsets of the faces; the mesher emits them in that order already)
         let (solid, faces, skirts) = cull::face_layout(solid);
+        // (LOD-ATOMIC: the section this replaces stays drawn until the new entry is set)
+        let old = self.take_replaced(key);
         let slot = match self.free_slots.pop() {
             Some(s) => s,
             None if (self.next_slot as usize) < MAX_SECTIONS => {
                 self.next_slot += 1;
                 self.next_slot - 1
             }
-            None => {
-                self.dropped += 1;
-                self.failed.push(key);
-                return false;
-            }
+            None => return self.fail_upload(key, old, pre_side),
         };
         let Some(sp) = self.alloc_part(0, solid.len() as u32) else {
             self.free_slots.push(slot);
-            self.dropped += 1;
-            self.failed.push(key);
-            return false;
+            return self.fail_upload(key, old, pre_side);
         };
         let Some(wp) = self.alloc_part(1, water.len() as u32) else {
             if sp.count > 0 {
                 self.layers[0].arenas[sp.arena as usize].alloc.free_now(sp.first, sp.count);
             }
             self.free_slots.push(slot);
-            self.dropped += 1;
-            self.failed.push(key);
-            return false;
+            return self.fail_upload(key, old, pre_side);
         };
         let mut copies = Vec::new();
         for (l, (part, quads)) in [(sp, &solid[..]), (wp, water)].into_iter().enumerate() {
@@ -1573,9 +1691,7 @@ impl Inner {
                     }
                 }
                 self.free_slots.push(slot);
-                self.dropped += 1;
-                self.failed.push(key);
-                return false;
+                return self.fail_upload(key, old, pre_side);
             }
         }
         for (l, part) in [sp, wp].into_iter().enumerate() {
@@ -1585,32 +1701,30 @@ impl Inner {
             }
         }
         let born = (self.start.elapsed().as_secs_f64() * 16.0) as u32;
-        let side = if solid.is_empty() { None } else { occupancy.and_then(|o| self.alloc_side(key, o, light, level)) };
+        let side = pre_side.or_else(|| if solid.is_empty() { None } else { occupancy.and_then(|o| self.alloc_side(key, o, level)) });
         let mut entry = cull::with_skirts(cull::pack_entry(origin, level, sp, wp, born, faces), skirts);
         if let Some((first, _)) = side {
             entry[cull::SIDE_WORD] = first;
         }
         if copies.is_empty() {
             self.set_entry(slot, entry);
+            if let Some(o) = old {
+                self.retire(o);
+            }
         } else {
-            self.pending_quads.push(PendingSec { key, slot, entry, copies });
+            self.pending_quads.push(PendingSec { key, slot, entry, copies, batch: self.cur_batch, old });
         }
         self.sections.insert(key, Sec { origin, level, slot, parts: [sp, wp], faces, skirts, side });
         true
     }
 
-    /// LK-5: room for a section's side data in the side buffer, written (the flags word and the occupancy). None when the buffer is full or the write fails.
+    /// LK-5: room for a section's occupancy in the side buffer, written (the flags word and the occupancy; the sections with a light plane took theirs before, in
+    /// [`Inner::upload`]). None when the buffer is full or the write fails.
     /// LOD-FIX-C / P19-5: a full buffer no longer drops the occupancy silently (the section would draw with no AO at all, a visible unshaded patch): the side data of a
     /// coarser section is taken away instead ([`Inner::evict_side`]: the coarsest ones show the least AO), and only when no coarser one is left the section goes without,
     /// counted and logged.
-    fn alloc_side(&mut self, key: u64, occupancy: &[u32; mc_lod::mesh::OCC_WORDS], light: Option<&[u8; mc_lod::mesh::LIGHT_CELLS]>, level: u8) -> Option<(u32, u32)> {
-        // (V2-5: the light plane rides along when the whole range is free; else the section keeps its occupancy and the quad's light, below)
-        if let Some(l) = light {
-            if let Some(first) = self.side_alloc.alloc(SIDE_LIGHT_SECTION_WORDS) {
-                return self.write_side(first, occupancy, Some(l)).then_some((first, SIDE_LIGHT_SECTION_WORDS));
-            }
-        }
-        let Some(first) = self.side_alloc.alloc(SIDE_SECTION_WORDS) else {
+    fn alloc_side(&mut self, key: u64, occupancy: &[u32; mc_lod::mesh::OCC_WORDS], level: u8) -> Option<(u32, u32)> {
+        let Some(first) = self.side_alloc.alloc_occ() else {
             if self.evict_side(level) {
                 // (the victim's range retires after the frames in flight; the newcomer's data goes in then: `fill_side_waiting`)
                 self.side_wait.push(SideWait { key, level, since: self.serial, occupancy: Box::new(*occupancy) });
@@ -1625,7 +1739,7 @@ impl Inner {
     fn note_side_dropped(&mut self, level: u8) {
         self.side_dropped += 1;
         if self.side_dropped.is_power_of_two() {
-            eprintln!("[render-vk] lod: the side buffer is full ({} of {} words, {} evicted): {} level-{level} sections drew without AO so far", self.side_alloc.live(), SIDE_WORDS, self.side_evicted, self.side_dropped);
+            eprintln!("[render-vk] lod: the side buffer is full ({} of {} words, {} evicted): {} level-{level} sections drew without AO so far", self.side_alloc.live(), self.side_alloc.words(), self.side_evicted, self.side_dropped);
         }
     }
 
@@ -1664,7 +1778,7 @@ impl Inner {
                 continue;
             }
             let slot = sec.slot;
-            match self.side_alloc.alloc(SIDE_SECTION_WORDS) {
+            match self.side_alloc.alloc_occ() {
                 Some(first) => {
                     if self.write_side(first, &w.occupancy, None) {
                         if let Some(sec) = self.sections.get_mut(&w.key) {
@@ -1683,7 +1797,8 @@ impl Inner {
     /// victim draws without AO from the next table copy on (its entry's side word is cleared, also in a queued upload). The range retires after the frames in
     /// flight like every other free (a frame still reading the victim's old entry never sees the newcomer's occupancy).
     fn evict_side(&mut self, new_level: u8) -> bool {
-        let cands = self.sections.iter().filter(|(_, s)| s.side.is_some()).map(|(&k, s)| (k, s.level));
+        // (only occupancy-only ranges: a plane's range returns to the plane region, no use for the newcomer's occupancy slot)
+        let cands = self.sections.iter().filter(|(_, s)| s.side.is_some_and(|(_, len)| len == SIDE_SECTION_WORDS)).map(|(&k, s)| (k, s.level));
         let Some(victim) = pick_side_victim(cands, new_level) else { return false };
         let Some(sec) = self.sections.get_mut(&victim) else { return false };
         let Some((first, len)) = sec.side.take() else { return false };
@@ -1699,6 +1814,8 @@ impl Inner {
             resident: self.sections.len() as u32,
             resident_quads: self.resident_quads,
             side_words: self.side_alloc.live() as u64,
+            side_planes: self.side_alloc.planes_live(),
+            no_plane: self.no_plane_count,
             side_sections: self.sections.values().filter(|s| s.side.is_some()).count() as u32,
             side_evicted: self.side_evicted,
             side_dropped: self.side_dropped,
