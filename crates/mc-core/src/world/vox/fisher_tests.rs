@@ -270,7 +270,7 @@ fn vox_fisher_two_fishermen_take_two_spots() {
 /// VOX places P5: the spot a fisherman uses is its `Shore` place in the table of the places, and it keeps it while the goal is stopped (as `cur` did).
 #[test]
 fn vox_fisher_places_p5_the_spot_in_use_is_a_shore_place() {
-    use super::super::places::Kind;
+    use super::places::Kind;
     let mut w = flat(cfg0());
     pond(&mut w);
     let a = fisher(&mut w, 1, 2.5, 1.5, vec![]);

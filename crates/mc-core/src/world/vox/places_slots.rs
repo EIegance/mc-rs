@@ -133,6 +133,7 @@ impl World {
     }
 
     /// Whether a villager other than `me` holds the place `key` now.
+    #[cfg(test)]
     pub(in crate::world) fn place_slot_held(&self, me: u64, key: SlotKey) -> bool {
         let now = self.time;
         let Some(v) = self.vox.as_ref() else { return false };
