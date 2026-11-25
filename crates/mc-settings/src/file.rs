@@ -180,6 +180,7 @@ pub fn migrate(map: &mut HashMap<String, String>) -> bool {
 /// - `uncapped_fps=on` becomes `fps_limit=unlimited`;
 /// - the two fade-in switches become `chunk_fade_in`, now on by default: on when either old one was on (`lod_fade` was on by default, `chunk_fade_in` off), so
 ///   `chunk_fade_in=off` is written only when both were off.
+///
 /// The retired keys are removed; the typed views still parse them, so a file that is edited back by hand loads.
 fn migrate_duplicates(map: &mut HashMap<String, String>) {
     let is_on = |v: Option<String>, default: bool| v.map_or(default, |v| matches!(v.trim().to_ascii_lowercase().as_str(), "on" | "true" | "yes" | "1"));
