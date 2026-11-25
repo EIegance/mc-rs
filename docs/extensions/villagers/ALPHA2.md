@@ -142,7 +142,7 @@ Files: `world/vox/{events,tiers,show}.rs`, NEW `vox_ext/events.rs` (pure), `vox_
 
 ### E5 - hostile villages and conquest (server; Sonnet, M)
 Files: `world/vox/hostile.rs`, NEW `vox_ext/hostile.rs` (pure), `structure/village.rs` (kit tail), `village.rs` (golem gate), `world/targets.rs`.
-- **Chance:** `hash(world seed, start chunk) % 20 == 0` *user* (1 in 20), new chunks only; no draw from the vanilla Random.
+- **Chance:** `hash(world seed, start chunk) % hostile.one-in == 0`, new chunks only; no draw from the vanilla Random. **1 in 40** (*user* 2026-11-25, verbatim: "hostile villages are kinda broken right now, they are too common and the hostile vilagers move extremely fast"; decision: the rate becomes 1 in 40, deterministic by seed, villages already generated keep their state; it was 1 in 20 *user* 2026-11). Measured before the change over 200 seeds x 441 village starts: 1 in 20 as designed, so the rate itself was no bug. **Bandit pace:** a bandit chases at a guard's `COMBAT_SPEED` (0.68, about 5 blocks a second), not the skeleton factor 1.2 (about 16 blocks a second).
 - **Kit:** (the village kit was removed 2026-11-16; hostile villages kept) + skulls on fence posts at the 4 well corners + a **vault**: 5x5x4 stone-brick hut, iron door with buttons, on the first
   flat (+-1) 5x5 spot 8-24 blocks from the well, a chest at the back EMPTY until conquest (review 11). Walls/towers: user schematics, alpha 3.
 - **Bandits** (hash RNG): 1 in 3 spawned villagers is a bandit guard (2-6), the rest `Prof::Bandit` (20 HP, leather cap + tunic, stone sword, attack

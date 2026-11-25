@@ -80,14 +80,14 @@ impl World {
         l.health = l.max_health;
     }
 
-    /// The bandit goals (hook next to `vox_ensure_guard`, `vox_hostile` on): a melee attack and a player target goal (the range and the bounds are checked
+    /// The bandit goals (hook next to `vox_ensure_guard`, `vox_hostile` on): a melee attack (at a guard's `COMBAT_SPEED`, about 5 blocks a second: the vanilla skeleton's 1.2 is 16 blocks a second on a villager's 0.5 base) and a player target goal (the range and the bounds are checked
     /// in `vox_bandit_may_target`, called by `track_can_target`).
     pub(in crate::world) fn vox_ensure_bandit(&self, g: &mut GoalSelector, ts: &mut TargetSelector, ax: &AnimalCtx) {
         if !ax.vil.vox.as_deref().is_some_and(|v| v.bandit) {
             return;
         }
         if !g.goals.iter().any(|(_, x)| matches!(x, Goal::MeleeAttack { .. })) {
-            g.goals.push((1, Goal::MeleeAttack { target_type: Some(TargetKind::Player), speed: 1.2, pause_when_idle: false, attack_cooldown: 0, update_countdown: 0, path: None }));
+            g.goals.push((1, Goal::MeleeAttack { target_type: Some(TargetKind::Player), speed: super::guards::COMBAT_SPEED, pause_when_idle: false, attack_cooldown: 0, update_countdown: 0, path: None }));
         }
         if !ts.goals.iter().any(|(_, x)| matches!(x, TargetGoal::ActiveTarget { kind: TargetKind::Player, .. })) {
             ts.goals.push((2, TargetGoal::ActiveTarget { kind: TargetKind::Player, chance: 0, check_visibility: true, target: None, time_without_visibility: 0 }));
@@ -819,6 +819,49 @@ mod tests {
         if let Some(Entity::PathMob(z)) = w.entity_map.get(&zombie) {
             assert_eq!(z.living.attacker, Some(guard), "the guard hit the zombie");
         }
+    }
+
+    /// How fast (blocks a second) a bandit chases a player who keeps 6 blocks ahead of it along +x, over ticks 20..60 (the path set-up is done by then);
+    /// `speed` overrides the melee goal's factor.
+    fn chase_pace(speed: Option<f64>) -> f64 {
+        let mut w = world();
+        let id = bandit(&mut w, -20.5, 3.5, false);
+        let pid = player_at(&mut w, "runner", -14.5, 3.5);
+        let (mut x20, mut x60) = (0.0, 0.0);
+        for t in 0..60 {
+            let bx = w.entity_map[&id].base().x;
+            if let Some(Entity::Player(p)) = w.entity_map.get_mut(&pid) {
+                World::set_position_and_angles(&mut p.base, &mut p.living, bx + 6.0, 61.0, 3.5, 0.0, 0.0);
+            }
+            w.players = vec![(bx + 6.0, 61.0, 3.5)];
+            if let (Some(f), Some(Entity::PathMob(m))) = (speed, w.entity_map.get_mut(&id)) {
+                for (_, g) in m.goals.goals.iter_mut() {
+                    if let Goal::MeleeAttack { speed, .. } = g {
+                        *speed = f;
+                    }
+                }
+            }
+            w.tick_entities();
+            match t {
+                19 => x20 = w.entity_map[&id].base().x,
+                59 => x60 = w.entity_map[&id].base().x,
+                _ => {}
+            }
+        }
+        (x60 - x20) / (40.0 / 20.0)
+    }
+
+    #[test]
+    fn a_bandit_chases_at_a_guards_pace_not_sixteen_blocks_a_second() {
+        // "hostile villagers move extremely fast" (user 2026-11-25): the melee goal's 1.2 is a skeleton's factor; on a villager's 0.5 base the move control
+        // makes it 44 * (0.5 * 1.2)^2 = 15.8 blocks a second. A walking villager (factor 0.6) does 4.0.
+        let walking = chase_pace(Some(0.6));
+        let old = chase_pace(Some(1.2));
+        let now = chase_pace(None);
+        println!("MEASURED bandit chase pace: walking villager (0.6) {walking:.2} b/s, old (1.2) {old:.2} b/s, now {now:.2} b/s");
+        assert!(old > 12.0, "the old pace {old}");
+        assert!(now <= 5.7 && now >= walking * 0.95, "chase {now} b/s must be a run at most (5.6 is a sprint), walk {walking}");
+        assert!(now <= walking * 1.4, "chase {now} b/s against walking {walking}");
     }
 
     #[test]

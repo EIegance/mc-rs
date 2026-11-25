@@ -1375,7 +1375,7 @@ pub static SETTINGS: &[Setting] = &[
         .ext()
         .integrated("vox-hostile-villages")
         .parent("villager_overhaul")
-        .hint("About one new village in twenty is held by bandits; kill their guards to conquer it and open its vault.")
+        .hint("About one new village in forty is held by bandits; kill their guards to conquer it and open its vault.")
         .at(U::Gameplay, "Villagers"),
     tog("vox_village_work", Villagers, "Village Work", "on", NextWorld)
         .ext()

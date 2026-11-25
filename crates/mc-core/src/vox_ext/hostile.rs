@@ -8,7 +8,7 @@ use crate::item::ItemStack;
 use mc_jvm::JavaRandom;
 
 /// The shipped default of `hostile.one-in` (`VoxConfig`): one new village in this many is held by bandits.
-pub const DEFAULT_ONE_IN: i32 = 20;
+pub const DEFAULT_ONE_IN: i32 = 40;
 const SALT_START: u64 = 0x5E17_E500;
 const SALT_ROLE: u64 = 0x5E17_E501;
 const SALT_LEVEL: u64 = 0x5E17_E502;
@@ -173,7 +173,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_chance_hash_is_stable_per_seed_and_about_one_in_twenty() {
+    fn the_chance_hash_is_stable_per_seed_and_about_one_in_the_given_number() {
         let hits = (0..4000).filter(|i| start_is_hostile(12345, i % 64 - 32, i / 64 - 32, 20)).count();
         assert!((130..270).contains(&hits), "{hits}");
         for (cx, cz) in [(0, 0), (5, -9), (-100, 77)] {
@@ -196,27 +196,31 @@ mod tests {
 
     #[test]
     fn measured_over_many_seeds_and_regions_the_real_village_starts_are_hostile_at_the_configured_rate() {
-        // the chunks the generator really starts villages at (one per 32x32-chunk region), over 200 seeds x 21x21 regions
-        let (mut starts, mut hostile) = (0u32, 0u32);
-        let (mut per_seed_min, mut per_seed_max) = (u32::MAX, 0u32);
-        for seed in 0..200i64 {
-            let mut h = 0u32;
-            for rx in -10..=10 {
-                for rz in -10..=10 {
-                    let (cx, cz) = village_chunk(seed * 7919 + 13, rx, rz);
-                    starts += 1;
-                    if start_is_hostile(seed * 7919 + 13, cx, cz, DEFAULT_ONE_IN) {
-                        h += 1;
+        assert_eq!(VoxConfig::default().hostile_one_in, DEFAULT_ONE_IN);
+        // the chunks the generator really starts villages at (one per 32x32-chunk region), over 200 seeds x 21x21 regions; 20 was the rate before
+        // 2026-11-25 and measures as designed, 40 is the shipped one
+        for one_in in [20, DEFAULT_ONE_IN] {
+            let (mut starts, mut hostile) = (0u32, 0u32);
+            let (mut per_seed_min, mut per_seed_max) = (u32::MAX, 0u32);
+            for seed in 0..200i64 {
+                let mut h = 0u32;
+                for rx in -10..=10 {
+                    for rz in -10..=10 {
+                        let (cx, cz) = village_chunk(seed * 7919 + 13, rx, rz);
+                        starts += 1;
+                        if start_is_hostile(seed * 7919 + 13, cx, cz, one_in) {
+                            h += 1;
+                        }
                     }
                 }
+                hostile += h;
+                (per_seed_min, per_seed_max) = (per_seed_min.min(h), per_seed_max.max(h));
             }
-            hostile += h;
-            (per_seed_min, per_seed_max) = (per_seed_min.min(h), per_seed_max.max(h));
+            let rate = hostile as f64 / starts as f64;
+            println!("MEASURED hostile rate at one-in {one_in}: {hostile} / {starts} = {rate:.4} (one in {:.1}); per seed (441 villages) {per_seed_min}..{per_seed_max}", 1.0 / rate);
+            let want = 1.0 / one_in as f64;
+            assert!((rate - want).abs() < want * 0.12, "{rate}");
         }
-        let rate = hostile as f64 / starts as f64;
-        println!("MEASURED hostile rate: {hostile} / {starts} = {rate:.4} (one in {:.1}); per seed (441 villages) {per_seed_min}..{per_seed_max}", 1.0 / rate);
-        let want = 1.0 / DEFAULT_ONE_IN as f64;
-        assert!((rate - want).abs() < want * 0.12, "{rate}");
     }
 
     #[test]

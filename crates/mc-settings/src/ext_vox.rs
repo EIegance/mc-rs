@@ -335,7 +335,7 @@ add("Schedule", "life.dusk-watch", ExtKind::Bool, "true", &["Children stay up to
     add("Village life", "clothing.health-per-level", int(0, 10), "1", &["Maximum health a leatherworker level adds to every villager and guard of the village.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Village life", "clothing.armour-l3", int(0, 10), "1", &["Armour points from leatherworker level 3.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Village life", "clothing.armour-l5", int(0, 10), "2", &["Armour points from leatherworker level 5.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
-    add("Hostile villages", "hostile.one-in", int(1, 1000), "20", &["One in this many new villages is held by bandits.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
+    add("Hostile villages", "hostile.one-in", int(1, 1000), "40", &["One in this many new villages is held by bandits.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Hostile villages", "hostile.vault-min", int(4, 64), "8", &["Nearest distance of the vault from the well.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Hostile villages", "hostile.vault-max", int(4, 96), "24", &["Farthest distance of the vault from the well.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);
     add("Hostile villages", "hostile.guard-one-in", int(1, 100), "3", &["One in this many villagers of a hostile village is a bandit guard.", "Part of the villager overhaul alpha 2; see docs/extensions/villagers/ALPHA2.md."]);

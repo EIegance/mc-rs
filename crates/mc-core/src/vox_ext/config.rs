@@ -829,7 +829,7 @@ impl Default for VoxConfig {
             clothing_health_per_level: 1,
             clothing_armour_l3: 1,
             clothing_armour_l5: 2,
-            hostile_one_in: 20,
+            hostile_one_in: 40,
             hostile_vault_min: 8,
             hostile_vault_max: 24,
             hostile_guard_one_in: 3,
@@ -1896,7 +1896,7 @@ mod tests {
     #[test]
     fn the_alpha_2_keys_are_bounded_and_cross_checked() {
         let c = VoxConfig::default();
-        assert_eq!((c.patrol_size_min, c.patrol_size_max, c.hostile_one_in, c.tier_town_adults), (3, 6, 20, 20));
+        assert_eq!((c.patrol_size_min, c.patrol_size_max, c.hostile_one_in, c.tier_town_adults), (3, 6, 40, 20));
         let bad = VoxConfig::parse("patrol.size-min=7\n").unwrap_err();
         assert!(bad.iter().any(|e| e.key == "patrol.size-min"), "{bad:?}");
         assert!(VoxConfig::parse("hostile.one-in=0\n").is_err());
