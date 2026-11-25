@@ -740,7 +740,7 @@ fn the_dropped_duplicates_are_off_every_screen_and_one_fade_in_switch_remains() 
     assert!(setting("lod_fade").is_none());
     let fade = setting("chunk_fade_in").unwrap();
     assert_eq!((fade.label, fade.default_value(true, false), fade.apply), ("Fade In", Some("on"), Apply::Live));
-    assert!(fade.has_ui_row() && fade.needs.is_none());
+    assert!(!fade.has_ui_row() && !fade.has_button() && !fade.has_launcher_button(), "no job left (user 2026-11-25): hidden from every screen, the file key still parses");
     // the file migration knows every retired key
     const { assert!(crate::file::MIGRATION_LEVEL >= 2) };
 }

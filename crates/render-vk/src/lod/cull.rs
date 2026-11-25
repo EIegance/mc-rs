@@ -115,6 +115,10 @@ pub const ROLE_MASK: u32 = (1 << ROLE_BITS) - 1;
 pub const BIRTH_STEPS: u32 = 15;
 /// LOD-FIX-D: how long a node group takes to fade in (ms), unless `MC_LOD_BIRTH=<ms>` says otherwise (0 = off).
 pub const BIRTH_MS: u32 = 400;
+/// User 2026-11-25 ("dithering is only for transitioning existing chunks into different levels of detail, not for when they render in the first time"): a node group
+/// crossfades over its stand-in only when the stand-in was ready (drawn) at least this long (ms) before the group's youngest child arrived. A stand-in and its
+/// children that become ready together (a cold fill) appear at once; a node drawn for the first time never fades in.
+pub const SWAP_MIN_MS: u32 = 300;
 
 /// The role word of [`ROLE_CHILD`] / [`ROLE_FADE`] / [`ROLE_BIRTH`] bits and the two birth codes.
 pub const fn pack_role(bits: u32, code_c: u32, code_f: u32) -> u32 {
@@ -838,7 +842,11 @@ impl CullPass {
             return 0;
         }
         let youngest = (0..4).filter_map(|c| nodes.born(level - 1, nx * 2 + (c & 1), nz * 2 + (c >> 1))).max();
-        youngest.map_or(0, |b| birth_code(self.select.birth_ms, self.select.now_ms, b))
+        // (only a swap of an area that was drawn already: the stand-in is the node itself)
+        match (youngest, nodes.born(level, nx, nz)) {
+            (Some(b), Some(own)) if b >= own.saturating_add(SWAP_MIN_MS) => birth_code(self.select.birth_ms, self.select.now_ms, b),
+            _ => 0,
+        }
     }
 
     /// V2 thin dither: the node is drawn in the fade role: ready, refined (its children are drawn), every ancestor refined, and in its children's band, or its
@@ -876,18 +884,13 @@ impl CullPass {
         if role & ROLE_FADE != 0 {
             code_f = self.children_code(nodes, level, nx, nz);
         }
-        // (the parent stands in while the group of the node and its siblings fades in: the node takes the group's code; with no stand-in (the parent is not ready, hides as
-        // too coarse, lacks a sibling of the group, or there is none: the top level) the node fades in from the background by its own age)
+        // (the parent stands in while the group of the node and its siblings crossfades in: the node takes the group's code. With no stand-in (the parent is not ready,
+        // lacks a sibling of the group, or there is none: the top level), or a stand-in that was drawn for less than SWAP_MIN_MS, the node appears at once: since the
+        // user's decision of 2026-11-25 a node drawn for the first time never fades in, so there is no ROLE_BIRTH any more)
         let mut code_c = 0;
         if level < self.select.top_level && self.fades_node(nodes, level + 1, nx >> 1, nz >> 1) {
             role |= ROLE_CHILD;
             code_c = self.children_code(nodes, level + 1, nx >> 1, nz >> 1);
-        } else if self.select.birth_ms > 0 && self.layer == 0 && role & ROLE_FADE == 0 {
-            // (a stand-in never fades in itself: it covers what its descendants drew before, so it starts whole)
-            code_c = nodes.born(level, nx, nz).map_or(0, |b| birth_code(self.select.birth_ms, self.select.now_ms, b));
-            if code_c > 0 {
-                role |= ROLE_BIRTH;
-            }
         }
         Some(pack_role(role, code_c, code_f))
     }
@@ -2281,7 +2284,9 @@ mod tests {
     }
 
     #[test]
-    fn a_node_with_nothing_to_stand_in_for_it_fades_in_from_the_background_by_its_own_age() {
+    fn a_node_drawn_for_the_first_time_appears_at_once_whatever_its_age() {
+        // user 2026-11-25: "dithering is only for transitioning existing chunks into different levels of detail, not for when they render in the first time": a node with
+        // no stand-in under it (the missing parent here) has no dither state at all, however young it is
         let (p0, nodes, (pl, px, pz), kids) = standing_in();
         // the stand-in is not there at all (a plan that never made it ready): the children appear on their own
         let t0 = 5_000;
@@ -2295,18 +2300,44 @@ mod tests {
             let set = set_born(&without, |l, x, z| if kids.contains(&(l, x, z)) { t0 } else { 0 });
             assert_eq!(p.draw_role(&set, pl, px, pz), None, "the missing stand-in is not drawn");
             let code = birth_code(FADE, t0 + age, t0);
+            let _ = code;
             for &(l, x, z) in &kids {
                 let r = p.draw_role(&set, l, x, z).expect("a child draws");
-                assert_eq!(r & 7, if age < FADE { ROLE_BIRTH } else { 0 }, "age {age}");
-                assert_eq!((r >> ROLE_CODE_C) & 15, code);
+                assert_eq!(r, 0, "age {age}: no dither state, the node is there whole");
             }
             let (cx, cz) = inside(kids[0]);
             let share = birth_total(&p, &set, cx, cz);
-            assert!((share - (1.0 - code as f32 / 15.0)).abs() < 1e-5, "age {age}: share {share}");
+            assert!((share - 1.0).abs() < 1e-5, "age {age}: share {share}");
             assert!(share >= last, "it only grows");
             last = share;
         }
         assert_eq!(last, 1.0);
+    }
+
+    #[test]
+    fn a_cold_fill_shows_no_dithered_nodes_and_a_swap_over_a_stand_in_that_was_just_drawn_does_not_either() {
+        // user 2026-11-25: every node of the pyramid becomes ready in the same moment (a cold horizon fill): whatever the camera, every drawn node is whole
+        let nodes = all_nodes(0, 0, 5);
+        let set = set_born(&nodes, |_, _, _| 9_999);
+        for cam in [[60.25f32, 290.75], [500.5, 500.5], [10.0, 1000.0], [333.3, 77.7]] {
+            let p = birth_pass(cam, 4.0, 10_000);
+            let mut drawn = 0;
+            for &(l, x, z) in &nodes {
+                if let Some(r) = p.draw_role(&set, l, x, z) {
+                    drawn += 1;
+                    assert_eq!(r, 0, "node {l} {x} {z} is dithered in a cold fill");
+                }
+            }
+            assert!(drawn > 0);
+        }
+        // a stand-in that has been drawn for less than SWAP_MIN_MS is not crossfaded either; one that has been there long is
+        let (p0, nodes, (pl, px, pz), kids) = standing_in();
+        let mut p = p0;
+        p.select.now_ms = 10_000;
+        let young_parent = set_born(&nodes, |l, x, z| if kids.contains(&(l, x, z)) { 9_999 } else if (l, x, z) == (pl, px, pz) { 9_999 - (SWAP_MIN_MS - 1) } else { 0 });
+        assert_eq!(p.children_code(&young_parent, pl, px, pz), 0, "the stand-in was there for {} ms", SWAP_MIN_MS - 1);
+        let old_parent = set_born(&nodes, |l, x, z| if kids.contains(&(l, x, z)) { 9_999 } else if (l, x, z) == (pl, px, pz) { 9_999 - SWAP_MIN_MS } else { 0 });
+        assert!(p.children_code(&old_parent, pl, px, pz) > 0, "a swap of an area that was drawn crossfades");
     }
 
     #[test]
@@ -2320,11 +2351,7 @@ mod tests {
         p.select.now_ms = 10_000;
         for &k in &kids {
             let r = p.draw_role(&set, k.0, k.1, k.2).expect("a child draws");
-            if k == young {
-                assert_eq!(r & 7, ROLE_BIRTH, "the newcomer fades in by itself");
-            } else {
-                assert_eq!(r, 0, "the old sibling keeps all its pixels: {r:#x}");
-            }
+            assert_eq!(r, 0, "{k:?}: nobody dithers (the newcomer appears at once, the old sibling keeps all its pixels): {r:#x}");
         }
     }
 
@@ -2368,12 +2395,13 @@ mod tests {
 
     #[test]
     fn the_birth_fade_is_off_without_a_length_and_on_the_water_layer_and_the_block_carries_the_length_and_the_clock() {
-        let (p0, nodes, ..) = standing_in();
-        let set = set_born(&nodes, |_, _, _| 9_999);
+        let (p0, nodes, _, kids) = standing_in();
+        // (the stand-in has been there long, its four children are just born: the swap crossfades)
+        let set = set_born(&nodes, |l, x, z| if kids.contains(&(l, x, z)) { 9_999 } else { 0 });
         let mut p = p0.clone();
         p.select.now_ms = 10_000;
         let coded = |p: &CullPass| nodes.iter().filter(|&&(l, x, z)| p.draw_role(&set, l, x, z).is_some_and(|r| r >> ROLE_CODE_C != 0 || r & ROLE_BIRTH != 0)).count();
-        assert!(coded(&p) > 0, "with every node just born the codes are set");
+        assert!(coded(&p) > 0, "the swap of a stand-in to its new children has codes");
         let mut off = p.clone();
         off.select.birth_ms = 0;
         assert_eq!(coded(&off), 0, "no length: the old walk");

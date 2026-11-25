@@ -191,3 +191,8 @@ For this plan: `lod_fade` ("Terrain Fade-In") is gone; the one Fade In switch is
 - **Load order.** Ring priority key `(ring, in_view_first, level_finest_first, distance)` for seed asks, mesh jobs and uploads; one cheap coarse base (level >= 4) first;
   a ring starts when the previous is >= 95 % ready (local seed only; a server round trip is not gated); the horizon class and "behind" only reorder inside a ring;
   the asks are no longer capped in pyramid order (the whole plan is ordered, then cut). Code: `client/src/lod_order.rs`, `LodView::seed_asks`, `prio_of`.
+- **No fade-in, dither only for level swaps (user 2026-11-25, verbatim):** "btw i dont even want dithering for chunks loading in, not even lod chunks, dithering is only for trasitioning existing chunks into different levels of detail, not for when they render in the first time, othewise its very distractiong on the horizon".
+  Built: no node fades in on its first draw (no `ROLE_BIRTH` is emitted, a stand-in included); a group of children crossfades over its stand-in only when the stand-in was drawn
+  at least `SWAP_MIN_MS` (300 ms) before the group's youngest child (so a cold fill, where parent and children arrive together, shows no dither); the distance crossfade
+  (Level Blend) is unchanged and the swap fade follows the Level Blend slider (0 = hard switch). `chunk_fade_in` ("Fade In") has no job left: `Shown::FileOnly`, still parsed, ignored.
+  Open: quick land -> populated version of the same node is an instant mesh swap (a crossfade needs both versions drawn at once: LOD-ATOMIC's keep-old-until-new is the base).

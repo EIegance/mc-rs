@@ -927,7 +927,8 @@ impl LodRenderer {
         }
     }
 
-    /// LOD-FIX-D: new nodes fade in (`lod_fade`); off = they appear at once, as before the fade. Live.
+    /// LOD-FIX-D: the swap fade of a node group over its stand-in (the time-based half of the level crossfade; user 2026-11-25: a node drawn for the first time never
+    /// fades in, only an area that is drawn already crossfades to another level). Follows the Level Blend slider as well: 0 = the hard switch. Live.
     pub fn set_birth_fade(&self, on: bool) {
         self.lock().birth_gate = on;
     }
@@ -1143,7 +1144,7 @@ impl Inner {
         Selection {
             dither: s.dither && cell && band,
             band_start: if band { 1.0 / self.band_e } else { s.band_start },
-            birth_ms: if cell && s.enabled && self.birth_gate { s.birth_ms } else { 0 },
+            birth_ms: if cell && s.enabled && self.birth_gate && band { s.birth_ms } else { 0 },
             now_ms: self.now_ms(),
             ..s
         }
