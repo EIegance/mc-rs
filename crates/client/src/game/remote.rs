@@ -1613,7 +1613,8 @@ impl Game {
             l.seed_tick();
             // LOD-V2 V2-0: the refine progress every second (`lod_look_shots.py` reads the time until the detail is sharp from these lines)
             #[cfg(feature = "vulkan")]
-            if self.lod_age.is_multiple_of(20) && std::env::var_os("MC_LOD_LOG").is_some() {
+            // (`MC_LOD_LOG=fine`: every other tick, for the time a zoom takes to be sharp)
+            if self.lod_age.is_multiple_of(if std::env::var("MC_LOD_LOG").as_deref() == Ok("fine") { 2 } else { 20 }) && std::env::var_os("MC_LOD_LOG").is_some() {
                 if let Some(line) = l.ttd_line(u64::from(self.lod_age)) {
                     eprintln!("{line}");
                 }
