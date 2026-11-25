@@ -188,3 +188,8 @@ mod tests {
         }
     }
 }
+
+/// RIG ONLY (reverted before landing): a water tint per biome id.
+pub fn rig_water(biome: i32) -> u32 {
+    [0x4040FF, 0xFFFFFF, 0x40FFA0, 0xFF9090][(biome & 3) as usize]
+}
