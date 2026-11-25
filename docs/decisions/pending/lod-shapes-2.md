@@ -14,3 +14,9 @@
   only (no 1.6.4 structure).
 - **Decision: levels 0 and 1.** At level 1 a voxel is 2 blocks, the post is already fat (4/16 of two blocks); the rails keep that proportion. Level 2+ keeps the bare post.
 - A fence against a snow layer / cactus / lava / slab / stair gets no rail (not links; vanilla: not a full cube).
+- **Cost.** Quads: a lone post none; a straight line of 3+ posts +8 quads (14 against 6: the ends and the middle differ in state, so a side / top / bottom face is 3 quads); a pen of four lines +32; a village / forest has next to
+  no fence lines (the village's lamp posts and well are lone posts), so the resident count does not move (RD12-32 gate runs: resident quads within the run-to-run spread of the LOD fill, 3.3 M vs 3.3 M at RD24). Tiles: about 60 more of 4096.
+  GPU ms (RTX 4060 Ti, 1080p, 2 interleaved rounds, medians, before = origin/main f9adbae13, after = this branch; the bench world with a fence platform): LOD pass RD12 0.79 -> 0.76, RD16 0.64 -> 0.64, RD24 0.17 -> 0.18,
+  RD32 0.17 -> 0.17; whole GPU frame 1.15 -> 1.09, 1.07 -> 1.10, 0.67 -> 0.72, 0.70 -> 0.75 (noise; the camera there is at the village, the platform is real chunks). CPU main ms the same within 0.1.
+- **Shots** (before / after / real-chunk truth): `U:/mcwt/reports/lod-shapes-2-shots/R1..R3-rails-before|rails-after`, `R*-truth`, `C1 C2` (rig: `tools/scripts/lodrails_build.py` builds a fence platform at y 99..100 with /fill, then
+  `lodpt18b_shots.py`). The after pictures show the pen, the L, the long line and the wall / nether fence lines with their rails like the truth; before they are a row of posts.

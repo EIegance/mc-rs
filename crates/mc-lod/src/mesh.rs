@@ -1297,6 +1297,18 @@ mod tests {
     }
 
     #[test]
+    fn a_fence_line_costs_a_handful_of_quads_and_a_lone_post_none() {
+        use crate::testutil::FENCE;
+        let count = |f: &dyn Fn(usize, usize, usize) -> Voxel| mesh(&section_at(0, f)).quads();
+        // a lone post: its six faces, as before the rails
+        assert_eq!(count(&|x, y, z| if (x, y, z) == (5, 0, 5) { v(FENCE) } else { 0 }), 6);
+        // a line of six: the two long sides, the top and the bottom each split into end / middle / end (3 quads), plus the two end faces: 14 (a bare run was 6)
+        assert_eq!(count(&|x, y, z| if y == 0 && z == 5 && (5..11).contains(&x) { v(FENCE) } else { 0 }), 14);
+        // a line of two: both are ends, no middle: 2 per long face
+        assert_eq!(count(&|x, y, z| if y == 0 && z == 5 && (5..7).contains(&x) { v(FENCE) } else { 0 }), 12);
+    }
+
+    #[test]
     fn a_fence_links_across_a_section_border_and_not_to_an_absent_section() {
         use crate::testutil::FENCE;
         let a = section(|x, y, z| if (x, y, z) == (31, 0, 3) { v(FENCE) } else { 0 });
