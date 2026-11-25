@@ -443,8 +443,12 @@ impl Host {
         mc_core::bp_ext::blocks::set_stamped_on_load(stamped.unwrap_or_default());
         // (F5: the stand-ins this world's file declares for ids this build lacks; every save writes the rows back)
         mc_core::fallback::world_file::install(&dir);
-        let dat = std::fs::read(dir.join("level.dat")).ok();
-        let old = std::fs::read(dir.join("level.dat_old")).ok();
+        // (SAVE-LOAD-FIX M1: a level.dat that exists but cannot be read - a sharing violation of an antivirus / backup tool - is not "no file":
+        // the read is retried briefly, then the world is not opened. Only "not found" starts a new world; a folder's files are never replaced)
+        let dat = mc_core::atomic_io::read_existing(&dir.join("level.dat"))
+            .map_err(|e| format!("{}: level.dat exists but cannot be read ({e}). The world is not opened (a new world would replace it). Close the program that holds the file and start again.", dir.display()))?;
+        let old_read = mc_core::atomic_io::read_existing(&dir.join("level.dat_old"));
+        let old = old_read.as_ref().ok().cloned().flatten();
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(1);
         // (the clock seeds the Randoms the original leaves unseeded - the Nether's and the End's, the random-tick LCG, the container
         // blocks'. A test that failed on a loaded machine prints it here; MC_HOST_CLOCK_SEED=<it> replays the run)
@@ -557,6 +561,16 @@ impl Host {
                 (world, level)
             }
             LevelLoad::Crash(e) => panic!("{e}"),
+            // (SAVE-LOAD-FIX M1: files that exist but give no world - undecodable, or level.dat_old unreadable - never start a new world over them)
+            LevelLoad::NewWorld { primary_error, old_error } if primary_error.is_some() || old_error.is_some() || old_read.is_err() => {
+                let why = match (&primary_error, &old_error, &old_read) {
+                    (Some(e), _, _) => format!("level.dat cannot be decoded ({e})"),
+                    (_, Some(e), _) => format!("level.dat_old cannot be decoded ({e})"),
+                    (_, _, Err(e)) => format!("level.dat_old cannot be read ({e})"),
+                    _ => "level.dat cannot be loaded".to_string(),
+                };
+                return Err(format!("{}: {why}. The world is not opened (a new world would replace its files). Restore level.dat from a backup or remove the damaged files yourself.", dir.display()));
+            }
             _ => {
                 fresh_world = true;
                 crate::slog!("Preparing the spawn area of a new world in {} (seed {}) ...", dir.display(), cfg.seed);
@@ -892,8 +906,9 @@ impl Host {
 
     /// `MinecraftServer.shutdown()` at a `stop`: the players and the worlds are saved.
     pub fn shutdown(&mut self) {
-        // (`saveWorlds` -> `ServerWorld.save` does nothing while `save-off` is in force: only the players are written)
-        self.save_worlds(true, false);
+        // (SAVE-LOAD-FIX M3: vanilla's `saveWorlds` writes only the players under `save-off`; a stop, Ctrl+C or crash save is a data-safety
+        // rule and always writes the chunks, so a `save-off` left on by a dead backup tool cannot drop a session's changes)
+        self.save_worlds(true, true);
         crate::save_writer::drain();
         // (WG-UPG: closed cleanly; the upgrade tools need not wait for the lock to age; a newer owner's lock is left as it is)
         if mc_core::session_lock::check_token(&self.dir, self.session_token).is_ok() {
@@ -1618,7 +1633,7 @@ mod tests {
     }
 
     #[test]
-    fn stop_under_save_off_writes_no_world_but_save_all_does() {
+    fn stop_under_save_off_still_writes_the_world_and_save_all_does() {
         let tmp = Temp::new("stopoff");
         let mut host = open(&tmp.0);
         host.server.net().saving_disabled = true;
@@ -1631,7 +1646,59 @@ mod tests {
         host.tick(|_| {});
         host.server.net().stop_requested = true;
         assert!(host.tick(|_| {}));
-        assert_eq!(saved_time(&tmp.0), 4, "a stop under save-off leaves the world files as they are");
+        assert!(saved_time(&tmp.0) > 4, "SAVE-LOAD-FIX M3: a stop writes the world even under save-off");
+    }
+
+    #[test]
+    fn shutdown_under_save_off_writes_the_world() {
+        let tmp = Temp::new("shutoff");
+        let mut host = open(&tmp.0);
+        host.server.net().saving_disabled = true;
+        for _ in 0..3 {
+            host.tick(|_| {});
+        }
+        assert_eq!(saved_time(&tmp.0), 0);
+        host.shutdown();
+        assert_eq!(saved_time(&tmp.0), 3, "the final save ignores save-off");
+    }
+
+    /// SAVE-LOAD-FIX M1: a level.dat that exists but cannot be read (a directory stands in for a file a scanner holds) never starts a new world.
+    #[test]
+    fn an_unreadable_level_dat_refuses_to_open_and_nothing_is_replaced() {
+        let tmp = Temp::new("lockeddat");
+        {
+            let mut host = open(&tmp.0);
+            host.shutdown();
+        }
+        let w = tmp.0.join("world");
+        let good = std::fs::read(w.join("level.dat")).unwrap();
+        std::fs::remove_file(w.join("level.dat")).unwrap();
+        std::fs::create_dir(w.join("level.dat")).unwrap();
+        let err = Host::open(config(&tmp.0), |_, _| {}).err().expect("the world is not opened");
+        assert!(err.contains("level.dat exists but cannot be read"), "{err}");
+        assert!(w.join("level.dat").is_dir(), "nothing was written over it");
+        // the same world opens again once the file is readable
+        std::fs::remove_dir(w.join("level.dat")).unwrap();
+        std::fs::write(w.join("level.dat"), &good).unwrap();
+        let host = Host::open(config(&tmp.0), |_, _| {}).expect("the world opens");
+        assert_eq!(host.level.seed, 4242);
+    }
+
+    /// SAVE-LOAD-FIX M1: both copies undecodable is not "no world" either; the files stay as they are.
+    #[test]
+    fn an_undecodable_level_dat_refuses_to_open_and_is_not_replaced() {
+        let tmp = Temp::new("baddat");
+        {
+            let mut host = open(&tmp.0);
+            host.shutdown();
+        }
+        let w = tmp.0.join("world");
+        std::fs::write(w.join("level.dat"), b"not gzip").unwrap();
+        let _ = std::fs::remove_file(w.join("level.dat_old"));
+        let err = Host::open(config(&tmp.0), |_, _| {}).err().expect("the world is not opened");
+        assert!(err.contains("cannot be decoded"), "{err}");
+        assert_eq!(std::fs::read(w.join("level.dat")).unwrap(), b"not gzip");
+        assert!(!w.join("level.dat_old").exists());
     }
 
     #[test]

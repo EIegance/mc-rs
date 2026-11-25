@@ -450,6 +450,15 @@ impl Net {
         if self.players.len() as i32 >= self.max_players {
             return Some("The server is full!".to_string());
         }
+        // (SAVE-LOAD-FIX M2: a player file that exists but cannot be read - locked by a scanner or backup tool - must not log the player in
+        // as a new player: the next save would replace it. The read is retried; the player can try again in a moment)
+        if let Some(dir) = self.player_dir.clone().filter(|_| crate::path_safe(name)) {
+            crate::save_writer::drain_pending();
+            if let Err(e) = mc_core::atomic_io::read_existing(&dir.join(format!("{name}.dat"))) {
+                crate::slog!("{name} was not let in: the player file cannot be read: {e}");
+                return Some("Your player data could not be read (the file is in use).\nTry again in a moment.".to_string());
+            }
+        }
         None
     }
 

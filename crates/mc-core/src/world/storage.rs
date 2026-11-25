@@ -133,9 +133,9 @@ impl Core {
                 self.close_all_regions();
             }
             let path = self.path(key.0, key.1);
-            let bytes = match std::fs::read(&path) {
+            // (SAVE-LOAD-FIX S1: a sharing violation of a scanner / backup tool is retried briefly before the panic)
+            let bytes = match crate::atomic_io::read_existing(&path).map(Option::unwrap_or_default) {
                 Ok(b) => b,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
                 Err(e) => panic!(
                     "cannot read the region file {}: {e}. Not treating it as an empty region (the next save would overwrite it); \
                      close what holds the file (backup, antivirus, sync tool) and start again",

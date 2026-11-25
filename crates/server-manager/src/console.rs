@@ -226,6 +226,26 @@ pub fn save_for_backup(sender: &CommandSender, timeout: Duration) -> SaveState {
     }
 }
 
+/// SAVE-LOAD-FIX M3: sends `save-on` when dropped, so a backup that fails or panics between `save-off` and its normal end cannot leave a
+/// running server with saving switched off (no autosave, nothing saved at its end).
+struct SaveOnGuard<'a>(&'a CommandSender);
+
+impl Drop for SaveOnGuard<'_> {
+    fn drop(&mut self) {
+        self.0.send("save-on");
+    }
+}
+
+/// A backup's copy step: on a running server (`sender`) it saves first ([`save_for_backup`]), runs `copy` with the save's state and
+/// switches saving on again in every exit path (a return, an error, a panic). Without a sender it only runs `copy`.
+pub fn with_save_off<T>(sender: Option<&CommandSender>, timeout: Duration, copy: impl FnOnce(Option<SaveState>) -> T) -> T {
+    let Some(sender) = sender else { return copy(None) };
+    // (the guard is made first: a `save-off` that went out and then failed to confirm is undone as well)
+    let _guard = SaveOnGuard(sender);
+    let saved = save_for_backup(sender, timeout);
+    copy(Some(saved))
+}
+
 /// Writes commands to a server's stdin; cloned out to worker threads (a backup that saves first).
 #[derive(Clone)]
 pub struct CommandSender {
@@ -468,6 +488,24 @@ mod tests {
         let save_on = c.lines.iter().position(|l| l.text == "got: save-on").expect("save-on was sent");
         let saved = c.lines.iter().position(|l| l.text.contains("Saved the world")).unwrap();
         assert!(save_on < saved);
+    }
+
+    #[test]
+    fn a_backup_that_panics_still_switches_saving_on() {
+        let mut p = ServerProcess::spawn(stub_command(), || {}).unwrap();
+        wait_for(&p, |c| c.ready);
+        let sender = p.sender();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_save_off(Some(&sender), Duration::from_millis(300), |saved| -> () { assert_eq!(saved, Some(SaveState::Unconfirmed)); panic!("the copy failed") })
+        }));
+        assert!(r.is_err());
+        wait_for(&p, |c| has(c, "got: save-on"));
+        let c = p.console.lock().unwrap();
+        let off = c.lines.iter().position(|l| l.text == "got: save-off").expect("save-off was sent");
+        let on = c.lines.iter().position(|l| l.text == "got: save-on").unwrap();
+        assert!(off < on);
+        drop(c);
+        p.kill();
     }
 
     #[test]
