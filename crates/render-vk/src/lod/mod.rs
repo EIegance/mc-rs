@@ -1651,14 +1651,23 @@ impl Inner {
         // (LOD-G6: the solid quads sorted by face, the offsets of the faces; the mesher emits them in that order already)
         let (solid, faces, skirts) = cull::face_layout(solid);
         // (LOD-ATOMIC: the section this replaces stays drawn until the new entry is set)
-        let old = self.take_replaced(key);
+        let mut old = self.take_replaced(key);
         let slot = match self.free_slots.pop() {
             Some(s) => s,
             None if (self.next_slot as usize) < MAX_SECTIONS => {
                 self.next_slot += 1;
                 self.next_slot - 1
             }
-            None => return self.fail_upload(key, old, pre_side),
+            None => {
+                // (the table is full: the replaced section gives its slot up at once, as before the swap)
+                if let Some(o) = old.take() {
+                    self.retire(o);
+                }
+                match self.free_slots.pop() {
+                    Some(s) => s,
+                    None => return self.fail_upload(key, None, pre_side),
+                }
+            }
         };
         let Some(sp) = self.alloc_part(0, solid.len() as u32) else {
             self.free_slots.push(slot);

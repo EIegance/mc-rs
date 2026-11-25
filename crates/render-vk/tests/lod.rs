@@ -2036,3 +2036,51 @@ fn twenty_thousand_ready_nodes_fit_the_table() {
     drop(r);
     e.finish();
 }
+
+/// LOD-SIDEBUF / LOD-ATOMIC: a section whose mesh comes with a light plane is refused (not failed, not dropped) when the plane region is full, and the section it was to
+/// replace keeps drawing; the occupancy alone never competes with the planes; a batch makes its sections resident together and a `None` of it removes.
+#[test]
+fn a_full_plane_region_refuses_a_plane_section_and_keeps_the_old_one_and_a_batch_goes_in_one_step() {
+    let Some(e) = env() else { return };
+    let r = rig(&e);
+    let key = |i: i32| SectionKey::new(0, 0, i, 0, 0);
+    let s = ground_section(key(0), 8, 0);
+    let m = mesh(&s);
+    let occ = mc_lod::mesh::occupancy(&s, &Neighbors::default(), &table()).expect("occupancy");
+    let plane = mc_lod::mesh::light_plane(&s, &Neighbors::default(), &table()).expect("a plane");
+    let up_plane = |k: SectionKey| r.lod.upload_with_side(k.raw(), k.origin(), k.level(), &m.solid, &m.water, Some(&occ), Some(&plane));
+    // (the tier's plane slots: 512 on a software / integrated device, 768 on a discrete one)
+    let mut n = 0;
+    while up_plane(key(n)) {
+        n += 1;
+        assert!(n < 2000, "the plane region has a limit");
+    }
+    assert!(n == 512 || n == 768, "plane slots: {n}");
+    assert_eq!(r.lod.take_no_plane_uploads(), vec![key(n).raw()], "the refused key is reported");
+    assert!(r.lod.take_failed_uploads().is_empty(), "a refusal is not a failed upload");
+    assert_eq!(r.lod.stats().resident as i32, n, "the refused section is not resident");
+    assert_eq!(r.lod.stats().side_planes as i32, n);
+    // (replacing a resident plane section while the region is full: refused too, the old one stays resident and drawn)
+    assert!(!up_plane(key(0)));
+    assert_eq!(r.lod.take_no_plane_uploads(), vec![key(0).raw()]);
+    assert_eq!(r.lod.stats().resident as i32, n);
+    // (the same mesh with the occupancy alone has its own region: no refusal)
+    assert!(r.lod.upload_with_side(key(n).raw(), key(n).origin(), 0, &m.solid, &m.water, Some(&occ), None));
+    assert!(r.lod.take_no_plane_uploads().is_empty());
+    // (a batch: three sections at once, one of them replacing a resident one, then a removal)
+    let (b0, b1, b2) = (key(n + 1), key(n + 2), key(n + 3));
+    let before = r.lod.stats().resident;
+    let items = [
+        lod::BatchItem { key: b0.raw(), origin: b0.origin(), level: 0, mesh: Some(&m) },
+        lod::BatchItem { key: b1.raw(), origin: b1.origin(), level: 0, mesh: Some(&m) },
+        lod::BatchItem { key: key(n).raw(), origin: key(n).origin(), level: 0, mesh: Some(&m) },
+    ];
+    r.lod.upload_batch(&items);
+    assert_eq!(r.lod.stats().resident, before + 2, "two new, one replaced");
+    r.lod.upload_batch(&[lod::BatchItem { key: b2.raw(), origin: b2.origin(), level: 0, mesh: None }, lod::BatchItem { key: b0.raw(), origin: b0.origin(), level: 0, mesh: None }]);
+    assert_eq!(r.lod.stats().resident, before + 1, "a None removes (a section that is not there is no error)");
+    r.lod.clear();
+    assert_eq!(r.lod.stats().resident, 0);
+    drop(r);
+    e.finish();
+}
