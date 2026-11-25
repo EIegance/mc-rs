@@ -260,11 +260,6 @@ const SNOW_TEMPERATURE: f32 = 0.15;
 /// Slot 7's value of a cold biome (the shader's `SNOW_BIOME`).
 pub const SNOW_BIOME: u32 = 0x53_4E4F;
 
-/// RIG ONLY (reverted before landing): a water tint per biome id.
-pub fn rig_water(biome: i32) -> u32 {
-    [0x4040FF, 0xFFFFFF, 0x40FFA0, 0xFF9090][(biome & 3) as usize]
-}
-
 /// The tint colour of a kind in a biome (`0x00RRGGBB`).
 fn tint_color(colors: &Colormaps, biome: i32, kind: u32) -> u32 {
     // LOD data audit M5: a custom surface biome (an id past the vanilla 22) tints with the colours its definition carries, as the real chunks' renderer does
@@ -284,7 +279,7 @@ fn tint_color(colors: &Colormaps, biome: i32, kind: u32) -> u32 {
         (TINT_FOLIAGE, Some(b)) => colors.foliage_color(b) as u32 & 0xFF_FFFF,
         // (1.6.4's water texture is already blue: the multiplier is white except in the swamp)
         (TINT_WATER, _) if biome == 6 => 0xE0FFAE,
-        (TINT_WATER, _) if std::env::var("MC_LODWATER_BIOME").is_ok() => rig_water(biome),
+        (TINT_WATER, _) if std::env::var("MC_LODWATER_BIOME").is_ok() => crate::biome_blend::rig_water(biome),
         (TINT_SPRUCE, _) => 0x619961,
         (TINT_BIRCH, _) => 0x80A755,
         _ => 0xFF_FFFF,
