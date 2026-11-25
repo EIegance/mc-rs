@@ -431,6 +431,22 @@ fn beside(s: &Section, n: &Neighbors<'_>, p: [usize; 3], face: u8) -> Option<Vox
     n.sides[face as usize].map(|o| o.get(q[0], q[1], q[2]))
 }
 
+/// LOD-RAILS: the levels that draw the rails of fences and walls (a post of a level-2 voxel is already four blocks wide of the real fence).
+pub const RAIL_MAX_LEVEL: u8 = 1;
+/// LOD-RAILS: the rail bits of the fence / wall voxel `a` at `p`, to go into the meta nibble of its state: 1 west, 2 east, 4 north, 8 south, set where the voxel beside it in
+/// that direction is of its own block or one a fence connects to ([`ClassTable::connects`]); a neighbour in a section that is not there does not connect. Always 0 above
+/// [`RAIL_MAX_LEVEL`], so the tile of a post carries no rails there (and a wall's own meta, the mossy type, is not read).
+fn rail_bits(s: &Section, n: &Neighbors<'_>, table: &ClassTable, p: [usize; 3], a: Voxel) -> u16 {
+    if s.key.level() > RAIL_MAX_LEVEL {
+        return 0;
+    }
+    [FACE_WEST, FACE_EAST, FACE_NORTH, FACE_SOUTH]
+        .iter()
+        .enumerate()
+        .filter(|&(_, &f)| beside(s, n, p, f).is_some_and(|b| table.connects(a, b)))
+        .fold(0, |acc, (i, _)| acc | 1 << i)
+}
+
 /// LK-3: the leaf voxels from the owner `p` of a leaf face inward (against the normal), 1..=[`LEAF_DEPTH_MAX`]; the run goes on into the neighbour section
 /// behind the face and ends at one that is not there.
 fn leaf_depth(s: &Section, n: &Neighbors<'_>, p: [usize; 3], face: u8, table: &ClassTable) -> u32 {
@@ -688,7 +704,11 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
                         }
                         continue;
                     }
-                    let st = voxel::state(a);
+                    let mut st = voxel::state(a);
+                    // (LOD-RAILS: a fence or wall post carries its connections in the meta nibble, so its faces get the rails between the posts)
+                    if table.is_thin(a) {
+                        st = (st & !15) | rail_bits(s, n, table, p, a);
+                    }
                     let mut biome = if tinted(st, face) { voxel::biome(a) } else { 0 };
                     let water = table.is_water(a);
                     // (the level morph: the up face and the side faces of a column top carry its rise; the map holds opaque tops only, so never water or leaves)
@@ -1236,6 +1256,69 @@ mod tests {
         let east = |m: &SectionMesh| m.solid.iter().filter(|&&q| unpack_quad(q).5 == FACE_EAST && !is_skirt(&q)).count();
         assert_eq!((east(&open), east(&closed)), (1, 0), "an absent neighbour is open air, a stone one hides the face");
         assert_eq!(closed.skirts[3], 1, "(its wall is kept as a skirt, one quad: the whole column is exposed)");
+    }
+
+    /// The states of the faces of one direction (sorted).
+    fn states_of(m: &SectionMesh, face: u8) -> Vec<u16> {
+        let mut v: Vec<u16> = m.solid.iter().map(|&q| unpack_quad(q)).filter(|q| q.5 == face).map(|q| q.6).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_fence_voxel_carries_its_connections_in_the_meta_nibble() {
+        use crate::testutil::{FENCE, GATE};
+        // a lone post: no rails; a line of three along x: the ends have one rail each, the middle both; the faces between the posts are hidden
+        let alone = section_at(0, |x, y, z| if (x, y, z) == (5, 0, 5) { v(FENCE) } else { 0 });
+        assert_eq!(states_of(&mesh(&alone), FACE_NORTH), vec![FENCE << 4]);
+        let line = section_at(0, |x, y, z| if y == 0 && z == 5 && (5..8).contains(&x) { v(FENCE) } else { 0 });
+        let m = mesh(&line);
+        // (the north faces: the west post links east, the middle both, the east one west; one state each, so no merge)
+        assert_eq!(states_of(&m, FACE_NORTH), vec![FENCE << 4 | 1, FENCE << 4 | 2, FENCE << 4 | 3]);
+        assert_eq!(states_of(&m, FACE_WEST), vec![FENCE << 4 | 2], "the west end shows its west face with the rail it has to the east");
+        assert_eq!(states_of(&m, FACE_EAST), vec![FENCE << 4 | 1]);
+        // north / south links
+        let ns = section_at(0, |x, y, z| if y == 0 && x == 5 && (5..7).contains(&z) { v(FENCE) } else { 0 });
+        assert_eq!(states_of(&mesh(&ns), FACE_UP), vec![FENCE << 4 | 4, FENCE << 4 | 8]);
+        // a stone block and a gate connect, a plain different block (glass) does not
+        let next_to = |id: u16| section_at(0, move |x, y, z| match (x, y, z) { (5, 0, 5) => v(FENCE), (6, 0, 5) => v(id), _ => 0 });
+        assert_eq!(states_of(&mesh(&next_to(STONE)), FACE_NORTH), vec![STONE << 4, FENCE << 4 | 2]);
+        assert!(states_of(&mesh(&next_to(GATE)), FACE_NORTH).contains(&(FENCE << 4 | 2)));
+        assert!(states_of(&mesh(&next_to(GLASS)), FACE_NORTH).contains(&(FENCE << 4)));
+        // the world's own meta is not read (a wall's mossy type): the nibble is only the connections
+        let meta = section_at(0, |x, y, z| if (x, y, z) == (5, 0, 5) { crate::voxel::pack(FENCE << 4 | 1, 1, 0) } else { 0 });
+        assert_eq!(states_of(&mesh(&meta), FACE_NORTH), vec![FENCE << 4]);
+        // level 2 and up: no rails, whatever stands beside
+        let far = section_at(2, |x, y, z| if y == 0 && z == 5 && (5..8).contains(&x) { v(FENCE) } else { 0 });
+        assert_eq!(states_of(&mesh(&far), FACE_NORTH), vec![FENCE << 4], "one merged quad");
+        // level 1 draws them
+        let one = section_at(1, |x, y, z| if y == 0 && z == 5 && (5..7).contains(&x) { v(FENCE) } else { 0 });
+        assert_eq!(states_of(&mesh(&one), FACE_NORTH), vec![FENCE << 4 | 1, FENCE << 4 | 2]);
+    }
+
+    #[test]
+    fn a_fence_line_costs_a_handful_of_quads_and_a_lone_post_none() {
+        use crate::testutil::FENCE;
+        let count = |f: &dyn Fn(usize, usize, usize) -> Voxel| mesh(&section_at(0, f)).quads();
+        // a lone post: its six faces, as before the rails
+        assert_eq!(count(&|x, y, z| if (x, y, z) == (5, 0, 5) { v(FENCE) } else { 0 }), 6);
+        // a line of six: the two long sides, the top and the bottom each split into end / middle / end (3 quads), plus the two end faces: 14 (a bare run was 6)
+        assert_eq!(count(&|x, y, z| if y == 0 && z == 5 && (5..11).contains(&x) { v(FENCE) } else { 0 }), 14);
+        // a line of two: both are ends, no middle: 2 per long face (4 x 2 + the two end faces)
+        assert_eq!(count(&|x, y, z| if y == 0 && z == 5 && (5..7).contains(&x) { v(FENCE) } else { 0 }), 10);
+    }
+
+    #[test]
+    fn a_fence_links_across_a_section_border_and_not_to_an_absent_section() {
+        use crate::testutil::FENCE;
+        let a = section(|x, y, z| if (x, y, z) == (31, 0, 3) { v(FENCE) } else { 0 });
+        let b = section(|x, y, z| if (x, y, z) == (0, 0, 3) { v(FENCE) } else { 0 });
+        let alone = mesh_section(&a, &Neighbors::default(), &table(), &|_, _| false);
+        let mut sides = [None; 6];
+        sides[FACE_EAST as usize] = Some(&b);
+        let linked = mesh_section(&a, &Neighbors { sides }, &table(), &|_, _| false);
+        assert_eq!(states_of(&alone, FACE_NORTH), vec![FENCE << 4]);
+        assert_eq!(states_of(&linked, FACE_NORTH), vec![FENCE << 4 | 2]);
     }
 
     #[test]
