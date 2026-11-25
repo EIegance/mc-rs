@@ -94,3 +94,67 @@ fn the_highest_block_of_the_column_counts() {
         assert_eq!(got, want, "blocks at {rows:?}");
     }
 }
+
+/// RAIN-AT: `is_raining_at` with its one-chunk fast path answers what the vanilla order of reads (sky access, precipitation height, biome) answers, for
+/// cold and warm columns, columns with no stored biome, rows above and below the height, unloaded chunks and a sky-less dimension, rain and none.
+#[test]
+fn is_raining_at_matches_the_vanilla_reads() {
+    fn vanilla(w: &mut World, x: i32, y: i32, z: i32) -> bool {
+        if !w.is_raining() {
+            return false;
+        }
+        if !w.has_sky_access(x, y, z) {
+            return false;
+        }
+        if w.get_precipitation_height(x, z) > y {
+            return false;
+        }
+        let b = w.biome_at(x, y, z);
+        if b.is_snowy() { false } else { b.is_rainy() }
+    }
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = move |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n) as i32
+    };
+    for rain in [true, false] {
+        let mut w = World::new(true);
+        for (cx, cz) in [(0, 0), (1, 0), (0, 1), (-1, -1)] {
+            w.insert_chunk(Chunk::empty(cx, cz));
+        }
+        for _ in 0..1500 {
+            let (x, z, y) = (next(48) - 16, next(48) - 16, next(80));
+            let id = [1, 9, 20, 18, 31, 5][next(6) as usize];
+            if w.is_chunk_loaded_at(x >> 4, z >> 4) {
+                w.set_block_with_metadata(x, y, z, id, 0, 2);
+            }
+        }
+        // (stored biomes: some columns keep 255, which asks the source; a snowy and a desert biome among the rest)
+        for (cx, cz) in [(0, 0), (1, 0), (0, 1), (-1, -1)] {
+            let ids = [255u8, 1, 2, 5, 4, 12];
+            let c = w.chunk_mut(cx, cz).unwrap();
+            for i in 0..256 {
+                c.biomes[i] = ids[(i * 7 + (cx + cz + 2) as usize) % ids.len()];
+            }
+        }
+        w.weather.raining = rain;
+        w.weather.rain = if rain { 1.0 } else { 0.0 };
+        w.weather.prev_rain = w.weather.rain;
+        let mut asked = 0;
+        for _ in 0..12000 {
+            // (x and z also beyond the loaded square: the unloaded columns take the vanilla path in both)
+            let (x, z, y) = (next(80) - 32, next(80) - 32, next(90) - 5);
+            if !w.is_chunk_loaded_at(x >> 4, z >> 4) {
+                continue;
+            }
+            asked += 1;
+            let first = w.is_raining_at(x, y, z);
+            let want = vanilla(&mut w, x, y, z);
+            assert_eq!(first, want, "cold: ({x}, {y}, {z}) rain {rain}");
+            assert_eq!(w.is_raining_at(x, y, z), want, "warm: ({x}, {y}, {z}) rain {rain}");
+        }
+        assert!(asked > 1000);
+    }
+}

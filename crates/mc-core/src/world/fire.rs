@@ -89,6 +89,21 @@ impl World {
         if !self.is_raining() {
             return false;
         }
+        // (RAIN-AT: the common case, a chunk in the slot cache with a computed precipitation height, a stored column biome and no band cells,
+        // is the three reads below on one chunk reference instead of five lookups; anything else takes the vanilla path)
+        if in_world(x, z) {
+            if let Some(c) = self.chunks.get_cached(&(x >> 4, z >> 4)) {
+                let col = ((z & 15) << 4 | (x & 15)) as usize;
+                let (h, biome) = (c.precipitation_height[col], c.biomes[col]);
+                if h != -999 && biome != 255 && (self.dimension != 0 || c.biome3d.is_none()) {
+                    if y < c.height_map[col] || h > y {
+                        return false;
+                    }
+                    let b = self.biome_for_id(i32::from(biome));
+                    return if b.is_snowy() { false } else { b.is_rainy() };
+                }
+            }
+        }
         if !self.has_sky_access(x, y, z) {
             return false;
         }
