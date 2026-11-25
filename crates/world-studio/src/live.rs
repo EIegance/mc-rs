@@ -62,6 +62,10 @@ pub enum Out {
     Fetched(u32, Box<WorldgenConfig>),
     /// A command (publish, activate, content) went through: the server's biome registry may have changed.
     Done,
+    /// A command sent with [`Live::send_marking`] went through: what it carried is now on the server (the pages may be marked saved).
+    Published,
+    /// A command sent with [`Live::send_marking`] failed (refused, too big, connection lost): nothing was stored, the pages stay modified.
+    PublishFailed(String),
 }
 
 pub struct Live {
@@ -77,6 +81,8 @@ pub struct Live {
     pub content: Option<Value>,
     /// Commands sent and not answered yet.
     pub pending: u32,
+    /// One entry per command in flight, in order: true when its success saves the pages (see [`Live::send_marking`]).
+    marks: VecDeque<bool>,
 }
 
 fn fail(e: AdminError) -> String {
@@ -113,12 +119,23 @@ impl Live {
             .name("studio-live".into())
             .spawn(move || run(&thread_file, &worker_rx, &worker_tx, &ctx))
             .map_err(|e| e.to_string())?;
-        Ok(Live { tx, rx, folder: picked.to_path_buf(), status: Status::Connecting, info: None, log: VecDeque::new(), note: None, content: None, pending: 0 })
+        Ok(Live { tx, rx, folder: picked.to_path_buf(), status: Status::Connecting, info: None, log: VecDeque::new(), note: None, content: None, pending: 0, marks: VecDeque::new() })
     }
 
     pub fn send(&mut self, cmd: Cmd) {
+        self.send_flagged(cmd, false);
+    }
+
+    /// Like [`Self::send`], for a command that carries the pages' content: `poll` reports [`Out::Published`] when the server accepted it and
+    /// [`Out::PublishFailed`] when it did not, so the pages are marked saved only on success.
+    pub fn send_marking(&mut self, cmd: Cmd) {
+        self.send_flagged(cmd, true);
+    }
+
+    fn send_flagged(&mut self, cmd: Cmd, marking: bool) {
         if self.tx.send(cmd).is_ok() {
             self.pending += 1;
+            self.marks.push_back(marking);
         }
     }
 
@@ -157,18 +174,30 @@ impl Live {
                     self.log_line(text.clone());
                     self.note = Some((true, text));
                     out.push(Out::Done);
+                    if self.marks.pop_front() == Some(true) {
+                        out.push(Out::Published);
+                    }
                 }
                 Ok(Msg::Failed(text)) => {
                     self.pending = self.pending.saturating_sub(1);
                     self.log_line(format!("refused: {text}"));
+                    if self.marks.pop_front() == Some(true) {
+                        out.push(Out::PublishFailed(text.clone()));
+                    }
                     self.note = Some((false, text));
                 }
                 Ok(Msg::Fetched(n, cfg)) => {
                     self.pending = self.pending.saturating_sub(1);
+                    self.marks.pop_front();
                     out.push(Out::Fetched(n, cfg));
                 }
                 Ok(Msg::Lost(why)) => {
                     self.pending = 0;
+                    // a publish in flight when the connection ended did not (provably) arrive: its pages stay modified
+                    if self.marks.iter().any(|m| *m) {
+                        out.push(Out::PublishFailed(format!("the connection ended: {why}")));
+                    }
+                    self.marks.clear();
                     self.log_line(format!("connection ended: {why}"));
                     self.status = Status::Lost(why);
                 }
@@ -472,6 +501,8 @@ pub(crate) mod tests {
                         }
                         json!({"ok": true})
                     }
+                    "content_publish" if req["data"].as_str().is_some_and(str::is_empty) => json!({"ok": false, "code": "bad_pack", "error": "the pack is empty"}),
+                    "content_publish" => json!({"ok": true, "name": "pack", "summary": "1 thing", "replaced": false}),
                     other => json!({"ok": false, "code": "unknown_command", "error": other}),
                 };
                 body["id"] = id;
@@ -533,6 +564,40 @@ pub(crate) mod tests {
         wait(&mut live, "the loss", |l| matches!(l.status, Status::Lost(_)));
         assert!(live.settled());
         assert!(live.log.iter().any(|t| t.contains("connection ended")));
+    }
+
+    /// M1: only a publish the server accepted lets the pages count as saved; a refused one, a too-big one and a lost connection do not.
+    #[test]
+    fn a_marking_publish_reports_success_only_when_the_server_took_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _server = fake_server(tmp.path(), true);
+        let mut live = Live::connect(tmp.path(), egui::Context::default()).expect("admin.json found");
+        wait(&mut live, "the connection", |l| l.status == Status::Connected);
+        let published = |outs: &[Out]| outs.iter().filter(|o| matches!(o, Out::Published)).count();
+        let failed = |outs: &[Out]| outs.iter().filter(|o| matches!(o, Out::PublishFailed(_))).count();
+
+        live.send_marking(Cmd::PublishContent(vec![1, 2, 3], None));
+        let outs = wait(&mut live, "an accepted publish", |l| l.pending == 0);
+        assert_eq!((published(&outs), failed(&outs)), (1, 0));
+
+        // refused by the server
+        live.send_marking(Cmd::PublishContent(Vec::new(), None));
+        let outs = wait(&mut live, "a refused publish", |l| l.pending == 0);
+        assert_eq!((published(&outs), failed(&outs)), (0, 1));
+        // too big for one line (answered by the worker without the server)
+        live.send_marking(Cmd::PublishContent(vec![0; 13 << 20], None));
+        let outs = wait(&mut live, "a too big publish", |l| l.pending == 0);
+        assert_eq!((published(&outs), failed(&outs)), (0, 1));
+        // an unmarked command in between never reports either
+        live.send(Cmd::PublishContent(vec![1], None));
+        live.send_marking(Cmd::PublishContent(Vec::new(), None));
+        let outs = wait(&mut live, "mixed commands", |l| l.pending == 0);
+        assert_eq!((published(&outs), failed(&outs)), (0, 1));
+
+        // the connection ends with a publish in flight
+        live.send_marking(Cmd::Activate(99));
+        let outs = wait(&mut live, "the loss", |l| matches!(l.status, Status::Lost(_)));
+        assert_eq!((published(&outs), failed(&outs)), (0, 1));
     }
 
     #[test]

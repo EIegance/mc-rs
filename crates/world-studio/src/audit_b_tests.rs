@@ -16,6 +16,7 @@ fn bare_app() -> App {
             confirm: None,
             allow_close: false,
             last_title: String::new(),
+            draft: crate::draft::DraftState::default(),
             framelog: framelog::FrameLog::from_env(),
             shot: None,
             map: map_ui::MapView::new(),

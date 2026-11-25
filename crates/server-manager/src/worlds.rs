@@ -110,15 +110,32 @@ pub fn backup(profile_dir: &Path, world: &str, backups_dir: &Path, stamp: &str) 
     }
     std::fs::create_dir_all(backups_dir).map_err(|e| format!("{}: {e}", backups_dir.display()))?;
     let zip_path = backups_dir.join(format!("{world}-{stamp}.zip"));
-    let file = std::fs::File::create(&zip_path).map_err(|e| format!("{}: {e}", zip_path.display()))?;
+    // written under `.zip.part`, synced, then renamed: a closed program or a power cut never leaves a short file that looks like a backup
+    // (a task never runs twice at once, so every `.part` still here is a leftover)
+    sweep_parts(backups_dir);
+    let part = backups_dir.join(format!("{world}-{stamp}.zip.part"));
+    let file = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
     let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(file));
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    let result = add_dir(&mut zip, &src, world, opts).and_then(|_| zip.finish().map(|_| ()).map_err(|e| e.to_string()));
+    let result = add_dir(&mut zip, &src, world, opts)
+        .and_then(|_| zip.finish().map_err(|e| e.to_string()))
+        .and_then(|w| w.into_inner().map_err(|e| e.to_string()))
+        .and_then(|f| f.sync_all().map_err(|e| e.to_string()))
+        .and_then(|()| std::fs::rename(&part, &zip_path).map_err(|e| format!("{}: {e}", zip_path.display())));
     if let Err(e) = result {
-        let _ = std::fs::remove_file(&zip_path);
+        let _ = std::fs::remove_file(&part);
         return Err(format!("backup of '{world}': {e}"));
     }
     Ok(zip_path)
+}
+
+/// Removes the unfinished backups (`*.zip.part`) a closed program left.
+fn sweep_parts(backups_dir: &Path) {
+    if let Ok(rd) = std::fs::read_dir(backups_dir) {
+        for e in rd.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".zip.part")) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 fn add_dir<W: Write + std::io::Seek>(zip: &mut zip::ZipWriter<W>, dir: &Path, prefix: &str, opts: zip::write::SimpleFileOptions) -> Result<(), String> {
@@ -128,6 +145,12 @@ fn add_dir<W: Write + std::io::Seek>(zip: &mut zip::ZipWriter<W>, dir: &Path, pr
         let name = e.file_name().to_string_lossy().to_string();
         let path = e.path();
         let entry = format!("{prefix}/{name}");
+        // links and junctions are not followed (one to another drive would copy that drive into the zip, a looped one never ends; after a
+        // restore it would be a real folder): left out, with a line in the log
+        if e.file_type().is_ok_and(|t| t.is_symlink()) {
+            eprintln!("backup: skipped the link {}", path.display());
+            continue;
+        }
         if path.is_dir() {
             zip.add_directory(format!("{entry}/"), opts).map_err(|e| e.to_string())?;
             add_dir(zip, &path, &entry, opts)?;
@@ -185,7 +208,7 @@ pub fn restore(profile_dir: &Path, zip_path: &Path, stamp: &str) -> Result<Strin
         }
     }
     let world = top.ok_or("the zip is empty")?;
-    crate::profiles::valid_name(&world).map_err(|e| format!("the world folder in the zip: {e}"))?;
+    crate::profiles::valid_world_folder(&world).map_err(|e| format!("the world folder in the zip: {e}"))?;
     if !has_level_file {
         return Err(format!("the zip has no {world}/level.dat: it is not a world backup (nothing was changed)."));
     }
@@ -265,7 +288,7 @@ pub fn delete(profile_dir: &Path, world: &str) -> Result<(), String> {
 
 /// Copies a world folder into the profile under a new name (a duplicate to try something on).
 pub fn duplicate(profile_dir: &Path, world: &str, new_name: &str) -> Result<(), String> {
-    crate::profiles::valid_name(new_name)?;
+    crate::profiles::valid_world_folder(new_name)?;
     let dest = profile_dir.join(new_name);
     if dest.exists() {
         return Err(format!("'{new_name}' exists already."));
@@ -404,6 +427,68 @@ mod tests {
         duplicate(&profile, "world", "world copy").unwrap();
         assert!(profile.join("world copy/DIM-1/region/r.0.0.mca").is_file());
         assert!(duplicate(&profile, "world", "world copy").is_err());
+    }
+
+    /// S5: the world folders the manager makes itself or that were imported can be restored from their backups.
+    #[test]
+    fn a_backup_of_any_world_folder_the_manager_can_hold_restores() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("p");
+        write(&profile.join("world/level.dat"), "L1");
+        // the duplicate button twice: "world copy", "world copy (2)"
+        duplicate(&profile, "world", "world copy").unwrap();
+        duplicate(&profile, "world", "world copy (2)").unwrap();
+        let long = format!("{}.before-restore-20261120-110000", "a".repeat(40));
+        write(&profile.join("Bob's World!/level.dat"), "L3");
+        write(&profile.join(&long).join("level.dat"), "L4");
+        for (i, name) in ["world copy (2)", "Bob's World!", long.as_str()].into_iter().enumerate() {
+            let zip = backup(&profile, name, &tmp.path().join("b"), &format!("2026112{i}-100000")).unwrap();
+            assert_eq!(restore(&profile, &zip, "20261121-120000").unwrap(), name);
+            assert!(has_level(&profile.join(name)));
+        }
+        // a name that is not one path component is still refused
+        for bad in ["a/b", "..", "a:b", "", ".hidden"] {
+            assert!(valid_world_folder_for_test(bad).is_err(), "{bad}");
+        }
+    }
+
+    fn valid_world_folder_for_test(n: &str) -> Result<(), String> {
+        crate::profiles::valid_world_folder(n)
+    }
+
+    /// S6: the backup is built under `.zip.part`; only a finished one has the `.zip` name, and a leftover part is never listed.
+    #[test]
+    fn an_unfinished_backup_is_not_listed_and_is_swept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("p");
+        write(&profile.join("world/level.dat"), "L1");
+        let backups = tmp.path().join("b");
+        write(&backups.join("world-20261001-100000.zip.part"), "PK-cut-short");
+        assert!(list_backups(&backups).is_empty(), "a part is no backup");
+        let zip = backup(&profile, "world", &backups, "20261120-100000").unwrap();
+        assert_eq!(list_backups(&backups).len(), 1);
+        let names: Vec<String> = std::fs::read_dir(&backups).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        assert_eq!(names, [zip.file_name().unwrap().to_string_lossy().to_string()], "no part left");
+        assert!(restore(&profile, &zip, "20261120-110000").is_ok());
+    }
+
+    /// S7: a link inside a world is left out of a backup and a duplicate (a looped one must not make the backup fail).
+    #[cfg(unix)]
+    #[test]
+    fn links_inside_a_world_are_not_followed_by_backup_and_duplicate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("p");
+        let w = profile.join("world");
+        write(&w.join("level.dat"), "L1");
+        write(&tmp.path().join("elsewhere/big.bin"), "BIG");
+        std::os::unix::fs::symlink(tmp.path().join("elsewhere"), w.join("far")).unwrap();
+        std::os::unix::fs::symlink(&profile, w.join("loop")).unwrap();
+        let zip = backup(&profile, "world", &tmp.path().join("b"), "20261120-100000").unwrap();
+        let mut a = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
+        let names: Vec<String> = (0..a.len()).map(|i| a.by_index(i).unwrap().name().unwrap().to_string()).collect();
+        assert!(names.contains(&"world/level.dat".to_string()) && !names.iter().any(|n| n.contains("far") || n.contains("loop") || n.contains("big")), "{names:?}");
+        duplicate(&profile, "world", "copy").unwrap();
+        assert!(profile.join("copy/level.dat").is_file() && !profile.join("copy/far").exists() && !profile.join("copy/loop").exists());
     }
 
     #[test]
