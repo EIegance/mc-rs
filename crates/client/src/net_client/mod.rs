@@ -508,6 +508,7 @@ impl Remote {
         // (a server we join over the network is vanilla until its `MCRS|Ext` says otherwise; the integrated server's setting must not linger)
         mc_core::bp_ext::set_process_flags(mc_backports::Backports::none());
         mc_core::bp_ext::render::set(mc_backports::Backports::none());
+        mc_core::bp_ext::render::set_mounts_used(false);
         // (CUSTOM-ART: a server over the network offers Custom Art only when its `MCRS|Art` Hello says so; a vanilla or older one never does)
         mc_core::custom_art::set_active(false);
         // (the same for what an earlier single-player world left: Illumination, the backports' load flags)
@@ -982,6 +983,10 @@ impl Remote {
             mc_core::bp_ext::blocks::set_keep_on_load(true);
         }
         mc_core::bp_ext::render::set(self.backports);
+        // (the world has floor buttons: its client copy targets them flat and the mesher draws them flat, `bp_floor_buttons` or not)
+        let mounts = mc_backports::mounts_used(backports);
+        world.bp_mounts_used = mounts;
+        mc_core::bp_ext::render::set_mounts_used(mounts);
     }
 
     /// `MCRS|Hook` of the server (`bp_rod_pull`): the entity a bobber is hooked to, which the renderer glues the bobber to. A bobber or message that is
@@ -3061,6 +3066,30 @@ mod tests {
             assert_eq!((mc_core::sonar::active(), mc_core::illum::active()), (sonar, illum), "bits {bits}");
         }
         forget_local_world_flags();
+        remote.disconnect();
+        server.step();
+        server.step();
+        server.shutdown();
+    }
+
+    /// The announcement's mounts-used bit (a world that has had a floor button) sets the client world's flag and the mesher's, with no
+    /// backport bit on; an announcement without it clears them again.
+    #[test]
+    fn the_announcement_carries_whether_the_world_has_floor_buttons() {
+        use mc_net::ext_channel as ch;
+        use mc_server::integrated::{IntegratedConfig, IntegratedServer, MemoryPipe};
+        let tmp = tempfile::tempdir().unwrap();
+        let pipe = MemoryPipe::new();
+        let mut server = IntegratedServer::open(IntegratedConfig::new(host_config(tmp.path()), "McLocal"), pipe.clone()).expect("the world opens");
+        server.step();
+        let mut remote = Remote::local(pipe.clone(), "McLocal", settings());
+        let mut world = live_client_world();
+        let bits = mc_backports::with_mounts_used(0, true);
+        remote.ext_message(Some(&ch::announcement(0, bits).expect("sent")), &mut world);
+        assert!(world.bp_mounts_used && !remote.backports.is(mc_backports::Feature::FloorButtons));
+        assert!(mc_core::bp_ext::render::floor_buttons_kept());
+        remote.ext_message(Some(&ch::encode_v2(0, 1 << 5)), &mut world);
+        assert!(!world.bp_mounts_used && !mc_core::bp_ext::render::floor_buttons_kept());
         remote.disconnect();
         server.step();
         server.step();

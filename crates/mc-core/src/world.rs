@@ -1828,6 +1828,7 @@ impl World {
             self.bp_observer_chunks.insert((cx, cz));
         }
         self.chunks.insert((chunk.x, chunk.z), chunk);
+        self.jukebox_chunk_loaded(cx, cz);
         self.watch_chunk(cx, cz);
     }
 

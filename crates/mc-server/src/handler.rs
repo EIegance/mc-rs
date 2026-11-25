@@ -675,7 +675,9 @@ impl Net {
                     self.vox_register(world, idx, data);
                     self.sort_register(idx, data);
                     self.sonar_register(world, idx, data);
-                    self.ext_register(idx, data);
+                    // (a world that has had a floor button keeps drawing it flat on the client, whatever `bp_floor_buttons` is now)
+                    let mounts_used = world.bp_mounts_used || self.others.iter().any(|o| o.world.bp_mounts_used);
+                    self.ext_register(idx, data, mounts_used);
                     // (after the registrations that set what the level is made of: a level that rose resends what the client was sent as stand-ins)
                     self.ids_register(world, idx, data);
                     self.proto2_register(idx, data);
