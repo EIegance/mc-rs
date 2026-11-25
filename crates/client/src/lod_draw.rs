@@ -73,7 +73,7 @@ mod real {
             self.surface(key, mesh.surface.clone());
             let l = self.0.clone();
             in_stream(move || {
-                l.upload_with_occupancy(key.raw(), key.origin(), key.level(), &mesh.solid, &mesh.water, mesh.occupancy.as_deref());
+                l.upload_with_side(key.raw(), key.origin(), key.level(), &mesh.solid, &mesh.water, mesh.occupancy.as_deref(), mesh.light.as_deref());
             });
         }
         fn take_failed(&mut self) -> Vec<SectionKey> {

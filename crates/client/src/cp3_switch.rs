@@ -3,6 +3,7 @@
 //! back should one of them ever misbehave). Read once.
 //!
 //! `notify` NOTIFY-DEDUP (`Game::collect_dirty`), `integ` INTEG-SCAN (`Game::integrate`).
+//! `lightplane` LOD V2-5 (`lod_render::mesh_job`: no light plane for the near LOD sections, the faces keep the quad's baked light).
 //! `twinskip` GPU-TWIN-SKIP (`Game::water_depth_need`: the sorted water's depth-only twin drawn whole every frame, as before).
 
 use std::sync::OnceLock;

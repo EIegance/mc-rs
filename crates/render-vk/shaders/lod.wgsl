@@ -631,6 +631,79 @@ fn ao_raw(in: VsOut) -> f32 {
     return mix(mix(c00, c10, u2), mix(c01, c11, u2), v2);
 }
 
+// V2-5 (shading bricks, the near levels): the light plane after the occupancy in a section's side data (flags bit 1; `lod/mod.rs` SIDE_FLAG_LIGHT): the light of every cell of the
+// occupancy cube, one byte (sky << 4 | block, four to a word), 0xFF where there is none (a cell that blocks light, one in a section the mesher does not have). The fragment
+// lights its voxel face as the real chunks do: each corner of the face is the mean of the four cells of the layer in front of it (a cell that is no light counts as the cell in
+// front, so does the diagonal one when both beside it are none), the corners interpolate over the face as the AO's do, and the lightmap is read at the fractional sky / block
+// level (vanilla's lightmap texture is linear). mc-lod `plane_face_light` is the CPU mirror. Water, the cards, the skirts and the walls take the quad's light.
+const LIGHT_BASE: u32 = 1230u;
+const LIGHT_NONE: u32 = 255u;
+
+fn side_light(base: u32, v: vec3<i32>) -> u32 {
+    let c = clamp(v, vec3<i32>(-1), vec3<i32>(OCC_EDGE - 2));
+    let i = u32((c.x + 1) + OCC_EDGE * ((c.z + 1) + OCC_EDGE * (c.y + 1)));
+    return (side[base + LIGHT_BASE + (i >> 2u)] >> ((i & 3u) * 8u)) & 255u;
+}
+
+fn light_corner(a: u32, b: u32, d: u32, lf: u32) -> vec2<f32> {
+    let aa = select(a, lf, a == LIGHT_NONE);
+    let bb = select(b, lf, b == LIGHT_NONE);
+    let dd = select(d, lf, (a == LIGHT_NONE && b == LIGHT_NONE) || d == LIGHT_NONE);
+    return 0.25 * vec2<f32>(f32((lf >> 4u) + (aa >> 4u) + (bb >> 4u) + (dd >> 4u)), f32((lf & 15u) + (aa & 15u) + (bb & 15u) + (dd & 15u)));
+}
+
+// (sky, block, 1) of the fragment's face, or zero when the quad has no light plane or is none of the faces that take it
+fn smooth_light_field(in: VsOut) -> vec3<f32> {
+    let surf_q = (in.qx & 0x70000000u) == 0x40000000u;
+    let skirt_q = (in.qx & 0x70000000u) == 0u && (in.word1 >> 24u) >= 0xF8u;
+    if (in.side_off == NO_SIDE || (side[in.side_off] & 2u) == 0u || (in.qx & 0x20000000u) != 0u || skirt_q || (surf_q && (in.word1 & 0x0F000000u) != 0u) || (!surf_q && ((in.word1 >> 24u) & 0xF0u) == 0xE0u)) {
+        return vec3<f32>(0.0);
+    }
+    var au_of = array<u32, 6>(0u, 0u, 0u, 0u, 2u, 2u);
+    var av_of = array<u32, 6>(2u, 2u, 1u, 1u, 1u, 1u);
+    var an_of = array<u32, 6>(1u, 1u, 2u, 2u, 0u, 0u);
+    let scale = in.qd.z;
+    let wh = in.qd.xy / scale;
+    let pu = clamp(in.uvb / scale, vec2<f32>(0.0), wh);
+    let iu = min(floor(pu), wh - vec2<f32>(1.0));
+    let fr = pu - iu;
+    let eu = unit_axis(au_of[in.face]);
+    let ev = unit_axis(av_of[in.face]);
+    let en = unit_axis(an_of[in.face]);
+    let q0 = vec3<i32>(i32(in.qx & 31u), i32((in.qx >> 5u) & 31u), i32((in.qx >> 10u) & 31u));
+    let positive = (in.face & 1u) == 1u;
+    let front = q0 + eu * i32(iu.x) + ev * i32(iu.y) + en * select(-1, 1, positive);
+    let b = in.side_off;
+    let lf = side_light(b, front);
+    if (lf == LIGHT_NONE) {
+        return vec3<f32>(0.0);
+    }
+    let u0 = side_light(b, front - eu);
+    let u1 = side_light(b, front + eu);
+    let v0 = side_light(b, front - ev);
+    let v1 = side_light(b, front + ev);
+    let c00 = light_corner(u0, v0, side_light(b, front - eu - ev), lf);
+    let c10 = light_corner(u1, v0, side_light(b, front + eu - ev), lf);
+    let c01 = light_corner(u0, v1, side_light(b, front - eu + ev), lf);
+    let c11 = light_corner(u1, v1, side_light(b, front + eu + ev), lf);
+    let u2 = ao_ramp(fr.x, scale);
+    let v2 = ao_ramp(fr.y, scale);
+    return vec3<f32>(mix(mix(c00, c10, u2), mix(c01, c11, u2), v2), 1.0);
+}
+
+// the lightmap at a fractional (sky, block) level: vanilla's smooth-lit vertices interpolate the lightmap coordinates and the texture is linear
+fn lm_smooth(sb: vec2<f32>) -> vec3<f32> {
+    let s = clamp(sb.x, 0.0, 15.0);
+    let k = clamp(sb.y, 0.0, 15.0);
+    let s0 = u32(floor(s));
+    let k0 = u32(floor(k));
+    let s1 = min(s0 + 1u, 15u);
+    let k1 = min(k0 + 1u, 15u);
+    let fs = s - floor(s);
+    let fk = k - floor(k);
+    return mix(mix(lm_color(s0 * 16u + k0), lm_color(s0 * 16u + k1), fk), mix(lm_color(s1 * 16u + k0), lm_color(s1 * 16u + k1), fk), fs);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return frag(in, false);
@@ -986,7 +1059,14 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     }
     var shade = array<f32, 6>(0.5, 1.0, 0.8, 0.8, 0.6, 0.6);
     // (vanilla's crossed squares take no directional shade)
-    var rgb = col.rgb * lm_color(light) * select(mix(shade[in.face], 1.0, SNOW_LIFT * snow_amt), 1.0, is_card);
+    var lcol = lm_color(light);
+    if (frame.ao.x > 0.5 && frame.misc.w < 0.5) {
+        let sl = smooth_light_field(in);
+        if (sl.z > 0.5) {
+            lcol = lm_smooth(sl.xy);
+        }
+    }
+    var rgb = col.rgb * lcol * select(mix(shade[in.face], 1.0, SNOW_LIFT * snow_amt), 1.0, is_card);
     var water = vec4<f32>(0.0);
     if (water_pass) {
         // the water pass: the exact renderer's colour formula (`parts/seam.wgsl`), so the two waters meet on the same numbers
