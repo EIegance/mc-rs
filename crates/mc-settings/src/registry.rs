@@ -384,7 +384,9 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Graphics, "Sky and Clouds").cost(C::NoCost),
     tog("sun_moon", FogSkyClouds, "Sun and Moon", "on", Live).env(&["MC_GFX_SUN_MOON"]).hint("Off leaves the sun and the moon out.")
         .at(U::Graphics, "Sky and Clouds").cost(C::NoCost),
-    tog("clouds", FogSkyClouds, "Clouds", "on", Live).env(&["MC_GFX_CLOUDS"]).hint("Off leaves the clouds out, whatever Video Settings says.")
+    // (user 2026-11-25: vanilla's Clouds option does this, so the second off switch is dropped from every screen; the key still parses and the one-time
+    // migration `file::migrate` removes an old `off`)
+    tog("clouds", FogSkyClouds, "Clouds", "on", Live).shown(Shown::FileOnly).env(&["MC_GFX_CLOUDS"]).hint("Off leaves the clouds out, whatever Video Settings says.")
         .at(U::Graphics, "Sky and Clouds").cost(C::LowCost),
     tog("clouds_far", FogSkyClouds, "Far Clouds", "off", Live)
         .env(&["MC_GFX_CLOUDS_FAR"])
@@ -415,10 +417,11 @@ pub static SETTINGS: &[Setting] = &[
         .hint("The cloud layer's height in blocks, 128 being vanilla's; raise it above the mountains of a tall world.")
         .at(U::Graphics, "Sky and Clouds").cost(C::NoCost),
     // FADE-IN (Vulkan only): the fade lives in the native terrain shader
-    tog("chunk_fade_in", Details, "Chunk Fade-In", "off", Live)
+    // (user 2026-11-25: ONE Fade In switch for real chunks and distant terrain, default on; it replaces `lod_fade`, and the one-time migration turns either old key on into on)
+    tog("chunk_fade_in", Details, "Fade In", "on", Live)
         .vk()
         .env(&["MC_GFX_CHUNK_FADE_IN"])
-        .hint("New terrain sections fade in from see-through to solid instead of popping in; a changed block never fades again.")
+        .hint("New terrain, near and distant, fades in from see-through to solid instead of popping in; a changed block never fades again.")
         .at(U::Graphics, "Details").cost(C::LowCost),
     choice("chunk_fade_time", Details, "Fade Time", CHUNK_FADE_TIMES, "0.6", Live)
         .vk()
@@ -584,8 +587,11 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_BG_FPS"])
         .hint("While the window is unfocused it draws at most this many frames a second; the game still ticks 20 times.")
         .at(U::Performance, "Frame Rate").cost(C::SavesTime),
+    // (user 2026-11-25: Max FPS "Unlimited" plus the vanilla VSync option do this; the row is off every screen, `--uncapped-fps` / `MC_UNCAPPED_FPS` still work for
+    // perf tests, and the one-time migration turns an old `on` into `fps_limit=unlimited`)
     tog("uncapped_fps", FrameRate, "Uncapped FPS", "off", Live)
         .ext()
+        .shown(Shown::FileOnly)
         .env(&["MC_UNCAPPED_FPS"])
         .hint("No vsync and no frame limit, for performance testing.")
         .at(U::Performance, "Frame Rate").cost(C::HighCost),
@@ -695,11 +701,15 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_CULL_LEAVES"])
         .hint("Fancy leaves skip the faces hidden inside the canopy; the number is how many leaf blocks must lie in front.")
         .at(U::Performance, "Culling").cost(C::SavesTime),
+    // (user 2026-11-25: the two toggles are dropped from every screen, the Particles sliders do the same: an old `off` becomes 0% of that group in the one-time
+    // migration `file::migrate`; the keys still parse)
     tog("far_block_particles", LowEnd, "Far Block Chips", "on", Live)
+        .shown(Shown::FileOnly)
         .env(&["MC_GFX_FAR_BLOCK_PARTICLES"])
         .hint("Off drops the block-break chips farther than 8 blocks from the camera.")
         .at(U::Performance, "Low-End").cost(C::SavesTime),
     tog("potion_particles", LowEnd, "Potion Swirls", "on", Live)
+        .shown(Shown::FileOnly)
         .env(&["MC_GFX_POTION_PARTICLES"])
         .hint("Off drops the swirls of mobs and witches that have a potion effect.")
         .at(U::Performance, "Low-End").cost(C::SavesTime),
@@ -899,12 +909,6 @@ pub static SETTINGS: &[Setting] = &[
         .needs("lod")
         .hint("How small a block may get on screen before a finer level of detail is used; Fine looks best and draws most.")
         .at(U::Graphics, "Distant Terrain").cost(C::MediumCost),
-    tog("lod_fade", DistantTerrain, "Terrain Fade-In", "on", Live)
-        .store()
-        .vk()
-        .needs("lod")
-        .hint("Distant terrain that appears fades in instead of popping.")
-        .at(U::Graphics, "Distant Terrain").cost(C::LowCost),
     choice("lod_fog", DistantTerrain, "Distant Fog", LOD_FOGS, "far", Live)
         .store()
         .vk()
@@ -1452,9 +1456,11 @@ pub static SETTINGS: &[Setting] = &[
         .integrated("ca-enabled")
         .hint("Adds the Easel and Disc Lathe blocks (recipes, creative entries); off hides them, placed ones keep working.")
         .at(U::World, "Rules"),
+    // (user 2026-11-25: hidden from every screen until SN-3 builds its view; the key and the server's `sonar-block` stay)
     tog("sonar_block", WorldRules, "Sonar Block", "off", NextWorld)
         .ext()
         .integrated("sonar-block")
+        .shown(Shown::FileOnly)
         .hint("Adds the craftable Sonar block (its view of dark cave pockets is not built yet); off hides the recipe.")
         .at(U::World, "Rules"),
     slider("snow_golem_damage", Gameplay, "Snow Golem Damage", 0, 20, 1, "", "1", NextWorld)

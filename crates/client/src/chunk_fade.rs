@@ -1,7 +1,7 @@
 //! FADE-IN (not vanilla; Vulkan renderer only): newly loaded terrain sections fade in from see-through to opaque over a short time instead of popping in.
 //!
-//! Keys (Video > Details; off by default, then the terrain pass is the one it always was, bit for bit):
-//! - `chunk_fade_in=on|off` (default off).
+//! Keys (Video > Details; user 2026-11-25: one "Fade In" switch for these sections and for distant terrain, on by default; off, the terrain pass is the one it always was, bit for bit):
+//! - `chunk_fade_in=on|off` (default on).
 //! - `chunk_fade_time=0.2..2.0` seconds (default 0.6); the opacity is a smoothstep from 0 to 1 (no colour shift: the opaque layers are dithered away in
 //!   proportion, the translucent layer's alpha is scaled).
 //!
@@ -28,7 +28,7 @@ pub struct FadeOptions {
 
 impl Default for FadeOptions {
     fn default() -> Self {
-        Self { on: false, time_cs: DEFAULT_TIME_CS }
+        Self { on: true, time_cs: DEFAULT_TIME_CS }
     }
 }
 
@@ -62,7 +62,7 @@ pub fn resolve(value: &dyn Fn(&str) -> Option<String>, warnings: &mut Vec<String
     if let Some(v) = value("chunk_fade_in") {
         match parse_bool(&v) {
             Some(b) => o.on = b,
-            None => warnings.push(format!("chunk_fade_in '{v}' is not on or off, using off")),
+            None => warnings.push(format!("chunk_fade_in '{v}' is not on or off, using on")),
         }
     }
     if let Some(v) = value("chunk_fade_time") {
@@ -94,12 +94,12 @@ mod tests {
     }
 
     #[test]
-    fn the_default_is_off_and_asks_the_renderer_for_no_fade() {
+    fn the_default_is_on_and_off_asks_the_renderer_for_no_fade() {
         let (o, w) = opts(&[]);
-        assert_eq!((o, w.len()), (FadeOptions { on: false, time_cs: 60 }, 0));
-        assert_eq!(o.seconds(), 0.0);
-        // the time alone does nothing while the fade is off
-        let (o, _) = opts(&[("chunk_fade_time", "2.0")]);
+        assert_eq!((o, w.len()), (FadeOptions { on: true, time_cs: 60 }, 0));
+        assert_eq!(o.seconds(), 0.6);
+        // off asks for no fade whatever the time says
+        let (o, _) = opts(&[("chunk_fade_in", "off"), ("chunk_fade_time", "2.0")]);
         assert_eq!(o.seconds(), 0.0);
     }
 
@@ -116,7 +116,7 @@ mod tests {
             assert_eq!((o.time_cs, w.len()), (60, 1), "{bad:?}");
         }
         let (o, w) = opts(&[("chunk_fade_in", "maybe")]);
-        assert_eq!((o.on, w.len()), (false, 1));
+        assert_eq!((o.on, w.len()), (true, 1));
         for (good, cs) in [("0.2", 20), ("2", 200), ("2.0s", 200), ("0.25", 25), ("0.6", 60)] {
             assert_eq!(opts(&[("chunk_fade_time", good)]).0.time_cs, cs, "{good}");
         }

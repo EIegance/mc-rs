@@ -634,7 +634,8 @@ fn the_unbuilt_shine_rows_are_in_no_list_but_still_parse() {
 fn every_extension_row_is_on_a_screen_of_the_game_except_the_unbuilt_and_the_launcher_only_backports() {
     for s in SETTINGS {
         if s.shown == Shown::FileOnly {
-            assert!(matches!(s.key, "shine_tint" | "shine_bloom"), "{} is on no screen", s.key);
+            // (the two unbuilt Shine rows; the duplicates the user dropped on 2026-11-25, which still parse; Sonar Block until SN-3)
+            assert!(matches!(s.key, "shine_tint" | "shine_bloom" | "potion_particles" | "far_block_particles" | "clouds" | "uncapped_fps" | "sonar_block"), "{} is on no screen", s.key);
         }
         if s.shown == Shown::Launcher {
             // (the Backports switches: the user's decision, docs/extensions/backports/PLAN.md; the master switch and the `bp_*` rows)
@@ -725,4 +726,21 @@ fn every_particle_slider_has_its_own_hint() {
     assert_eq!(rows.len(), 10);
     let hints: HashSet<&str> = rows.iter().map(|s| s.hint).collect();
     assert_eq!(hints.len(), rows.len());
+}
+
+/// User 2026-11-25: one switch per effect. The retired duplicates are on no screen, the one that stays is a row with the merged default, and `lod_fade` is gone.
+#[test]
+fn the_dropped_duplicates_are_off_every_screen_and_one_fade_in_switch_remains() {
+    for key in ["potion_particles", "far_block_particles", "clouds", "uncapped_fps", "sonar_block"] {
+        let s = setting(key).unwrap();
+        assert!(!s.has_button() && !s.has_ui_row() && !s.has_launcher_button(), "{key} is listed");
+    }
+    assert!(setting("particle_amount_potion").unwrap().has_ui_row() && setting("particle_amount_block_break").unwrap().has_ui_row());
+    assert!(setting("fps_limit").unwrap().has_ui_row());
+    assert!(setting("lod_fade").is_none());
+    let fade = setting("chunk_fade_in").unwrap();
+    assert_eq!((fade.label, fade.default_value(true, false), fade.apply), ("Fade In", Some("on"), Apply::Live));
+    assert!(fade.has_ui_row() && fade.needs.is_none());
+    // the file migration knows every retired key
+    assert!(crate::file::MIGRATION_LEVEL >= 2);
 }

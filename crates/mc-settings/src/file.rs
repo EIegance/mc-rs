@@ -152,8 +152,9 @@ pub fn text_of(file: &HashMap<String, String>, vulkan_build: bool, is_default: &
 /// The key that records how many one-time migrations of the values ran in this file (not a setting: a key this build does not list, so it
 /// stays at the end of the file; a file without it has run none).
 pub const MIGRATION_KEY: &str = "settings_migration";
-/// The number of one-time migrations [`migrate`] knows. 1: `vk_solid_split` back to `auto` (user 2026-11-14).
-pub const MIGRATION_LEVEL: u32 = 1;
+/// The number of one-time migrations [`migrate`] knows. 1: `vk_solid_split` back to `auto` (user 2026-11-14). 2: the duplicate switches the user dropped
+/// (2026-11-25: `potion_particles`, `far_block_particles`, `clouds`, `uncapped_fps`, `lod_fade`).
+pub const MIGRATION_LEVEL: u32 = 2;
 
 /// Runs the one-time value migrations this file has not had yet and records that in [`MIGRATION_KEY`]. True when the map changed (the caller
 /// writes the file). After a run the player's own later choices stay: the marker is what keeps a migration from running again.
@@ -166,8 +167,38 @@ pub fn migrate(map: &mut HashMap<String, String>) -> bool {
     if level < 1 {
         map.insert("vk_solid_split".to_string(), "auto".to_string());
     }
+    if level < 2 {
+        migrate_duplicates(map);
+    }
     map.insert(MIGRATION_KEY.to_string(), MIGRATION_LEVEL.to_string());
     true
+}
+
+/// Migration 2 (user 2026-11-25, one switch per effect): each retired switch is folded into the one that stays, an explicit choice of the staying one winning.
+/// - `potion_particles=off` / `far_block_particles=off` become `particle_amount_potion=0` / `particle_amount_block_break=0` (the sliders do the same job);
+/// - `clouds=off` is dropped (vanilla's Clouds option in Video Settings decides);
+/// - `uncapped_fps=on` becomes `fps_limit=unlimited`;
+/// - the two fade-in switches become `chunk_fade_in`, now on by default: on when either old one was on (`lod_fade` was on by default, `chunk_fade_in` off), so
+///   `chunk_fade_in=off` is written only when both were off.
+/// The retired keys are removed; the typed views still parse them, so a file that is edited back by hand loads.
+fn migrate_duplicates(map: &mut HashMap<String, String>) {
+    let is_on = |v: Option<String>, default: bool| v.map_or(default, |v| matches!(v.trim().to_ascii_lowercase().as_str(), "on" | "true" | "yes" | "1"));
+    let is_off = |v: &Option<String>| v.as_ref().is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "false" | "no" | "0"));
+    for (old, slider) in [("potion_particles", "particle_amount_potion"), ("far_block_particles", "particle_amount_block_break")] {
+        let was = map.remove(old);
+        if is_off(&was) {
+            map.entry(slider.to_string()).or_insert_with(|| "0".to_string());
+        }
+    }
+    map.remove("clouds");
+    if is_on(map.remove("uncapped_fps"), false) {
+        map.entry("fps_limit".to_string()).or_insert_with(|| "unlimited".to_string());
+    }
+    let chunk = is_on(map.remove("chunk_fade_in"), false);
+    let lod = is_on(map.remove("lod_fade"), true);
+    if !chunk && !lod {
+        map.insert("chunk_fade_in".to_string(), "off".to_string());
+    }
 }
 
 /// The name of the override variable of a key: `MC_OPT_CTRL_SPRINT`.
@@ -293,11 +324,11 @@ mod tests {
             let mut m = map(&[("vk_solid_split", old), ("sky", "off")]);
             assert!(migrate(&mut m), "{old}");
             assert_eq!(m.get("vk_solid_split").map(String::as_str), Some("auto"));
-            assert_eq!(m.get(MIGRATION_KEY).map(String::as_str), Some("1"));
+            assert_eq!(m.get(MIGRATION_KEY).map(String::as_str), Some("2"));
             assert_eq!(m.get("sky").map(String::as_str), Some("off"), "other keys are untouched");
             // (through the written text: the default is dropped, the marker stays, and the second launch changes nothing)
             let text = text_of(&m, true, &rule);
-            assert!(text.contains("settings_migration=1\n") && !text.contains("vk_solid_split"), "{text}");
+            assert!(text.contains("settings_migration=2\n") && !text.contains("vk_solid_split"), "{text}");
             let mut again = parse_file(&text, &mut Vec::new());
             assert!(!migrate(&mut again));
             // the player picks off afterwards: it sticks
@@ -359,6 +390,51 @@ mod tests {
         let mut sorted = v.clone();
         sorted.dedup();
         assert_eq!(sorted, v);
+    }
+
+    /// User 2026-11-25, one switch per effect: the retired duplicates are folded into the switch that stays, once, and a later choice sticks.
+    #[test]
+    fn the_duplicate_switches_are_folded_into_the_one_that_stays() {
+        // the two particle toggles: an old `off` is 0% of that group; `on` is the default and just goes
+        let mut m = map(&[("potion_particles", "off"), ("far_block_particles", "on"), ("sky", "off")]);
+        assert!(migrate(&mut m));
+        assert_eq!((m.get("particle_amount_potion").map(String::as_str), m.get("potion_particles"), m.get("far_block_particles")), (Some("0"), None, None));
+        assert!(!m.contains_key("particle_amount_block_break") && m.get("sky").map(String::as_str) == Some("off"));
+        // an explicit slider wins over the old toggle
+        let mut m = map(&[("far_block_particles", "off"), ("particle_amount_block_break", "40")]);
+        migrate(&mut m);
+        assert_eq!(m.get("particle_amount_block_break").map(String::as_str), Some("40"));
+        // clouds: dropped (vanilla's Clouds option decides); uncapped: Max FPS Unlimited, unless a cap was chosen
+        let mut m = map(&[("clouds", "off"), ("uncapped_fps", "on")]);
+        migrate(&mut m);
+        assert_eq!((m.get("clouds"), m.get("uncapped_fps"), m.get("fps_limit").map(String::as_str)), (None, None, Some("unlimited")));
+        let mut m = map(&[("uncapped_fps", "on"), ("fps_limit", "90")]);
+        migrate(&mut m);
+        assert_eq!(m.get("fps_limit").map(String::as_str), Some("90"));
+        let mut m = map(&[("uncapped_fps", "off")]);
+        migrate(&mut m);
+        assert!(!m.contains_key("fps_limit") && !m.contains_key("uncapped_fps"));
+        // the fade-in switches: either on is on (nothing to write, on is the default); both off stays off
+        for (pairs, off) in [
+            (vec![], false),
+            (vec![("chunk_fade_in", "on")], false),
+            (vec![("chunk_fade_in", "on"), ("lod_fade", "off")], false),
+            (vec![("lod_fade", "off")], true),
+            (vec![("lod_fade", "off"), ("chunk_fade_in", "off")], true),
+            (vec![("lod_fade", "on"), ("chunk_fade_in", "off")], false),
+        ] {
+            let mut m = map(&pairs);
+            migrate(&mut m);
+            assert_eq!(m.get("chunk_fade_in").map(String::as_str), off.then_some("off"), "{pairs:?}");
+            assert!(!m.contains_key("lod_fade"), "{pairs:?}");
+        }
+        // it runs once: a file at level 2 keeps what the player sets afterwards, and a level 1 file gets only this migration
+        let mut again = map(&[(MIGRATION_KEY, "2"), ("potion_particles", "off"), ("lod_fade", "off")]);
+        assert!(!migrate(&mut again));
+        assert_eq!(again.get("potion_particles").map(String::as_str), Some("off"));
+        let mut one = map(&[(MIGRATION_KEY, "1"), ("vk_solid_split", "on"), ("potion_particles", "off")]);
+        assert!(migrate(&mut one));
+        assert_eq!((one.get("vk_solid_split").map(String::as_str), one.get("particle_amount_potion").map(String::as_str)), (Some("on"), Some("0")), "level 1 does not run again");
     }
 
     #[test]

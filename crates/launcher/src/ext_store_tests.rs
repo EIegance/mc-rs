@@ -427,7 +427,7 @@ fn the_early_z_reset_runs_once_in_the_launcher_and_a_later_choice_sticks() {
     assert!(store.migrate_once());
     assert_eq!(store.get("vk_solid_split"), None, "auto is the default and is not listed");
     let m = read_map(&dir);
-    assert_eq!((m.get("settings_migration").map(String::as_str), m.get("vk_solid_split"), m.get("sky").map(String::as_str)), (Some("1"), None, Some("off")));
+    assert_eq!((m.get("settings_migration").map(String::as_str), m.get("vk_solid_split"), m.get("sky").map(String::as_str)), (Some("2"), None, Some("off")));
     // a second open changes nothing; a later choice stays
     let (mut again, _) = ExtStore::open(&dir, None, unknown());
     assert!(!again.migrate_once());

@@ -135,7 +135,7 @@ from the game thread, `client/src/taau.rs:133`), shadows, name tags, items, ever
 
 ## 5. Fallbacks (feature off when unsupported)
 
-Setting `vk_gpu_pose` ("GPU Model Pose", Advanced Performance > Vulkan Optimisations, **default off** until the user decides, Live,
+Setting `vk_gpu_pose` ("GPU Model Pose", Advanced Performance > Vulkan Optimisations, **default on** (the flip of commit 30d62b79d; the user kept it on, 2026-11-25: "keep today's defaults (vk_gpu_pose on ...)"), Live,
 `.vk().needs("emu_thread")`, env `MC_GFX_VK_GPU_POSE`; registry row next to `vk_native_model_walk`, `registry.rs:553`). Read at the outermost
 region's `Begin` (a region finishes as it began, like walk.rs's switch). Inactive, with the CPU path exactly as today, when:
 - the GL renderer, `emu_thread` off (the GL thread's own stack in `vk_entity_sink.rs`), `entity_path` not native, a region not taken (matrix mode

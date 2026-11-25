@@ -526,7 +526,7 @@ fn the_early_z_reset_runs_once_per_file_and_a_later_choice_sticks() {
         assert!(migrate_once(&mut store), "{old}");
         assert_eq!(store.get("vk_solid_split"), Some("auto"));
         let text = d.read(FILE_NAME);
-        assert!(text.contains("settings_migration=1") && !text.contains("vk_solid_split") && text.contains("sky=off"), "{text}");
+        assert!(text.contains("settings_migration=2") && !text.contains("vk_solid_split") && text.contains("sky=off"), "{text}");
         // the second start: nothing runs
         let (mut second, _) = open(&path, &[]);
         assert!(!migrate_once(&mut second));
@@ -537,7 +537,7 @@ fn the_early_z_reset_runs_once_per_file_and_a_later_choice_sticks() {
         let (mut third, _) = open(&path, &[]);
         assert!(!migrate_once(&mut third));
         assert_eq!(third.get("vk_solid_split"), Some(choice));
-        assert_eq!(third.get("settings_migration"), Some("1"), "the marker survives later saves");
+        assert_eq!(third.get("settings_migration"), Some("2"), "the marker survives later saves");
     }
 }
 
@@ -547,7 +547,7 @@ fn the_early_z_reset_on_a_fresh_install_only_records_the_marker_and_a_store_with
     let path = d.path(FILE_NAME);
     let (mut store, _) = open(&path, &[]);
     assert!(migrate_once(&mut store));
-    assert!(d.read(FILE_NAME).contains("settings_migration=1"));
+    assert!(d.read(FILE_NAME).contains("settings_migration=2"));
     assert!(!d.read(FILE_NAME).contains("vk_solid_split"), "auto is the default: not listed");
     // a choice made after it sticks
     store.set("vk_solid_split", Some("off"));

@@ -149,7 +149,7 @@ is checked against the scan every frame in the test build (PERF-1's check); (b) 
 main-thread computation (`chunk_decode_tests`). **Measure.** `load_hitch_bench.py run` (fly 25 s and tp), max / p99 / frames
 > 5 ms at RD 16/24/32. Files: `render_world.rs` (window), `mesh_queue.rs`, `net_client/chunks.rs`, `chunk_decode.rs`.
 
-### C8 - Parallel entity prepare (L) - DONE (setting `entity_parallel`, default on; decisions: `docs/decisions/pending/gp3-c8.md`)
+### C8 - Parallel entity prepare (L) - DONE (setting `entity_parallel`, default OFF: the user decided on 2026-11-25 that it stays off, "entity_parallel stays off"; decisions: `docs/decisions/pending/gp3-c8.md`)
 **What.** For `skip_safe` kinds (they start from a known GL state and leave none), run each visible entity's verdict and
 model walk on a worker pool into a per-entity op buffer (the SOD-18 region-op format), then hand the buffers to the
 emulator in the original draw order. **Why.** A visible farm still costs ~1.5 us a mob on main (`hidden_box` 16 %, part walk
@@ -251,3 +251,9 @@ Decisions: `docs/decisions/pending/dormant-mobs.md`.
 ## Order of slices
 C1 (ask for the record now) -> C2 (S, independent, lands at once) -> C3 or whatever C1 names -> C4 -> C5 -> C7 -> S1 -> C8 ->
 C10 / C11 / S2 / S3 / C12 as the profile then says. At most two working agents at a time (pace rule): one client, one server.
+
+## User decision 2026-11-25 (settings audit)
+
+The user answered: "(1) duplicates: keep one each - drop potion_particles and far_block_particles toggles (slider 0 % = off, map an old `off` to 0 %), drop our `clouds` row (vanilla Clouds does it), drop `uncapped_fps` (Max FPS Unlimited + a vsync switch); (2) one "Fade In" switch for both real chunks and LOD pieces, default ON (old configs: either key on -> on); (3) hide `sonar_block` until SN-3 (FileOnly); (4) keep today's defaults (vk_gpu_pose on, lod_plants on, modern_stats_screen on; entity_parallel stays off) and fix the design docs to match."
+
+For this roadmap: `uncapped_fps` ("Uncapped FPS") is off every screen (Max FPS "Unlimited" plus the vanilla Use VSync option do its job; `--uncapped-fps` and `MC_UNCAPPED_FPS` stay for perf tests; migration 2 turns an old `on` into `fps_limit=unlimited`, an explicit cap wins). `potion_particles` and `far_block_particles` are off every screen (the Particles sliders do it; an old `off` becomes `particle_amount_potion=0` / `particle_amount_block_break=0`). `clouds` is off every screen (vanilla's Clouds option decides; an old `off` is dropped). `entity_parallel` stays default off until EMU-WET and ENT-BAKE are confirmed landed.
