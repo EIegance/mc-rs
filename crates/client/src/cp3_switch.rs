@@ -4,6 +4,7 @@
 //!
 //! `notify` NOTIFY-DEDUP (`Game::collect_dirty`), `integ` INTEG-SCAN (`Game::integrate`).
 //! `lightplane` LOD V2-5 (`lod_render::mesh_job`: no light plane for the near LOD sections, the faces keep the quad's baked light).
+//! `planemerge` LOD V2-5b (`lod_render::mesh_job`: the near LOD faces merge by their baked light again, as before the light plane's merge key).
 //! `twinskip` GPU-TWIN-SKIP (`Game::water_depth_need`: the sorted water's depth-only twin drawn whole every frame, as before).
 
 use std::sync::OnceLock;

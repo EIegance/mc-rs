@@ -416,7 +416,12 @@ mod real {
             self.tables(a);
             self.animate();
             if self.ao_sent != Some(a.smooth_lighting) {
+                let first = self.ao_sent.is_none();
                 self.ao_sent = Some(a.smooth_lighting);
+                // (V2-5b: the near levels merge by the plane's light only while the option is on: a change meshes them again)
+                if crate::lod_render::set_plane_merge(a.smooth_lighting) && !first {
+                    self.view.remesh_near((a.pos.0, a.pos.2));
+                }
                 let (l, on) = (self.renderer.clone(), a.smooth_lighting);
                 in_stream(move || l.set_ambient_occlusion(on));
             }

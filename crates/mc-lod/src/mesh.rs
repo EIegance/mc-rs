@@ -542,19 +542,26 @@ fn leaf_run_ahead(s: &Section, n: &Neighbors<'_>, table: &ClassTable, p: [usize;
 /// Meshes `s`. `tinted(state, face)` says whether a face is coloured by its biome (grass tops, leaves, water): only then does the biome take part
 /// in the merge and in the quad.
 pub fn mesh_section(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool) -> SectionMesh {
-    mesh_impl(s, n, table, tinted, true, false, false)
+    mesh_impl(s, n, table, tinted, true, false, false, false)
 }
 
 /// [`mesh_section`] plus the cut walls of the LOD / real seam ([`FLAG_CUT`]): what the renderer draws.
 pub fn mesh_section_cut(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool) -> SectionMesh {
-    mesh_impl(s, n, table, tinted, true, true, false)
+    mesh_impl(s, n, table, tinted, true, true, false, false)
+}
+
+/// [`mesh_section_cut`] for a section that gets a [`light_plane`] (the renderer's per-vertex smooth light): the faces that the shader lights from the plane merge whatever
+/// their baked light is (the key leaves it out, [`PLANE_LIT`]), so the near levels have fewer quads for the same picture. A section without a plane, a face without a
+/// known light in front of it, the walls and every level above [`SMOOTH_LIGHT_MAX_LEVEL`] keep the light in the key.
+pub fn mesh_section_cut_plane(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool) -> SectionMesh {
+    mesh_impl(s, n, table, tinted, true, true, false, true)
 }
 
 /// [`mesh_section_cut`] plus the level morph's data ([`crate::morph`]): the faces of the column tops carry their rise toward the parent level's top (they merge only
 /// with faces of the same rise) and the morph walls follow the quads of each side direction. With the shader's morph weight at 0 the picture is
 /// [`mesh_section_cut`]'s. Faces the caller tints by biome keep their biome and do not rise (the client tints none since LK-4).
 pub fn mesh_section_morph(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool) -> SectionMesh {
-    mesh_impl(s, n, table, tinted, true, true, true)
+    mesh_impl(s, n, table, tinted, true, true, true, false)
 }
 
 /// The light of the cut wall of voxel `p` on side `face` (horizontal), or `None` when the wall is not kept: the wall is hidden against an opaque neighbour, lies on a
@@ -631,7 +638,7 @@ fn step_wall(s: &Section, n: &Neighbors<'_>, table: &ClassTable, p: [usize; 3], 
 
 /// [`mesh_section`]; `leaf_depths` false leaves the depth out of the quads and the merge key (the test of the quad count); `cut` adds the cut walls.
 #[allow(clippy::too_many_arguments)]
-fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool, leaf_depths: bool, cut: bool, morph: bool) -> SectionMesh {
+fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool, leaf_depths: bool, cut: bool, morph: bool, plane_merge: bool) -> SectionMesh {
     let mut out = SectionMesh::default();
     if s.is_all_air() {
         return out;
@@ -641,6 +648,8 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
     // (L-g: the real layers of a canopy at this level; 1 = the plain shell, also without leaf depths in the quads (the quad-count test))
     let leaf_layers = if leaf_depths { leaf_layers(s.key.level()) } else { 1 };
     let smooth = s.key.level() <= SMOOTH_LIGHT_MAX_LEVEL;
+    // (the faces the light plane lights leave the baked light out of the merge key; not with the morph's rises, whose biome bytes the shader reads differently)
+    let plane_merge = plane_merge && smooth && !morph;
     // (the level morph: the rise of every column top, None when it is off or nothing of the section rises)
     let rises = if morph && !surf { crate::morph::rise_map(s, n, table) } else { None };
     // (cell: 0 = no face, else bit 32 | biome << 24 | light << 16 | state, bit 33 marks water and bit 34 a water surface face, bits 35..37 the leaf depth - 1, bit 37 a cut wall or a skirt,
@@ -662,8 +671,12 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
                     if voxel::is_air(a) {
                         continue;
                     }
+                    let mut front_lit = false;
                     let (b, light) = match beside(s, n, p, face) {
-                        Some(b) => (b, voxel::light(b)),
+                        Some(b) => {
+                            front_lit = !table.is_opaque(b);
+                            (b, voxel::light(b))
+                        }
                         // LK-1: water against a section that is not there (the edge of the ingested world, or nothing but air): no wall (only its top is open)
                         None if face != FACE_UP && table.is_water(a) => continue,
                         None => (0, OPEN_LIGHT),
@@ -735,7 +748,9 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
                     let light = if smooth && !water { smooth_light(s, n, table, p, face, light) } else { light };
                     // (L-g: with `leaf_layers` > 1 only the last real layer stands for the leaves behind it; the layers in front of it have the geometry behind their holes)
                     let depth = if leaf_depths && table.is_leaves(a) && !(leaf_layers > 1 && leaf_run + 1 < leaf_layers) { leaf_depth(s, n, p, face, table) - 1 } else { 0 };
-                    *cell = 1 << 32 | surf_bit | (water as u64) << 33 | (top as u64) << 34 | (depth as u64) << 35 | (biome as u64) << 24 | (light as u64) << 16 | st as u64;
+                    // (V2-5b: a solid face with a light in front of it is lit from the plane in the shader, so its baked light is no part of the merge key)
+                    let plane_lit = plane_merge && front_lit && !water && (surf_bit != 0 || biome < 0xE0);
+                    *cell = (plane_lit as u64) << 39 | 1 << 32 | surf_bit | (water as u64) << 33 | (top as u64) << 34 | (depth as u64) << 35 | (biome as u64) << 24 | (light as u64) << 16 | st as u64;
                     any = true;
                 }
             }
@@ -914,6 +929,17 @@ pub fn card_jitter_y(n: u32) -> f32 {
     ((n as f32 / 15.0) - 1.0) * 0.2
 }
 
+/// V2-5b: bit 39 of a merge cell: the face is lit from the light plane, so its light byte (bits 16..24) is not part of what merges.
+const PLANE_LIT: u64 = 1 << 39;
+
+fn merge_key(c: u64) -> u64 {
+    if c & PLANE_LIT != 0 {
+        c & !(0xFF << 16)
+    } else {
+        c
+    }
+}
+
 fn merge_slice(cells: &mut [u64; SECTION_DIM * SECTION_DIM], face: u8, slice: usize, out: &mut SectionMesh) {
     let (au, av, an) = face_axes(face);
     for v in 0..SECTION_DIM {
@@ -924,14 +950,15 @@ fn merge_slice(cells: &mut [u64; SECTION_DIM * SECTION_DIM], face: u8, slice: us
                 u += 1;
                 continue;
             }
+            let key = merge_key(c);
             let mut w = 1;
-            while u + w < SECTION_DIM && cells[v * SECTION_DIM + u + w] == c {
+            while u + w < SECTION_DIM && merge_key(cells[v * SECTION_DIM + u + w]) == key {
                 w += 1;
             }
             let mut h = 1;
             'grow: while v + h < SECTION_DIM {
                 for k in 0..w {
-                    if cells[(v + h) * SECTION_DIM + u + k] != c {
+                    if merge_key(cells[(v + h) * SECTION_DIM + u + k]) != key {
                         break 'grow;
                     }
                 }
@@ -1459,7 +1486,7 @@ mod tests {
             })
         };
         let s = section_at(3, |x, y, z| if y == 0 { v(STONE) } else if blob(x, y, z) { v(LEAVES) } else if x % 16 == 8 && z % 16 == 8 && y < 12 { v(STONE) } else { 0 });
-        let (with, without) = (mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, true, false, false), mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, false, false, false));
+        let (with, without) = (mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, true, false, false, false), mesh_impl(&s, &Neighbors::default(), &table(), &|_, _| false, false, false, false, false));
         assert!(with.solid.len() >= without.solid.len());
         assert!(with.solid.len() * 100 <= without.solid.len() * 110, "{} quads with the depth, {} without", with.solid.len(), without.solid.len());
     }
@@ -1707,6 +1734,68 @@ mod tests {
         assert_eq!([sky_of(0, 14), sky_of(0, 15), sky_of(0, 16), sky_of(0, 17)], [4, 7, 12, 15]);
         assert_eq!([sky_of(1, 14), sky_of(1, 15), sky_of(1, 16), sky_of(1, 17)], [4, 7, 12, 15], "level 1 as well");
         assert_eq!([sky_of(2, 14), sky_of(2, 15), sky_of(2, 16), sky_of(2, 17)], [4, 4, 15, 15], "level 2 keeps the one cell in front");
+    }
+
+    /// V2-5b: every voxel face of a mesh with the light of the quad that holds it, `(face, x, y, z) -> (state, light)`.
+    fn face_cells(m: &SectionMesh) -> std::collections::BTreeMap<(u8, u32, u32, u32), (u16, u8)> {
+        let mut out = std::collections::BTreeMap::new();
+        for &q in &m.solid {
+            let (x, y, z, w, h, f, st, light, _) = unpack_quad(q);
+            let (au, av, _) = face_axes(f);
+            for dv in 0..h {
+                for du in 0..w {
+                    let mut p = [x, y, z];
+                    p[au] += du;
+                    p[av] += dv;
+                    assert!(out.insert((f, p[0], p[1], p[2]), (st, light)).is_none(), "a face in two quads");
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_plane_section_merges_its_lit_faces_without_the_baked_light_and_covers_the_same_faces() {
+        let t = table();
+        let tint = |_: u16, _: u8| false;
+        // rolling ground with a random light field over it, some stone pillars and a roof of leaves: faces whose front is a light, faces against absent sections
+        let ground = |x: usize, y: usize, z: usize| {
+            let top = 8 + (hash3(x / 4, 0, z / 4, 3) % 3) as usize;
+            if y < top || (y < top + 3 && hash3(x, y, z, 5).is_multiple_of(23)) {
+                v(STONE)
+            } else if y == 20 && hash3(x, y, z, 7).is_multiple_of(3) {
+                v(LEAVES)
+            } else {
+                voxel::pack(0, 0, (hash3(x, y, z, 11) % 16) as u8 | ((hash3(x, y, z, 13) % 16) as u8) << 4)
+            }
+        };
+        for level in [0u8, 1] {
+            let s = section_at(level, ground);
+            let plain = mesh_section_cut(&s, &Neighbors::default(), &t, &tint);
+            let relaxed = mesh_section_cut_plane(&s, &Neighbors::default(), &t, &tint);
+            assert!(relaxed.solid.len() < plain.solid.len(), "level {level}: {} quads against {}", relaxed.solid.len(), plain.solid.len());
+            assert_eq!(relaxed.water, plain.water);
+            let (a, b) = (face_cells(&plain), face_cells(&relaxed));
+            assert_eq!(a.len(), b.len(), "the same faces");
+            let plane = light_plane(&s, &Neighbors::default(), &t).unwrap();
+            let mut moved = 0;
+            for (k, (st, light)) in &a {
+                let (st2, light2) = b[k];
+                assert_eq!(*st, st2);
+                if *light != light2 {
+                    // (only a face with a light in front of it may take another baked light: the plane gives it its own)
+                    let (f, x, y, z) = *k;
+                    let mut p = [x as i32, y as i32, z as i32];
+                    p[face_axes(f).2] += if face_positive(f) { 1 } else { -1 };
+                    assert_ne!(plane[occ_index(p[0], p[1], p[2])], LIGHT_UNKNOWN, "face {k:?} lost its light without a plane cell in front");
+                    moved += 1;
+                }
+            }
+            assert!(moved > 0, "the field makes some quads differ");
+        }
+        // (a level above the smoothed ones, and a section the plane's switch leaves out, keep the plain mesh)
+        let far = section_at(2, ground);
+        assert_eq!(mesh_section_cut_plane(&far, &Neighbors::default(), &t, &tint).solid, mesh_section_cut(&far, &Neighbors::default(), &t, &tint).solid);
     }
 
     #[test]

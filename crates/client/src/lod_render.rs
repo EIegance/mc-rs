@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use mc_core::lod_ingest::StoreHandle;
 use mc_lod::section::{Section, Source};
-use mc_lod::mesh::{light_plane, mesh_section_cut, mesh_section_morph, occupancy, Neighbors, SectionMesh, AO_MAX_LEVEL, SMOOTH_LIGHT_MAX_LEVEL};
+use mc_lod::mesh::{light_plane, mesh_section_cut, mesh_section_cut_plane, mesh_section_morph, occupancy, Neighbors, SectionMesh, AO_MAX_LEVEL, SMOOTH_LIGHT_MAX_LEVEL};
 use mc_lod::select::{column_y_range, pyramid, Layers, Node, SelectParams};
 use mc_lod::zoom::{select_planned, ZoomSel};
 use crate::lod_horizon::{HorizonCtl, HorizonStats};
@@ -498,6 +498,18 @@ impl LodView {
     pub fn node_stale(&mut self, n: Node) {
         if self.answered.contains(&n) {
             self.stale_nodes.insert(n);
+        }
+    }
+
+    /// V2-5b: the resident sections of the smoothed levels are meshed again (the Smooth Lighting option changed what their merge key is); what is drawn stays until
+    /// the new meshes are there.
+    pub fn remesh_near(&mut self, cam: (f64, f64)) {
+        let keys: Vec<SectionKey> = self.layers.sections().filter(|k| k.level() <= SMOOTH_LIGHT_MAX_LEVEL).collect();
+        if !keys.is_empty() {
+            self.dirty = true;
+        }
+        for k in keys {
+            self.request_changed(k, cam);
         }
     }
 
@@ -1244,6 +1256,14 @@ fn morphs_toward_mip(level: u8, source: Source) -> bool {
     !(level >= 1 && source == Source::Seed)
 }
 
+/// V2-5b: the Smooth Lighting option as the mesh jobs see it (`LodDraw::tick` sets it; default on like the option).
+static PLANE_MERGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// V2-5b: sets [`PLANE_MERGE`]; true when it changed.
+pub fn set_plane_merge(on: bool) -> bool {
+    PLANE_MERGE.swap(on, std::sync::atomic::Ordering::Relaxed) != on
+}
+
 fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshResult {
     let t0 = Instant::now();
     let thread = std::thread::current().name().unwrap_or("?").to_string();
@@ -1266,10 +1286,15 @@ fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshR
     // (V2 level morph, `MC_LOD_MORPH=1` only since V2-4 put the coarse tops at the mean ground: the column tops carry their rise toward the parent level's top; the
     // renderer reads the same variable)
     static MORPH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // (V2-5b: the plane's merge key only while Smooth Lighting is on: the shader lights from the plane then; off, it takes the quad's baked light per face, as before)
+    let plane_merge = key.level() <= SMOOTH_LIGHT_MAX_LEVEL && PLANE_MERGE.load(std::sync::atomic::Ordering::Relaxed) && !crate::cp3_switch::off("lightplane") && !crate::cp3_switch::off("planemerge");
     let mut mesh = if *MORPH.get_or_init(|| std::env::var("MC_LOD_MORPH").is_ok_and(|v| v == "1")) && morphs_toward_mip(key.level(), section.source) {
         mesh_section_morph(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face))
-    } else {
+    } else if !plane_merge {
         mesh_section_cut(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face))
+    } else {
+        // (V2-5b: the faces the light plane lights merge without their baked light; `MC_CP3_OFF=planemerge` is the A/B switch)
+        mesh_section_cut_plane(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face))
     };
     // (LK-5: the occupancy of the section and its apron for the renderer's ambient occlusion: the finest levels only, and only a section with solid faces)
     if key.level() <= AO_MAX_LEVEL && !mesh.solid.is_empty() {
@@ -1283,6 +1308,10 @@ fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshR
     let mut version = section.version();
     for o in &owned {
         version = (version ^ o.as_ref().map_or(0, |n| n.version())).wrapping_mul(0x0100_0193).rotate_left(7);
+    }
+    // (the merge key is part of what the mesh is: a section meshed again after the option changed is a new version, never "the same content")
+    if plane_merge {
+        version ^= 0x5b5b_2d25;
     }
     MeshResult { key, version, mesh: Some(mesh), thread, ns: t0.elapsed().as_nanos() as u64, seq: 0 }
 }
