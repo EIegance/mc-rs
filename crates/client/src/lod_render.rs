@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use mc_core::lod_ingest::StoreHandle;
 use mc_lod::section::{Section, Source};
-use mc_lod::mesh::{light_plane, mesh_section_cut, mesh_section_morph, occupancy, Neighbors, SectionMesh, AO_MAX_LEVEL, SMOOTH_LIGHT_MAX_LEVEL};
+use mc_lod::mesh::{light_plane, mesh_section_cut, mesh_section_cut_plane, mesh_section_morph, occupancy, Neighbors, SectionMesh, AO_MAX_LEVEL, SMOOTH_LIGHT_MAX_LEVEL};
 use mc_lod::select::{column_y_range, pyramid, Layers, Node, SelectParams};
 use mc_lod::zoom::{select_planned, ZoomSel};
 use crate::lod_horizon::{HorizonCtl, HorizonStats};
@@ -1268,8 +1268,11 @@ fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshR
     static MORPH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let mut mesh = if *MORPH.get_or_init(|| std::env::var("MC_LOD_MORPH").is_ok_and(|v| v == "1")) && morphs_toward_mip(key.level(), section.source) {
         mesh_section_morph(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face))
-    } else {
+    } else if crate::cp3_switch::off("lightplane") || crate::cp3_switch::off("planemerge") {
         mesh_section_cut(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face))
+    } else {
+        // (V2-5b: the faces the light plane lights merge without their baked light; `MC_CP3_OFF=planemerge` is the A/B switch)
+        mesh_section_cut_plane(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face))
     };
     // (LK-5: the occupancy of the section and its apron for the renderer's ambient occlusion: the finest levels only, and only a section with solid faces)
     if key.level() <= AO_MAX_LEVEL && !mesh.solid.is_empty() {
