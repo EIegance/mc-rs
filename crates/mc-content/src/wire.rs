@@ -36,6 +36,8 @@ pub const MAX_PAYLOAD: usize = 32_000;
 pub const MAX_TOTAL: u64 = 32 << 20;
 /// The most packs in an offer.
 pub const MAX_ITEMS: usize = 64;
+/// The most bytes the client keeps in its pack cache (audit 1124 S3: a server offering new hashes filled the disk); the files least recently used go first.
+pub const CACHE_CAP_BYTES: u64 = 256 << 20;
 pub const MAX_NAME: usize = 64;
 
 const KIND_OFFER: u8 = 1;
@@ -330,11 +332,13 @@ pub struct ClientSession {
     pub from_cache: usize,
     pub downloaded: usize,
     pub ready_sent: bool,
+    /// The most bytes the cache folder keeps ([`CACHE_CAP_BYTES`]).
+    pub cache_cap: u64,
 }
 
 impl ClientSession {
     pub fn new(cache: PathBuf) -> Self {
-        Self { cache, offer: Vec::new(), have: Vec::new(), partial: Vec::new(), from_cache: 0, downloaded: 0, ready_sent: false }
+        Self { cache, offer: Vec::new(), have: Vec::new(), partial: Vec::new(), from_cache: 0, downloaded: 0, ready_sent: false, cache_cap: CACHE_CAP_BYTES }
     }
 
     fn cache_file(&self, item: &OfferItem) -> PathBuf {
@@ -366,6 +370,7 @@ impl ClientSession {
             let cached = std::fs::read(self.cache_file(item)).ok().filter(|b| b.len() as u64 == u64::from(item.size) && sha256_hex(b) == item.sha_hex());
             match cached {
                 Some(b) => {
+                    touch(&self.cache_file(&self.offer[i]));
                     self.have[i] = Some(Arc::new(b));
                     self.from_cache += 1;
                 }
@@ -412,6 +417,8 @@ impl ClientSession {
             // (a cache that cannot be written only costs the next join a download)
             if std::fs::create_dir_all(&self.cache).is_ok() {
                 let _ = pack::write_bytes_file(&self.cache_file(&self.offer[i]), &bytes);
+                let keep: Vec<PathBuf> = self.offer.iter().map(|o| self.cache_file(o)).collect();
+                evict_cache(&self.cache, self.cache_cap, &keep);
             }
             self.have[i] = Some(Arc::new(bytes));
             self.downloaded += 1;
@@ -433,5 +440,49 @@ impl ClientSession {
             return Vec::new();
         }
         self.offer.iter().zip(&self.have).filter_map(|(o, b)| pack::read(b.as_ref()?).ok().map(|p| (o.name.clone(), p))).collect()
+    }
+}
+
+/// Marks a cache file as used now (best effort: the eviction goes by the modified time).
+fn touch(path: &Path) {
+    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) {
+        let _ = f.set_modified(std::time::SystemTime::now());
+    }
+}
+
+/// Deletes the least recently used pack files of `dir` until the folder holds at most `cap` bytes; the files in `keep` (the offer being joined) stay, and so does any
+/// file that is not a pack. A leftover `.tmp` of an interrupted write goes at once.
+pub fn evict_cache(dir: &Path, cap: u64, keep: &[PathBuf]) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut files = Vec::new();
+    let mut total = 0u64;
+    for e in rd.flatten() {
+        let p = e.path();
+        let Ok(md) = e.metadata() else { continue };
+        if !md.is_file() {
+            continue;
+        }
+        match p.extension().and_then(|x| x.to_str()) {
+            Some("tmp") => {
+                let _ = std::fs::remove_file(&p);
+            }
+            Some(x) if x == pack::EXTENSION => {
+                total += md.len();
+                files.push((md.modified().unwrap_or(std::time::UNIX_EPOCH), p, md.len()));
+            }
+            _ => {}
+        }
+    }
+    files.sort();
+    for (_, p, len) in files {
+        if total <= cap {
+            break;
+        }
+        if keep.contains(&p) {
+            continue;
+        }
+        if std::fs::remove_file(&p).is_ok() {
+            total -= len;
+        }
     }
 }

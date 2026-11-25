@@ -434,3 +434,47 @@ fn a_late_need_of_the_old_offer_does_not_break_the_download_of_the_new_one() {
     assert_eq!(wire::decode(&ready.expect("ready")).unwrap(), Message::Ready);
     assert!(client.is_complete());
 }
+
+/// Audit 1124 S3: the pack cache of the client has a byte cap; the least recently used files go first and the packs of the offer being joined stay.
+#[test]
+fn the_client_pack_cache_is_capped_and_evicts_the_oldest_files_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = dir.path().join("world");
+    world::add_pack(&w, &simple("Fresh", &["one"])).unwrap();
+    let content = world::open(&w).unwrap().unwrap();
+    let offer = std::sync::Arc::new(ServerOffer::from_content(&content).unwrap().unwrap());
+    let cache = dir.path().join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    // five old files of 1000 bytes (the oldest first) and a stray tmp of an interrupted write
+    let old: Vec<_> = (0..5).map(|i| cache.join(format!("{:064x}.mcsp", i + 1))).collect();
+    for (i, p) in old.iter().enumerate() {
+        std::fs::write(p, vec![0u8; 1000]).unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(p).unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + i as u64)).unwrap();
+    }
+    std::fs::write(cache.join("junk.tmp"), b"x").unwrap();
+    let Message::Offer(items) = wire::decode(&offer.offer_payload()).unwrap() else { panic!("an offer") };
+    let size = u64::from(items[0].size);
+    let mut client = ClientSession::new(cache.clone());
+    client.cache_cap = size + 2500; // the new pack and room for two old files
+    let replies = client.on_offer(items.clone()).unwrap();
+    let Message::Need(need) = wire::decode(&replies[0]).unwrap() else { panic!("a need") };
+    let mut server = ServerSession::new(offer.clone());
+    server.on_need(&need);
+    while server.pending() {
+        for payload in server.next_payloads(4) {
+            let Message::Chunk { index, offset, data } = wire::decode(&payload).unwrap() else { panic!("a chunk") };
+            client.on_chunk(index, offset, &data).unwrap();
+        }
+    }
+    assert!(client.is_complete());
+    let left: Vec<bool> = old.iter().map(|p| p.exists()).collect();
+    assert_eq!(left, [false, false, false, true, true], "the oldest went first");
+    let fresh = cache.join(format!("{}.mcsp", items[0].sha_hex()));
+    assert!(fresh.exists(), "the pack just joined stays");
+    assert!(!cache.join("junk.tmp").exists());
+    // the offer being joined stays even when it alone is over the cap
+    wire::evict_cache(&cache, 0, std::slice::from_ref(&fresh));
+    assert!(fresh.exists());
+    assert!(!old[4].exists());
+}

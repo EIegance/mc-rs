@@ -39,14 +39,35 @@ pub fn run_job(job: &Job, cancel: &AtomicBool, progress: &mut dyn FnMut(Phase, u
     let dl_dir = job.game_dir.join("update-download");
     std::fs::create_dir_all(&dl_dir)?;
     let part = dl_dir.join(format!("{}.mcu.part", &hex(&job.announce.sha256)[..16]));
-    proto::download(&job.address, &job.announce.sha256, job.announce.size, &part, cancel, &mut |h, t| progress(Phase::Downloading, h, t))?;
-    progress(Phase::Checking, 0, 0);
+    // (audit 1124 S2: a server that announces a new hash at every join left one 200 MB part each, and a bundle that failed its check stayed too)
+    clear_other_parts(&dl_dir, &part);
     let staging = job.game_dir.join(STAGING_DIR);
-    bundle::stage(&part, &staging, job.pubkey.as_ref(), job.own_compat, job.announce.compat, &mut |d, t| progress(Phase::Checking, d, t))?;
+    let r = proto::download(&job.address, &job.announce.sha256, job.announce.size, &part, cancel, &mut |h, t| progress(Phase::Downloading, h, t)).and_then(|()| {
+        progress(Phase::Checking, 0, 0);
+        bundle::stage(&part, &staging, job.pubkey.as_ref(), job.own_compat, job.announce.compat, &mut |d, t| progress(Phase::Checking, d, t)).map(|_| ())
+    });
+    if let Err(e) = r {
+        // (a cancelled or cut download resumes from its part next time; a bundle that is not good is never kept)
+        if !matches!(e, UpdateError::Cancelled | UpdateError::Server(_) | UpdateError::Unreachable(_) | UpdateError::Io(_)) {
+            let _ = std::fs::remove_file(&part);
+        }
+        return Err(e);
+    }
     let _ = std::fs::remove_dir_all(&dl_dir);
     swap::write_relaunch(&staging, &job.relaunch)?;
     swap::write_pending(&job.install_dir, &staging)?;
     Ok(staging)
+}
+
+/// Deletes every file in `dir` but `keep` (the parts of announcements from earlier joins).
+fn clear_other_parts(dir: &Path, keep: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p != keep && e.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
 }
 
 /// Whether a file can be created in the install folder (the pointer `update-pending` lives there). Checked before anything is downloaded.
@@ -122,6 +143,35 @@ mod tests {
         let r = run_job(&job, &AtomicBool::new(false), &mut |_, _, _| panic!("no progress: nothing is downloaded"));
         assert!(matches!(r, Err(UpdateError::Refused(ref m)) if m.contains("launcher")), "{r:?}");
         assert!(!job.game_dir.exists(), "no download folder was made");
+    }
+
+    /// Audit 1124 S2: a complete download that fails the check (unsigned) left its 200 MB part behind, and the parts of older announcements stayed forever.
+    #[test]
+    fn a_bundle_that_fails_its_check_and_the_parts_of_older_announcements_are_deleted() {
+        let d = tempfile::tempdir().unwrap();
+        let (game, install) = (d.path().join("game"), d.path().join("install"));
+        std::fs::create_dir_all(&install).unwrap();
+        let bytes = b"not a zip, but the announced hash matches".to_vec();
+        let sha = crate::sha::sha256(&bytes);
+        let dl = game.join("update-download");
+        std::fs::create_dir_all(&dl).unwrap();
+        let part = dl.join(format!("{}.mcu.part", &hex(&sha)[..16]));
+        std::fs::write(&part, &bytes).unwrap();
+        let stale = dl.join("0123456789abcdef.mcu.part");
+        std::fs::write(&stale, b"an older announcement").unwrap();
+        let job = Job {
+            address: "127.0.0.1:1".into(),
+            announce: Announce { compat: 9, version: "0.9.0".into(), size: bytes.len() as u64, sha256: sha },
+            game_dir: game,
+            install_dir: install,
+            pubkey: None,
+            own_compat: 1,
+            relaunch: Relaunch::default(),
+        };
+        let r = run_job(&job, &AtomicBool::new(false), &mut |_, _, _| {});
+        assert!(r.is_err(), "{r:?}");
+        assert!(!part.exists(), "the bad bundle is deleted");
+        assert!(!stale.exists(), "the part of an older announcement is deleted");
     }
 
     #[test]
