@@ -34,6 +34,11 @@ struct State {
     /// `zoom=1`: the zoom key counts as held from path tick `zoom_at` on (the zoom amount is the option's).
     zoom: bool,
     zoom_at: i32,
+    /// `zoom_off`: the key is let go at this path tick (0: never), `zoom2_at`: held again from this tick (0: never): the second zoom of the LRU measure.
+    zoom_off: i32,
+    zoom2_at: i32,
+    /// `zoom2_off`: the second hold ends at this tick (0: held to the end).
+    zoom2_off: i32,
     /// LOD-SEAM-HOLD (a teleport): from path tick `jump_at` on (0: never) the whole path is shifted by `jump_dx` / `jump_dy` / `jump_dz` blocks
     /// (LOD-VERTICAL-HOLES: `jump_dy`, a vertical teleport).
     jump_at: i32,
@@ -87,6 +92,9 @@ fn parse(text: &str) -> State {
         clear: get("clear", 0.0) != 0.0,
         zoom: get("zoom", 0.0) != 0.0,
         zoom_at: get("zoom_at", 0.0) as i32,
+        zoom_off: get("zoom_off", 0.0) as i32,
+        zoom2_at: get("zoom2_at", 0.0) as i32,
+        zoom2_off: get("zoom2_off", 0.0) as i32,
         jump_at: get("jump_at", 0.0) as i32,
         jump: (get("jump_dx", 0.0), get("jump_dz", 0.0), get("jump_dy", 0.0)),
         vamp: get("vamp", 0.0),
@@ -189,7 +197,10 @@ pub fn sky() -> Option<Sky> {
 
 /// LOD-V2 V2-0: whether the spec holds the zoom key now (`zoom=1`, from path tick `zoom_at`). False without a bench.
 pub fn zoom_held() -> bool {
-    STATE.lock().unwrap().as_ref().is_some_and(|s| s.zoom && s.ticks - SETTLE >= s.zoom_at)
+    STATE.lock().unwrap().as_ref().is_some_and(|s| {
+        let t = s.ticks - SETTLE;
+        s.zoom && ((t >= s.zoom_at && (s.zoom_off == 0 || t < s.zoom_off)) || (s.zoom2_at > 0 && t >= s.zoom2_at && (s.zoom2_off == 0 || t < s.zoom2_off)))
+    })
 }
 
 /// The path is over: the client leaves.
@@ -267,8 +278,9 @@ steady=1
         // (LOD-V2 V2-0) the shot rig's deterministic time, weather and zoom; the old specs pin nothing
         let old = spec();
         assert!(old.day_time.is_none() && !old.clear && !old.zoom);
-        let s = parse("daytime=6000\nclear=1\nzoom=1\nzoom_at=50\n");
+        let s = parse("daytime=6000\nclear=1\nzoom=1\nzoom_at=50\nzoom_off=90\nzoom2_at=120\nzoom2_off=160\n");
         assert_eq!((s.day_time, s.clear, s.zoom, s.zoom_at), (Some(6000), true, true, 50));
+        assert_eq!((s.zoom_off, s.zoom2_at, s.zoom2_off), (90, 120, 160));
         assert_eq!(parse("daytime=0\n").day_time, Some(0), "time 0 is a valid pin");
     }
 

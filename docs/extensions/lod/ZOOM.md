@@ -53,7 +53,7 @@ replaces its parent without a fade (like any load today); the V2-6 residual cros
 
 ## Not in this slice
 
-- LRU residency (D1): a second zoom re-meshes from the store (its data is on disk). Add if `ttd` of a second zoom is over 0.5 s.
+- LRU residency (D1): done in V2-3 (`LodView::retained`, `docs/decisions/pending/lod-v2-3.md`): sections that leave the plan under a leaf stay on the renderer, undrawn, up to 64 MiB of quads / 12288 sections (`MC_LOD_RETAIN_MB`, 0 = off); a second zoom takes them back with no mesh job.
 - The real resolution (Q1 option text says "FOV and resolution"): the reference stays 1080 rows, so the picture at the normal FOV stays the same
   on every screen. A resolution term is one multiply in `ref_focal_px` / `frame_select` but changes the normal picture: a user decision.
 - Pitch-limited range (looking down at 4x only shows near ground; the cone is still the whole wedge to the range).

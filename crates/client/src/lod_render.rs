@@ -109,6 +109,27 @@ pub fn horizon_on() -> bool {
     *ON.get_or_init(|| std::env::var("MC_LOD_HORIZON").ok().as_deref() == Some("1"))
 }
 
+/// V2-3 (D1): the budget of the retained sections (resident on the GPU, out of the plan): (bytes of quads, sections). `MC_LOD_RETAIN_MB` sets the bytes (default 64,
+/// 0 = off: a section that leaves the plan is removed at once, the rules of before); the sections are at most 12288 of the renderer's 32768 table slots.
+pub fn retain_limits() -> (usize, usize) {
+    use std::sync::OnceLock;
+    static MB: OnceLock<usize> = OnceLock::new();
+    let mb = *MB.get_or_init(|| std::env::var("MC_LOD_RETAIN_MB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(64));
+    if mb == 0 || !keep_detail() {
+        (0, 0)
+    } else {
+        (mb << 20, RETAIN_MAX_SECTIONS)
+    }
+}
+const RETAIN_MAX_SECTIONS: usize = 12288;
+
+/// A section the plan let go of but the renderer still holds (V2-3): its quads, and its rank (newest plan first; inside a plan the nearest first).
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    rank: u64,
+    bytes: u32,
+}
+
 /// Mesh workers for a machine with `logical` cores: 2 before V2-2; now a quarter of the cores (2 to 6, the discrete-GPU desktops the standard LOD is for).
 /// `MC_LOD_MESH_THREADS` overrides.
 pub fn mesh_workers(logical: usize) -> usize {
@@ -245,6 +266,10 @@ pub struct ViewStats {
     /// sections a mesh job answered with no mesh for (the section is gone from the store). Each one can open a hole under the hide rule (`too_coarse`: levels 1 and 2 never stand in).
     pub upload_failed: u64,
     pub mesh_gone: u64,
+    /// V2-3: sections held resident out of the plan (gauge), the ones a plan took back without a new mesh, and the ones given up (budget, changed data, a full arena).
+    pub retained: usize,
+    pub revived: u64,
+    pub retain_dropped: u64,
 }
 
 /// SESSION-AUDIT 1115: owns a `T` whose drop waits for worker threads (a [`LodView`]'s pools join after their running job, a tint worker after its cycle):
@@ -364,6 +389,17 @@ pub struct LodView {
     zoom: Option<ZoomSel>,
     plan_zoom: Option<ZoomSel>,
     cone: FxSet<Node>,
+    /// V2-3 (D1): resident sections that left the plan under a leaf (a zoom ended, the camera moved): still on the renderer, not in `layers`, not drawn (their nodes
+    /// are not ready); a plan that wants them again takes them back with no mesh job. Evicted oldest plan first, farthest first within one, over the budget.
+    retained: FxMap<SectionKey, Held>,
+    retained_bytes: usize,
+    /// The quads of each resident section (what a retained one weighs).
+    sizes: FxMap<SectionKey, u32>,
+    /// Nodes whose data the server said changed since the last update: their retained sections are given up.
+    retain_drop_nodes: FxSet<Node>,
+    retain_drop_regions: Vec<RegionId>,
+    /// Tests: the budget in place of [`retain_limits`].
+    retain_override: Option<(usize, usize)>,
 }
 
 impl LodView {
@@ -419,6 +455,12 @@ impl LodView {
             zoom: None,
             plan_zoom: None,
             cone: FxSet::default(),
+            retained: FxMap::default(),
+            retained_bytes: 0,
+            sizes: FxMap::default(),
+            retain_drop_nodes: FxSet::default(),
+            retain_drop_regions: Vec::new(),
+            retain_override: None,
         }
     }
 
@@ -499,6 +541,9 @@ impl LodView {
         if self.answered.contains(&n) {
             self.stale_nodes.insert(n);
         }
+        if !self.retained.is_empty() {
+            self.retain_drop_nodes.insert(n);
+        }
     }
 
     /// V2-5b: the resident sections of the smoothed levels are meshed again (the Smooth Lighting option changed what their merge key is); what is drawn stays until
@@ -521,6 +566,9 @@ impl LodView {
             self.stale_nodes.extend(nodes);
             self.dirty = true;
         }
+        // (what is held out of the plan is of the old making too)
+        let held: Vec<Node> = self.retained.keys().copied().filter(|k| k.level() <= max_level).map(Node::of_key).collect();
+        self.retain_drop_nodes.extend(held);
     }
 
     /// LOD memory audit M2: the store's budget deleted these region files (`LodStore::take_evicted_view`): the nodes of the plan and the answered nodes whose
@@ -529,6 +577,9 @@ impl LodView {
     pub fn note_evicted(&mut self, regions: &[RegionId], dim: i8) {
         if regions.is_empty() {
             return;
+        }
+        if !self.retained.is_empty() {
+            self.retain_drop_regions.extend(regions.iter().copied());
         }
         let set: FxSet<RegionId> = regions.iter().copied().collect();
         let hit = |n: &Node| set.contains(&SectionKey::new(dim, n.level, n.x, 0, n.z).region());
@@ -577,7 +628,7 @@ impl LodView {
         let waiting_view = self.wanted.iter().filter(|(n, keys)| waits(keys) && self.horizon.class(*n) != Vis::Hidden).count();
         let fallback_leaves = self.leaves.iter().filter(|n| !self.ready_nodes.contains(n)).count();
         let fallback_view = self.leaves.iter().filter(|n| !self.ready_nodes.contains(n) && self.horizon.class(**n) != Vis::Hidden).count();
-        ViewStats { resident: self.layers.len(), queued: self.queued.len(), wanted_nodes: self.wanted.len(), waiting_nodes: waiting, waiting_view, horizon: self.horizon.stats(), prof: self.prof, zoomed_nodes: self.cone.len(), fallback_leaves, fallback_view, ..self.stats }
+        ViewStats { resident: self.layers.len(), queued: self.queued.len(), wanted_nodes: self.wanted.len(), waiting_nodes: waiting, waiting_view, horizon: self.horizon.stats(), prof: self.prof, zoomed_nodes: self.cone.len(), fallback_leaves, fallback_view, retained: self.retained.len(), ..self.stats }
     }
 
     /// The resident sections (what `stats().resident` says, without walking the plan).
@@ -658,10 +709,15 @@ impl LodView {
     /// Everything goes (the world changed): the target is told to drop every section.
     #[cfg(test)]
     pub fn clear(&mut self, target: &mut dyn LodTarget) {
-        let all: Vec<SectionKey> = self.layers.sections().collect();
+        let all: Vec<SectionKey> = self.layers.sections().chain(self.retained.keys().copied()).collect();
         for k in all {
             target.remove(k);
         }
+        self.retained.clear();
+        self.retained_bytes = 0;
+        self.sizes.clear();
+        self.retain_drop_nodes.clear();
+        self.retain_drop_regions.clear();
         for n in std::mem::take(&mut self.ready_nodes) {
             target.ready(n, false);
         }
@@ -807,6 +863,10 @@ impl LodView {
         if !evicted.is_empty() {
             self.note_evicted(&evicted, p.dim);
         }
+        // 0b. V2-3: what is held out of the plan is given up when its data (or a neighbour's) changed, the server said so, or its region file went
+        if !self.retained.is_empty() {
+            self.drop_retained_changed(changed, p.dim, target);
+        }
         // 1. changed sections: a resident one is meshed again (and its resident neighbours, whose boundary faces may differ); new ones wait for a plan
         for &k in changed {
             if k.dim() != p.dim {
@@ -918,6 +978,7 @@ impl LodView {
                         }
                         bytes += m.quads() * 8;
                         self.versions.insert(r.key, r.version);
+                        self.sizes.insert(r.key, m.quads() as u32);
                         taken += 1; // (only real hand-overs spend the budget, not stale or repeated results)
                         if m.is_empty() {
                             target.remove(r.key);
@@ -934,6 +995,7 @@ impl LodView {
                             target.remove(r.key);
                             self.layers.remove(r.key);
                             self.versions.remove(&r.key);
+                            self.sizes.remove(&r.key);
                             self.ready_strict.insert(Node::of_key(r.key));
                         }
                     }
@@ -949,12 +1011,19 @@ impl LodView {
             self.meshes.set_paused(hold);
         }
         // 4b. uploads the target had to drop are not resident: the node stays unready (the walk draws the coarser parent) and the next plan asks again
-        for k in target.take_failed() {
+        let failed = target.take_failed();
+        if !failed.is_empty() && !self.retained.is_empty() {
+            // (V2-3: the renderer is full: what is only held goes first, so the plan's own sections find room at the next ask)
+            self.stats.retain_dropped += self.retained.len() as u64;
+            self.drop_retained_where(target, |_| true);
+        }
+        for k in failed {
             if self.layers.contains(k) {
                 self.stats.upload_failed += 1;
                 target.remove(k);
                 self.layers.remove(k);
                 self.versions.remove(&k);
+                self.sizes.remove(&k);
                 self.ready_strict.insert(Node::of_key(k));
                 self.touched.insert(Node::of_key(k));
                 self.dirty = true;
@@ -1057,15 +1126,32 @@ impl LodView {
         self.stale_nodes.retain(|n| answered.contains(n));
         target.plan(&r.info);
         // out of range, under the real chunks, or below a leaf: gone
+        // (V2-3, D1: a section that left the plan *under a leaf* (a zoom ended, the camera moved off) is not removed: it stays on the renderer as a retained section,
+        // undrawn, and the next plan that wants it takes it back with no mesh job. What left the range or went under the real chunks goes at once)
+        let (limit_bytes, _) = self.limits();
+        let plan_no = self.stats.plans;
         for k in self.layers.unwanted_pyramid(&r.leaves) {
+            let n = Node::of_key(k);
+            if limit_bytes > 0 && !self.stale.contains(&k) && self.leaf_above(n) {
+                self.layers.remove(k);
+                let bytes = self.sizes.get(&k).copied().unwrap_or(0).saturating_mul(8).saturating_add(64);
+                let near = (Self::priority(k, cam)).min(u32::MAX as u64 >> 1) as u32;
+                // (rank: the newer plan is higher; inside a plan the nearer is higher)
+                self.retained.insert(k, Held { rank: (plan_no << 32) | (u32::MAX - near) as u64, bytes });
+                self.retained_bytes += bytes as usize;
+                self.touched.insert(n);
+                continue;
+            }
             target.remove(k);
             self.layers.remove(k);
             self.versions.remove(&k);
+            self.sizes.remove(&k);
             self.stale.remove(&k);
-            self.ready_strict.insert(Node::of_key(k));
-            self.touched.insert(Node::of_key(k));
+            self.ready_strict.insert(n);
+            self.touched.insert(n);
             self.stats.removed += 1;
         }
+        self.trim_retained(target);
         // what is not resident yet (the pool's priority puts the ancestors first, then the nearest), and what changed under the old meshes
         self.horizon.plan_changed();
         if requeue && keep_detail() {
@@ -1096,8 +1182,90 @@ impl LodView {
             }
         }
         for k in todo {
+            // (V2-3: a section the renderer still holds is resident again, with the mesh it had)
+            if !self.stale.contains(&k) && self.take_retained(k) {
+                self.layers.add(k);
+                self.touched.insert(Node::of_key(k));
+                self.stats.revived += 1;
+                continue;
+            }
             self.request(k, cam);
         }
+    }
+
+    fn limits(&self) -> (usize, usize) {
+        self.retain_override.unwrap_or_else(retain_limits)
+    }
+
+    /// Whether a leaf of the applied plan stands above `n` (the node is finer than what the plan draws there).
+    fn leaf_above(&self, n: Node) -> bool {
+        (1..=(mc_lod::MAX_LEVEL - n.level.min(mc_lod::MAX_LEVEL))).any(|up| self.leaves.contains(&n.ancestor(up)))
+    }
+
+    /// Takes `k` out of the retained set (not off the renderer); whether it was held.
+    fn take_retained(&mut self, k: SectionKey) -> bool {
+        match self.retained.remove(&k) {
+            Some(h) => {
+                self.retained_bytes -= h.bytes as usize;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Gives up the retained sections `f` says yes to (off the renderer, forgotten).
+    fn drop_retained_where(&mut self, target: &mut dyn LodTarget, f: impl Fn(SectionKey) -> bool) {
+        let gone: Vec<SectionKey> = self.retained.keys().copied().filter(|&k| f(k)).collect();
+        for k in gone {
+            self.take_retained(k);
+            target.remove(k);
+            self.versions.remove(&k);
+            self.sizes.remove(&k);
+            self.mesh_seq.remove(&k);
+            self.stats.retain_dropped += 1;
+        }
+    }
+
+    /// V2-3: the retained sections whose data changed (they and their neighbours, as a resident one is meshed again), whose node the server called stale, or whose
+    /// region file the store deleted.
+    fn drop_retained_changed(&mut self, changed: &[SectionKey], dim: i8, target: &mut dyn LodTarget) {
+        let mut gone: FxSet<SectionKey> = FxSet::default();
+        for &k in changed {
+            if k.dim() != dim {
+                continue;
+            }
+            gone.insert(k);
+            for d in NEIGHBORS {
+                gone.insert(SectionKey::new(k.dim(), k.level(), k.x() + d.0, k.y() + d.1, k.z() + d.2));
+            }
+        }
+        let nodes = std::mem::take(&mut self.retain_drop_nodes);
+        let regions: FxSet<RegionId> = std::mem::take(&mut self.retain_drop_regions).into_iter().collect();
+        if gone.is_empty() && nodes.is_empty() && regions.is_empty() {
+            return;
+        }
+        self.drop_retained_where(target, |k| gone.contains(&k) || nodes.contains(&Node::of_key(k)) || (!regions.is_empty() && regions.contains(&k.region())));
+    }
+
+    /// Over the budget: the oldest plan's sections go first, the farthest first within a plan.
+    fn trim_retained(&mut self, target: &mut dyn LodTarget) {
+        let (max_bytes, max_n) = self.limits();
+        if self.retained.len() <= max_n && self.retained_bytes <= max_bytes {
+            return;
+        }
+        let mut order: Vec<(u64, SectionKey)> = self.retained.iter().map(|(&k, h)| (h.rank, k)).collect();
+        order.sort_unstable_by_key(|&(r, k)| (r, k.raw()));
+        let mut drop: FxSet<SectionKey> = FxSet::default();
+        let (mut n, mut bytes) = (self.retained.len(), self.retained_bytes);
+        for (_, k) in order {
+            if n <= max_n && bytes <= max_bytes {
+                break;
+            }
+            n -= 1;
+            bytes -= self.retained[&k].bytes as usize;
+            drop.insert(k);
+        }
+        self.drop_retained_where(target, |k| drop.contains(&k));
     }
 
     /// V2-2: starts and takes the horizon sweeps, puts the queue in order again when classes changed, and sizes the mesh workers.
@@ -1494,6 +1662,114 @@ mod tests {
         drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, _| v.stats.plans >= 3 && !v.plan_in_flight);
         assert!(!l0(&view, 0.0, 1100.0));
         assert_eq!(view.stats().zoomed_nodes, 0);
+    }
+
+    /// The L0 ground of the two-level world of the next tests, loaded at the near plan (L0 leaves, L1 ancestors), then left for the far plan (L1 leaves).
+    fn loaded_near_then_far(view: &mut LodView, rec: &mut Rec) -> (ViewParams, ViewParams) {
+        let far = ViewParams { quality_px: 4.0, ..params(1500.0, None) };
+        let near = ViewParams { quality_px: 2.0, ..params(1500.0, None) };
+        drive(view, rec, (256.0, 256.0), &near, &[], |v, _| {
+            let s = v.stats();
+            s.waiting_nodes == 0 && s.queued == 0 && s.wanted_nodes > 0 && v.resident().any(|k| k.level() == 0)
+        });
+        drive(view, rec, (1100.0, 256.0), &far, &[], |v, _| v.stats().retained > 0 && v.stats().queued == 0 && !v.plan_in_flight);
+        (near, far)
+    }
+
+    /// V2-3 (D1): sections a plan lets go of under a leaf stay on the renderer, undrawn; the plan that wants them again takes them back with no mesh job.
+    #[test]
+    fn sections_that_leave_the_plan_under_a_leaf_are_held_and_come_back_without_a_mesh_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, 0, 15, 0, 15, 8);
+        put_ground(&ing, 1, 0, 7, 0, 7, 4);
+        let mut view = LodView::new(ing.store_handle());
+        view.retain_override = Some((64 << 20, 12288));
+        let mut rec = Rec::default();
+        let (near, _far) = loaded_near_then_far(&mut view, &mut rec);
+        let l0 = SectionKey::new(0, 0, 8, 0, 8);
+        assert!(!view.is_resident(l0), "out of the plan: not resident for the walk");
+        assert!(rec.live.contains(&l0), "but the renderer still holds it");
+        assert!(!rec.ready.contains(&Node { level: 0, x: 8, z: 8 }), "and does not draw it");
+        assert!(view.retained.contains_key(&l0) && view.retained_bytes > 0);
+        assert!(!rec.removes.contains(&l0));
+        let (jobs, ups) = (view.stats().mesh_jobs, view.stats().uploads);
+        // back to the ground: taken back at once, nothing meshed or uploaded again
+        drive(&mut view, &mut rec, (256.0, 256.0), &near, &[], |v, r| r.ready.contains(&Node { level: 0, x: 8, z: 8 }) && !v.plan_in_flight);
+        let s = view.stats();
+        assert!(s.revived > 0, "{s:?}");
+        assert_eq!((s.mesh_jobs, s.uploads), (jobs, ups), "no new mesh job or upload: {s:?}");
+        assert!(view.is_resident(l0) && !view.retained.contains_key(&l0));
+    }
+
+    /// V2-3: the budget evicts the oldest plan's sections (and the farthest of one plan) first, never more than it holds; a budget of 0 is the rules of before.
+    #[test]
+    fn the_held_sections_stay_inside_the_budget_and_zero_is_the_old_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, 0, 15, 0, 15, 8);
+        put_ground(&ing, 1, 0, 7, 0, 7, 4);
+        // a budget of 10 sections
+        let mut view = LodView::new(ing.store_handle());
+        view.retain_override = Some((64 << 20, 10));
+        let mut rec = Rec::default();
+        loaded_near_then_far(&mut view, &mut rec);
+        assert_eq!(view.retained.len(), 10);
+        assert!(view.stats().retain_dropped > 0);
+        let held = view.retained.len();
+        let live_held = rec.live.iter().filter(|k| k.level() == 0).count();
+        assert_eq!(live_held, held, "what the renderer keeps of L0 is what is held (the rest was removed)");
+        // off
+        let mut view = LodView::new(ing.store_handle());
+        view.retain_override = Some((0, 0));
+        let mut rec = Rec::default();
+        let near = ViewParams { quality_px: 2.0, ..params(1500.0, None) };
+        let far = ViewParams { quality_px: 4.0, ..params(1500.0, None) };
+        drive(&mut view, &mut rec, (256.0, 256.0), &near, &[], |v, _| v.stats().waiting_nodes == 0 && v.stats().queued == 0 && v.resident().any(|k| k.level() == 0));
+        drive(&mut view, &mut rec, (1100.0, 256.0), &far, &[], |v, _| !v.resident().any(|k| k.level() == 0) && !v.plan_in_flight);
+        assert_eq!(view.retained.len(), 0);
+        assert!(!rec.live.iter().any(|k| k.level() == 0), "removed at once");
+    }
+
+    /// V2-3: a held section whose data changed (or a neighbour's) is given up, never drawn stale; a renderer that is full empties the held ones first.
+    #[test]
+    fn a_held_section_is_given_up_when_its_data_changes_or_the_renderer_is_full() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, 0, 15, 0, 15, 8);
+        put_ground(&ing, 1, 0, 7, 0, 7, 4);
+        let mut view = LodView::new(ing.store_handle());
+        view.retain_override = Some((64 << 20, 12288));
+        let mut rec = Rec::default();
+        let (_near, far) = loaded_near_then_far(&mut view, &mut rec);
+        let held = view.retained.len();
+        assert!(held > 4);
+        let victim = SectionKey::new(0, 0, 8, 0, 8);
+        assert!(view.retained.contains_key(&victim));
+        drive(&mut view, &mut rec, (1100.0, 256.0), &far, &[victim], |_, _| true);
+        assert!(!view.retained.contains_key(&victim) && !rec.live.contains(&victim), "its data changed: gone from the renderer");
+        assert!(!view.retained.contains_key(&SectionKey::new(0, 0, 9, 0, 8)), "a neighbour of a changed section too");
+        assert!(view.retained.len() < held);
+        // an upload the renderer had no room for: the held ones go
+        rec.to_fail.push(SectionKey::new(0, 1, 0, 0, 0));
+        drive(&mut view, &mut rec, (1100.0, 256.0), &far, &[], |v, _| v.retained.is_empty());
+        assert!(!rec.live.iter().any(|k| k.level() == 0), "nothing of L0 is left on the renderer");
+        assert_eq!(view.retained_bytes, 0);
+    }
+
+    /// V2-3: clearing the view (a dimension change) takes the held sections off the renderer too.
+    #[test]
+    fn clearing_removes_the_held_sections_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, 0, 15, 0, 15, 8);
+        put_ground(&ing, 1, 0, 7, 0, 7, 4);
+        let mut view = LodView::new(ing.store_handle());
+        view.retain_override = Some((64 << 20, 12288));
+        let mut rec = Rec::default();
+        loaded_near_then_far(&mut view, &mut rec);
+        view.clear(&mut rec);
+        assert!(rec.live.is_empty() && view.retained.is_empty() && view.retained_bytes == 0 && view.sizes.is_empty());
     }
 
     #[test]
