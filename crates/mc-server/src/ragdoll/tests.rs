@@ -384,6 +384,16 @@ fn lie_down(s: &mut Server, a: usize, nid: i32) {
     assert!(s.net().ragdolls[&nid].body.settled(), "the body rests");
 }
 
+/// One tick with a move packet from player `idx` (a real client sends one every tick: the player's own tick runs with it, which is where the
+/// suffocation check and the gravity of its entity are).
+fn tick_with_move(s: &mut Server, idx: usize) {
+    s.tick();
+    s.with_net(|n, w| {
+        let mv = crate::handler::MoveIn { x: 0.0, min_y: 0.0, z: 0.0, y: 0.0, yaw: 0.0, pitch: 0.0, on_ground: false, has_pos: false, has_angles: false };
+        n.handle_player_move(w, idx, &mv);
+    });
+}
+
 /// A 5 x 5 slab of stone at the cell just over `feet` (a 1-high gap under it).
 fn slab_over(s: &mut Server, feet: [f64; 3]) {
     let y = (feet[1] + 0.1).floor() as i32 + 1;
@@ -405,7 +415,7 @@ fn a_body_under_a_low_ceiling_does_not_suffocate_the_limp_player() {
     s.world.set_block_with_metadata(f[0].floor() as i32, eye_cell, f[2].floor() as i32, 1, 0, 2);
     let before = health(&mut s, a);
     for _ in 0..60 {
-        s.tick();
+        tick_with_move(&mut s, a);
     }
     assert!(s.net().ragdolls.contains_key(&nid));
     assert!(health(&mut s, a) >= before, "no suffocation while limp: {} -> {}", before, health(&mut s, a));
@@ -469,7 +479,7 @@ fn the_entity_of_a_falling_body_keeps_no_gravity_velocity() {
     lift(&mut s, a, 40.0);
     up(&mut s, a, ch::Up::Collapse);
     for _ in 0..12 {
-        s.tick();
+        tick_with_move(&mut s, a);
     }
     let eid = eid_of(&mut s, a);
     let vy = match s.world.entity_map.get(&eid) {
