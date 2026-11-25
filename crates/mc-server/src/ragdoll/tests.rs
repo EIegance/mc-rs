@@ -73,6 +73,8 @@ fn three() -> (Server, usize, usize, usize, i32) {
     }
     let nid = s.net().players[a].network_id;
     for i in [a, b, c] {
+        // (a real client confirmed its login position with its first move; a collapse before that is refused)
+        s.net().players[i].teleported = true;
         got(&mut s, i);
     }
     (s, a, b, c, nid)
