@@ -286,8 +286,16 @@ impl Net {
         let eid = rd.eid;
         let Some(Entity::Player(p)) = world.entity_map.get(&eid) else {
             // (the entity is gone: a disconnect, a respawn; the tracker told the viewers)
+            world.ragdoll_hold.remove(&eid);
             return false;
         };
+        if !self.players.iter().any(|sp| sp.eid == eid) {
+            // (the player is gone but its entity is not yet, e.g. kicked for idling this tick: the body ends, nothing is moved)
+            let feet = rd.last_set;
+            world.ragdoll_hold.remove(&eid);
+            self.ragdoll_end_message(eid, nid, feet);
+            return false;
+        }
         let (pos, spectator, riding, health) = ([p.base.x, p.base.y, p.base.z], p.is_spectator(), p.base.vehicle.is_some(), p.living.health);
         let dead_now = health <= 0.0;
         let Kind::Player { get_up, dead } = &mut rd.kind else { unreachable!() };
@@ -325,6 +333,8 @@ impl Net {
             self.ragdoll_end_message(eid, nid, to);
             return false;
         }
+        // (the safety net: the player's position never ends up inside a block; the entity stays where the body last put it)
+        let feet = if Self::feet_in_block(world, feet) { rd.last_set } else { feet };
         rd.last_set = feet;
         let impact = out.impact;
         with_player(world, eid, |w, p| {
@@ -353,6 +363,12 @@ impl Net {
             return false;
         }
         true
+    }
+
+    /// The point just above `feet` (the player's feet at the body's lowest point) is inside a block's collision box.
+    fn feet_in_block(world: &mut World, feet: [f64; 3]) -> bool {
+        let (x, y, z) = (feet[0], feet[1] + 0.1, feet[2]);
+        !world.get_block_collisions(&Aabb::new(x - 0.01, y, z - 0.01, x + 0.01, y + 0.01, z + 0.01)).is_empty()
     }
 
     /// One tick of a mob corpse; false ends it (released: the entity goes with vanilla's puffs at its next death tick).

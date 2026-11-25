@@ -243,6 +243,31 @@ pub fn trim_keyed_folders(root: &Path, server_dir: &Path, keep: usize, current: 
     gone
 }
 
+/// The most all cache folders together may take (S8: each folder has its own budget, and every deleted world, restored copy or server address leaves one
+/// behind). 10 GB; the oldest folders go first.
+pub const TOTAL_CAP_BYTES: u64 = 10 << 30;
+
+/// Deletes the least recently used cache folders until the rest fits in `cap` bytes (0 = no cap); returns the entries removed. A folder a running game holds
+/// the lock of stays (and counts), so does anything that cannot be deleted. Independent of the prune age: it also runs with the age set to "never".
+pub fn prune_to_total(root: &Path, cap: u64) -> Vec<CacheEntry> {
+    if cap == 0 {
+        return Vec::new();
+    }
+    let all = list(root); // most recently used first
+    let mut total: u64 = all.iter().map(|e| e.bytes).sum();
+    let mut gone = Vec::new();
+    for e in all.iter().rev() {
+        if total <= cap {
+            break;
+        }
+        if delete_entry(root, e).is_ok() {
+            total = total.saturating_sub(e.bytes);
+            gone.push(e.clone());
+        }
+    }
+    gone
+}
+
 /// The prune age of the launcher setting `lod_cache_prune_days` (0: never).
 pub fn days(d: u32) -> Duration {
     Duration::from_secs(u64::from(d) * 86_400)
@@ -328,6 +353,30 @@ mod tests {
         }
         assert_eq!(gone.len(), 2, "{:?}", gone.iter().map(|e| &e.world).collect::<Vec<_>>());
         drop(held);
+    }
+
+    /// S8: the folders together stay under a cap, the least recently used go first, a locked one stays.
+    #[test]
+    fn the_total_cap_evicts_the_oldest_folders_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = cache_root(dir.path());
+        make(&root, "local", "a", 100, Some(1));
+        make(&root, "host_1", "b", 100, Some(3));
+        make(&root, "host_2", "c", 100, Some(2));
+        make(&root, "host_2", "d", 100, Some(30));
+        let each = list(&root)[0].bytes;
+        assert!(each >= 100 * 1024);
+        assert!(prune_to_total(&root, 0).is_empty(), "0 = no cap");
+        assert!(prune_to_total(&root, each * 4 + 100).is_empty(), "under the cap: nothing goes");
+        let gone = prune_to_total(&root, each * 3 + 100);
+        assert_eq!(gone.iter().map(|e| e.world.as_str()).collect::<Vec<_>>(), ["d"], "the oldest goes");
+        // two more must go; the oldest of what is left is locked by a running game: it stays and the next one goes instead
+        let held = try_lock_dir(&root.join("host_1").join("b")).unwrap();
+        let gone = prune_to_total(&root, each * 2 + 100);
+        assert_eq!(gone.iter().map(|e| e.world.as_str()).collect::<Vec<_>>(), ["c"]);
+        assert!(root.join("host_1").join("b").is_dir() && root.join("local").join("a").is_dir());
+        drop(held);
+        assert_eq!(list(&root).len(), 2);
     }
 
     #[test]

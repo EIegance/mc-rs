@@ -250,11 +250,19 @@ pub fn write_pack(cfg: &WorldgenConfig, meta: &PackMeta, created_by: &str, previ
     Ok(out)
 }
 
+/// Writes `bytes` to `path` and syncs them to the disk before returning (S3: a rename of an unsynced temporary file can survive a power cut
+/// while its data does not, which leaves a zero-filled file under the final name).
+pub fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+
 /// Write a pack file (next to its name, then renamed into place).
 pub fn write_pack_file(path: &Path, cfg: &WorldgenConfig, meta: &PackMeta, created_by: &str, preview: Option<&[u8]>) -> Result<(), PackError> {
     let bytes = write_pack(cfg, meta, created_by, preview)?;
     let tmp = path.with_extension("mcwg.tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| PackError::Io(format!("{}: {e}", tmp.display())))?;
+    write_synced(&tmp, &bytes).map_err(|e| PackError::Io(format!("{}: {e}", tmp.display())))?;
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         PackError::Io(format!("{}: {e}", path.display()))
