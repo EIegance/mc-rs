@@ -63,10 +63,14 @@ pub enum Out {
     /// A command (publish, activate, content) went through: the server's biome registry may have changed.
     Done,
     /// A command sent with [`Live::send_marking`] went through: what it carried is now on the server (the pages may be marked saved).
-    Published,
+    /// Carries the fingerprints of the pages as they were when the command was sent: only those count as saved (edits made while it ran stay modified).
+    Published(Gens),
     /// A command sent with [`Live::send_marking`] failed (refused, too big, connection lost): nothing was stored, the pages stay modified.
     PublishFailed(String),
 }
+
+/// The fingerprints of the five content pages (pack details, entities, loot, atmosphere, structures) at one moment.
+pub type Gens = [u64; 5];
 
 pub struct Live {
     tx: Sender<Cmd>,
@@ -81,8 +85,8 @@ pub struct Live {
     pub content: Option<Value>,
     /// Commands sent and not answered yet.
     pub pending: u32,
-    /// One entry per command in flight, in order: true when its success saves the pages (see [`Live::send_marking`]).
-    marks: VecDeque<bool>,
+    /// One entry per command in flight, in order: the pages' fingerprints when its success saves the pages (see [`Live::send_marking`]).
+    marks: VecDeque<Option<Gens>>,
 }
 
 fn fail(e: AdminError) -> String {
@@ -122,21 +126,25 @@ impl Live {
         Ok(Live { tx, rx, folder: picked.to_path_buf(), status: Status::Connecting, info: None, log: VecDeque::new(), note: None, content: None, pending: 0, marks: VecDeque::new() })
     }
 
-    pub fn send(&mut self, cmd: Cmd) {
-        self.send_flagged(cmd, false);
+    /// False when the command went nowhere (the connection is lost or its worker is gone): nothing is pending then.
+    pub fn send(&mut self, cmd: Cmd) -> bool {
+        self.send_flagged(cmd, None)
     }
 
     /// Like [`Self::send`], for a command that carries the pages' content: `poll` reports [`Out::Published`] when the server accepted it and
     /// [`Out::PublishFailed`] when it did not, so the pages are marked saved only on success.
-    pub fn send_marking(&mut self, cmd: Cmd) {
-        self.send_flagged(cmd, true);
+    /// `gens`: the pages' fingerprints at this moment, handed back by [`Out::Published`].
+    pub fn send_marking(&mut self, cmd: Cmd, gens: Gens) -> bool {
+        self.send_flagged(cmd, Some(gens))
     }
 
-    fn send_flagged(&mut self, cmd: Cmd, marking: bool) {
-        if self.tx.send(cmd).is_ok() {
-            self.pending += 1;
-            self.marks.push_back(marking);
+    fn send_flagged(&mut self, cmd: Cmd, marking: Option<Gens>) -> bool {
+        if matches!(self.status, Status::Lost(_)) || self.tx.send(cmd).is_err() {
+            return false;
         }
+        self.pending += 1;
+        self.marks.push_back(marking);
+        true
     }
 
     /// True once the connection is up or has failed (the screenshot waits for it).
@@ -174,14 +182,14 @@ impl Live {
                     self.log_line(text.clone());
                     self.note = Some((true, text));
                     out.push(Out::Done);
-                    if self.marks.pop_front() == Some(true) {
-                        out.push(Out::Published);
+                    if let Some(Some(g)) = self.marks.pop_front() {
+                        out.push(Out::Published(g));
                     }
                 }
                 Ok(Msg::Failed(text)) => {
                     self.pending = self.pending.saturating_sub(1);
                     self.log_line(format!("refused: {text}"));
-                    if self.marks.pop_front() == Some(true) {
+                    if let Some(Some(_)) = self.marks.pop_front() {
                         out.push(Out::PublishFailed(text.clone()));
                     }
                     self.note = Some((false, text));
@@ -194,7 +202,7 @@ impl Live {
                 Ok(Msg::Lost(why)) => {
                     self.pending = 0;
                     // a publish in flight when the connection ended did not (provably) arrive: its pages stay modified
-                    if self.marks.iter().any(|m| *m) {
+                    if self.marks.iter().any(Option::is_some) {
                         out.push(Out::PublishFailed(format!("the connection ended: {why}")));
                     }
                     self.marks.clear();
@@ -573,31 +581,37 @@ pub(crate) mod tests {
         let _server = fake_server(tmp.path(), true);
         let mut live = Live::connect(tmp.path(), egui::Context::default()).expect("admin.json found");
         wait(&mut live, "the connection", |l| l.status == Status::Connected);
-        let published = |outs: &[Out]| outs.iter().filter(|o| matches!(o, Out::Published)).count();
+        let published = |outs: &[Out]| outs.iter().filter(|o| matches!(o, Out::Published(_))).count();
         let failed = |outs: &[Out]| outs.iter().filter(|o| matches!(o, Out::PublishFailed(_))).count();
 
-        live.send_marking(Cmd::PublishContent(vec![1, 2, 3], None));
+        live.send_marking(Cmd::PublishContent(vec![1, 2, 3], None), [7; 5]);
         let outs = wait(&mut live, "an accepted publish", |l| l.pending == 0);
         assert_eq!((published(&outs), failed(&outs)), (1, 0));
+        // the answer hands back the fingerprints of the moment of the send (M1)
+        assert!(outs.iter().any(|o| matches!(o, Out::Published(g) if *g == [7; 5])));
 
         // refused by the server
-        live.send_marking(Cmd::PublishContent(Vec::new(), None));
+        live.send_marking(Cmd::PublishContent(Vec::new(), None), [0; 5]);
         let outs = wait(&mut live, "a refused publish", |l| l.pending == 0);
         assert_eq!((published(&outs), failed(&outs)), (0, 1));
         // too big for one line (answered by the worker without the server)
-        live.send_marking(Cmd::PublishContent(vec![0; 13 << 20], None));
+        live.send_marking(Cmd::PublishContent(vec![0; 13 << 20], None), [0; 5]);
         let outs = wait(&mut live, "a too big publish", |l| l.pending == 0);
         assert_eq!((published(&outs), failed(&outs)), (0, 1));
         // an unmarked command in between never reports either
         live.send(Cmd::PublishContent(vec![1], None));
-        live.send_marking(Cmd::PublishContent(Vec::new(), None));
+        live.send_marking(Cmd::PublishContent(Vec::new(), None), [0; 5]);
         let outs = wait(&mut live, "mixed commands", |l| l.pending == 0);
         assert_eq!((published(&outs), failed(&outs)), (0, 1));
 
         // the connection ends with a publish in flight
-        live.send_marking(Cmd::Activate(99));
+        live.send_marking(Cmd::Activate(99), [0; 5]);
         let outs = wait(&mut live, "the loss", |l| matches!(l.status, Status::Lost(_)));
         assert_eq!((published(&outs), failed(&outs)), (0, 1));
+        // S4: nothing can be sent into a lost connection, and nothing waits for an answer
+        assert!(!live.send(Cmd::Activate(1)));
+        assert!(!live.send_marking(Cmd::PublishContent(vec![1], None), [0; 5]));
+        assert_eq!(live.pending, 0);
     }
 
     #[test]

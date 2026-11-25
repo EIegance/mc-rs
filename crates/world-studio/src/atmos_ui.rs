@@ -325,6 +325,11 @@ impl AtmosPage {
         }
     }
 
+    /// What the recovery draft keeps: the parts that are valid (a part that is wrong is left out alone, not the page).
+    pub fn draft_entries(&self) -> BTreeMap<String, Vec<u8>> {
+        self.entries(false).0
+    }
+
     /// The entries the preview reads: as [`pack_entries`](Self::pack_entries), but a part that is wrong is left out and named instead of stopping all.
     fn entries(&self, strict: bool) -> (BTreeMap<String, Vec<u8>>, Vec<String>) {
         let mut out = self.kept.clone();
@@ -387,6 +392,11 @@ impl AtmosPage {
 
     pub fn mark_saved(&mut self) {
         self.base_fp = self.fingerprint();
+    }
+
+    /// Saved as it was when `fp` ([`Self::fingerprint`]) was taken: edits made since stay modified.
+    pub fn mark_saved_at(&mut self, fp: u64) {
+        self.base_fp = fp;
     }
 
     /// A page restored from the recovery draft: what it holds is not in any file, so it stays modified (a page with nothing on it stays clean).

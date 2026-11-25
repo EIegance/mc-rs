@@ -61,12 +61,26 @@ pub struct SimResult {
     pub chests: bool,
     /// Mob tables with an `experience`: the mean experience per kill.
     pub xp: Option<f64>,
+    /// The rolls asked for: more than `rolls` when the simulation ran out of time and stopped early (S5).
+    pub requested: u32,
 }
+
+/// How long one simulation may hold the window: it runs on the UI thread, and 100 000 rolls of a table with nested tables are minutes.
+pub const SIM_BUDGET: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Rolls `table` `rolls` times (each a fresh chest of 27 slots when `as_chest`, else just the stacks the table makes) with one Random from `seed`
 /// and counts what came out. `others` are the pack's other tables (a nested `loot_table` entry finds them by name and by `pack_id:name`).
 #[allow(clippy::too_many_arguments)]
 pub fn simulate(label: &str, table: &LootTable, others: &[(String, LootTable)], pack_id: &str, ctx: &Context, rolls: u32, seed: i64, as_chest: bool) -> SimResult {
+    simulate_within(label, table, others, pack_id, ctx, rolls, seed, as_chest, SIM_BUDGET)
+}
+
+/// [`simulate`] that stops after `budget` (at least one roll is made): `SimResult::rolls` says how many were rolled.
+#[allow(clippy::too_many_arguments)]
+pub fn simulate_within(label: &str, table: &LootTable, others: &[(String, LootTable)], pack_id: &str, ctx: &Context, rolls: u32, seed: i64, as_chest: bool, budget: std::time::Duration) -> SimResult {
+    let started = std::time::Instant::now();
+    let requested = rolls;
+    let mut done = 0u32;
     let mut wl = cl::WorldLoot::default();
     for (name, t) in others {
         wl.tables.insert(name.clone(), t.clone());
@@ -85,6 +99,10 @@ pub fn simulate(label: &str, table: &LootTable, others: &[(String, LootTable)], 
     let mut xp_total = 0i64;
     let mut has_xp = false;
     for _ in 0..rolls {
+        if done > 0 && started.elapsed() >= budget {
+            break;
+        }
+        done += 1;
         let mut this: BTreeMap<(i32, i32), i64> = BTreeMap::new();
         if as_chest {
             let mut inv: Vec<Option<mc_core::item::ItemStack>> = vec![None; 27];
@@ -115,7 +133,8 @@ pub fn simulate(label: &str, table: &LootTable, others: &[(String, LootTable)], 
     }
     let mut rows: Vec<SimRow> = rows.into_values().collect();
     rows.sort_by(|a, b| b.total.cmp(&a.total).then(a.id.cmp(&b.id)));
-    SimResult { label: label.to_string(), rolls, empty, rows, chests: as_chest, xp: has_xp.then(|| xp_total as f64 / rolls.max(1) as f64) }
+    let rolls = done;
+    SimResult { label: label.to_string(), rolls, empty, rows, chests: as_chest, xp: has_xp.then(|| xp_total as f64 / rolls.max(1) as f64), requested }
 }
 
 pub struct LootPage {
@@ -174,6 +193,17 @@ impl LootPage {
         Ok(out)
     }
 
+    /// What the recovery draft keeps: as [`Self::pack_entries`], but a table that is wrong is left out alone, not the page.
+    pub fn draft_entries(&self) -> BTreeMap<String, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        for it in &self.items {
+            if let Ok(m) = cl::pack_entries(&it.name, &it.table) {
+                out.extend(m);
+            }
+        }
+        out
+    }
+
     /// What the page would write into a pack, as one number (0: nothing).
     pub fn fingerprint(&self) -> u64 {
         crate::content_ui::fingerprint(self.pack_entries())
@@ -186,6 +216,11 @@ impl LootPage {
 
     pub fn mark_saved(&mut self) {
         self.base_fp = self.fingerprint();
+    }
+
+    /// Saved as it was when `fp` ([`Self::fingerprint`]) was taken: edits made since stay modified.
+    pub fn mark_saved_at(&mut self, fp: u64) {
+        self.base_fp = fp;
     }
 
     /// A page restored from the recovery draft: what it holds is not in any file, so it stays modified (a page with nothing on it stays clean).
@@ -403,6 +438,9 @@ impl LootPage {
             if let Some(r) = &self.result {
                 ui.separator();
                 ui.label(format!("{}: {} {}{}", r.label, r.rolls, if r.chests { "chests" } else { "rolls" }, if r.empty > 0 { format!(", {} gave nothing", r.empty) } else { String::new() }));
+                if r.rolls < r.requested {
+                    ui.colored_label(ui.visuals().warn_fg_color, format!("Stopped after {} of {} rolls: this table is slow to roll. Ask for fewer rolls to finish.", r.rolls, r.requested));
+                }
                 if let Some(xp) = r.xp {
                     ui.label(format!("Experience per kill: {xp:.2} on average (only when a player hit the mob)"));
                 }
@@ -1029,6 +1067,17 @@ mod tests {
         assert_eq!(r.empty, 0);
         // the same seed rolls the same
         assert_eq!(r, simulate("t", &t, &[], "", &Context::default(), 3000, 5, false));
+    }
+
+    /// S5: a simulation that would hold the window for long stops at its budget and says how far it got.
+    #[test]
+    fn a_long_simulation_stops_at_its_budget() {
+        let t = vanilla::build("minecraft:chests/simple_dungeon").expect("a vanilla table");
+        let r = simulate_within("d", &t, &[], "", &Context::default(), 100_000, 1, true, std::time::Duration::ZERO);
+        assert_eq!((r.rolls, r.requested), (1, 100_000), "one roll is always made, then the budget ends it");
+        let r = simulate_within("d", &t, &[], "", &Context::default(), 50, 1, true, std::time::Duration::from_secs(60));
+        assert_eq!((r.rolls, r.requested), (50, 50), "within the budget it is the same as simulate");
+        assert_eq!(r, simulate("d", &t, &[], "", &Context::default(), 50, 1, true));
     }
 
     #[test]
