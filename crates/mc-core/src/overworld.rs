@@ -387,6 +387,11 @@ impl OverworldGenerator {
         self.blend = link.map(blend_gen::BlendGen::new);
     }
 
+    /// Audit 1125 S1: a formation or custom feature centred at (wx, wz) with `reach` is not placed when a chunk of another config is that near.
+    pub(crate) fn feature_near_foreign(&self, wx: i32, wz: i32, reach: i32) -> bool {
+        self.blend.as_ref().is_some_and(|b| b.too_near_foreign(wx, wz, reach))
+    }
+
     /// Whether the last [`generate`](Self::generate) made a blended chunk (its terrain is not the pure output of this config).
     pub fn last_blended(&self) -> bool {
         self.blend.as_ref().is_some_and(|b| b.last_blended)

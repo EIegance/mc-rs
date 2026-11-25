@@ -935,3 +935,32 @@ fn an_unreadable_frontier_chunk_is_waited_for_not_taken_for_absent() {
         assert!(t.elapsed() < std::time::Duration::from_millis(20), "the budget is paid once");
     });
 }
+
+/// Audit 1125 S1: a formation whose ground or reach meets a chunk another config made is not placed (it would float, be buried, or be
+/// painted in the new chunks only); the ones farther away are exactly the plain generator's.
+#[test]
+fn formations_keep_clear_of_foreign_frontier_chunks() {
+    use mc_worldgen_config::{Formation, FormationKind, FormationMaterial};
+    big(|| {
+        let f = fixture();
+        let mut form = Formation::new(FormationKind::Spire);
+        form.material = FormationMaterial::Block { block: 57, meta: 0 };
+        form.spacing = 48;
+        form.chance = 1.0;
+        let reach = form.reach();
+        let cfg = Arc::new(GenConfig { formations: vec![form], ..GenConfig::default() });
+        let mut plain = OverworldGenerator::with_config(SEED, cfg.clone());
+        let mut blended = OverworldGenerator::with_config(SEED, cfg);
+        blended.set_blend(Some(BlendLink { ctx: f.context(|_, _| true), unstamped: Arc::new(GenConfig::vanilla(BaseKind::VanillaDefault)) }));
+        // (the saved chunks are x, z in 0..3: blocks 0..48)
+        let win = (-400, -400, 450, 450);
+        let (a, b) = (plain.formation_sites(win.0, win.1, win.2, win.3, 128), blended.formation_sites(win.0, win.1, win.2, win.3, 128));
+        let dist = |s: &mc_core::overworld::FormationSite| (s.x - 24).abs().max((s.z - 24).abs()) - 24;
+        let limit = reach + mc_core::blend::MAX_BLEND_BLOCKS - 32;
+        assert!(a.iter().any(|s| dist(s) < limit), "control: the plain generator has sites near the saved chunks");
+        assert!(b.iter().all(|s| dist(s) >= limit), "no site within reach of the foreign chunks: {:?}", b.iter().map(dist).min());
+        let far = |v: &[mc_core::overworld::FormationSite]| v.iter().filter(|s| dist(s) >= limit + 64).map(|s| (s.x, s.z, s.ground)).collect::<Vec<_>>();
+        assert_eq!(far(&a), far(&b), "far sites are the plain generator's");
+        assert!(!far(&a).is_empty());
+    });
+}

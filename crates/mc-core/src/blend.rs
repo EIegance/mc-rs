@@ -742,6 +742,16 @@ impl BlendContext {
         (sz - r..=sz + r).any(|z| (sx - r..=sx + r).any(|x| self.frontier.contains(x, z) && self.foreign_stamp(x, z).is_some()))
     }
 
+    /// Whether a foreign frontier chunk lies within `blocks` blocks (a square window) of block column (wx, wz): a formation or custom feature
+    /// centred there would sit on ground the blend has not shaped, or reach into a chunk that is already made (audit 1125 S1).
+    pub fn foreign_within(&self, wx: i32, wz: i32, blocks: i32) -> bool {
+        let (x0, z0, x1, z1) = ((wx - blocks) >> 4, (wz - blocks) >> 4, (wx + blocks) >> 4, (wz + blocks) >> 4);
+        if !self.frontier.may_touch(x0, z0, x1, z1) {
+            return false;
+        }
+        (z0..=z1).any(|z| (x0..=x1).any(|x| self.frontier.contains(x, z) && self.foreign_stamp(x, z).is_some()))
+    }
+
     /// The blend input for the new chunk (cx, cz): `None` when no foreign frontier chunk is within [`MAX_BLEND_BLOCKS`] of any
     /// density-grid point (the generator then runs exactly as it does without blending).
     pub fn field(&self, cx: i32, cz: i32) -> Option<BlendField> {

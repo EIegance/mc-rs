@@ -10,7 +10,7 @@ fn beta_config() -> GenConfig {
     let mut d = RegionDef::new("Beta Lands", RegionInterior::Beta { y_shift: -1, structures: false });
     d.spacing = 4096;
     d.chance = 1.0;
-    d.radius = [1400.0, 1400.0];
+    d.radius = [700.0, 700.0];
     d.wobble.amount = 0.0;
     d.edge = 128;
     d.rivers = RiverMode::Avoid;
@@ -29,16 +29,18 @@ fn positions(seed: i64, cfg: &GenConfig) -> Vec<(i32, i32)> {
 
 /// The first seed (and its Beta region's centre, in chunks) whose vanilla stronghold ring has a point deep inside the Beta region.
 fn seed_with_a_stronghold_in_the_core(cfg: &GenConfig) -> (i64, (i32, i32)) {
-    for seed in 1..2000i64 {
+    let mut centres = 0;
+    for seed in 1..3000i64 {
         let sv = crate::overworld::survey_regions(&cfg.layers, seed, 0.0, 0.0, 4096.0);
         let Some((rx, rz)) = sv[0].nearest_to_origin else { continue };
+        centres += 1;
         let (cx, cz) = ((rx / 16) as i32, (rz / 16) as i32);
         let plain = positions(seed, &GenConfig::default());
-        if plain.iter().any(|&(x, z)| (i64::from(x) - i64::from(cx)).pow(2) + (i64::from(z) - i64::from(cz)).pow(2) < 40 * 40) {
+        if plain.iter().any(|&(x, z)| (i64::from(x) - i64::from(cx)).pow(2) + (i64::from(z) - i64::from(cz)).pow(2) < 28 * 28) {
             return (seed, (cx, cz));
         }
     }
-    panic!("no seed has a stronghold in a Beta core");
+    panic!("no seed has a stronghold in a Beta core ({centres} seeds had a region)");
 }
 
 fn big(f: impl FnOnce() + Send + 'static) {
