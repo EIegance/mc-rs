@@ -1270,7 +1270,7 @@ login-timeout=soon
         let v = DedicatedSettings::read(&mut p, CommandLine::default(), "world", false, |_| false).voice;
         assert_eq!((v.port, v.range), (65535, 8));
         // the defaults are the registry's
-        for (key, want) in [("voice-enabled", "false"), ("voice-port", "0"), ("voice-range", "48"), ("voice-shout-range", "112"), ("voice-max-bitrate", "48"), ("voice-groups", "true"), ("voice-group-cross-dimension", "false")] {
+        for (key, want) in [("voice-enabled", "false"), ("voice-port", "0"), ("voice_range", "48"), ("voice_shout_range", "112"), ("voice_max_bitrate", "48"), ("voice_groups", "on"), ("voice_group_cross_dimension", "off")] {
             assert_eq!(mc_settings::setting(key).and_then(|r| r.default_value(true, true)), Some(want), "{key}");
         }
     }

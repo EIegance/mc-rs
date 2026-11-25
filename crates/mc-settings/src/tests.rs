@@ -148,7 +148,7 @@ fn defaults_are_valid_values() {
     assert!(!setting("sky").unwrap().accepts("maybe") && !setting("sound_master").unwrap().accepts("101"));
     assert!(setting("fps_limit").unwrap().accepts("unlimited") && setting("fps_limit").unwrap().accepts("130") && !setting("fps_limit").unwrap().accepts("135"));
     assert!(setting("fog_scale").unwrap().accepts("0.85") && !setting("fog_scale").unwrap().accepts("4.5"));
-    assert!(setting("background_fps").unwrap().accepts("0") && setting("share-skins").unwrap().accepts("true"));
+    assert!(setting("background_fps").unwrap().accepts("0") && setting("share_skins").unwrap().accepts("on") && !setting("share_skins").unwrap().accepts("true"));
 }
 
 #[test]
@@ -394,7 +394,7 @@ fn the_ui_pages_list_every_game_row_once_in_category_order() {
     assert!(ui_page_settings(UiPage::Graphics).len() > MAX_CONTROLS && ui_page_settings(UiPage::Performance).len() > MAX_CONTROLS);
     // the Backports switches and the master are rows of the game now; the partner key of a pair and the file-only keys are not
     assert!(ui_page_settings(UiPage::Backports).iter().any(|s| s.key == "backports"));
-    assert!(!seen.contains("render_distance_gl") && !seen.contains("update_auto") && !seen.contains("client_relight"));
+    assert!(!seen.contains("render_distance_gl") && seen.contains("update_auto") && seen.contains("client_relight"));
     assert_eq!(ui_page_settings(UiPage::Backports).len(), SETTINGS.iter().filter(|s| s.shown == Shown::Launcher && s.key != "dry_nether_end").count());
 }
 
