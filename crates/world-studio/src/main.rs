@@ -2947,10 +2947,8 @@ impl App {
     /// S1: what a crash would lose, as a draft: the config, the pack page's texts and the pages' content (a page that does not build is left out).
     fn draft_snapshot(&self) -> draft::Snapshot {
         let mut entries = std::collections::BTreeMap::new();
-        for page in [self.structs.pack_entries(), self.ents.pack_entries(), self.loot.pack_entries(), self.atmos.pack_entries()] {
-            if let Ok(m) = page {
-                entries.extend(m);
-            }
+        for m in [self.structs.pack_entries(), self.ents.pack_entries(), self.loot.pack_entries(), self.atmos.pack_entries()].into_iter().flatten() {
+            entries.extend(m);
         }
         let pages = if entries.is_empty() {
             None
