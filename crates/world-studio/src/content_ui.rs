@@ -50,6 +50,9 @@ pub enum PackAction {
     RemoveLive(String),
 }
 
+/// The running apply: its answer channel, and the pages' fingerprints it saves when the answer is good.
+type ApplyTask = (std::sync::mpsc::Receiver<Result<String, String>>, Option<crate::live::Gens>);
+
 pub struct PackPage {
     pub name: String,
     /// The pack's id; empty = made from the name until a build fixes it. Stays when the name changes: a renamed config updates the pack.
@@ -60,7 +63,7 @@ pub struct PackPage {
     base_fp: u64,
     /// An apply to a world that runs on a worker thread (a backup of every pack and a world gen takeover take seconds): its answer, and whether
     /// a good answer means the pages are saved.
-    task: Option<(std::sync::mpsc::Receiver<Result<String, String>>, Option<crate::live::Gens>)>,
+    task: Option<ApplyTask>,
     pub author: String,
     pub version: String,
     pub description: String,

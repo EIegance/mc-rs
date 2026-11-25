@@ -3006,7 +3006,7 @@ impl App {
             entries.extend(m);
         }
         let any_item = !self.structs.items.is_empty() || !self.ents.items.is_empty() || !self.ents.textures.is_empty() || !self.ents.rules.is_empty() || !self.loot.items.is_empty() || !self.atmos.emitters.is_empty() || !self.atmos.profiles.is_empty();
-        let mut keep_pages = false;
+        let keep_pages;
         let pages = if entries.is_empty() {
             // (pages that hold something but nothing valid: the last good draft of them stays)
             keep_pages = any_item;
