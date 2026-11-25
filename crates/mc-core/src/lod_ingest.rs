@@ -895,12 +895,12 @@ impl LodIngest {
     /// LOD-SERVER-CACHE: looks at the given region files again (after the import, on the import worker, never cancelling it) and voxelizes the chunks whose
     /// save time moved since they were last read; returns at once. Only meaningful after a plan with `track_saves`.
     pub fn plan_refresh(&self, plan: RefreshPlan) {
-        let core = self.core.clone();
+        let (core, session) = (self.core.clone(), self.session_done.clone());
         let my = core.epoch.load(Ordering::Acquire);
         self.import.submit(1, move || {
             core.note_worker();
             let t0 = Instant::now();
-            run_refresh(&core, my, &plan);
+            run_refresh(&core, my, &plan, &session);
             core.stats.import_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
             Outcome::Done
         });
@@ -1219,8 +1219,9 @@ fn wait_while_paused(core: &Core, my: u64) -> bool {
 }
 
 /// The refresh: region files whose size or time changed since the last look are compared chunk by chunk with the save times recorded at the last read;
-/// only the chunks that were saved since are read and voxelized again.
-fn run_refresh(core: &Arc<Core>, my: u64, plan: &RefreshPlan) {
+/// only the chunks that were saved since are read and voxelized again. A commit or mip rebuild that fails (a full disk) leaves the region not ready and
+/// forgotten (its save times, the stamp, the state row, the session mark): the next 30 s look finds it not ready and imports it again.
+fn run_refresh(core: &Arc<Core>, my: u64, plan: &RefreshPlan, session: &Mutex<HashSet<(i8, i32, i32)>>) {
     let files = list_regions(&plan.region_dir);
     let mut reader = FarReader::new(plan.region_dir.clone());
     for &(rx, rz) in &plan.regions {
@@ -1230,11 +1231,18 @@ fn run_refresh(core: &Arc<Core>, my: u64, plan: &RefreshPlan) {
         if !lock(&core.ready).contains(&region) || lock(&core.region_seen).get(&region) == Some(&(f.len, f.mtime)) {
             continue;
         }
+        let failed = |core: &Core| {
+            forget_chunk_times(core, plan.dim, rx, rz);
+            core.forget_regions(&[mc_lod::RegionId { dim: plan.dim, x: rx, z: rz }], session);
+        };
         let mut batch: Vec<ChunkColumn> = Vec::new();
         for (cx, cz, saved) in reader.saved_in_region(rx, rz) {
             if !wait_while_paused(core, my) {
-                core.commit(&batch);
-                core.flush_pyramid(true);
+                let ok = core.commit(&batch);
+                let mips = core.flush_pyramid(true);
+                if !(ok && mips) {
+                    failed(core);
+                }
                 return;
             }
             if lock(&core.chunk_saved).get(&(plan.dim, cx, cz)) == Some(&saved) {
@@ -1245,13 +1253,22 @@ fn run_refresh(core: &Arc<Core>, my: u64, plan: &RefreshPlan) {
                 lock(&core.chunk_saved).insert((plan.dim, cx, cz), saved);
                 core.stats.imported_chunks.fetch_add(1, Ordering::Relaxed);
                 if batch.len() >= IMPORT_BATCH {
-                    core.commit(&batch);
+                    if !core.commit(&batch) {
+                        core.flush_pyramid(true);
+                        failed(core);
+                        return;
+                    }
                     batch.clear();
                 }
             }
         }
-        core.commit(&batch);
-        core.flush_pyramid(true);
+        let ok = core.commit(&batch);
+        let mips = core.flush_pyramid(true);
+        if !(ok && mips) {
+            // (the rest would fail the same way now)
+            failed(core);
+            return;
+        }
         lock(&core.region_seen).insert(region, (f.len, f.mtime));
     }
 }
@@ -1812,6 +1829,47 @@ mod tests {
         ing.plan_refresh(refresh);
         assert!(ing.finish(Duration::from_secs(60)));
         assert_eq!(ing.stats().imported_chunks, after);
+    }
+
+    /// Audit lodsvc-2: a refresh whose commit fails (a full disk) leaves the region not ready (so the server's next look imports it again), and the
+    /// chunks it did read are read again instead of counted as stored.
+    #[test]
+    fn a_failed_commit_in_a_refresh_leaves_the_region_not_ready_and_it_is_retried() {
+        let world = tempfile::tempdir().unwrap();
+        saved_world(world.path());
+        let cache = tempfile::tempdir().unwrap();
+        let ing = open(cache.path());
+        let plan = tracked(world.path());
+        ing.plan_import(plan.clone());
+        assert!(ing.finish(Duration::from_secs(60)));
+        let files = list_regions(&plan.region_dir);
+        assert!(files.iter().all(|r| ing.region_ready(0, r.rx, r.rz)));
+        let refresh = RefreshPlan { region_dir: plan.region_dir.clone(), dim: 0, has_sky: true, regions: files.iter().map(|r| (r.rx, r.rz)).collect() };
+        std::thread::sleep(Duration::from_millis(1100));
+        let mut w = World::new(true);
+        w.generator_flat = true;
+        w.source = Some(Box::new(ChunkSource::new_flat(SEED, "", false)));
+        w.storage = Some(RegionStorage::new(world.path().to_path_buf()));
+        w.spawn_animals = false;
+        w.do_mob_spawning = false;
+        w.load_chunk(0, 0);
+        w.set_block_with_metadata(3, 2, 3, 41, 0, 3);
+        w.save_all_chunks().expect("saved");
+        drop(w);
+        ing.core.fail_commits.store(true, Ordering::Relaxed);
+        ing.plan_refresh(refresh);
+        assert!(ing.finish(Duration::from_secs(60)));
+        assert!(ing.stats().errors > 0, "the failure was counted");
+        assert!(!ing.region_ready(0, 0, 0), "the region whose refresh failed is not ready");
+        assert!(!lock(&ing.core.chunk_saved).keys().any(|&(_, cx, cz)| cx >> 5 == 0 && cz >> 5 == 0), "its save times are dropped");
+        assert_eq!(state_rows(cache.path()), files.len() - 1, "it is no longer recorded as imported");
+        // the disk has room again: the next plan imports it and the change is in the store
+        ing.core.fail_commits.store(false, Ordering::Relaxed);
+        ing.plan_import(plan);
+        assert!(ing.finish(Duration::from_secs(60)));
+        assert!(ing.region_ready(0, 0, 0));
+        let sec = ing.store().get(SectionKey::new(0, 0, 0, 0, 0)).unwrap().unwrap();
+        assert_eq!(voxel::block_id(sec.get(3, 2, 3)), 41, "the change is in the store after the retry");
     }
 
     #[test]

@@ -672,7 +672,8 @@ impl LodStore {
         self.meta(key).is_some()
     }
 
-    /// The stored section, or `None` when absent. A record that no longer decodes is dropped (the store heals itself) and reads as absent.
+    /// The stored section, or `None` when absent. A record that no longer decodes is dropped (the store heals itself), reads as absent and its region is
+    /// reported on the eviction feeds (the section is imported again, never served).
     pub fn get(&self, key: SectionKey) -> io::Result<Option<Section>> {
         let bytes = {
             let id = key.region();
@@ -689,6 +690,9 @@ impl LodStore {
             Ok(s) => Ok(Some(s)),
             Err(_) => {
                 let _ = self.remove(key);
+                // (audit lodsvc-2: the section is gone, so whoever imported / received it must get it again: the region goes on the eviction feeds like a
+                // damaged file, the ingest forgets it was imported and a client view asks for the nodes again)
+                note_lost(&self.small, key.region());
                 Ok(None)
             }
         }
@@ -1093,6 +1097,8 @@ mod tests {
         assert!(st.contains(s.key), "the header is intact, the index lists it");
         assert!(st.get(s.key).unwrap().is_none(), "but it does not decode");
         assert!(!st.contains(s.key), "and the bad record is dropped");
+        assert_eq!(st.take_evicted(), vec![s.key.region()], "the region is reported so the section is imported again");
+        assert_eq!(st.take_evicted_view(), vec![s.key.region()]);
     }
 
     /// V2-4: a store written by an older codec format (the records say format 5) reads as empty and takes new sections: the mips and seeds are made again (the lazy

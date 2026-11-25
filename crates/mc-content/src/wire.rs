@@ -39,6 +39,30 @@ pub const MAX_ITEMS: usize = 64;
 /// The most bytes the client keeps in its pack cache (audit 1124 S3: a server offering new hashes filled the disk); the files least recently used go first.
 pub const CACHE_CAP_BYTES: u64 = 256 << 20;
 pub const MAX_NAME: usize = 64;
+/// The most offers a client reads in [`OFFER_WINDOW`] (audit 1124 S3 left: every offer reads and hashes up to 32 MiB of cache on the network thread, so a server
+/// that offered over and over froze the client). A join is one offer and a live publish one more: normal play never gets near it.
+pub const MAX_OFFERS_PER_WINDOW: usize = 6;
+pub const OFFER_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The client's always-on cap on how often it reads a server's offer (see [`MAX_OFFERS_PER_WINDOW`]): the offers past it are ignored, the pack set it holds stays.
+#[derive(Debug, Default)]
+pub struct OfferLimiter {
+    times: VecDeque<std::time::Instant>,
+}
+
+impl OfferLimiter {
+    /// Whether an offer arriving at `now` is read (and counted).
+    pub fn allow(&mut self, now: std::time::Instant) -> bool {
+        while self.times.front().is_some_and(|t| now.saturating_duration_since(*t) >= OFFER_WINDOW) {
+            self.times.pop_front();
+        }
+        if self.times.len() >= MAX_OFFERS_PER_WINDOW {
+            return false;
+        }
+        self.times.push_back(now);
+        true
+    }
+}
 
 const KIND_OFFER: u8 = 1;
 const KIND_NEED: u8 = 2;
