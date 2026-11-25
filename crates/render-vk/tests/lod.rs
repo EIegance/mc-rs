@@ -926,15 +926,18 @@ fn the_gpu_walk_gives_young_node_groups_their_birth_codes_and_keeps_the_stand_in
     let q = 6.0;
     let sp = SelectParams::new(cam.0, cam.2, None, 700.0, q);
     let all = pyramid(&select(&sp), sp.top_level);
-    // the nodes become ready at three different times, so groups of every age are on show
-    for (i, n) in all.iter().enumerate() {
+    // the nodes become ready level by level, the coarse ones first and 350 ms apart (user 2026-11-25: only a swap over a stand-in that was drawn for a while is
+    // crossfaded, a node drawn for the first time appears at once), so groups of every age are on show
+    let top = sp.top_level as u32;
+    let now = 1000 + 350 * top + 100;
+    for n in &all {
         let s = ground_section(SectionKey::new(0, n.level, n.x, 0, n.z), 4, 4);
         assert!(r.lod.upload(s.key.raw(), s.key.origin(), s.key.level(), &mesh(&s).solid, &mesh(&s).water));
-        r.lod.set_test_clock(Some(1000 + 120 * (i as u32 % 3)));
+        r.lod.set_test_clock(Some(1000 + 350 * (top - n.level as u32)));
         r.lod.set_node_ready(n.level, n.x, n.z, true);
     }
-    r.lod.set_test_clock(Some(1200));
-    let sel = Selection { enabled: true, quality_px: q as f32, focal_px: sp.focal_px as f32, top_level: sp.top_level as u32, cover: None, max_distance: 700.0, dither: false, birth_ms: cull::BIRTH_MS, now_ms: 1200, ..Selection::default() };
+    r.lod.set_test_clock(Some(now));
+    let sel = Selection { enabled: true, quality_px: q as f32, focal_px: sp.focal_px as f32, top_level: sp.top_level as u32, cover: None, max_distance: 700.0, dither: false, birth_ms: cull::BIRTH_MS, now_ms: now, ..Selection::default() };
     r.lod.set_selection(sel);
     let mut p = params(cam, [1.0, -0.15, 0.4], &lm);
     p.max_distance = 700.0;
@@ -971,7 +974,7 @@ fn the_gpu_walk_gives_young_node_groups_their_birth_codes_and_keeps_the_stand_in
     let differing = f_gpu.rgba.chunks(4).zip(f_cpu.rgba.chunks(4)).filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 6)).count();
     assert!(differing * 200 < (W * H) as usize, "{differing} of {} pixels differ between the GPU and the CPU path", W * H);
     // later the groups have grown in: the stand-ins are gone
-    r.lod.set_test_clock(Some(1000 + 400 + 240 + 1));
+    r.lod.set_test_clock(Some(now + 500));
     r.lod.set_gpu_driven(true);
     let (_, grown) = r.render(SKY, &p).unwrap();
     assert!(grown[0].drawn <= stats[0].drawn, "grown in: {} sections drawn, young {}", grown[0].drawn, stats[0].drawn);
@@ -991,13 +994,15 @@ fn the_fade_in_setting_off_is_a_no_op() {
     let q = 6.0;
     let sp = SelectParams::new(cam.0, cam.2, None, 700.0, q);
     let all = pyramid(&select(&sp), sp.top_level);
+    // (level by level, 350 ms apart: the swaps over stand-ins that were drawn for a while are what crossfades, user 2026-11-25)
+    let top = sp.top_level as u32;
     for n in &all {
         let s = ground_section(SectionKey::new(0, n.level, n.x, 0, n.z), 4, 4);
         assert!(r.lod.upload(s.key.raw(), s.key.origin(), s.key.level(), &mesh(&s).solid, &mesh(&s).water));
-        r.lod.set_test_clock(Some(1000));
+        r.lod.set_test_clock(Some(1000 + 350 * (top - n.level as u32)));
         r.lod.set_node_ready(n.level, n.x, n.z, true);
     }
-    r.lod.set_test_clock(Some(1100));
+    r.lod.set_test_clock(Some(1000 + 350 * top + 100));
     let sel = |birth_ms: u32| Selection { enabled: true, quality_px: q as f32, focal_px: sp.focal_px as f32, top_level: sp.top_level as u32, cover: None, max_distance: 700.0, dither: false, birth_ms, ..Selection::default() };
     let mut p = params(cam, [1.0, -0.15, 0.4], &lm);
     p.max_distance = 700.0;
