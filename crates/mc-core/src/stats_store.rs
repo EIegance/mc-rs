@@ -724,10 +724,11 @@ mod tests {
         let s = StatsStore::new(cfg(&d, false), uuids());
         assert_eq!(s.stats().get(JUMPS), 0);
         drop(s);
-        // a damaged .dat (the checksum fails): nothing is read from it
+        // a damaged .dat (the checksum fails): nothing is read from it. (SAVE-LOAD-FIX S6: vanilla then read an empty record and the next save replaced the
+        // good .old; the .old is the fallback now, as the test's name says)
         std::fs::write(d.join("game/stats/stats_steve_unsent.dat"), "{\"stats-change\":[{\"2010\":1}],\"checksum\":\"0\"}").unwrap();
         let s = StatsStore::new(cfg(&d, false), uuids());
-        assert_eq!(s.stats().get(JUMPS), 0);
+        assert_eq!(s.stats().get(JUMPS), 9);
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

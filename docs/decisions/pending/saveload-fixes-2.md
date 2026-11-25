@@ -10,7 +10,9 @@ Continues `saveload-fixes.md` (M1-M3, S1, S5).
 - S4: map / scoreboard / villages / idcounts are read with retry. Unreadable = marked (`VOX_LOAD_FAILED`) and every save of it skipped (this session's
   changes to that file are not saved, said in the log; the world still opens: refusing the open for a scoreboard seemed too hard). Undecodable =
   `.corrupt` copy, then replaced.
-- S6: stats files: temp synced, `.old` not deleted before the rotation; a file that does not parse falls back to `.old`, then `.tmp`.
+- S6: stats files: temp synced, `.old` not deleted before the rotation; a file that does not parse falls back to `.old`, then `.tmp`. This changes
+  vanilla's "damaged file = empty record" for a damaged file only (the existing test `a_corrupt_file_is_ignored_and_the_old_one_is_the_fallback`
+  asserted 0 and now asserts the `.old` value); no setting, it is recovery of a state normal play never reaches.
 - S7: launcher exit waits like the Server Manager (90 s without a console line, 10 min cap) instead of 5 s.
 - S8: client: `shutdown_signal` handlers + a watcher thread that saves the open world (`exit_save`, 20 s) and ends the process; human runs only
   (not `--screenshot` / test windows).
