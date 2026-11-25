@@ -871,7 +871,7 @@ impl World {
                 }
             }
             // (review R10: the keeper's own seat of a stall is spaced from nobody: a gatherer beside the stall's spot never keeps the keeper off it)
-            if spaced && !(matches!(kind, Kind::Stall(_)) && s == 0) && crowded(self, vp, cell, group, id, now) {
+            if spaced && !(matches!(kind, Kind::Stall(_)) && s == 0) && crowded(self, vp, cell, group, id, evict_of, now) {
                 continue;
             }
             if self.places_held_elsewhere(id, cell, now) {
@@ -1156,11 +1156,11 @@ impl World {
 }
 
 /// Whether a seat held by another group is within Chebyshev 1 of `cell` (9 lookups).
-fn crowded(w: &World, vp: &VillagePlaces, cell: PCell, group: u16, id: u64, now: i64) -> bool {
+fn crowded(w: &World, vp: &VillagePlaces, cell: PCell, group: u16, id: u64, evicted: Option<u64>, now: i64) -> bool {
     for dx in -1..=1 {
         for dz in -1..=1 {
             if let Some(&(o, g)) = vp.taken.get(&(cell[0] + dx, cell[2] + dz)) {
-                if o != id && g != group && live(w, &vp.holds, o, now) {
+                if o != id && Some(o) != evicted && g != group && live(w, &vp.holds, o, now) {
                     return true;
                 }
             }
