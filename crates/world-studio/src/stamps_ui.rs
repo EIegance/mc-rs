@@ -197,11 +197,13 @@ fn write_files(dir: &std::path::Path, name: &str, sha: &str, bytes: &[u8]) -> Re
     let vdir = dir.join(VERSIONS);
     std::fs::create_dir_all(&vdir).map_err(|e| format!("{}: {e}", vdir.display()))?;
     let kept = vdir.join(format!("{sha}.stamp"));
-    if !kept.exists() {
-        std::fs::write(&kept, bytes).map_err(|e| format!("{}: {e}", kept.display()))?;
+    // (a file under this sha whose bytes are not the sha's is a write that was cut short: it is written again)
+    let intact = std::fs::read(&kept).is_ok_and(|b| mc_worldgen_config::canonical::sha256_hex(&b) == sha);
+    if !intact {
+        mc_core::atomic_io::write_atomic(&kept, bytes).map_err(|e| format!("{}: {e}", kept.display()))?;
     }
     let path = dir.join(format!("{name}.stamp"));
-    std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+    mc_core::atomic_io::write_atomic(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn forget(name: &str) {
@@ -1170,6 +1172,24 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// S2: a short file under a sha's name (a write cut short) is written again instead of being kept for ever.
+    #[test]
+    fn a_torn_version_file_is_repaired_by_the_next_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = b"the stamp bytes".to_vec();
+        let sha = mc_worldgen_config::canonical::sha256_hex(&bytes);
+        std::fs::create_dir_all(dir.path().join(VERSIONS)).unwrap();
+        let kept = dir.path().join(VERSIONS).join(format!("{sha}.stamp"));
+        std::fs::write(&kept, &bytes[..4]).unwrap();
+        write_files(dir.path(), "rock", &sha, &bytes).unwrap();
+        assert_eq!(std::fs::read(&kept).unwrap(), bytes);
+        assert_eq!(std::fs::read(dir.path().join("rock.stamp")).unwrap(), bytes);
+        // an intact one is left alone, and no temporary file stays behind
+        write_files(dir.path(), "rock", &sha, &bytes).unwrap();
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path().join(VERSIONS)).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "tmp")).collect();
+        assert!(leftovers.is_empty());
+    }
 
     #[test]
     fn references_are_found_by_sha_with_their_paths() {

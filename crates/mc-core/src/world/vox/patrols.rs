@@ -615,7 +615,11 @@ impl World {
         if muster && seat != centre {
             let (dx, dz) = (e.x - (f64::from(seat.0) + 0.5), e.z - (f64::from(seat.2) + 0.5));
             if dx * dx + dz * dz > 1.0 && nav.is_done() {
-                self.vox_walk_to(e, l, nav, (f64::from(seat.0) + 0.5, f64::from(seat.1), f64::from(seat.2) + 0.5), 0.6, ax.safe_fall);
+                // (audit S2, review R6: a seat the walk gave up (walled in, fenced round) is lost: the guard takes another outer seat of the heart; the goal's refresh hands the new
+                // cell to the walk)
+                if !self.vox_walk_to(e, l, nav, (f64::from(seat.0) + 0.5, f64::from(seat.1), f64::from(seat.2) + 0.5), 0.6, ax.safe_fall) && self.vox_walk_gave_up(e.id) {
+                    let _ = self.place_shuffle(e);
+                }
             }
             return;
         }
