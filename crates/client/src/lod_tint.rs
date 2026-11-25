@@ -890,15 +890,16 @@ mod tests {
         s
     }
 
-    /// Every texel of every window of `c`, per layer.
-    fn windows(c: &TintClip) -> Vec<(usize, usize, i32, i32, u32)> {
-        let mut out = Vec::new();
+    /// The texels the shader reads (within 120 texels of the camera's column, `lod.wgsl` CLIP_HALF_VALID) of every level, keyed by level, kind and absolute texel.
+    fn valid_texels(c: &TintClip, cam: (i32, i32)) -> std::collections::BTreeMap<(usize, usize, i32, i32), u32> {
+        let mut out = std::collections::BTreeMap::new();
         for k in 0..LEVELS {
             let Some((ox, oz)) = c.origin(k) else { continue };
+            let (cx, cz) = (cam.0 >> k, cam.1 >> k);
             for kind in 0..KINDS {
-                for z in oz..oz + EDGE {
-                    for x in ox..ox + EDGE {
-                        out.push((k, kind, x, z, raw(c, k, kind, x, z)));
+                for z in (cz - 119).max(oz)..(cz + 119).min(oz + EDGE) {
+                    for x in (cx - 119).max(ox)..(cx + 119).min(ox + EDGE) {
+                        out.insert((k, kind, x, z), raw(c, k, kind, x, z));
                     }
                 }
             }
@@ -943,10 +944,10 @@ mod tests {
         }
         feed(&mut b, 0..=12, -9..=-1, patches);
         drain(&mut b);
-        let (wa, wb) = (windows(&a), windows(&b));
+        let (wa, wb) = (valid_texels(&a, end), valid_texels(&b, end));
         assert_eq!(wa.len(), wb.len());
-        let bad: Vec<_> = wa.iter().zip(&wb).filter(|(p, q)| p != q).take(8).collect();
-        assert!(bad.is_empty(), "{} texels differ, first: {bad:x?}", wa.iter().zip(&wb).filter(|(p, q)| p != q).count());
+        let bad: Vec<_> = wa.iter().zip(&wb).filter(|(p, q)| p != q).collect();
+        assert!(bad.is_empty(), "{} of {} texels differ, first: {:x?}", bad.len(), wa.len(), &bad[..bad.len().min(6)]);
     }
 
     #[test]
