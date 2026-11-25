@@ -541,7 +541,7 @@ impl LodView {
                 (self.seed_key(t, populated, center), t, quick)
             })
             .collect();
-        keyed.sort_by(|a, b| a.0.cmp(&b.0));
+        keyed.sort_by_key(|k| k.0);
         if v22() && !keyed.is_empty() {
             let released = self.rings.released(|n| self.ready_nodes.contains(&n) || (self.answered.contains(&n) && !self.stale_nodes.contains(&n)));
             let ring_of = |t: (u8, i32, i32)| self.rings.ring_of(Node { level: t.0, x: t.1, z: t.2 });

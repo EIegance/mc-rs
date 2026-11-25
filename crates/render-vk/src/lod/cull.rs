@@ -2289,6 +2289,8 @@ mod tests {
         let without: Vec<(u32, i32, i32)> = nodes.iter().copied().filter(|&n| n != (pl, px, pz)).collect();
         for age in (0..=FADE + 20).step_by(10) {
             let mut p = p0.clone();
+            // (the 2026-11-19 hide rule: with it a missing parent does not hold its children back; the new default draws the grandparent instead, a stand-in, never a gap)
+            p.select.hide_coarse = true;
             p.select.now_ms = t0 + age;
             let set = set_born(&without, |l, x, z| if kids.contains(&(l, x, z)) { t0 } else { 0 });
             assert_eq!(p.draw_role(&set, pl, px, pz), None, "the missing stand-in is not drawn");
@@ -2314,6 +2316,7 @@ mod tests {
         let without: Vec<(u32, i32, i32)> = nodes.iter().copied().filter(|&n| n != (pl, px, pz)).collect();
         let set = set_born(&without, |l, x, z| if (l, x, z) == young { 9_900 } else { 0 });
         let mut p = p0;
+        p.select.hide_coarse = true;
         p.select.now_ms = 10_000;
         for &k in &kids {
             let r = p.draw_role(&set, k.0, k.1, k.2).expect("a child draws");
