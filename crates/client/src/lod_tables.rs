@@ -650,7 +650,7 @@ mod tests {
         // both sides: the rails cross the face
         let both = thin_frame(&frame, 6, 10, false, 3);
         assert!(px(&both, 15, 8) && px(&both, 0, 8) && !px(&both, 15, 5));
-        assert_eq!(both.iter().filter(|&&p| p != 0).count(), 4 * 16 + 2 * (12 * 6) - 0, "the post plus the rail rows left of / right of it: 2 rails x 3 rows x 12 columns");
+        assert_eq!(both.iter().filter(|&&p| p != 0).count(), 4 * 16 + 2 * 3 * 12, "the post plus the rail rows left of / right of it: 2 rails x 3 rows x 12 columns");
         // a top: the post's square plus strips 2 wide along the connected sides; north is the top rows
         let top = thin_frame(&frame, 6, 10, true, 1 | 4);
         assert!(px(&top, 2, 7) && px(&top, 7, 2) && px(&top, 8, 8));

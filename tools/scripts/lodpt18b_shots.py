@@ -46,7 +46,7 @@ def main():
         poses[name] = (x, y, z, yaw, pitch)
     extra_env = dict(kv.split("=", 1) for kv in a.env)
     lk.pose = lambda _a, scene: (*poses[scene], {"daytime": a.daytime, "clear": 1}, {})
-    lk.gfx_text = lambda view, lod, n, plants=None: "\n".join(
+    lk.gfx_text = lambda view, lod, n, plants=None, quality=None, lod_distance=None: "\n".join(
         ["renderer=vulkan", f"render_distance={view}", "client_relight=off", "terrain_path=native", "clouds=off"]
         + (["lod=on", "lod_distance=256", f"lod_quality={a.quality}", "lod_plants=on"] if lod else [])
         + (["lod_ring=on", f"lod_ring_chunks={a.ring}"] if lod and a.ring else []) + a.gfx) + "\n"
