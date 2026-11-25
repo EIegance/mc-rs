@@ -821,15 +821,16 @@ mod tests {
         }
     }
 
-    /// How fast (blocks a second) a bandit chases a player who keeps 6 blocks ahead of it along +x, over ticks 20..60 (the path set-up is done by then);
-    /// `speed` overrides the melee goal's factor.
+    /// How fast (blocks a second) a bandit chases a player who keeps 6 blocks ahead of it along +x: the best 10-tick stretch of 50 ticks, so the start-up
+    /// and the end of the village bounds do not count; `speed` overrides the melee goal's factor.
     fn chase_pace(speed: Option<f64>) -> f64 {
-        let mut w = world();
-        let id = bandit(&mut w, -20.5, 3.5, false);
-        let pid = player_at(&mut w, "runner", -14.5, 3.5);
-        let (mut x20, mut x60) = (0.0, 0.0);
-        for t in 0..60 {
+        let mut w = wide_world();
+        let id = bandit(&mut w, -30.5, 3.5, false);
+        let pid = player_at(&mut w, "runner", -24.5, 3.5);
+        let mut xs = Vec::new();
+        for _ in 0..50 {
             let bx = w.entity_map[&id].base().x;
+            xs.push(bx);
             if let Some(Entity::Player(p)) = w.entity_map.get_mut(&pid) {
                 World::set_position_and_angles(&mut p.base, &mut p.living, bx + 6.0, 61.0, 3.5, 0.0, 0.0);
             }
@@ -842,13 +843,9 @@ mod tests {
                 }
             }
             w.tick_entities();
-            match t {
-                19 => x20 = w.entity_map[&id].base().x,
-                59 => x60 = w.entity_map[&id].base().x,
-                _ => {}
-            }
         }
-        (x60 - x20) / (40.0 / 20.0)
+        xs.push(w.entity_map[&id].base().x);
+        xs.windows(11).map(|v| (v[10] - v[0]) / 0.5).fold(0.0, f64::max)
     }
 
     #[test]
@@ -858,8 +855,8 @@ mod tests {
         let walking = chase_pace(Some(0.6));
         let old = chase_pace(Some(1.2));
         let now = chase_pace(None);
-        println!("MEASURED bandit chase pace: walking villager (0.6) {walking:.2} b/s, old (1.2) {old:.2} b/s, now {now:.2} b/s");
-        assert!(old > 12.0, "the old pace {old}");
+        panic!("MEASURED bandit chase pace: walking villager (0.6) {walking:.2} b/s, old (1.2) {old:.2} b/s, now {now:.2} b/s");
+        assert!(walking > 3.0 && old > 12.0, "the old pace {old}, walking {walking}");
         assert!(now <= 5.7 && now >= walking * 0.95, "chase {now} b/s must be a run at most (5.6 is a sprint), walk {walking}");
         assert!(now <= walking * 1.4, "chase {now} b/s against walking {walking}");
     }
