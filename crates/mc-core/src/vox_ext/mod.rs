@@ -198,8 +198,6 @@ pub struct VoxRuntime {
     /// Alpha 5 (A5-0): the meeting area of each village (by village id) and the farmland list of each farmer (by entity id); runtime, never saved.
     pub plazas: std::collections::HashMap<i32, crate::world::vox::plaza::Plaza>,
     pub fields: std::collections::HashMap<u64, crate::world::vox::farm::Fields>,
-    /// H1: the farmland cell a farmer is on its way to (cell -> (farmer entity id, world time the claim ends)); another farmer skips it.
-    pub field_claims: std::collections::HashMap<[i32; 3], (u64, i64)>,
     /// H3: a guard's chase of its target (guard entity id -> (target entity id, the closest it got, the world time it last got closer)): a chase that stalls
     /// for `STALL_TICKS` is a target out of reach on foot (`world/vox/archers.rs`).
     pub bow_stall: std::collections::HashMap<u64, (u64, f64, i64)>,

@@ -267,8 +267,8 @@ fn vox_h1_two_farmers_never_claim_the_same_cell() {
     // the claim table is sampled: a farmer holds at most one claim at a time, and both farmers got work
     for i in 0..30 {
         run(&mut w, 4000 + i * 50, 50);
-        let claims = &w.vox.as_ref().unwrap().rt.field_claims;
-        assert!(claims.values().filter(|(o, _)| *o == a).count() <= 1 && claims.values().filter(|(o, _)| *o == b).count() <= 1, "{claims:?}");
+        let claims = &w.vox.as_ref().unwrap().rt.places.slots;
+        assert!(claims.held_by(a, super::super::places::Kind::Field).len() <= 1 && claims.held_by(b, super::super::places::Kind::Field).len() <= 1, "{:?}", claims.map);
     }
     assert!(count(&w, a, 296) > 0 && count(&w, b, 296) > 0, "both farmers harvested");
     assert_eq!(stalks(&mut w), 15, "every stalk replanted");
@@ -356,7 +356,7 @@ fn run_field(w: &mut World, id: u64, ticks: i64) -> FieldRun {
             }
             (seen, last_at, r.last) = (now, k, k);
         }
-        let mine = w.vox.as_ref().unwrap().rt.field_claims.iter().find(|(_, (o, _))| *o == id).map(|(c, _)| *c);
+        let mine = w.vox.as_ref().unwrap().rt.places.slots.held_by(id, super::super::places::Kind::Field).first().copied();
         if mine.is_some() && mine != claim {
             r.claims += 1;
         }
@@ -445,8 +445,8 @@ fn voxlife_a_cell_behind_walls_is_given_up_fast_and_the_rest_of_the_field_goes_o
     }
     let at = done_at.expect("the open stalk is harvested");
     assert!(at <= 600, "the open stalk is not held up by the walled-in one ({at} ticks)");
-    let claims = &w.vox.as_ref().unwrap().rt.field_claims;
-    assert!(claims.values().filter(|(o, _)| *o == id).count() <= 1, "{claims:?}");
+    let claims = &w.vox.as_ref().unwrap().rt.places.slots;
+    assert!(claims.held_by(id, super::super::places::Kind::Field).len() <= 1, "{:?}", claims.map);
 }
 
 /// Playtest review (MED): a field behind a wall with one gap far off needs a detour (the straight-line distance grows for a while). The farmer walks round

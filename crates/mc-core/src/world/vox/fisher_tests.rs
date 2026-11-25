@@ -267,6 +267,27 @@ fn vox_fisher_two_fishermen_take_two_spots() {
     assert!(sa.is_some() && sb.is_some() && sa != sb, "{sa:?} {sb:?}");
 }
 
+/// VOX places P5: the spot a fisherman uses is its `Shore` place in the table of the places, and it keeps it while the goal is stopped (as `cur` did).
+#[test]
+fn vox_fisher_places_p5_the_spot_in_use_is_a_shore_place() {
+    use super::super::places::Kind;
+    let mut w = flat(cfg0());
+    pond(&mut w);
+    let a = fisher(&mut w, 1, 2.5, 1.5, vec![]);
+    let b = fisher(&mut w, 1, 2.5, -0.5, vec![]);
+    run(&mut w, 2000, 400);
+    let rt = &w.vox.as_ref().unwrap().rt;
+    let stand = |id: u64| rt.fishing.get(&id).and_then(|f| f.cur.and_then(|i| f.spots.get(i))).map(|s| s.stand);
+    for id in [a, b] {
+        assert_eq!(rt.places.slots.held_by(id, Kind::Shore), vec![stand(id).expect("a spot")], "the spot in use is the held place");
+    }
+    // (a fisherman that has no list any more holds no spot)
+    w.vox.as_mut().unwrap().rt.fishing.remove(&a);
+    w.place_slot_release(a, Kind::Shore);
+    assert!(w.vox.as_ref().unwrap().rt.places.slots.held_by(a, Kind::Shore).is_empty());
+    assert_eq!(w.vox.as_ref().unwrap().rt.places.slots.held_by(b, Kind::Shore).len(), 1);
+}
+
 #[test]
 fn vox_fisher_a_full_pocket_drops_the_catch_at_its_feet() {
     let mut w = flat(cfg0());
