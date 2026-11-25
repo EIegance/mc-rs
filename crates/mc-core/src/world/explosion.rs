@@ -715,6 +715,11 @@ impl World {
         }
     }
 
+    /// RAGDOLL V2: the players and mobs whose box meets `b` (a body's walkers), from the section lists instead of a scan of every entity.
+    pub fn ragdoll_walkers_in_box(&self, except: u64, b: &Aabb) -> Vec<u64> {
+        self.entities_in_box_of(Some(except), b, section_class::PLAYER | section_class::MOB)
+    }
+
     /// `World.getEntities(except, box)`: every entity whose box meets it, chunk by chunk over the loaded chunks within
     /// 2 blocks, section by section (`WorldChunk.getEntities`' clamping), in list order.
     pub(super) fn entities_in_box(&self, except: Option<u64>, b: &Aabb) -> Vec<u64> {

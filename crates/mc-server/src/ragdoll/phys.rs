@@ -337,6 +337,14 @@ impl Body {
         let axis = Vector::Y.cross(d);
         let m = rb.mass();
         rb.apply_torque_impulse(axis * m * 0.02, true);
+        // (a hit that reverses a sliding body is a push, not a slam: impact counts speed lost to blocks only)
+        self.last_vel_h = self.torso_vel_h();
+    }
+
+    /// The torso's horizontal speed (blocks per tick).
+    fn torso_vel_h(&self) -> f64 {
+        let l = self.world.bodies[self.parts[self.root()]].linvel();
+        ((l.x as f64).powi(2) + (l.z as f64).powi(2)).sqrt() / 20.0
     }
 
     /// A push of the part nearest to `at` (a walking mob or player bumping it), `dv` blocks per tick.
@@ -353,6 +361,7 @@ impl Body {
         let rb = self.world.bodies.get_mut(self.parts[best.1]).expect("a part");
         let m = rb.mass();
         rb.apply_impulse(v3(dv) * 20.0 * m, true);
+        self.last_vel_h = self.torso_vel_h();
     }
 
     /// The block colliders around the body, rebuilt when the set of boxes changed (the body moved on, a block changed). True when rebuilt.
@@ -453,6 +462,8 @@ impl Body {
         }
         self.refresh_blocks(env);
         let in_water = self.liquids(env);
+        // (liquid drag slows a fast body hard: that is not a slam either)
+        let in_liquid = self.in_liquid.iter().any(|l| *l != Liquid::None);
         let before: Vec<Pose> = self.parts.iter().map(|h| *self.world.bodies[*h].position()).collect();
         let was_clear = !self.torso_in_block();
         for _ in 0..SUBSTEPS {
@@ -483,10 +494,9 @@ impl Body {
             return TickOut { broken: true, ..TickOut::default() };
         }
         let t = self.torso();
-        let rb = &self.world.bodies[self.parts[self.root()]];
-        let vel_h = ((rb.linvel().x as f64).powi(2) + (rb.linvel().z as f64).powi(2)).sqrt() / 20.0;
+        let vel_h = self.torso_vel_h();
         let lost = self.last_vel_h - vel_h;
-        let impact = if lost > IMPACT_SPEED { lost } else { 0.0 };
+        let impact = if lost > IMPACT_SPEED && !in_liquid { lost } else { 0.0 };
         let out = TickOut { dy: t[1] - self.last_torso[1], supported: self.supported(), in_water, impact, settled: self.settled(), broken: false };
         self.last_torso = t;
         self.last_vel_h = vel_h;
@@ -511,8 +521,8 @@ impl Body {
 
 /// Where a player stands up from a body whose lowest point is `feet`: the first spot from the feet up (quarter blocks, 2 blocks at most) where the
 /// player's box is free, climbing only while nothing starts above the feet in the column (a ceiling stops it: never onto a roof); else a
-/// half-block step aside; else the feet themselves (vanilla's push-out and suffocation do the rest).
-pub fn stand_spot(feet: [f64; 3], boxes: &mut dyn FnMut(&Aabb) -> Vec<Aabb>) -> [f64; 3] {
+/// half-block step aside; else None (the torso fits gaps a standing player cannot use: the caller puts the player at a spot it knew was free).
+pub fn stand_spot(feet: [f64; 3], boxes: &mut dyn FnMut(&Aabb) -> Vec<Aabb>) -> Option<[f64; 3]> {
     let col = |dx: f64, dz: f64, y0: f64, y1: f64| Aabb::new(feet[0] + dx - 0.3, y0, feet[2] + dz - 0.3, feet[0] + dx + 0.3, y1, feet[2] + dz + 0.3);
     for k in 0..=8 {
         let y = feet[1] + k as f64 * 0.25;
@@ -520,15 +530,15 @@ pub fn stand_spot(feet: [f64; 3], boxes: &mut dyn FnMut(&Aabb) -> Vec<Aabb>) -> 
             break;
         }
         if boxes(&col(0.0, 0.0, y + 0.01, y + 1.8)).is_empty() {
-            return [feet[0], y, feet[2]];
+            return Some([feet[0], y, feet[2]]);
         }
     }
     for (dx, dz) in [(0.5, 0.0), (-0.5, 0.0), (0.0, 0.5), (0.0, -0.5)] {
         if boxes(&col(dx, dz, feet[1] + 0.01, feet[1] + 1.8)).is_empty() {
-            return [feet[0] + dx, feet[1], feet[2] + dz];
+            return Some([feet[0] + dx, feet[1], feet[2] + dz]);
         }
     }
-    feet
+    None
 }
 
 #[cfg(test)]
