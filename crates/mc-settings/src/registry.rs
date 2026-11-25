@@ -416,18 +416,19 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_CLOUD_HEIGHT"])
         .hint("The cloud layer's height in blocks, 128 being vanilla's; raise it above the mountains of a tall world.")
         .at(U::Graphics, "Sky and Clouds").cost(C::NoCost),
-    // FADE-IN (Vulkan only): the fade lives in the native terrain shader
-    // (user 2026-11-25: ONE Fade In switch for real chunks and distant terrain, default on; it replaces `lod_fade`, and the one-time migration turns either old key on into on)
+    // FADE-IN (Vulkan only): the LOD birth fade (user 2026-11-25, verbatim: "the dithering should be exclusively for LOD terrian not native terrain"):
+    // the switch never touches real chunks; it replaces `lod_fade` (the one-time migration turns either old key on into on)
     tog("chunk_fade_in", Details, "Fade In", "on", Live)
         .vk()
         .env(&["MC_GFX_CHUNK_FADE_IN"])
-        .hint("New terrain, near and distant, fades in from see-through to solid instead of popping in; a changed block never fades again.")
+        .hint("Distant terrain fades in instead of popping in. Nearby chunks always appear at once.")
         .at(U::Graphics, "Details").cost(C::LowCost),
+    // (no longer used since 2026-11-25: it timed the real-chunk fade; the file key still parses)
     choice("chunk_fade_time", Details, "Fade Time", CHUNK_FADE_TIMES, "0.6", Live)
         .vk()
-        .needs("chunk_fade_in")
+        .shown(Shown::FileOnly)
         .env(&["MC_GFX_CHUNK_FADE_TIME"])
-        .hint("Seconds a new section takes to fade in.")
+        .hint("Unused: nearby chunks never fade in.")
         .at(U::Graphics, "Details").cost(C::NoCost),
     // DEEP-EXPOSED-VIEW: the client tells the server (a 2-byte message on MCRS|Proto2) and draws what comes
     tog("deep_view", Details, "Deep View", "on", Live)
