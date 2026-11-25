@@ -133,6 +133,9 @@ pub struct SectionMesh {
     /// LK-5: the occupancy of the section and its one-voxel apron (see [`occupancy`]), for the renderer's ambient occlusion. The client's mesh job fills it for the
     /// levels that draw it ([`AO_MAX_LEVEL`]); `None` = no occlusion data (an empty section, nothing opaque in reach, or a level beyond).
     pub occupancy: Option<Box<[u32; OCC_WORDS]>>,
+    /// V2-5: the light of the section and its one-voxel apron (see [`light_plane`]), for the renderer's per-vertex smooth light. The client's mesh job fills it for the levels
+    /// that smooth their light ([`SMOOTH_LIGHT_MAX_LEVEL`]); `None` = the faces keep the quad's light.
+    pub light: Option<Box<[u8; LIGHT_CELLS]>>,
 }
 
 /// LK-5: the finest levels (0..=this) whose sections get occupancy data: beyond them one voxel is 8+ blocks and the corner rule would darken whole hills.
@@ -209,6 +212,67 @@ pub fn occupancy(s: &Section, n: &Neighbors<'_>, table: &ClassTable) -> Option<B
         }
     }
     any.then_some(out)
+}
+
+/// V2-5: cells of the light plane (the occupancy's cube, one byte a cell).
+pub const LIGHT_CELLS: usize = OCC_DIM * OCC_DIM * OCC_DIM;
+/// V2-5: words of the light plane in the renderer's side data (four cells a word, cell `occ_index` at byte `i & 3` of word `i >> 2`).
+pub const LIGHT_WORDS: usize = LIGHT_CELLS.div_ceil(4);
+/// V2-5: a light-plane cell that is not a light: a cell that blocks light, or one in a section the mesher does not have (a diagonal one, an absent one). Vanilla's smooth
+/// lighting (and [`smooth_light`]) reads such a cell as the cell in front of the face; so does the shader. A real light of 0xFF (sky 15 and block 15 at once, a lit lava
+/// cell) is stored as 0xFE.
+pub const LIGHT_UNKNOWN: u8 = 0xFF;
+
+/// V2-5 (shading bricks, the near levels): the light (sky << 4 | block) of every cell of the section and its one-voxel apron, [`LIGHT_UNKNOWN`] where there is none to
+/// read (see there). With it the fragment shader lights a face the way the real chunks do, per vertex and interpolated over the voxel face ([`plane_face_light`] is the CPU
+/// mirror), where the mesher's quad carries one value for the face's middle. `None` when no cell has a light.
+pub fn light_plane(s: &Section, n: &Neighbors<'_>, table: &ClassTable) -> Option<Box<[u8; LIGHT_CELLS]>> {
+    let mut out = Box::new([LIGHT_UNKNOWN; LIGHT_CELLS]);
+    let mut any = false;
+    let dim = SECTION_DIM as i32;
+    for y in -1..=dim {
+        for z in -1..=dim {
+            for x in -1..=dim {
+                if let Some(v) = crate::morph::get_ext(s, n, x, y, z) {
+                    if !table.is_opaque(v) {
+                        out[occ_index(x, y, z)] = voxel::light(v).min(LIGHT_UNKNOWN - 1);
+                        any = true;
+                    }
+                }
+            }
+        }
+    }
+    any.then_some(out)
+}
+
+/// V2-5: the CPU mirror of the shader's per-vertex smooth light: `(sky, block)` (0..15, fractional) at `(fu, fv)` (0..1 along the face's two axes, [`face_axes`]) of the face
+/// of the voxel `p`, from the light plane: each corner of the face is the mean of the four cells of the layer in front of it (the cell in front, the two beside the corner, the
+/// diagonal one; a cell that is not a light counts as the cell in front, so does the diagonal one when both beside it are not), the face interpolates its corners
+/// bilinearly (vanilla's `renderStandardBlockWithAmbientOcclusion`). `None` when the cell in front is not a light.
+pub fn plane_face_light(plane: &[u8; LIGHT_CELLS], p: [usize; 3], face: u8, fu: f32, fv: f32) -> Option<(f32, f32)> {
+    let (au, av, an) = face_axes(face);
+    let mut f = [p[0] as i32, p[1] as i32, p[2] as i32];
+    f[an] += if face_positive(face) { 1 } else { -1 };
+    let cell = |du: i32, dv: i32| {
+        let mut q = f;
+        q[au] += du;
+        q[av] += dv;
+        plane[occ_index(q[0], q[1], q[2])]
+    };
+    let front = cell(0, 0);
+    if front == LIGHT_UNKNOWN {
+        return None;
+    }
+    let or_front = |l: u8| if l == LIGHT_UNKNOWN { front } else { l };
+    let corner = |su: i32, sv: i32| -> (f32, f32) {
+        let (a, b, d) = (cell(su, 0), cell(0, sv), cell(su, sv));
+        let d = if (a == LIGHT_UNKNOWN && b == LIGHT_UNKNOWN) || d == LIGHT_UNKNOWN { front } else { d };
+        let ls = [front, or_front(a), or_front(b), d];
+        (ls.iter().map(|&l| (l >> 4) as f32).sum::<f32>() / 4.0, ls.iter().map(|&l| (l & 15) as f32).sum::<f32>() / 4.0)
+    };
+    let (c00, c10, c01, c11) = (corner(-1, -1), corner(1, -1), corner(-1, 1), corner(1, 1));
+    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    Some((mix(mix(c00.0, c10.0, fu), mix(c01.0, c11.0, fu), fv), mix(mix(c00.1, c10.1, fu), mix(c01.1, c11.1, fu), fv)))
 }
 
 /// LK-4: the biome of every column of a section whose highest block lies in it (the column's top: a block with air above it, inside the section or in
@@ -1460,6 +1524,84 @@ mod tests {
         }
         assert!(checked > 5000, "{checked} faces");
         assert!(differs > checked / 2, "the smoothing changes most faces of a random field: {differs} of {checked}");
+    }
+
+    /// V2-5: the light plane's CPU mirror of the shader: the middle of every face is the value the mesher's [`smooth_light`] bakes (the mean of the four corners), a corner
+    /// is vanilla's corner rule, and the face is the bilinear mix of its corners.
+    #[test]
+    fn the_light_plane_gives_the_faces_their_vanilla_corners_and_the_baked_middle() {
+        let blocks = |x: usize, y: usize, z: usize| hash3(x, y, z, 1).is_multiple_of(5);
+        let s = section(|x, y, z| {
+            let l = (hash3(x, y, z, 2) % 16) as u8;
+            // (block light 0..14: a cell of sky 15 and block 15 is kept apart from the marker as 0xFE, see `LIGHT_UNKNOWN`)
+            let b = (hash3(x, y, z, 3) % 15) as u8;
+            if blocks(x, y, z) { v(STONE) } else { voxel::pack(0, 0, l << 4 | b) }
+        });
+        let t = table();
+        let plane = light_plane(&s, &Neighbors::default(), &t).expect("a plane");
+        let (mut checked, mut varies) = (0, 0);
+        for x in 2..30usize {
+            for y in 2..30usize {
+                for z in 2..30usize {
+                    if !blocks(x, y, z) {
+                        continue;
+                    }
+                    for face in 0..6u8 {
+                        let (_, _, an) = face_axes(face);
+                        let mut q = [x, y, z];
+                        q[an] = (q[an] as i32 + if face_positive(face) { 1 } else { -1 }) as usize;
+                        let front = s.get(q[0], q[1], q[2]);
+                        if t.is_opaque(front) {
+                            assert_eq!(plane_face_light(&plane, [x, y, z], face, 0.5, 0.5), None, "a face with a blocked front has no field");
+                            continue;
+                        }
+                        let (sky, blk) = plane_face_light(&plane, [x, y, z], face, 0.5, 0.5).unwrap();
+                        let want = vanilla_face_light(&s, face, [x as i32, y as i32, z as i32]);
+                        assert_eq!(((sky + 0.5).floor() as u8) << 4 | (blk + 0.5).floor() as u8, want, "face {face} of ({x},{y},{z})");
+                        // (the middle is the mean of the four corners, each corner a vanilla value, the edges of the face between)
+                        let c = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(u, w)| plane_face_light(&plane, [x, y, z], face, u, w).unwrap());
+                        assert!((c.iter().map(|c| c.0).sum::<f32>() / 4.0 - sky).abs() < 1e-4 && (c.iter().map(|c| c.1).sum::<f32>() / 4.0 - blk).abs() < 1e-4);
+                        let (es, _) = plane_face_light(&plane, [x, y, z], face, 0.5, 0.0).unwrap();
+                        assert!((es - (c[0].0 + c[1].0) / 2.0).abs() < 1e-4, "the edge is the mean of its two corners");
+                        varies += usize::from((c[0].0 - c[3].0).abs() > 0.5);
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 5000, "{checked} faces");
+        assert!(varies > checked / 4, "the corners of a random field differ: {varies} of {checked}");
+    }
+
+    #[test]
+    fn the_light_plane_marks_what_is_no_light_and_reads_the_face_neighbours() {
+        let t = table();
+        // flat ground at y < 8, light sky 15 above; the section beside it (+X) is darker
+        let ground = |x: usize, y: usize, z: usize| if y < 8 { v(STONE) } else { voxel::pack(0, 0, (15 - (x / 16) as u8) << 4 | (z % 3) as u8) };
+        let s = section(ground);
+        let east = section(|_, y, _| if y < 8 { v(STONE) } else { voxel::pack(0, 0, 0x20) });
+        let mut sides = [None; 6];
+        sides[FACE_EAST as usize] = Some(&east);
+        let plane = light_plane(&s, &Neighbors { sides }, &t).unwrap();
+        assert_eq!(plane[occ_index(3, 2, 3)], LIGHT_UNKNOWN, "stone is no light");
+        assert_eq!(plane[occ_index(3, 9, 3)], voxel::light(s.get(3, 9, 3)));
+        assert_eq!(plane[occ_index(32, 9, 3)], 0x20, "the +X apron reads the neighbour");
+        assert_eq!(plane[occ_index(-1, 9, 3)], LIGHT_UNKNOWN, "an absent neighbour");
+        assert_eq!(plane[occ_index(32, 32, 3)], LIGHT_UNKNOWN, "an edge cell lies in a section the mesher does not have");
+        assert_eq!(plane[occ_index(0, 32, 0)], LIGHT_UNKNOWN);
+        // (a real light of 0xFF is kept apart from the marker)
+        let bright = section(|_, y, _| if y < 8 { v(STONE) } else { voxel::pack(0, 0, 0xFF) });
+        let p = light_plane(&bright, &Neighbors::default(), &t).unwrap();
+        assert_eq!(p[occ_index(5, 9, 5)], 0xFE);
+        // a section of rock only has no plane
+        assert!(light_plane(&section(|_, _, _| v(STONE)), &Neighbors::default(), &t).is_none());
+        // the top face of ground at the section's east edge interpolates toward the darker neighbour
+        let mut sides = [None; 6];
+        sides[FACE_EAST as usize] = Some(&east);
+        let plane = light_plane(&s, &Neighbors { sides }, &t).unwrap();
+        let (a, _) = plane_face_light(&plane, [31, 7, 5], FACE_UP, 0.0, 0.5).unwrap();
+        let (b, _) = plane_face_light(&plane, [31, 7, 5], FACE_UP, 1.0, 0.5).unwrap();
+        assert!(a > b, "sky {a} at the west edge, {b} at the east edge");
     }
 
     #[test]

@@ -641,6 +641,14 @@ mod tests {
         assert!(s.contains("let i = u32((c.x + 1) + OCC_EDGE * ((c.z + 1) + OCC_EDGE * (c.y + 1)));"));
         assert_eq!(mc_lod::mesh::occ_index(0, 0, 0), 1 + 34 + 34 * 34);
         assert_eq!(mc_lod::mesh::occ_index(32, 32, 32), 34 * 34 * 34 - 1);
+        // V2-5: the light plane follows the occupancy; its cell index is the occupancy's, four cells to a word
+        assert!(s.contains(&format!("const LIGHT_BASE: u32 = {}u;", crate::lod::SIDE_SECTION_WORDS)));
+        assert!(s.contains(&format!("const LIGHT_NONE: u32 = {}u;", mc_lod::mesh::LIGHT_UNKNOWN)));
+        assert!(s.contains("return (side[base + LIGHT_BASE + (i >> 2u)] >> ((i & 3u) * 8u)) & 255u;"));
+        assert!(s.contains("(side[in.side_off] & 2u) == 0u"));
+        assert_eq!(crate::lod::SIDE_FLAG_LIGHT, 2);
+        assert_eq!(mc_lod::mesh::LIGHT_CELLS % 4, 0, "whole words");
+        assert_eq!(crate::lod::SIDE_LIGHT_SECTION_WORDS, crate::lod::SIDE_SECTION_WORDS + (mc_lod::mesh::LIGHT_CELLS / 4) as u32);
     }
 
     #[test]
