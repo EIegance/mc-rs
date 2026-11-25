@@ -13,4 +13,4 @@ pub mod features;
 pub mod ids;
 pub mod stamp;
 
-pub use features::{Backports, Feature};
+pub use features::{mounts_used, with_mounts_used, Backports, Feature, MOUNTS_USED_BIT};

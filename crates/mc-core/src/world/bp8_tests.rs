@@ -32,7 +32,7 @@ fn lake(b: Backports) -> (World, PlayerEntity) {
     w.spawn_animals = true;
     w.do_mob_spawning = false;
     w.spawn_point = (8, 63, 8);
-    let mut p = w.new_server_player("t", (8, 64, 8), 0, 0);
+    let mut p = w.new_server_player("t", (8, 63, 8), 0, 0);
     World::set_position_and_angles(&mut p.base, &mut p.living, 8.5, 64.0, 8.5, 0.0, 0.0);
     p.base.on_ground = true;
     p.spawn_protection_ticks = 0;
@@ -546,4 +546,37 @@ fn the_clients_prediction_and_the_servers_boat_agree_over_a_scripted_drive() {
         assert!(((s.base.yaw - cb.base.yaw) as f64).abs() < 1e-3, "tick {t}: yaw {} vs {}", s.base.yaw, cb.base.yaw);
     }
     assert!(worst < 1e-3, "the client's boat strays {worst} from the server's");
+}
+
+/// A driven boat (the server never moves it while its client reports) over `block` (a plate on a stone block, a cactus on sand): the box is where
+/// the client put it. Returns the world and the boat.
+fn driven_over(block: i32, floor: i32) -> (World, u64) {
+    let (mut w, p) = lake(modern());
+    w.set_block_with_metadata(8, 62, 8, floor, 0, 3);
+    w.set_block_with_metadata(8, 63, 8, block, 0, 3);
+    let b = boat_at(&mut w, 8.5, 63.6, 8.5);
+    // (the hull's bottom 0.1 over the cell's floor, whatever the boat's y offset is)
+    let y = 63.1 + (boat(&w, b).base.y - boat(&w, b).base.shape.min_y);
+    let pid = drive(&mut w, p, b, 0.0, 0.98);
+    assert!(w.boat_accept_drive(pid, DriveMove { x: 8.5, y, z: 8.5, yaw: 0.0, velocity: (0.0, 0.0, 0.0), on_ground: false }));
+    (w, b)
+}
+
+#[test]
+fn a_driven_boat_presses_a_wooden_pressure_plate() {
+    let (mut w, b) = driven_over(72, 1);
+    assert_eq!(w.get_block_metadata(8, 63, 8), 0);
+    tick(&mut w, b, 1);
+    assert!(boat(&w, b).bp_drive == crate::bp_ext::boats::DRIVE_GRACE - 1, "the client still steers it");
+    assert_eq!(w.get_block(8, 63, 8), 72);
+    assert_eq!(w.get_block_metadata(8, 63, 8), 1, "the plate is down");
+}
+
+#[test]
+fn a_driven_boat_is_hurt_by_a_cactus() {
+    let (mut w, b) = driven_over(81, 12);
+    assert_eq!(w.get_block(8, 63, 8), 81);
+    assert_eq!(boat(&w, b).damage, 0.0);
+    tick(&mut w, b, 1);
+    assert!(boat(&w, b).damage > 0.0, "{}", boat(&w, b).damage);
 }

@@ -832,4 +832,24 @@ mod tests {
         m.retain(|k, _| k.starts_with("glass") && k != "glass_pane_top");
         assert_eq!(m, [(ctm::variant_name("glass", ctm::UP | ctm::DOWN), 16)].into_iter().collect());
     }
+
+    /// The highest y of the vertices of the button (`id` 143) of metadata `meta`, with the backports `b` and the world's mounts flag.
+    fn button_top(meta: i32, b: mc_backports::Backports, mounts: bool) -> f64 {
+        let w = world_of(&[((0, 0, 0), 143, meta)]);
+        let q = mc_core::bp_ext::render::scoped_mounts_used(mounts, || quads_of(&w, 143, b));
+        q.iter().flat_map(|q| q.iter().map(|v| v[1])).fold(f64::MIN, f64::max)
+    }
+
+    #[test]
+    fn a_floor_button_of_a_world_that_had_one_stays_flat_with_the_switch_off() {
+        let none = mc_backports::Backports::none();
+        let on = none.with(mc_backports::Feature::FloorButtons, true);
+        // metadata 5: a button on the floor, 0.125 high; with no floor buttons in the world and the switch off it is 1.6.4's default box (0.625 high)
+        assert!((button_top(5, on, false) - 0.125).abs() < 1e-6);
+        assert!((button_top(5, none, true) - 0.125).abs() < 1e-6, "the world has floor buttons: drawn flat, switch off");
+        assert!((button_top(5, none, false) - 0.625).abs() < 1e-6, "no floor buttons in the world: 1.6.4's");
+        // a ceiling button (metadata 7) hangs from the top; a wall button (1) does not care
+        assert!((button_top(7, none, true) - 1.0).abs() < 1e-6);
+        assert!((button_top(1, none, true) - 0.625).abs() < 1e-6 && (button_top(1, none, false) - 0.625).abs() < 1e-6);
+    }
 }

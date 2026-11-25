@@ -134,8 +134,16 @@ impl World {
     pub(super) fn boat_modern_tick(&mut self, b: &mut BoatEntity) {
         b.bp_credit = (b.bp_credit + boats::MOVE_REFILL).min(boats::MOVE_CREDIT_CAP);
         if b.bp_drive > 0 {
-            // the driver's client moves the boat (`MCRS|Vehicle`); the server only keeps up the rest of it
+            // the driver's client moves the boat (`MCRS|Vehicle`); the server only keeps up the rest of it. The block collisions of
+            // `Entity.move` (tripwires, wooden plates, cactus, fire, portals) still run from where the client put it: no move, so no
+            // fight with its prediction
             b.bp_drive -= 1;
+            b.base.in_water = b.in_water;
+            let in_water = b.base.in_water;
+            let (ops, fizz) = self.move_tail(&mut b.base, in_water, 0);
+            if self.boat_move_after(b, ops, fizz) {
+                return;
+            }
         } else {
             // a player at the helm steers by its input fields; a mob aboard does not
             let input = match self.rider_info(b.base.rider) {

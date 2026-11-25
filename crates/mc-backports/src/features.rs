@@ -129,6 +129,24 @@ pub const MASTER_SERVER_KEY: &str = "bp-master";
 /// The version of the `MCRS|Ext` message that carries the flags: `[2][u32 flags]` (the wire change itself comes with the first feature that needs it).
 pub const EXT_VERSION: u8 = 2;
 
+/// A bit of the `MCRS|Ext` v2 flags that is no feature: the world has had a floor / ceiling button or lever placed on a post
+/// ([`mounts_used`]), so its buttons of metadata 0 and 5-7 are flat plates on a client whatever `bp_floor_buttons` says.
+pub const MOUNTS_USED_BIT: u8 = 26;
+
+/// `flags` with the mounts-used bit set when `used`.
+pub fn with_mounts_used(flags: u32, used: bool) -> u32 {
+    if used {
+        flags | (1 << MOUNTS_USED_BIT)
+    } else {
+        flags
+    }
+}
+
+/// Whether the announced flags say the world has floor buttons ([`with_mounts_used`]).
+pub fn mounts_used(flags: u32) -> bool {
+    flags & (1 << MOUNTS_USED_BIT) != 0
+}
+
 impl Feature {
     /// Every feature, in the table's order.
     pub const ALL: [Feature; 45] = {

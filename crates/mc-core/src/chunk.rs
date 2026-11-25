@@ -502,6 +502,9 @@ pub struct Chunk {
     /// Not vanilla (`bp_dust_dots`): the redstone dust cells the player switched to a cross, as `y << 8 | local z << 4 | local x` (y signed). A cell
     /// is only a cross while a dust is there (`Chunk::cross_cells` drops the rest when saving). Saved as `MCRS.Cross` when not empty.
     pub dust_cross: Vec<i32>,
+    /// Not vanilla (`bp_jukebox_automation`): the jukeboxes of this chunk whose song is running, as (`y << 8 | local z << 4 | local x`, the world time it
+    /// ends at). The world rebuilds its `jukebox_play` from it when the chunk loads. Saved as `MCRS.Jukebox` (`{V: 1, Songs: [{P, End}]}`) when not empty.
+    pub jukebox_songs: Vec<(i32, i64)>,
     /// Not vanilla (HZ-1, the client's mesh-ahead check): the revision of this column in the world's chunk map. `ChunkLookup` gives a chunk a
     /// number nobody else has when it enters the map and bumps it on every `get_mut` (the only way to write a chunk in the map), so two
     /// reads of one chunk that show the same revision saw the same blocks, metadata, light, height map and biomes. Not saved, not compared.
@@ -520,6 +523,8 @@ pub use mc_worldgen_config::GenStamp;
 
 /// `MCRS.Cross` (`bp_dust_dots`): an int array of [`Chunk::dust_cross`] cells.
 const DUST_CROSS_KEY: &str = "MCRS.Cross";
+/// `MCRS.Jukebox` (`bp_jukebox_automation`): `{V: 1, Songs: [{P: <packed cell>, End: <world time>}]}` of [`Chunk::jukebox_songs`].
+const JUKEBOX_KEY: &str = "MCRS.Jukebox";
 
 /// `MCRS.Gaps` / `MCRS.LowestHeight`: the light-gap flags (a byte array of 256) and `lowestHeight` of a chunk of a freshly created
 /// single-player world. The create path generates the world in memory, saves it and the integrated server loads the folder; a
@@ -666,6 +671,7 @@ impl Chunk {
             ext: None,
             biome3d: None,
             dust_cross: Vec::new(),
+            jukebox_songs: Vec::new(),
             rev: 0,
             dirty: true,
             last_save_had_entities: false,
@@ -795,6 +801,41 @@ impl Chunk {
             }
             _ => false,
         }
+    }
+
+    /// `bp_jukebox_automation`: the song of the jukebox at local (x, z) and world y runs until `end` (None: it stopped); whether the set changed.
+    pub fn set_jukebox_song(&mut self, x: i32, y: i32, z: i32, end: Option<i64>) -> bool {
+        let k = Self::cross_key(x, y, z);
+        let at = self.jukebox_songs.iter().position(|&(c, _)| c == k);
+        match (at, end) {
+            (None, Some(e)) => self.jukebox_songs.push((k, e)),
+            (Some(i), Some(e)) if self.jukebox_songs[i].1 != e => self.jukebox_songs[i].1 = e,
+            (Some(i), None) => {
+                self.jukebox_songs.remove(i);
+            }
+            _ => return false,
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// The songs [`Chunk::jukebox_songs`] keeps as (local x, y, local z, end time).
+    pub fn jukebox_song_cells(&self) -> Vec<(i32, i32, i32, i64)> {
+        self.jukebox_songs.iter().map(|&(k, e)| (k & 15, k >> 8, (k >> 4) & 15, e)).collect()
+    }
+
+    /// The songs saved: only where a jukebox still is.
+    fn jukebox_songs_saved(&self) -> NbtList {
+        let mut l = NbtList::new();
+        for &(k, end) in &self.jukebox_songs {
+            if self.get_block(k & 15, k >> 8, (k >> 4) & 15) == 84 {
+                let mut c = NbtCompound::new();
+                c.put("P", Nbt::Int(k));
+                c.put("End", Nbt::Long(end));
+                l.add(Nbt::Compound(c));
+            }
+        }
+        l
     }
 
     /// The cross cells as (local x, y, local z).
@@ -1207,6 +1248,13 @@ impl Chunk {
         let cross = self.cross_cells();
         if !cross.is_empty() {
             nbt.put(DUST_CROSS_KEY, Nbt::IntArray(cross));
+        }
+        let songs = self.jukebox_songs_saved();
+        if !songs.elements.is_empty() {
+            let mut j = NbtCompound::new();
+            j.put("V", Nbt::Int(1));
+            j.put("Songs", Nbt::List(songs));
+            nbt.put(JUKEBOX_KEY, Nbt::Compound(j));
         }
         // No entities yet (loading refuses chunks that have them). Block entities in the map's order.
         nbt.put_key(crate::nbt_key!("Entities"), Nbt::List(NbtList::new()));
@@ -1989,6 +2037,18 @@ fn create_from_nbt(nbt: &mut NbtCompound, has_sky_light: bool, ticks: &mut Vec<S
     }
     if let Some(Nbt::IntArray(v)) = nbt.get(DUST_CROSS_KEY) {
         c.dust_cross = v.clone();
+    }
+    // (a record of a version this game does not know reads as no songs)
+    if let Some(j) = nbt.get_compound(JUKEBOX_KEY).filter(|j| j.get_int("V") == Some(1)) {
+        if let Some(l) = j.get_list("Songs") {
+            for e in &l.elements {
+                if let Nbt::Compound(s) = e {
+                    if let (Some(p), Some(end)) = (s.get_int("P"), s.get_long("End")) {
+                        c.jukebox_songs.push((p, end));
+                    }
+                }
+            }
+        }
     }
     // (a chunk written by `write_nbt_first_session`: the flags and the height the generator left)
     if let Some(Nbt::ByteArray(v)) = nbt.get(GAPS_KEY) {
