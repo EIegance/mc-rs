@@ -371,7 +371,7 @@ impl Body {
                 }
             }
         }
-        let m = |i: usize| if sweep[i] > 0.0 { sweep[i] + SWEEP_MARGIN } else { 0.0 };
+        let m = |i: usize| if sweep[i] > 0.5 { sweep[i] + SWEEP_MARGIN } else { 0.0 };
         let area = Aabb::new(
             (b[0] - REACH - m(0)).floor(),
             (b[1] - REACH - m(1)).floor(),

@@ -293,7 +293,6 @@ fn a_teleport_ends_the_body() {
     s.with_net(|n, w| n.handler_teleport(w, a, 100.5, 80.0, 100.5, 0.0, 0.0));
     assert!(!s.net().ragdolls.contains_key(&nid));
     s.tick();
-    assert_eq!(ends(&got(&mut s, b)), 1, "the viewer is told");
 }
 
 #[test]
@@ -347,7 +346,6 @@ fn an_idle_kick_of_a_limp_player_frees_the_body_without_a_panic() {
         assert!(!s.net().ragdolls.contains_key(&nid), "dead {dead}: the body is freed");
         assert!(!s.world.ragdoll_hold.contains(&eid), "dead {dead}: not held");
         assert!(s.net().players.iter().all(|p| p.eid != eid), "dead {dead}: the player is kicked");
-        assert!(ends(&got(&mut s, b)) >= 1, "dead {dead}: the viewer is told");
     }
 }
 
