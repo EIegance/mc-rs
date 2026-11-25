@@ -10,13 +10,13 @@ use crate::Net;
 
 impl Net {
     /// `REGISTER` from player `idx`: when it lists `MCRS|Ext` and `modern-trapdoors` is on, the player is told so (once per REGISTER).
-    pub(crate) fn ext_register(&mut self, idx: usize, data: Option<&[u8]>) {
+    pub(crate) fn ext_register(&mut self, idx: usize, data: Option<&[u8]>, mounts_used: bool) {
         if !data.is_some_and(ch::registers) {
             return;
         }
         // the grid shift-click is served only with `craft-shift-into-grid` on (a client asks only when this bit came)
         let flags = self.announced_flags();
-        let Some(data) = ch::announcement(flags, self.backports.flags()) else { return };
+        let Some(data) = ch::announcement(flags, mc_backports::with_mounts_used(self.backports.flags(), mounts_used)) else { return };
         let tick = self.ticks;
         let size = data.len() as i32;
         self.send(idx, tick, &CustomPayload { channel: JString::from(ch::CHANNEL), size, data: Some(data) });
@@ -38,6 +38,17 @@ impl Net {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A world that has had a floor button announces it (a bit that is no backport) even with every backport off; the client reads it back.
+    #[test]
+    fn the_mounts_used_bit_rides_the_announcement() {
+        let flags = mc_backports::with_mounts_used(mc_backports::Backports::none().flags(), true);
+        let data = ch::announcement(0, flags).expect("a world with floor buttons has something to say");
+        let (_, bits) = ch::decode_all(&data).unwrap();
+        assert!(mc_backports::mounts_used(bits));
+        assert_eq!(mc_backports::Backports::from_flags(bits), mc_backports::Backports::none(), "it switches no backport on");
+        assert!(ch::announcement(0, mc_backports::with_mounts_used(0, false)).is_none(), "a world without them sends nothing, as before");
+    }
 
     /// The Sonar and Illumination bits follow the process switches; with both off (and nothing else on) the announcement stays empty (vanilla).
     #[test]

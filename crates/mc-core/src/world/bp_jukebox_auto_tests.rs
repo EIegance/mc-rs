@@ -281,3 +281,73 @@ fn a_player_taking_the_disc_out_stops_the_song_and_the_power() {
     assert!(w.jukebox_insert(1, 64, 1, &ItemStack::new(2257, 1, 0)));
     assert!(powered_beside(&mut w));
 }
+
+/// The world of `w`'s chunk (0, 0) saved and loaded again into a new world with the backports `b` and the same clock.
+fn reloaded(w: &World, b: Backports) -> World {
+    let level = w.chunk(0, 0).unwrap().write_nbt(w.time, true, &[]);
+    let chunk = crate::chunk::Chunk::load_level(level, 0, 0, true, &mut Vec::new()).expect("a valid chunk").expect("a chunk");
+    let mut n = World::new(true);
+    n.empty_for_missing = true;
+    n.backports = b;
+    n.time = w.time;
+    n.insert_chunk(chunk);
+    n
+}
+
+#[test]
+fn a_song_that_was_running_survives_a_save_and_a_restart() {
+    let mut w = world(on());
+    hopper(&mut w, 1, 63, 1, 0);
+    assert!(w.jukebox_insert(1, 64, 1, &disc(1)));
+    steps(&mut w, 30);
+    let mut n = reloaded(&w, on());
+    assert!(n.jukebox_is_playing(1, 64, 1), "the song goes on after the reload");
+    assert!(powered_beside(&mut n), "its redstone signal is still there");
+    n.hopper_update_enabled(1, 63, 1);
+    steps(&mut n, 5);
+    assert!(record(&mut n).is_some(), "the hopper below cannot pull the disc of a playing jukebox");
+    assert!(contents(&mut n, (1, 63, 1)).is_empty());
+    // it ends when it would have: the same tick as in the world that was never saved
+    steps(&mut n, song(1) - 36);
+    assert!(n.jukebox_is_playing(1, 64, 1));
+    step(&mut n);
+    assert!(!n.jukebox_is_playing(1, 64, 1));
+    assert!(!powered_beside(&mut n));
+}
+
+#[test]
+fn a_finished_stopped_or_unknown_song_is_not_saved_and_an_old_chunk_has_none() {
+    // finished: the entry went with the song
+    let mut w = world(on());
+    assert!(w.jukebox_insert(1, 64, 1, &disc(1)));
+    steps(&mut w, song(1));
+    assert!(!w.chunk(0, 0).unwrap().write_nbt(w.time, true, &[]).contains("MCRS.Jukebox"));
+    // stopped by the player
+    let mut w = world(on());
+    assert!(w.jukebox_insert(1, 64, 1, &disc(1)));
+    assert!(w.chunk(0, 0).unwrap().write_nbt(w.time, true, &[]).contains("MCRS.Jukebox"));
+    assert!(w.jukebox_use(1, 64, 1));
+    assert!(!w.chunk(0, 0).unwrap().write_nbt(w.time, true, &[]).contains("MCRS.Jukebox"));
+    // a chunk saved without the tag (before this) loads with the jukebox quiet, the disc in it
+    let mut w = world(on());
+    assert!(w.jukebox_insert(1, 64, 1, &disc(1)));
+    w.chunk_mut(0, 0).unwrap().jukebox_songs.clear();
+    let mut n = reloaded(&w, on());
+    assert!(!n.jukebox_is_playing(1, 64, 1) && n.jukebox_play.is_empty());
+    assert!(record(&mut n).is_some());
+    // a version this game does not know reads as no songs
+    let mut w = world(on());
+    assert!(w.jukebox_insert(1, 64, 1, &disc(1)));
+    let mut level = w.chunk(0, 0).unwrap().write_nbt(w.time, true, &[]);
+    level.get_compound_mut("MCRS.Jukebox").unwrap().put("V", crate::nbt::Nbt::Int(2));
+    let chunk = crate::chunk::Chunk::load_level(level, 0, 0, true, &mut Vec::new()).unwrap().unwrap();
+    assert!(chunk.jukebox_songs.is_empty());
+}
+
+#[test]
+fn with_the_switch_off_a_reload_plays_nothing() {
+    let mut w = world(on());
+    assert!(w.jukebox_insert(1, 64, 1, &disc(1)));
+    let n = reloaded(&w, Backports::none());
+    assert!(n.jukebox_play.is_empty() && !n.jukebox_is_playing(1, 64, 1));
+}

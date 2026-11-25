@@ -12,7 +12,13 @@ static BITS: AtomicU64 = AtomicU64::new(0);
 /// the first chunks of a join; the sections meshed before it were drawn with the switches of no server).
 static GENERATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// The world has floor / ceiling buttons ([`mc_backports::mounts_used`]): they stay flat plates with `bp_floor_buttons` off.
+static MOUNTS_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 thread_local! {
+    /// A test's own [`mounts_used`] for its thread.
+    static SCOPED_MOUNTS: Cell<Option<bool>> = const { Cell::new(None) };
+
     /// A test's own set for its thread (the tests of one process run in parallel and must not see each other's).
     static SCOPED: Cell<Option<u64>> = const { Cell::new(None) };
 }
@@ -22,6 +28,26 @@ pub fn set(b: Backports) {
     if BITS.swap(b.bits(), Ordering::Relaxed) != b.bits() {
         GENERATION.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+/// Sets whether the world has floor buttons (the server's announcement); a change makes the client mesh again.
+pub fn set_mounts_used(used: bool) {
+    if MOUNTS_USED.swap(used, Ordering::Relaxed) != used {
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Whether floor and ceiling buttons are drawn flat: `bp_floor_buttons` is on, or the world has had one placed (it keeps working with the switch off).
+pub fn floor_buttons_kept() -> bool {
+    is(Feature::FloorButtons) || SCOPED_MOUNTS.with(Cell::get).unwrap_or_else(|| MOUNTS_USED.load(Ordering::Relaxed))
+}
+
+/// Runs `f` with `used` as this thread's [`floor_buttons_kept`] mounts flag (tests).
+pub fn scoped_mounts_used<R>(used: bool, f: impl FnOnce() -> R) -> R {
+    let old = SCOPED_MOUNTS.with(|s| s.replace(Some(used)));
+    let r = f();
+    SCOPED_MOUNTS.with(|s| s.set(old));
+    r
 }
 
 /// How many times [`set`] changed the process-wide set.

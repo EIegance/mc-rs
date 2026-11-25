@@ -3,7 +3,8 @@
 //! - The world keeps `jukebox_play`: the jukeboxes whose song is running, with the world time it ends at (`song_ticks`: the track's length plus 20 ticks).
 //!   A disc that goes in (a player, a dispenser, a hopper, a dropper: all through [`World::jukebox_insert`]) starts it; the song's end, ejecting the disc
 //!   and breaking the jukebox stop it. Each start and stop tells the six neighbours (the redstone around, the hoppers: a hopper next to a powered
-//!   block is locked) and nothing is saved: a world that is loaded again has finished songs (the disc stays in the jukebox).
+//!   block is locked). The end time is saved with the chunk (`MCRS.Jukebox`, [`crate::chunk::Chunk::jukebox_songs`]) and the world rebuilds
+//!   `jukebox_play` from it when the chunk loads, so a song that was running survives a save and a restart (an old chunk has none: no song).
 //! - While it plays the jukebox gives a weak signal 15 to the blocks around it ([`World::get_signal`] answers it though the jukebox is a solid block);
 //!   its comparator output is unchanged. The metadata (1 with a disc) is what observers see: it changes on insert and on eject, not when the song ends.
 //! - As an inventory for hoppers and droppers (`hoppers.rs`): one slot; a disc goes in only when it is empty, one comes out only when it is not playing.
@@ -34,14 +35,44 @@ impl World {
         if ticks == 0 {
             return;
         }
-        self.jukebox_play.insert((x, y, z), self.time + ticks);
+        let end = self.time + ticks;
+        self.jukebox_play.insert((x, y, z), end);
+        self.jukebox_save_song(x, y, z, Some(end));
         self.update_neighbors(x, y, z, 84);
     }
 
     /// The disc left or the jukebox went: the song stops (the neighbours hear of it when it was running).
     pub(super) fn jukebox_stop_song(&mut self, x: i32, y: i32, z: i32) {
-        if self.jukebox_play.remove(&(x, y, z)).is_some() && self.get_block(x, y, z) == 84 {
-            self.update_neighbors(x, y, z, 84);
+        if self.jukebox_play.remove(&(x, y, z)).is_some() {
+            self.jukebox_save_song(x, y, z, None);
+            if self.get_block(x, y, z) == 84 {
+                self.update_neighbors(x, y, z, 84);
+            }
+        }
+    }
+
+    /// Keeps the end time of the song at the cell in its chunk (None: forgets it), for the save.
+    fn jukebox_save_song(&mut self, x: i32, y: i32, z: i32, end: Option<i64>) {
+        if end.is_none() && self.chunk(x >> 4, z >> 4).is_none_or(|c| c.jukebox_songs.is_empty()) {
+            return;
+        }
+        if let Some(c) = self.chunk_mut(x >> 4, z >> 4) {
+            c.set_jukebox_song(x & 15, y, z & 15, end);
+        }
+    }
+
+    /// A chunk joined the world (`insert_chunk`): the songs it saved run again, to the end time they had.
+    pub(super) fn jukebox_chunk_loaded(&mut self, cx: i32, cz: i32) {
+        if !self.jukebox_auto_on() {
+            return;
+        }
+        let Some(c) = self.chunk(cx, cz) else { return };
+        if c.jukebox_songs.is_empty() {
+            return;
+        }
+        let songs = c.jukebox_song_cells();
+        for (lx, y, lz, end) in songs {
+            self.jukebox_play.insert((cx * 16 + lx, y, cz * 16 + lz), end);
         }
     }
 
@@ -54,6 +85,7 @@ impl World {
         let over: Vec<(i32, i32, i32)> = self.jukebox_play.iter().filter(|(_, &end)| now >= end).map(|(&p, _)| p).collect();
         for (x, y, z) in over {
             self.jukebox_play.remove(&(x, y, z));
+            self.jukebox_save_song(x, y, z, None);
             // (an unloaded chunk reads as air: nobody to tell)
             if self.is_chunk_loaded_at(x >> 4, z >> 4) && self.get_block(x, y, z) == 84 {
                 self.update_neighbors(x, y, z, 84);
