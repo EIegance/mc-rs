@@ -1458,7 +1458,9 @@ impl Net {
     /// `AlphaWorldStorage.savePlayerData(player)`: players/NAME.dat (gzip; via .dat.tmp).
     pub fn save_player(&mut self, world: &World, eid: u64, name: &str) {
         let Some(Entity::Player(p)) = world.entity_map.get(&eid) else { return };
-        let mut nbt = mc_core::entity_nbt::write_player(p);
+        // (RAGDOLL V2: a limp player is saved standing where a player fits, never at the body's lowest point)
+        let saved = self.ragdoll_saved(p);
+        let mut nbt = mc_core::entity_nbt::write_player(saved.as_ref().unwrap_or(p));
         self.spectator_kept_nbt(name, p.game_mode, &mut nbt);
         // Entity.writeNbtWithoutId, last: the vehicle's compound
         // (`vehicle.writeNbt(riding)` is false for a vehicle that was removed: the rider still points at it until its next tick

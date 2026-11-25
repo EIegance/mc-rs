@@ -217,12 +217,12 @@ fn the_get_up_never_goes_through_a_ceiling() {
     // a 1-high gap (y 64) under a 1-thick ceiling (y 65), open above it: the player is not put on the roof
     let mut gap = blocks_of(|_, y, _| y < 64 || y == 65);
     let s = stand_spot([0.5, 64.0, 0.5], &mut gap);
-    assert_eq!(s, [0.5, 64.0, 0.5], "stays at the feet (vanilla's push-out does the rest)");
+    assert_eq!(s, None, "no spot: a standing player does not fit (never put into the gap)");
     // open floor: stands at the feet
     let mut open = blocks_of(|_, y, _| y < 64);
-    assert_eq!(stand_spot([0.5, 64.0, 0.5], &mut open), [0.5, 64.0, 0.5]);
+    assert_eq!(stand_spot([0.5, 64.0, 0.5], &mut open), Some([0.5, 64.0, 0.5]));
     // the lowest point a little in the floor block: up onto it
-    let s = stand_spot([0.5, 63.9, 0.5], &mut open);
+    let s = stand_spot([0.5, 63.9, 0.5], &mut open).expect("a spot");
     assert!((s[1] - 64.15).abs() < 1e-9, "{s:?}");
 }
 
