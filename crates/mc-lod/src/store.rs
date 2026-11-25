@@ -77,6 +77,8 @@ struct Inner {
     epoch_clock: u64,
     /// Regions whose compaction runs now (outside the lock): one at a time each.
     compacting: HashSet<RegionId>,
+    /// Region files appended to since the last [`LodStore::sync_all`].
+    dirty: HashSet<RegionId>,
 }
 
 /// What the tick threads touch: never held across I/O (see the module docs).
@@ -100,6 +102,8 @@ pub struct LodStore {
     inner: Mutex<Inner>,
     small: Mutex<Small>,
     root: PathBuf,
+    /// Files made durable by [`LodStore::sync_all`] so far.
+    synced: std::sync::atomic::AtomicU64,
 }
 
 /// A compaction planned under the lock: the live records as they were, in file order.
@@ -185,6 +189,8 @@ fn compact_copy(job: &CompactJob, tmp: &Path) -> io::Result<(File, HashMap<u64, 
         pos += REC_HEADER + e.len as u64;
     }
     let file = w.into_inner().map_err(|e| e.into_error())?;
+    // (the copy is durable before the rename makes it the file: a crash must not leave a short file in place of a long one)
+    file.sync_data()?;
     Ok((file, index, pos))
 }
 
@@ -251,7 +257,7 @@ impl Inner {
     }
 
     /// Installs an index scanned outside the lock (the caller checked that the file did not change meanwhile). False for a file that is not ours (deleted).
-    fn install_scan(&mut self, id: RegionId, sc: Scan) -> io::Result<bool> {
+    fn install_scan(&mut self, id: RegionId, sc: Scan, small: &Mutex<Small>) -> io::Result<bool> {
         let Scan { file, index, file_len, pos, magic_ok } = sc;
         if !magic_ok {
             // not ours / empty file: a cache, start over
@@ -260,10 +266,12 @@ impl Inner {
             if let Some(f) = self.files.remove(&id) {
                 self.total -= f.len;
             }
+            note_lost(small, id);
             return Ok(false);
         }
         if pos < file_len {
             file.set_len(pos)?;
+            note_lost(small, id);
             if let Some(f) = self.files.get_mut(&id) {
                 self.total = self.total - f.len + pos;
                 f.len = pos;
@@ -296,6 +304,7 @@ impl Inner {
         let epoch = self.next_epoch();
         let used = self.clock;
         self.files.insert(id, FileInfo { len: MAGIC.len() as u64, used, epoch, ver: 0 });
+        self.dirty.insert(id);
         self.total += MAGIC.len() as u64;
         self.open_clock += 1;
         let last = self.open_clock;
@@ -309,6 +318,7 @@ impl Inner {
         r.file.write_all(rec)?;
         let at = r.len;
         r.len += rec.len() as u64;
+        self.dirty.insert(id);
         if let Some(f) = self.files.get_mut(&id) {
             self.total += rec.len() as u64;
             f.len = r.len;
@@ -416,19 +426,30 @@ impl Inner {
                 self.total -= f.len;
             }
             sm.evicted_files += 1;
-            sm.evicted_ids.push(id);
-            sm.evicted_view.push(id);
-            if sm.evicted_view.len() > EVICTED_VIEW_CAP {
-                let cut = sm.evicted_view.len() / 2;
-                sm.evicted_view.drain(..cut);
-            }
-            if sm.evicted_ids.len() > EVICTED_VIEW_CAP {
-                let cut = sm.evicted_ids.len() / 2;
-                sm.evicted_ids.drain(..cut);
-            }
+            push_evicted(&mut sm, id);
         }
         doomed
     }
+}
+
+/// Puts a region on both eviction feeds (each cut to its newest half past [`EVICTED_VIEW_CAP`]).
+fn push_evicted(sm: &mut Small, id: RegionId) {
+    sm.evicted_ids.push(id);
+    sm.evicted_view.push(id);
+    if sm.evicted_view.len() > EVICTED_VIEW_CAP {
+        let cut = sm.evicted_view.len() / 2;
+        sm.evicted_view.drain(..cut);
+    }
+    if sm.evicted_ids.len() > EVICTED_VIEW_CAP {
+        let cut = sm.evicted_ids.len() / 2;
+        sm.evicted_ids.drain(..cut);
+    }
+}
+
+/// A region file that came back damaged (a torn tail cut off, or not ours and dropped): its sections are gone like an evicted file's, so it is reported on the
+/// same feeds (the ingest forgets that its save region was imported, the view asks for the nodes again). Not counted as a budget eviction.
+fn note_lost(small: &Mutex<Small>, id: RegionId) {
+    push_evicted(&mut small.lock().unwrap_or_else(|e| e.into_inner()), id);
 }
 
 fn delete_all(paths: Vec<PathBuf>) {
@@ -463,7 +484,7 @@ impl LodStore {
             }
         }
         found.sort_by_key(|(_, _, t)| *t);
-        let mut inner = Inner { root: root.to_path_buf(), regions: HashMap::new(), files: HashMap::new(), total: 0, budget: budget_bytes, clock: 0, open_clock: 0, max_open: MAX_OPEN_REGIONS, epoch_clock: 0, compacting: HashSet::new() };
+        let mut inner = Inner { root: root.to_path_buf(), regions: HashMap::new(), files: HashMap::new(), total: 0, budget: budget_bytes, clock: 0, open_clock: 0, max_open: MAX_OPEN_REGIONS, epoch_clock: 0, compacting: HashSet::new(), dirty: HashSet::new() };
         for (id, len, _) in found {
             inner.clock += 1;
             inner.total += len;
@@ -472,7 +493,7 @@ impl LodStore {
         }
         let small = Mutex::new(Small::default());
         delete_all(inner.enforce_budget(&small, None));
-        Ok(LodStore { inner: Mutex::new(inner), small, root: root.to_path_buf() })
+        Ok(LodStore { inner: Mutex::new(inner), small, root: root.to_path_buf(), synced: std::sync::atomic::AtomicU64::new(0) })
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -506,7 +527,7 @@ impl LodStore {
                 Some(_) => {}
             }
             let sc = scanned?;
-            return Ok(if g.install_scan(id, sc)? { Some(g) } else { None });
+            return Ok(if g.install_scan(id, sc, &self.small)? { Some(g) } else { None });
         }
     }
 
@@ -769,12 +790,37 @@ impl LodStore {
 
     /// Makes what was appended since the last call durable. Returns the number of files synced.
     pub fn sync_all(&self) -> io::Result<usize> {
-        Ok(0)
+        let mut files: Vec<File> = Vec::new();
+        {
+            let mut g = self.lock();
+            let ids: Vec<RegionId> = g.dirty.drain().collect();
+            for id in ids {
+                let f = match g.regions.get(&id) {
+                    Some(r) => r.file.try_clone(),
+                    None => OpenOptions::new().write(true).open(g.path(id)),
+                };
+                match f {
+                    Ok(f) => files.push(f),
+                    // (deleted by the budget or replaced meanwhile: nothing to make durable)
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        g.dirty.insert(id);
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        let n = files.len();
+        for f in files {
+            f.sync_data()?;
+        }
+        self.synced.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+        Ok(n)
     }
 
     /// Files synced by [`LodStore::sync_all`] so far.
     pub fn synced_files(&self) -> u64 {
-        0
+        self.synced.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Every region file that exists.

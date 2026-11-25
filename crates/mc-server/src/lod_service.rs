@@ -62,8 +62,10 @@ pub const REFRESH_TICKS: i32 = 600;
 const DIRTY_TICKS: i32 = 40;
 /// The import reaches this far (chunks) past the farthest LOD distance a client may ask for.
 const IMPORT_MARGIN: i32 = 8;
-/// A player moved this far (chunks) from where the import was planned: plan it again.
-const REPLAN_CHUNKS: i32 = 24;
+/// A player moved this far (chunks) from where the import was planned: plan it again. Not past [`IMPORT_MARGIN`]: the plan reaches that far past the farthest
+/// LOD distance, and a player closer than this to the planned centre sees no region the plan left out (audit S1: a hole at the rim until the next replan). A replan
+/// is cheap (a listing and the state file on the import thread; the region under way finishes: audit S6).
+const REPLAN_CHUNKS: i32 = IMPORT_MARGIN;
 /// The store's byte budget.
 const STORE_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
 /// The store format: a different one empties `<world>/lod/`.
@@ -402,6 +404,13 @@ struct DimInfo {
     listing: Option<std::sync::mpsc::Receiver<Vec<RegionFileInfo>>>,
 }
 
+impl DimInfo {
+    /// The last import plan reaches region (rx, rz) (no plan yet: every region counts as reached).
+    fn in_plan(&self, rx: i32, rz: i32) -> bool {
+        self.planned.is_empty() || self.planned.iter().any(|&c| region_distance(rx, rz, c) <= self.radius)
+    }
+}
+
 pub(crate) struct LodService {
     ingest: LodIngest,
     uid: u64,
@@ -470,11 +479,17 @@ impl LodService {
 
     /// The region files under node `(level, x, z)` are all imported (or there is nothing to import).
     fn node_ready(&self, dim: i8, node: Node) -> bool {
+        let Some(info) = self.dims.get(&dim) else { return true };
+        // (the folder was not listed yet: which regions exist is not known)
+        if !info.listed {
+            return false;
+        }
         if self.ingest.import_idle() {
             return true;
         }
-        let Some(info) = self.dims.get(&dim) else { return true };
-        regions_ready(node, |rx, rz| info.file_set.contains(&(rx, rz)), |rx, rz| self.ingest.region_ready(dim, rx, rz))
+        // (a region the import plan does not reach is not going to be imported, so it is not waited for: the node is answered as it is, and a `Dirty` follows when a
+        // later plan imports it)
+        regions_ready(node, |rx, rz| info.file_set.contains(&(rx, rz)) && info.in_plan(rx, rz), |rx, rz| self.ingest.region_ready(dim, rx, rz))
     }
 
     /// Once a server tick (the first player's): positions, import plans, refresh, the changed sections, the finished reads.
@@ -504,11 +519,37 @@ impl LodService {
                 continue;
             }
             let info = self.dims.get_mut(&dim).expect("listed");
-            if tick - info.files_tick >= 100 || info.files.is_empty() {
-                info.files = list_regions(&info.region_dir);
-                info.file_set = info.files.iter().map(|f| (f.rx, f.rz)).collect();
-                info.files_tick = tick;
+            // (audit S5: the folder is read on a thread, never by the tick; the listing is taken when it is there)
+            let got = info.listing.as_ref().map(|rx| rx.try_recv());
+            if let Some(got) = got {
+                match got {
+                    Ok(files) => {
+                        info.file_set = files.iter().map(|f| (f.rx, f.rz)).collect();
+                        info.files = files;
+                        info.listed = true;
+                        info.listing = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => info.listing = None,
+                }
             }
+            if info.listing.is_none() && (tick - info.files_tick >= 100 || !info.listed) {
+                info.files_tick = tick;
+                let dir = info.region_dir.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                match std::thread::Builder::new().name("lod-list".into()).spawn(move || {
+                    let _ = tx.send(list_regions(&dir));
+                }) {
+                    Ok(_) => info.listing = Some(rx),
+                    // (no thread: read it here, as before)
+                    Err(_) => {
+                        info.files = list_regions(&info.region_dir);
+                        info.file_set = info.files.iter().map(|f| (f.rx, f.rz)).collect();
+                        info.listed = true;
+                    }
+                }
+            }
+            info.radius = radius;
             let moved = centers.iter().any(|c| !info.planned.iter().any(|p| (p.0 - c.0).abs().max((p.1 - c.1).abs()) < REPLAN_CHUNKS));
             if moved {
                 info.planned = centers.clone();
@@ -521,7 +562,7 @@ impl LodService {
                     more: centers[1..].to_vec(),
                     track_saves: true,
                 });
-            } else if tick - info.refresh_tick >= REFRESH_TICKS && self.ingest.import_idle() {
+            } else if info.listed && tick - info.refresh_tick >= REFRESH_TICKS && self.ingest.import_idle() {
                 info.refresh_tick = tick;
                 let near: Vec<&RegionFileInfo> = info.files.iter().filter(|f| centers.iter().any(|&c| region_distance(f.rx, f.rz, c) <= radius)).collect();
                 if near.iter().any(|f| !self.ingest.region_ready(dim, f.rx, f.rz)) {
@@ -618,7 +659,7 @@ impl Net {
 
     /// The service has no read queued or finished waiting and its import is idle (tests).
     pub fn lod_idle(&self) -> bool {
-        self.lod_svc.as_ref().is_none_or(|s| s.ingest.import_idle() && s.ingest.busy() == 0 && s.pool.pending() == 0 && s.done.is_empty())
+        self.lod_opening.is_none() && self.lod_svc.as_ref().is_none_or(|s| s.ingest.import_idle() && s.ingest.busy() == 0 && s.pool.pending() == 0 && s.done.is_empty())
     }
 
     /// One line for the console (`MC_TICKSTAT`, the measurements): what the service sent and what building the store cost.
@@ -749,8 +790,30 @@ impl Net {
         let link_id = u64::from(self.players[idx].conn);
         let center = ((x.floor() as i32) >> 4, (z.floor() as i32) >> 4);
         if self.lod_svc.is_none() {
-            let world_dir = if world.dimension == 0 { storage.dir.clone() } else { storage.dir.parent().map(Path::to_path_buf).unwrap_or_else(|| storage.dir.clone()) };
-            match LodService::open(&world_dir) {
+            // (audit S5: the store is opened on a thread of its own: an old one is deleted there (GBs), a big one is scanned; the Hello is answered when it is open)
+            use std::sync::mpsc::TryRecvError;
+            let opened = match self.lod_opening.as_ref().map(|rx| rx.try_recv()) {
+                None => {
+                    let world_dir = if world.dimension == 0 { storage.dir.clone() } else { storage.dir.parent().map(Path::to_path_buf).unwrap_or_else(|| storage.dir.clone()) };
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let dir = world_dir.clone();
+                    match std::thread::Builder::new().name("lod-svc-open".into()).spawn(move || {
+                        let _ = tx.send(LodService::open(&dir));
+                    }) {
+                        Ok(_) => {
+                            self.lod_opening = Some(rx);
+                            return;
+                        }
+                        // (no thread: here, as before)
+                        Err(_) => LodService::open(&world_dir),
+                    }
+                }
+                Some(Err(TryRecvError::Empty)) => return,
+                Some(Err(TryRecvError::Disconnected)) => Err(std::io::Error::other("the opening thread ended")),
+                Some(Ok(r)) => r,
+            };
+            self.lod_opening = None;
+            match opened {
                 Ok(s) => self.lod_svc = Some(s),
                 Err(e) => {
                     crate::slog!("[lod] the world's LOD store could not be opened: {e}");
@@ -984,6 +1047,7 @@ mod tests {
 
     /// Audit S1: a player who moved less than `REPLAN_CHUNKS` from the planned centre sees nothing past the plan's radius.
     #[test]
+    #[allow(clippy::assertions_on_constants)]
     fn the_replan_distance_is_inside_the_import_margin() {
         assert!(REPLAN_CHUNKS <= IMPORT_MARGIN, "a player {REPLAN_CHUNKS} chunks from the plan's centre would see regions the plan did not import");
     }
@@ -1003,6 +1067,7 @@ mod tests {
         let mut tick = 1;
         let t0 = Instant::now();
         while svc.dims[&0].files.len() < 2 && t0.elapsed() < std::time::Duration::from_secs(20) {
+            svc.seen.insert(1, (0, (0, 0), tick));
             svc.housekeeping(tick, 6, 12, false);
             tick += 1;
             std::thread::sleep(std::time::Duration::from_millis(2));
@@ -1014,6 +1079,7 @@ mod tests {
         let t0 = Instant::now();
         while svc.dims[&0].files.len() < 3 && t0.elapsed() < std::time::Duration::from_secs(20) {
             tick += 1;
+            svc.seen.insert(1, (0, (0, 0), tick + 100));
             svc.housekeeping(tick + 100, 6, 12, false);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }

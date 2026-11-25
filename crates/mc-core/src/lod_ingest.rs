@@ -104,6 +104,8 @@ struct Core {
     live: Mutex<HashSet<(i32, i32)>>,
     stats: Counters,
     epoch: AtomicU64,
+    /// Set when the ingest is dropped: the import stops inside its region (a new plan lets the region under way finish: audit S6).
+    closing: AtomicBool,
     last_error: Mutex<Option<String>>,
     /// Names of the threads that did any work (tests: nothing ran on the caller's thread).
     workers: Mutex<BTreeSet<String>>,
@@ -220,12 +222,13 @@ impl Core {
         }
     }
 
-    fn commit(&self, cols: &[ChunkColumn]) {
+    /// Writes the columns' level-0 sections. False when the store refused them (a full disk): the caller must not count what it read as imported.
+    fn commit(&self, cols: &[ChunkColumn]) -> bool {
         let _g = lock(&self.commit);
         #[cfg(test)]
         if self.fail_commits.load(Ordering::Relaxed) {
             self.fail("commit", &"injected");
-            return;
+            return false;
         }
         match lod_vox::commit_l0(&self.store, cols, lod_vox::class_table()) {
             Ok(c) => {
@@ -241,8 +244,12 @@ impl Core {
                 p.first.get_or_insert(now);
                 p.last = now;
                 p.keys.extend(c.l0);
+                true
             }
-            Err(e) => self.fail("commit", &e),
+            Err(e) => {
+                self.fail("commit", &e);
+                false
+            }
         }
     }
 
@@ -251,10 +258,10 @@ impl Core {
         !p.keys.is_empty() && (p.last.elapsed() >= IDLE_FLUSH || p.first.is_some_and(|f| f.elapsed() >= MAX_LAG) || p.keys.len() >= BIG_BATCH)
     }
 
-    /// Rebuilds the mips above the pending level-0 sections (`force`: whatever the timers say).
-    fn flush_pyramid(&self, force: bool) {
+    /// Rebuilds the mips above the pending level-0 sections (`force`: whatever the timers say). False when the rebuild failed (the keys stay queued).
+    fn flush_pyramid(&self, force: bool) -> bool {
         if !force && !self.pyramid_due() {
-            return;
+            return true;
         }
         // (the lock first, then the keys: a flush that finds the keys gone must find their mips built. Taking the keys first let a forced flush of the
         // import return at once while the live worker, which had the keys, still waited for the lock: the region was marked ready before its mips existed)
@@ -265,7 +272,7 @@ impl Core {
             std::mem::take(&mut p.keys).into_iter().collect()
         };
         if keys.is_empty() {
-            return;
+            return true;
         }
         let t0 = Instant::now();
         let r = update_pyramid_reach(&self.store, &keys, lod_vox::class_table(), self.top_level);
@@ -278,11 +285,13 @@ impl Core {
                 for (k, faces) in touched {
                     *ch.entry(k).or_insert(0) |= faces;
                 }
+                true
             }
             Err(e) => {
                 self.fail("mips", &e);
                 // (try again with the next batch)
                 lock(&self.pyr).keys.extend(keys);
+                false
             }
         }
     }
@@ -716,6 +725,7 @@ impl LodIngest {
             live: Mutex::new(HashSet::new()),
             stats: Counters::default(),
             epoch: AtomicU64::new(1),
+            closing: AtomicBool::new(false),
             last_error: Mutex::new(None),
             workers: Mutex::new(BTreeSet::new()),
             paused: AtomicBool::new(false),
@@ -977,8 +987,9 @@ impl LodIngest {
 
 impl Drop for LodIngest {
     fn drop(&mut self) {
-        // cancel the import (it checks the epoch for every chunk); the live snapshots already handed over are short jobs and are finished, so a
+        // cancel the import (it checks the epoch for every region and `closing` for every chunk); the live snapshots already handed over are short jobs and are finished, so a
         // world left right after a build keeps it; then keep the mips current
+        self.core.closing.store(true, Ordering::Release);
         self.core.epoch.fetch_add(1, Ordering::AcqRel);
         self.import.cancel_queued();
         let t0 = Instant::now();
@@ -1014,6 +1025,12 @@ impl ImportState {
         let mut rows: Vec<_> = self.0.iter().collect();
         rows.sort();
         let text: String = rows.iter().map(|((rx, rz), (len, mt))| format!("{rx} {rz} {len} {mt}\n")).collect();
+        // (a file written whole under another name and renamed: a crash leaves the old state or the new one, never half a file)
+        let tmp = path.with_extension("txt.tmp");
+        if std::fs::write(&tmp, &text).is_ok() && std::fs::rename(&tmp, path).is_ok() {
+            return;
+        }
+        let _ = std::fs::remove_file(&tmp);
         let _ = std::fs::write(path, text);
     }
 }
@@ -1079,38 +1096,77 @@ fn run_import(core: &Arc<Core>, my: u64, plan: &ImportPlan, session: &Mutex<Hash
         .collect();
     todo.sort_by_key(|r| (plan_distance(r.rx, r.rz, plan), r.rx, r.rz));
     for r in todo {
-        if core.epoch.load(Ordering::Acquire) != my || core.purge_gen.load(Ordering::Acquire) != gen {
+        if core.closing.load(Ordering::Acquire) || core.epoch.load(Ordering::Acquire) != my || core.purge_gen.load(Ordering::Acquire) != gen {
             return;
         }
-        if import_region(core, my, plan, r.rx, r.rz) {
-            core.stats.imported_regions.fetch_add(1, Ordering::Relaxed);
-            core.flush_pyramid(true);
-            if core.purge_gen.load(Ordering::Acquire) != gen {
+        match import_region(core, plan, r.rx, r.rz) {
+            RegionRead::Done => {
+                // (audit S3 S4: a region counts as imported only when its sections and mips are in the store and on disk; else it is read again by the next
+                // plan or refresh)
+                let mips = core.flush_pyramid(true);
+                let synced = mips
+                    && match core.store.sync_all() {
+                        Ok(_) => true,
+                        Err(e) => {
+                            core.fail("sync", &e);
+                            false
+                        }
+                    };
+                if !synced {
+                    forget_chunk_times(core, plan.dim, r.rx, r.rz);
+                    return;
+                }
+                core.stats.imported_regions.fetch_add(1, Ordering::Relaxed);
+                if core.purge_gen.load(Ordering::Acquire) != gen {
+                    return;
+                }
+                lock(session).insert((plan.dim, r.rx, r.rz));
+                core.record_imported(plan.dim, r.rx, r.rz, (r.len, r.mtime));
+                if plan.track_saves {
+                    lock(&core.ready).insert((plan.dim, r.rx, r.rz));
+                    lock(&core.region_seen).insert((plan.dim, r.rx, r.rz), (r.len, r.mtime));
+                }
+            }
+            RegionRead::Failed => {
+                // the store refused sections (a full disk): the region is neither ready nor recorded; the level-0 sections that did go in get their mips,
+                // and the next plan or refresh tries again (the rest would fail the same way now)
+                core.flush_pyramid(true);
+                forget_chunk_times(core, plan.dim, r.rx, r.rz);
                 return;
             }
-            lock(session).insert((plan.dim, r.rx, r.rz));
-            core.record_imported(plan.dim, r.rx, r.rz, (r.len, r.mtime));
-            if plan.track_saves {
-                lock(&core.ready).insert((plan.dim, r.rx, r.rz));
-                lock(&core.region_seen).insert((plan.dim, r.rx, r.rz), (r.len, r.mtime));
+            RegionRead::Cancelled => {
+                // the level-0 sections written so far are fine, the mips follow
+                core.flush_pyramid(true);
+                return;
             }
-        } else {
-            // cancelled half way: the level-0 sections written so far are fine, the mips follow
-            core.flush_pyramid(true);
-            return;
         }
     }
 }
 
-/// Reads the region's chunks from the save and commits them. False when cancelled.
-fn import_region(core: &Arc<Core>, my: u64, plan: &ImportPlan, rx: i32, rz: i32) -> bool {
+/// How the read of one region ended.
+enum RegionRead {
+    Done,
+    /// The ingest is closing.
+    Cancelled,
+    /// A commit failed.
+    Failed,
+}
+
+/// The save times recorded for a region's chunks go: its chunks were not (all) stored, so the refresh must not take them for read.
+fn forget_chunk_times(core: &Core, dim: i8, rx: i32, rz: i32) {
+    lock(&core.chunk_saved).retain(|&(d, cx, cz), _| !(d == dim && cx >> 5 == rx && cz >> 5 == rz));
+}
+
+/// Reads the region's chunks from the save and commits them. A new plan does not stop it (audit S6: a region cancelled by every replan was read again from
+/// the start and never became ready for a player who kept moving); only closing the ingest does.
+fn import_region(core: &Arc<Core>, plan: &ImportPlan, rx: i32, rz: i32) -> RegionRead {
     let mut reader = FarReader::new(plan.region_dir.clone());
     let mut batch: Vec<ChunkColumn> = Vec::new();
     for lz in 0..32 {
         for lx in 0..32 {
-            if !wait_while_paused(core, my) {
+            if !import_go(core) {
                 core.commit(&batch);
-                return false;
+                return RegionRead::Cancelled;
             }
             let (cx, cz) = (rx * 32 + lx, rz * 32 + lz);
             if lock(&core.live).contains(&(cx, cz)) {
@@ -1123,14 +1179,31 @@ fn import_region(core: &Arc<Core>, my: u64, plan: &ImportPlan, rx: i32, rz: i32)
                 }
                 core.stats.imported_chunks.fetch_add(1, Ordering::Relaxed);
                 if batch.len() >= IMPORT_BATCH {
-                    core.commit(&batch);
+                    if !core.commit(&batch) {
+                        return RegionRead::Failed;
+                    }
                     batch.clear();
                 }
             }
         }
     }
-    core.commit(&batch);
-    true
+    if core.commit(&batch) {
+        RegionRead::Done
+    } else {
+        RegionRead::Failed
+    }
+}
+
+/// False when the ingest is closing; otherwise waits out a pause (the server's brake) and returns true.
+fn import_go(core: &Core) -> bool {
+    while core.paused.load(Ordering::Relaxed) {
+        if core.closing.load(Ordering::Acquire) {
+            return false;
+        }
+        core.stats.pause_waits.fetch_add(1, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    !core.closing.load(Ordering::Acquire)
 }
 
 /// False when the job was cancelled (the epoch moved); otherwise waits out a pause (the server's brake) and returns true.
