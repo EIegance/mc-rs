@@ -149,6 +149,9 @@ impl ImportPanel {
         if let Some(r) = &self.result {
             ui.add_space(4.0);
             ui.label(format!("Copied {} files ({}); {} were already here and kept.", r.files_copied, fmt_bytes(r.bytes_copied), r.skipped_existing));
+            for (from, to) in r.renamed_worlds.iter().take(5) {
+                ui.label(format!("The world \"{from}\" was already here: imported as \"{to}\"."));
+            }
             for f in r.failed.iter().take(5) {
                 ui.colored_label(egui::Color32::from_rgb(200, 60, 40), f);
             }

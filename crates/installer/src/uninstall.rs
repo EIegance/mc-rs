@@ -204,6 +204,27 @@ mod tests {
     }
 
     #[test]
+    fn setup_can_install_again_into_the_folder_an_uninstall_kept_the_data_in() {
+        let t = tempfile::tempdir().unwrap();
+        let os = FakeOs::new(t.path());
+        let dir = installed(t.path(), &os, "A");
+        user_data(&dir);
+        std::fs::create_dir_all(dir.join("data/client-rust/screenshots")).unwrap();
+        std::fs::write(dir.join("data/client-rust/screenshots/a.png"), b"shot").unwrap();
+        std::fs::write(dir.join("data/launcher.json"), b"{\"build\":\"Rust\",\"mine\":1}").unwrap();
+        let r = uninstall(&os, &dir, false).unwrap();
+        assert!(r.complete && r.data_kept, "{r:?}");
+        assert!(crate::folders::check_folder(&dir, 1, &[]).is_ok(), "the same folder is accepted again");
+        let (v, p, exe) = offline(t.path(), &suite_files());
+        let k = key();
+        install(&os, &Options { dir: dir.clone(), desktop_shortcut: false, allow_older: false }, &v, &Source::Offline(p), &exe, Some(&k), &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert_eq!(std::fs::read(dir.join("data/client-rust/saves/W/level.dat")).unwrap(), b"world");
+        assert_eq!(std::fs::read(dir.join("data/client-rust/screenshots/a.png")).unwrap(), b"shot");
+        assert_eq!(std::fs::read(dir.join("data/launcher.json")).unwrap(), b"{\"build\":\"Rust\",\"mine\":1}", "the settings are kept");
+        assert!(dir.join(INSTALL_INFO).is_file());
+    }
+
+    #[test]
     fn the_default_removes_the_program_and_keeps_the_data() {
         let t = tempfile::tempdir().unwrap();
         let os = FakeOs::new(t.path());

@@ -1,6 +1,6 @@
 //! Locating the game files and building the Java command lines (mirrors tools/scripts/run_reference.py).
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -395,6 +395,25 @@ pub struct Settings {
     pub lod_cache_prune_days: u32,
 }
 
+impl Settings {
+    /// Reads the launcher settings from `path`. A missing file gives the defaults; a file that does not parse (a hand edit, a downgrade with a value this
+    /// version does not know) is kept as `launcher.json.bad` before the defaults replace it at the next save (installer audit 2026-11-25, S2). In an
+    /// installed suite (`installed`: it has no Java builds) the defaults start on the Rust port, as the setup's own first-start file does.
+    pub fn load_from(path: &Path, installed: bool) -> Self {
+        let defaults = || Self { build: if installed { Build::Rust } else { Build::Named }, ..Self::default() };
+        let Ok(text) = std::fs::read_to_string(path) else { return defaults() };
+        match serde_json::from_str(&text) {
+            Ok(s) => s,
+            Err(_) => {
+                let mut bad = path.as_os_str().to_owned();
+                bad.push(".bad");
+                let _ = std::fs::copy(path, bad);
+                defaults()
+            }
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -412,12 +431,75 @@ impl Default for Settings {
     }
 }
 
+/// The file a game's console output goes to (in its own game folder, else the temp folder).
+pub const CONSOLE_LOG: &str = "launcher-console.log";
+
 /// A running game process with its output collected for the log view.
+///
+/// The game's stdout and stderr go to a FILE that the launcher tails, not to pipes (installer audit 2026-11-25, M3): with pipes, closing the launcher
+/// while a game ran closed the read ends, and the Rust client panicked on its next `println!` ("failed printing to stderr") and lost the session.
+/// A file never breaks, whether or not anyone is still reading it.
 pub struct Running {
     pub title: String,
     child: Child,
     stdin: Option<ChildStdin>,
     pub log: Arc<Mutex<Vec<String>>>,
+    stop_reader: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Opens `<dir>/launcher-console.log` (truncated) for the child's output, once for stdout and once for stderr (both write to the one file).
+fn console_file(dir: Option<&Path>) -> Option<(PathBuf, std::fs::File, std::fs::File)> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(d) = dir {
+        candidates.push(d.join(CONSOLE_LOG));
+    }
+    candidates.push(std::env::temp_dir().join(format!("mc-{}-{}", std::process::id(), CONSOLE_LOG)));
+    candidates.into_iter().find_map(|path| {
+        let f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(&path).ok()?;
+        let g = f.try_clone().ok()?;
+        Some((path, f, g))
+    })
+}
+
+/// Reads `path` as it grows and pushes each complete line to `log` until `stop` is set and the file is drained.
+fn tail_into(path: PathBuf, log: Arc<Mutex<Vec<String>>>, notify: Arc<dyn Fn() + Send + Sync>, stop: Arc<std::sync::atomic::AtomicBool>) {
+    use std::io::Read;
+    use std::sync::atomic::Ordering;
+    let Ok(mut f) = std::fs::File::open(&path) else { return };
+    let mut pending: Vec<u8> = Vec::new();
+    let mut chunk = vec![0u8; 16 * 1024];
+    loop {
+        let stopping = stop.load(Ordering::Relaxed);
+        match f.read(&mut chunk) {
+            Ok(0) | Err(_) => {
+                if stopping {
+                    if !pending.is_empty() {
+                        push_line(&log, &notify, &pending);
+                    }
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(60));
+            }
+            Ok(n) => {
+                pending.extend_from_slice(&chunk[..n]);
+                while let Some(i) = pending.iter().position(|&c| c == b'\n') {
+                    let line: Vec<u8> = pending.drain(..=i).collect();
+                    push_line(&log, &notify, &line);
+                }
+            }
+        }
+    }
+}
+
+fn push_line(log: &Mutex<Vec<String>>, notify: &Arc<dyn Fn() + Send + Sync>, raw: &[u8]) {
+    let line = String::from_utf8_lossy(raw).trim_end_matches(['\n', '\r']).to_string();
+    let mut l = log.lock().unwrap();
+    l.push(line);
+    if l.len() > 5000 {
+        l.drain(..1000);
+    }
+    drop(l);
+    notify();
 }
 
 impl Running {
@@ -428,41 +510,38 @@ impl Running {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        let mut child = cmd
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("could not start Java: {e}"))?;
+        let console = console_file(cmd.get_current_dir());
+        cmd.stdin(Stdio::piped());
+        let path = match console {
+            Some((path, out, err)) => {
+                cmd.stdout(Stdio::from(out)).stderr(Stdio::from(err));
+                Some(path)
+            }
+            // (no writable place for a log: the game gets no console at all rather than one that can break)
+            None => {
+                cmd.stdout(Stdio::null()).stderr(Stdio::null());
+                None
+            }
+        };
+        let mut child = cmd.spawn().map_err(|e| format!("could not start Java: {e}"))?;
         let log = Arc::new(Mutex::new(Vec::new()));
-        let notify = Arc::new(on_output);
-        for stream in [
-            child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-            child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            let log = Arc::clone(&log);
-            let notify = Arc::clone(&notify);
-            std::thread::spawn(move || {
-                for line in BufReader::new(stream).lines().map_while(Result::ok) {
-                    let mut l = log.lock().unwrap();
-                    l.push(line);
-                    if l.len() > 5000 {
-                        l.drain(..1000);
-                    }
-                    drop(l);
-                    notify();
-                }
-            });
+        let stop_reader = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        if let Some(path) = path {
+            let (log, stop) = (Arc::clone(&log), Arc::clone(&stop_reader));
+            let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(on_output);
+            std::thread::spawn(move || tail_into(path, log, notify, stop));
         }
         let stdin = child.stdin.take();
-        Ok(Self { title, child, stdin, log })
+        Ok(Self { title, child, stdin, log, stop_reader })
     }
 
     pub fn is_running(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        let running = matches!(self.child.try_wait(), Ok(None));
+        if !running {
+            // (the reader drains what is left and ends)
+            self.stop_reader.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        running
     }
 
     /// Ask a server to save and stop, like typing `stop` in its console.
@@ -494,6 +573,17 @@ impl Running {
             self.kill();
         }
         ended
+    }
+}
+
+/// The message for a launch that must not happen because a client of this launcher is still running (two clients on one save), else None.
+pub fn refuse_second_client(client: &mut Option<Running>) -> Option<String> {
+    client.as_mut().is_some_and(|c| c.is_running()).then(|| "The game is already running. Close it before opening a world.".to_string())
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop_reader.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -615,6 +705,82 @@ pub(crate) mod tests {
         let polls = Cell::new(0u32);
         assert!(!wait_for_stop(|| true, || polls.get() as usize, |_| polls.set(polls.get() + 1), poll, STOP_SILENCE, STOP_CAP));
         assert_eq!(polls.get(), 6000);
+    }
+
+    fn sh(script: &str, dir: &Path) -> Command {
+        let mut c = Command::new("sh");
+        c.arg("-c").arg(script).current_dir(dir);
+        c
+    }
+
+    /// Installer audit 2026-11-25, M3: the game's output must not go through pipes that break when the launcher closes.
+    #[cfg(unix)]
+    #[test]
+    fn a_second_client_is_refused_while_one_runs_but_not_after_it_ended() {
+        let t = tempfile::tempdir().unwrap();
+        let mut none: Option<Running> = None;
+        assert!(refuse_second_client(&mut none).is_none());
+        let mut one = Some(Running::spawn("t".into(), sh("sleep 30", t.path()), || {}).unwrap());
+        assert!(refuse_second_client(&mut one).is_some());
+        one.as_mut().unwrap().kill();
+        let started = std::time::Instant::now();
+        while refuse_second_client(&mut one).is_some() {
+            assert!(started.elapsed().as_secs() < 20);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_missing_or_unreadable_settings_file_starts_the_rust_port_in_an_install_and_keeps_a_bad_copy() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("launcher.json");
+        assert_eq!(Settings::load_from(&f, true).build, Build::Rust);
+        assert_eq!(Settings::load_from(&f, false).build, Build::Named, "a project checkout keeps its default");
+        std::fs::write(&f, "{\"build\": \"FromTheFuture\", \"x\"").unwrap();
+        assert_eq!(Settings::load_from(&f, true).build, Build::Rust);
+        assert_eq!(std::fs::read_to_string(t.path().join("launcher.json.bad")).unwrap(), "{\"build\": \"FromTheFuture\", \"x\"", "the user's file is not lost");
+        std::fs::write(&f, "{\"build\": \"Rust\", \"memory_mb\": 2048}").unwrap();
+        assert_eq!(Settings::load_from(&f, false).memory_mb, 2048);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_games_console_is_a_file_not_a_pipe_so_closing_the_launcher_cannot_break_its_printing() {
+        let t = tempfile::tempdir().unwrap();
+        let mut g = Running::spawn("t".into(), sh("sleep 2", t.path()), || {}).unwrap();
+        let id = g.child.id();
+        for fd in [1, 2] {
+            let target = std::fs::read_link(format!("/proc/{id}/fd/{fd}")).unwrap().to_string_lossy().into_owned();
+            assert!(!target.starts_with("pipe:") && target.ends_with(CONSOLE_LOG), "fd {fd} is {target}");
+        }
+        g.kill();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_games_output_reaches_the_log_even_without_a_final_newline_and_the_game_keeps_printing_after_the_launcher_stopped_reading() {
+        let t = tempfile::tempdir().unwrap();
+        let mut g = Running::spawn("t".into(), sh("echo first; echo err >&2; printf tail", t.path()), || {}).unwrap();
+        let started = std::time::Instant::now();
+        while g.is_running() {
+            assert!(started.elapsed().as_secs() < 20);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        while g.log.lock().unwrap().len() < 3 {
+            assert!(started.elapsed().as_secs() < 20, "{:?}", g.log.lock().unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let lines = g.log.lock().unwrap().clone();
+        assert!(lines.contains(&"first".to_string()) && lines.contains(&"err".to_string()) && lines.contains(&"tail".to_string()), "{lines:?}");
+        // the launcher goes away (the reader is dropped) while the game still prints: the game must not fail
+        let done = t.path().join("done.txt");
+        let g2 = Running::spawn("t2".into(), sh("sleep 1; echo late; echo late >&2; echo ok > done.txt", t.path()), || {}).unwrap();
+        drop(g2);
+        let started = std::time::Instant::now();
+        while !done.exists() {
+            assert!(started.elapsed().as_secs() < 20, "the game died while printing");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 
     /// Starts the named dedicated server through the same code the Start/Stop buttons use.

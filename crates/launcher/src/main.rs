@@ -120,12 +120,8 @@ struct App {
 impl App {
     fn new(ctx: &egui::Context) -> Self {
         let layout = Layout::discover();
-        let mut settings: Settings = layout
-            .as_ref()
-            .ok()
-            .and_then(|l| std::fs::read_to_string(l.settings_file()).ok())
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        let installed = mc_update::job::install_dir().join(mc_update::suite::INSTALL_INFO).is_file();
+        let mut settings: Settings = layout.as_ref().ok().map(|l| Settings::load_from(&l.settings_file(), installed)).unwrap_or_default();
         let mut store = layout.as_ref().map(|l| ProfileStore::load(&l.run_dir())).unwrap_or_default();
         if let Ok(l) = &layout {
             // Profiles began as a username box: the existing name becomes the first profile.
@@ -306,6 +302,11 @@ impl App {
 
     /// Starts the Rust port on a save in its saves folder (`open` is `play:<folder>`).
     fn open_in_rust(&mut self, ctx: &egui::Context, open: &str) {
+        // (a second client on the same save would have two integrated servers writing one world: torn regions or level.dat; installer audit 2026-11-25, S7)
+        if let Some(msg) = game::refuse_second_client(&mut self.client) {
+            self.error = Some(msg);
+            return;
+        }
         let Ok(layout) = &self.layout else { return };
         let ctx2 = ctx.clone();
         let title = format!("Client - Rust port ({})", open.trim_start_matches("play:"));

@@ -239,6 +239,9 @@ impl ImportPrompt {
                 ui.add_space(6.0);
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.colored_label(theme::ok(ui), format!("Imported {} file(s), {}. {} already there were kept.", rep.files_copied, crate::suite_ctl::size_text(rep.bytes_copied), rep.skipped_existing));
+                    for (from, to) in rep.renamed_worlds.iter().take(5) {
+                        ui.label(format!("The world \"{from}\" was already here: imported as \"{to}\"."));
+                    }
                     for f in rep.failed.iter().take(5) {
                         ui.colored_label(theme::err(ui), f);
                     }
