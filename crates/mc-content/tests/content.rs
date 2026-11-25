@@ -474,7 +474,7 @@ fn the_client_pack_cache_is_capped_and_evicts_the_oldest_files_first() {
     assert!(fresh.exists(), "the pack just joined stays");
     assert!(!cache.join("junk.tmp").exists());
     // the offer being joined stays even when it alone is over the cap
-    wire::evict_cache(&cache, 0, &[fresh.clone()]);
+    wire::evict_cache(&cache, 0, std::slice::from_ref(&fresh));
     assert!(fresh.exists());
     assert!(!old[4].exists());
 }
