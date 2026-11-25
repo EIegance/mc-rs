@@ -237,6 +237,13 @@ impl LodState {
             .filter(|(_, e)| e.3 <= tick || tick - e.2 >= WAIT_TICKS)
             .map(|(i, e)| (std::cmp::Reverse(e.0 .0), node_dist2(e.0, center), i))
             .collect();
+        // (the loop below looks at no more than `room + SCAN_PER_TICK` entries, in key order: a partial select of that many smallest keys, sorted, is the same
+        // prefix of the full sort, as the key ends in the index and the order is total)
+        let look = room + SCAN_PER_TICK;
+        if order.len() > look {
+            order.select_nth_unstable(look - 1);
+            order.truncate(look);
+        }
         order.sort_unstable();
         let (mut checks, mut picked, mut deferred) = (0usize, Vec::<usize>::new(), Vec::new());
         for &(_, _, i) in &order {
@@ -261,15 +268,19 @@ impl LodState {
         }
         // (in priority order: the pool reads in the order it is given)
         let out: Vec<(Node, u32)> = picked.iter().map(|&i| (self.queue[i].0, self.queue[i].1)).collect();
-        let gone: HashSet<usize> = picked.into_iter().collect();
-        let old = std::mem::take(&mut self.queue);
-        for (i, e) in old.into_iter().enumerate() {
-            if gone.contains(&i) {
-                self.queued.remove(&e.0);
-            } else {
-                self.queue.push_back(e);
+        // (the picked leave the queue in place, the rest keeps its order)
+        picked.sort_unstable();
+        let (mut i, mut next) = (0usize, 0usize);
+        let queued = &mut self.queued;
+        self.queue.retain(|e| {
+            let gone = picked.get(next) == Some(&i);
+            i += 1;
+            if gone {
+                next += 1;
+                queued.remove(&e.0);
             }
-        }
+            !gone
+        });
         out
     }
 
@@ -974,6 +985,149 @@ mod tests {
         for i in 0..n {
             st.begin_read((0, 90_000 + i as i32, 0), 0, 0);
         }
+    }
+
+    /// `pick_reads` as it was before the partial select (a full sort of the keys, the queue rebuilt through a set), for the comparison.
+    fn pick_reads_old(st: &mut LodState, center: (i32, i32), tick: i32, mut ready: impl FnMut(Node) -> bool) -> Vec<(Node, u32)> {
+        let room = if st.outbox_full() { 0 } else { MAX_INFLIGHT.saturating_sub(st.pending.len()) };
+        if room == 0 || st.queue.is_empty() {
+            return Vec::new();
+        }
+        let mut order: Vec<(std::cmp::Reverse<u8>, i64, usize)> = st
+            .queue
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.3 <= tick || tick - e.2 >= WAIT_TICKS)
+            .map(|(i, e)| (std::cmp::Reverse(e.0 .0), node_dist2(e.0, center), i))
+            .collect();
+        order.sort_unstable();
+        let (mut checks, mut picked, mut deferred) = (0usize, Vec::<usize>::new(), Vec::new());
+        for &(_, _, i) in &order {
+            if picked.len() >= room || checks >= SCAN_PER_TICK {
+                break;
+            }
+            let e = st.queue[i];
+            if tick - e.2 < WAIT_TICKS {
+                checks += 1;
+                if !ready(e.0) {
+                    deferred.push(i);
+                    continue;
+                }
+            }
+            picked.push(i);
+        }
+        for i in deferred {
+            st.queue[i].3 = tick + RETRY_TICKS;
+        }
+        if picked.is_empty() {
+            return Vec::new();
+        }
+        let out: Vec<(Node, u32)> = picked.iter().map(|&i| (st.queue[i].0, st.queue[i].1)).collect();
+        let gone: HashSet<usize> = picked.into_iter().collect();
+        let old = std::mem::take(&mut st.queue);
+        for (i, e) in old.into_iter().enumerate() {
+            if gone.contains(&i) {
+                st.queued.remove(&e.0);
+            } else {
+                st.queue.push_back(e);
+            }
+        }
+        out
+    }
+
+    /// A queue of `n` nodes on a small grid (many equal keys: the same level and distance from the player), with a mix of waiting ticks and retry ticks.
+    fn random_state(seed: &mut u64, n: usize, tick: i32) -> LodState {
+        let mut next = move |m: u64| {
+            *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (*seed >> 33) % m
+        };
+        let mut st = LodState::default();
+        while st.queue.len() < n {
+            let node = (next(3) as u8, next(40) as i32 - 20, next(40) as i32 - 20);
+            if !st.queued.insert(node) {
+                continue;
+            }
+            let asked = match next(8) {
+                0 => tick - WAIT_TICKS - next(50) as i32, // waited long enough: read as it is
+                _ => tick - next(100) as i32,
+            };
+            let retry = if next(4) == 0 { tick + 1 + next(20) as i32 } else { 0 };
+            st.queue.push_back((node, next(5) as u32, asked, retry));
+        }
+        st
+    }
+
+    #[test]
+    fn pick_reads_gives_the_same_picks_and_queue_as_the_full_sort() {
+        let mut seed = 0x5eed_u64;
+        for round in 0..400 {
+            let n = [0usize, 1, 5, 30, 87, 88, 89, 90, 300, 1500][round % 10];
+            let tick = 5000 + round as i32;
+            let center = ((round as i32 % 17) - 8, (round as i32 % 11) - 5);
+            let mut a = random_state(&mut seed, n, tick);
+            let mut b = LodState::default();
+            b.queue = a.queue.clone();
+            b.queued = a.queued.clone();
+            fill_pending(&mut a, round % 25);
+            fill_pending(&mut b, round % 25);
+            // (a node is "not ready" by a fixed rule of its coordinates, so both runs see the same answers; the order of the calls is the same too)
+            let (mut ca, mut cb) = (Vec::new(), Vec::new());
+            let got_a = pick_reads_old(&mut a, center, tick, |n| {
+                ca.push(n);
+                (n.1 + n.2).rem_euclid(3) != 0
+            });
+            let got_b = b.pick_reads(center, tick, |n| {
+                cb.push(n);
+                (n.1 + n.2).rem_euclid(3) != 0
+            });
+            assert_eq!(got_a, got_b, "round {round}: the picks");
+            assert_eq!(ca, cb, "round {round}: the nodes asked about");
+            assert_eq!(a.queue, b.queue, "round {round}: the queue (order and retry ticks)");
+            assert_eq!(a.queued, b.queued, "round {round}: the queued set");
+        }
+    }
+
+    /// Instructions (a PMU) of old and new `pick_reads` on 8 players filling a 4000-node queue: `LOD_PICK_BENCH=1`; the body is skipped otherwise.
+    #[test]
+    fn pick_reads_bench() {
+        if std::env::var("LOD_PICK_BENCH").is_err() {
+            return;
+        }
+        let Some(ctr) = crate::far_ring_bench::hw::Counter::open(0) else { panic!("no PMU") };
+        let mut seed = 7u64;
+        let tick = 5000;
+        let ticks = 40;
+        let mut res = String::new();
+        for (name, old) in [("old", true), ("new", false), ("old", true), ("new", false)] {
+            let mut players: Vec<LodState> = (0..8)
+                .map(|_| {
+                    let mut st = random_state(&mut seed, 4000, tick);
+                    for e in st.queue.iter_mut() {
+                        e.2 = tick;
+                        e.3 = 0;
+                    }
+                    st
+                })
+                .collect();
+            let (mut picks, mut t0) = (0usize, 0u64);
+            let before = ctr.read();
+            for t in 0..ticks {
+                for (i, st) in players.iter_mut().enumerate() {
+                    st.pending.clear();
+                    let center = (i as i32, -(i as i32));
+                    let got = if old { pick_reads_old(st, center, tick + t, |_| true) } else { st.pick_reads(center, tick + t, |_| true) };
+                    picks += got.len();
+                }
+                if t == 0 {
+                    t0 = ctr.read() - before;
+                }
+            }
+            let total = ctr.read() - before;
+            res += &format!("{name}: {} instr per tick (8 players, queue 4000 shrinking, {picks} picks over {ticks} ticks; first tick {t0})
+", total / ticks as u64);
+        }
+        panic!("
+{res}");
     }
 
     fn column(node: Node, bytes: usize) -> Answer {
