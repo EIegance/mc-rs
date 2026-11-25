@@ -196,6 +196,8 @@ pub struct VillagePlaces {
     pub full_until: HashMap<(u64, u16), i64>,
     /// The heart block of the village (the bell), when known: the side of a chest's waiting cells.
     pub heart: Option<PCell>,
+    /// Audit S7: the block id an anchor with a block (chest, station, bed) was built on (-1: the block is gone, the anchor is empty until it comes back).
+    pub blocks: HashMap<AnchorKey, i32>,
     pruned: i64,
 }
 
@@ -282,10 +284,40 @@ fn release_hold(vp: &mut VillagePlaces, id: u64) {
                 }
             }
         }
-        Pos::Queue(_) => {
+        Pos::Queue(n) => {
             a.waiting.retain(|w| *w != id);
-            // (the waiting cells of the queue are not in `taken`)
+            // (audit S1: a waiting cell is held in the grid like a seat)
+            if let Some(c) = a.queue.get(n as usize) {
+                if vp.taken.get(&xz(*c)).is_some_and(|t| t.0 == id) {
+                    vp.taken.remove(&xz(*c));
+                }
+            }
+            queue_sync(vp, h.anchor as usize);
         }
+    }
+}
+
+/// Audit S1: the waiting list's holds take the cell of their place in the list (the head's cell first) and hold it in the occupancy grid: after a villager left, the ones
+/// behind move up a cell.
+fn queue_sync(vp: &mut VillagePlaces, idx: usize) {
+    let Some(a) = vp.anchors.get(idx) else { return };
+    if a.waiting.is_empty() {
+        return;
+    }
+    let (waiting, queue) = (a.waiting.clone(), a.queue.clone());
+    for o in &waiting {
+        if let Some(Pos::Queue(n)) = vp.holds.get(o).map(|h| h.pos) {
+            if let Some(c) = queue.get(n as usize) {
+                if vp.taken.get(&xz(*c)).is_some_and(|t| t.0 == *o) {
+                    vp.taken.remove(&xz(*c));
+                }
+            }
+        }
+    }
+    for (i, o) in waiting.iter().enumerate() {
+        let (Some(c), Some(h)) = (queue.get(i), vp.holds.get_mut(o)) else { continue };
+        h.pos = Pos::Queue(i as u8);
+        vp.taken.insert(xz(*c), (*o, h.group));
     }
 }
 
@@ -295,7 +327,7 @@ fn claim_of(a: &Anchor, h: &Hold) -> Claim {
             let seat = a.seats[s as usize];
             Claim::Seat { cell: seat.cell, face: seat.face }
         }
-        Pos::Queue(n) => Claim::Queue { cell: a.queue[(n as usize).min(a.queue.len().saturating_sub(1))], n },
+        Pos::Queue(n) => Claim::Queue { cell: a.queue.get((n as usize).min(a.queue.len().saturating_sub(1))).copied().unwrap_or(a.key.at), n },
     }
 }
 
@@ -635,6 +667,10 @@ impl World {
     fn places_claim_in(&mut self, vp: &mut VillagePlaces, vk: i32, id: u64, a: AnchorKey, prio: Prio, group: u16, centre: u8, ask: &Ask, now: i64, mingle: i64, day: i64) -> (Claim, bool) {
         let heart_kind = matches!(a.kind, Kind::Heart | Kind::Stall(_) | Kind::Front);
         // the anchor: built at its first claim of the day (a small one again on a new day)
+        // (audit S7: an anchor with a block of its own (chest, station, bed) reads the block once per claim: a block broken or replaced since the build rebuilds the anchor)
+        let anchored = matches!(a.kind, Kind::Chest | Kind::Station | Kind::BedFoot);
+        let cur = if anchored { self.vox_block(a.at[0], a.at[1], a.at[2]) } else { -1 };
+        let mut fresh = false;
         let idx = match vp.index.get(&a).copied() {
             Some(i) => i as usize,
             None => {
@@ -645,9 +681,37 @@ impl World {
                 anchor.day = day;
                 vp.index.insert(a, vp.anchors.len() as u16);
                 vp.anchors.push(anchor);
+                fresh = true;
+                if anchored && cur >= 0 {
+                    vp.blocks.insert(a, cur);
+                }
                 vp.anchors.len() - 1
             }
         };
+        if anchored && !fresh && cur >= 0 {
+            let rec = vp.blocks.get(&a).copied();
+            if cur == 0 && rec.is_some_and(|b| b != 0) {
+                // (the block is gone: nobody holds a place beside it, the anchor stays empty until a block stands there again)
+                if rec != Some(-1) {
+                    let held: Vec<u64> = vp.holds.iter().filter(|(_, h)| h.anchor as usize == idx).map(|(o, _)| *o).collect();
+                    for o in held {
+                        release_hold(vp, o);
+                    }
+                    let an = &mut vp.anchors[idx];
+                    an.seats.clear();
+                    an.queue.clear();
+                    an.waiting.clear();
+                    an.dead.clear();
+                    an.by_centre = vec![Vec::new()];
+                    an.day = day;
+                    vp.blocks.insert(a, -1);
+                }
+                return (Claim::Full, false);
+            }
+            if rec.is_some_and(|b| b != cur) {
+                vp.anchors[idx].day = -1;
+            }
+        }
         if !heart_kind && vp.anchors[idx].day != day {
             if !self.places_budget(now) {
                 return (Claim::Later, false);
@@ -659,6 +723,9 @@ impl World {
             if let Some(mut anchor) = self.places_build(vk, vp, a, ask) {
                 anchor.day = day;
                 vp.anchors[idx] = anchor;
+                if anchored && cur >= 0 {
+                    vp.blocks.insert(a, cur);
+                }
             }
         }
         // the hold it has here
@@ -702,6 +769,7 @@ impl World {
             let w: &World = self;
             vp.anchors[idx].waiting.retain(|o| live(w, holds, *o, now) && holds.get(o).is_some_and(|h| matches!(h.pos, Pos::Queue(_))));
         }
+        queue_sync(vp, idx);
         let pos_in_queue = vp.anchors[idx].waiting.iter().position(|o| *o == id);
         // a villager in the queue goes after the head: only the head takes a freed seat
         let may_scan = pos_in_queue.is_none_or(|p| p == 0);
@@ -724,13 +792,17 @@ impl World {
             }
         }
         // the seats, in the order of the centre (nearest to the asker first when it says where it is)
-        let mut chosen = if may_scan { self.places_scan(vp, idx, id, prio, group, centre, ask, now) } else { None };
+        let mut chosen = if may_scan { self.places_scan(vp, idx, id, prio, group, centre, ask, now, false) } else { None };
+        // (audit S3: the garrison and the muster, a role's outer claim at a full heart, take an outer seat from a gatherer: the guards must stand, the gatherer's goal asks again)
+        if chosen.is_none() && may_scan && ask.outer && prio >= Prio::Role && matches!(vp.anchors[idx].key.kind, Kind::Heart) {
+            chosen = self.places_scan(vp, idx, id, prio, group, centre, ask, now, true);
+        }
         // (the owner of a station takes the place of a visitor when every cell beside it is taken)
         if chosen.is_none() && may_scan && !ask.probe && prio == Prio::Owner && matches!(vp.anchors[idx].key.kind, Kind::Station) {
             let visitor = vp.holds.iter().filter(|(o, h)| h.anchor as usize == idx && **o != id && h.prio < Prio::Owner && matches!(h.pos, Pos::Seat(_))).map(|(o, h)| (h.prio, *o)).min();
             if let Some((_, o)) = visitor {
                 release_hold(vp, o);
-                chosen = self.places_scan(vp, idx, id, prio, group, centre, ask, now);
+                chosen = self.places_scan(vp, idx, id, prio, group, centre, ask, now, false);
             }
         }
         match chosen {
@@ -756,7 +828,7 @@ impl World {
 
     /// The first usable seat of an anchor for `id`: `(seat, the holder it takes the seat from)`.
     #[allow(clippy::too_many_arguments)]
-    fn places_scan(&mut self, vp: &mut VillagePlaces, idx: usize, id: u64, prio: Prio, group: u16, centre: u8, ask: &Ask, now: i64) -> Option<(usize, Option<u64>)> {
+    fn places_scan(&mut self, vp: &mut VillagePlaces, idx: usize, id: u64, prio: Prio, group: u16, centre: u8, ask: &Ask, now: i64, evict_low: bool) -> Option<(usize, Option<u64>)> {
         let kind = vp.anchors[idx].key.kind;
         let rope_or_stall = matches!(kind, Kind::Rope | Kind::Stall(_) | Kind::Front);
         let ci = centre as usize % vp.anchors[idx].by_centre.len().max(1);
@@ -791,7 +863,7 @@ impl World {
             if let Some(&(o, _)) = vp.taken.get(&xz(cell)) {
                 if o != id && live(self, &vp.holds, o, now) {
                     // (the keeper's seat of a stall, and the rope: the owner takes it from a lower priority)
-                    let evict = rope_or_stall && (matches!(kind, Kind::Rope | Kind::Front) || s == 0) && vp.holds.get(&o).is_some_and(|h| h.prio < prio);
+                    let evict = (rope_or_stall && (matches!(kind, Kind::Rope | Kind::Front) || s == 0) || evict_low) && vp.holds.get(&o).is_some_and(|h| h.prio < prio);
                     if !evict {
                         continue;
                     }
@@ -799,7 +871,7 @@ impl World {
                 }
             }
             // (review R10: the keeper's own seat of a stall is spaced from nobody: a gatherer beside the stall's spot never keeps the keeper off it)
-            if spaced && !(matches!(kind, Kind::Stall(_)) && s == 0) && crowded(self, vp, cell, group, id, now) {
+            if spaced && !(matches!(kind, Kind::Stall(_)) && s == 0) && crowded(self, vp, cell, group, id, evict_of, now) {
                 continue;
             }
             if self.places_held_elsewhere(id, cell, now) {
@@ -814,15 +886,32 @@ impl World {
         None
     }
 
+    /// The cell of place `n` in the queue of anchor `idx` for villager `id` (audit S1, S8): `None` when there is no such place, or another villager holds the cell (a seat of the
+    /// heart, the waiting cell of another chest). A cell a player built on is dropped from the queue (only called with `n` past the last waiter: nobody's place moves).
+    fn places_queue_cell(&mut self, vp: &mut VillagePlaces, idx: usize, n: usize, id: u64, now: i64) -> Option<PCell> {
+        loop {
+            let c = vp.anchors[idx].queue.get(n).copied()?;
+            if !self.vox_step_cell_ok(c[0], c[1], c[2]) {
+                vp.anchors[idx].queue.remove(n);
+                continue;
+            }
+            let held = vp.taken.get(&xz(c)).is_some_and(|t| t.0 != id && live(self, &vp.holds, t.0, now)) || self.places_held_elsewhere(id, c, now);
+            return (!held).then_some(c);
+        }
+    }
+
     /// No seat: a queue cell near a single-use place, else `Full` (asked again after a mingle period).
     #[allow(clippy::too_many_arguments)]
     fn places_overflow(&mut self, vp: &mut VillagePlaces, idx: usize, id: u64, prio: Prio, group: u16, centre: u8, now: i64, mingle: i64, queued: bool, ask: &Ask) -> (Claim, bool) {
-        let qlen = vp.anchors[idx].queue.len();
+        // (audit S1/S8: the cell of a new place in the queue: standable, and held by nobody; a cell a player built on is dropped from the queue, which has no waiter behind it)
+        let free_n = vp.anchors[idx].waiting.len();
+        let new_cell = if vp.anchors[idx].waiting.contains(&id) { None } else { self.places_queue_cell(vp, idx, free_n, id, now) };
+        let qlen = if new_cell.is_some() || vp.anchors[idx].waiting.contains(&id) { vp.anchors[idx].queue.len() } else { 0 };
         // (review R2: a keeper's claim never queues: its hold elsewhere, a seat or its place in another queue, is left as it is)
         if qlen > 0 && !(ask.no_queue && !queued) {
             let pos = vp.anchors[idx].waiting.iter().position(|o| *o == id);
             if ask.probe {
-                let n = pos.or_else(|| (vp.anchors[idx].waiting.len() < qlen).then_some(vp.anchors[idx].waiting.len()));
+                let n = pos.or_else(|| (free_n < qlen).then_some(free_n));
                 if let Some(n) = n {
                     return (Claim::Queue { cell: vp.anchors[idx].queue[n], n: n as u8 }, false);
                 }
@@ -834,10 +923,16 @@ impl World {
             let was = vp.holds.get(&id).filter(|h| matches!(h.pos, Pos::Queue(_))).map(|h| h.since);
             let n = match pos {
                 Some(p) => Some(p),
-                None if vp.anchors[idx].waiting.len() < qlen => {
+                None if new_cell.is_some() && free_n < qlen => {
                     release_hold(vp, id);
+                    // (the release may have moved the others up a cell: its place is the end of the list now)
+                    let n = vp.anchors[idx].waiting.len();
                     vp.anchors[idx].waiting.push(id);
-                    Some(vp.anchors[idx].waiting.len() - 1)
+                    // (the hold below is the queue hold; the cell is held at once)
+                    if let Some(c) = vp.anchors[idx].queue.get(n).copied() {
+                        vp.taken.insert(xz(c), (id, group));
+                    }
+                    Some(n)
                 }
                 None => None,
             };
@@ -1004,6 +1099,12 @@ impl World {
         }
     }
 
+    /// Whether anchor `key` of village `vk` is built and has no seat at all today (audit S6: a rope with no standable cell beside the bell's floor).
+    pub(in crate::world) fn places_anchor_empty(&self, vk: i32, key: AnchorKey) -> bool {
+        let Some(vp) = self.vox.as_ref().and_then(|v| v.rt.places.villages.get(&vk)) else { return false };
+        vp.index.get(&key).and_then(|i| vp.anchors.get(*i as usize)).is_some_and(|a| a.seats.is_empty())
+    }
+
     /// The place villager `id` holds now.
     pub(in crate::world) fn place_of(&self, id: u64) -> Option<(AnchorKey, Claim)> {
         let rt = &self.vox.as_ref()?.rt.places;
@@ -1055,11 +1156,11 @@ impl World {
 }
 
 /// Whether a seat held by another group is within Chebyshev 1 of `cell` (9 lookups).
-fn crowded(w: &World, vp: &VillagePlaces, cell: PCell, group: u16, id: u64, now: i64) -> bool {
+fn crowded(w: &World, vp: &VillagePlaces, cell: PCell, group: u16, id: u64, evicted: Option<u64>, now: i64) -> bool {
     for dx in -1..=1 {
         for dz in -1..=1 {
             if let Some(&(o, g)) = vp.taken.get(&(cell[0] + dx, cell[2] + dz)) {
-                if o != id && g != group && live(w, &vp.holds, o, now) {
+                if o != id && Some(o) != evicted && g != group && live(w, &vp.holds, o, now) {
                     return true;
                 }
             }

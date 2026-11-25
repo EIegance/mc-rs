@@ -71,12 +71,18 @@ pub const TINT_ENTRIES: usize = 256 * 8;
 /// LK-4: words of the tint clipmap buffer: 16 header words (the origins of the six windows, `lod.wgsl` `clip_org`), then 18 layers (level * 3 + kind - 1) of 256 x 256
 /// `0xFFRRGGBB` texels, row `z & 255`, column `x & 255`.
 pub const TINT_CLIP_WORDS: usize = 16 + 18 * 65536;
-/// LK-5: words of the side-data buffer (64 MiB, binding 9 of `lod.wgsl`): per section with occupancy [`SIDE_SECTION_WORDS`].
-pub const SIDE_WORDS: u32 = 16 << 20;
+/// LK-5: words of the side-data buffer (96 MiB since V2-5, binding 9 of `lod.wgsl`): per section with occupancy [`SIDE_SECTION_WORDS`], the sections of the smoothed levels
+/// (0 and 1) with their light plane [`SIDE_LIGHT_SECTION_WORDS`] on top.
+pub const SIDE_WORDS: u32 = 24 << 20;
 /// LK-5: the words one section takes in the side buffer: a flags word (bit 0: the occupancy follows) and the occupancy bits (`mc_lod::mesh::OCC_WORDS`).
 pub const SIDE_SECTION_WORDS: u32 = 1 + mc_lod::mesh::OCC_WORDS as u32;
+/// V2-5: the words of a section that has the light plane too: the flags word, the occupancy, then `mc_lod::mesh::LIGHT_WORDS` words of the light cells, four to a word (cell
+/// `mc_lod::mesh::occ_index` = byte `i & 3` of word `i >> 2`; the shader's `LIGHT_BASE` is the first of them).
+pub const SIDE_LIGHT_SECTION_WORDS: u32 = SIDE_SECTION_WORDS + mc_lod::mesh::LIGHT_WORDS as u32;
 /// LK-5: bit 0 of a section's first side word.
 const SIDE_FLAG_OCC: u32 = 1;
+/// V2-5: bit 1 of a section's first side word: the light plane follows the occupancy.
+const SIDE_FLAG_LIGHT: u32 = 2;
 /// Bytes of the per-pass uniform block (see `lod.wgsl` `Frame`).
 pub const UNIFORM_SIZE: usize = 128 + 16 * 9 + 1024 + MASK_WORDS * 4 + crate::fog_curve::PACKED_BYTES + MORPH_BYTES + DITHER_BYTES + SEAM_BYTES + ATMOS_BYTES;
 /// ATM-4: the biome atmosphere's block (`Frame.atm`, `crate::atmos`), the last lane of the uniform (after the seam lane); zeros while no haze is set.
@@ -302,6 +308,7 @@ struct SideWait {
     since: u64,
     occupancy: Box<[u32; mc_lod::mesh::OCC_WORDS]>,
 }
+
 
 /// How many frames an upload's side data waits for a retiring range before the section goes without (the ranges retire after `FRAMES_IN_FLIGHT`).
 const SIDE_WAIT_SERIALS: u64 = 2 * FRAMES_IN_FLIGHT + 2;
@@ -859,13 +866,20 @@ impl LodRenderer {
     /// Makes (or replaces) the mesh of a section. `key` is the section's `SectionKey::raw`, `origin` its minimum corner in blocks. An empty mesh
     /// removes the section. False when the arenas (or the table) are full (the section is not resident).
     pub fn upload(&self, key: u64, origin: [i64; 3], level: u8, solid: &[[u32; 2]], water: &[[u32; 2]]) -> bool {
-        self.lock().upload(key, origin, level, solid, water, None)
+        self.lock().upload(key, origin, level, solid, water, None, None)
     }
 
     /// [`LodRenderer::upload`] with the section's occupancy (LK-5: `mc_lod::mesh::OCC_WORDS` words, the ambient occlusion's input). A section that does not
     /// fit the side buffer is uploaded without it (no occlusion on its faces): never a failure.
     pub fn upload_with_occupancy(&self, key: u64, origin: [i64; 3], level: u8, solid: &[[u32; 2]], water: &[[u32; 2]], occupancy: Option<&[u32; mc_lod::mesh::OCC_WORDS]>) -> bool {
-        self.lock().upload(key, origin, level, solid, water, occupancy)
+        self.lock().upload(key, origin, level, solid, water, occupancy, None)
+    }
+
+    /// [`LodRenderer::upload_with_occupancy`] plus (V2-5) the section's light plane (`mc_lod::mesh::light_plane`): the near faces then take their light per vertex, as the real
+    /// chunks do. Best effort like the occupancy: a section that does not fit the side buffer with its plane takes the occupancy alone, then nothing, never a failure.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upload_with_side(&self, key: u64, origin: [i64; 3], level: u8, solid: &[[u32; 2]], water: &[[u32; 2]], occupancy: Option<&[u32; mc_lod::mesh::OCC_WORDS]>, light: Option<&[u8; mc_lod::mesh::LIGHT_CELLS]>) -> bool {
+        self.lock().upload(key, origin, level, solid, water, occupancy, light)
     }
 
     /// LK-5: the distant terrain's ambient occlusion (vanilla's corner rule) is on or off (the Smooth Lighting option); live.
@@ -1504,7 +1518,8 @@ impl Inner {
         }
     }
 
-    fn upload(&mut self, key: u64, origin: [i64; 3], level: u8, solid: &[[u32; 2]], water: &[[u32; 2]], occupancy: Option<&[u32; mc_lod::mesh::OCC_WORDS]>) -> bool {
+    #[allow(clippy::too_many_arguments)]
+    fn upload(&mut self, key: u64, origin: [i64; 3], level: u8, solid: &[[u32; 2]], water: &[[u32; 2]], occupancy: Option<&[u32; mc_lod::mesh::OCC_WORDS]>, light: Option<&[u8; mc_lod::mesh::LIGHT_CELLS]>) -> bool {
         self.remove(key);
         if solid.is_empty() && water.is_empty() {
             return true;
@@ -1570,7 +1585,7 @@ impl Inner {
             }
         }
         let born = (self.start.elapsed().as_secs_f64() * 16.0) as u32;
-        let side = if solid.is_empty() { None } else { occupancy.and_then(|o| self.alloc_side(key, o, level)) };
+        let side = if solid.is_empty() { None } else { occupancy.and_then(|o| self.alloc_side(key, o, light, level)) };
         let mut entry = cull::with_skirts(cull::pack_entry(origin, level, sp, wp, born, faces), skirts);
         if let Some((first, _)) = side {
             entry[cull::SIDE_WORD] = first;
@@ -1588,7 +1603,13 @@ impl Inner {
     /// LOD-FIX-C / P19-5: a full buffer no longer drops the occupancy silently (the section would draw with no AO at all, a visible unshaded patch): the side data of a
     /// coarser section is taken away instead ([`Inner::evict_side`]: the coarsest ones show the least AO), and only when no coarser one is left the section goes without,
     /// counted and logged.
-    fn alloc_side(&mut self, key: u64, occupancy: &[u32; mc_lod::mesh::OCC_WORDS], level: u8) -> Option<(u32, u32)> {
+    fn alloc_side(&mut self, key: u64, occupancy: &[u32; mc_lod::mesh::OCC_WORDS], light: Option<&[u8; mc_lod::mesh::LIGHT_CELLS]>, level: u8) -> Option<(u32, u32)> {
+        // (V2-5: the light plane rides along when the whole range is free; else the section keeps its occupancy and the quad's light, below)
+        if let Some(l) = light {
+            if let Some(first) = self.side_alloc.alloc(SIDE_LIGHT_SECTION_WORDS) {
+                return self.write_side(first, occupancy, Some(l)).then_some((first, SIDE_LIGHT_SECTION_WORDS));
+            }
+        }
         let Some(first) = self.side_alloc.alloc(SIDE_SECTION_WORDS) else {
             if self.evict_side(level) {
                 // (the victim's range retires after the frames in flight; the newcomer's data goes in then: `fill_side_waiting`)
@@ -1598,7 +1619,7 @@ impl Inner {
             }
             return None;
         };
-        self.write_side(first, occupancy).then_some((first, SIDE_SECTION_WORDS))
+        self.write_side(first, occupancy, None).then_some((first, SIDE_SECTION_WORDS))
     }
 
     fn note_side_dropped(&mut self, level: u8) {
@@ -1608,13 +1629,14 @@ impl Inner {
         }
     }
 
-    /// Writes the flags word and the occupancy of a section's side range; on a failure the (never published) range is given back.
-    fn write_side(&mut self, first: u32, occupancy: &[u32; mc_lod::mesh::OCC_WORDS]) -> bool {
-        let head = [SIDE_FLAG_OCC];
-        let runs = [(first as u64 * 4, &head[..]), ((first as u64 + 1) * 4, &occupancy[..])];
+    /// Writes the flags word, the occupancy and (V2-5) the light plane of a section's side range; on a failure the (never published) range is given back.
+    fn write_side(&mut self, first: u32, occupancy: &[u32; mc_lod::mesh::OCC_WORDS], light: Option<&[u8; mc_lod::mesh::LIGHT_CELLS]>) -> bool {
+        let head = [SIDE_FLAG_OCC | if light.is_some() { SIDE_FLAG_LIGHT } else { 0 }];
+        let words: Vec<u32> = light.map(|l| l.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect()).unwrap_or_default();
+        let runs = [(first as u64 * 4, &head[..]), ((first as u64 + 1) * 4, &occupancy[..]), ((first as u64 + SIDE_SECTION_WORDS as u64) * 4, &words[..])];
         if let Err(e) = self.side.write_words(runs) {
             eprintln!("[render-vk] lod: the side data of a section could not be written: {e}");
-            self.side_alloc.free_now(first, SIDE_SECTION_WORDS);
+            self.side_alloc.free_now(first, if light.is_some() { SIDE_LIGHT_SECTION_WORDS } else { SIDE_SECTION_WORDS });
             return false;
         }
         true
@@ -1644,7 +1666,7 @@ impl Inner {
             let slot = sec.slot;
             match self.side_alloc.alloc(SIDE_SECTION_WORDS) {
                 Some(first) => {
-                    if self.write_side(first, &w.occupancy) {
+                    if self.write_side(first, &w.occupancy, None) {
                         if let Some(sec) = self.sections.get_mut(&w.key) {
                             sec.side = Some((first, SIDE_SECTION_WORDS));
                         }
