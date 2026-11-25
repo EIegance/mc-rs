@@ -1680,7 +1680,7 @@ mod tests {
             let top = 8 + (hash3(x / 4, 0, z / 4, 3) % 3) as usize;
             if y < top || (y < top + 3 && hash3(x, y, z, 5).is_multiple_of(23)) {
                 v(STONE)
-            } else if y == 20 && hash3(x, y, z, 7) % 3 == 0 {
+            } else if y == 20 && hash3(x, y, z, 7).is_multiple_of(3) {
                 v(LEAVES)
             } else {
                 voxel::pack(0, 0, (hash3(x, y, z, 11) % 16) as u8 | ((hash3(x, y, z, 13) % 16) as u8) << 4)
