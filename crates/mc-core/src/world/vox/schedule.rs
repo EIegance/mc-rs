@@ -451,6 +451,11 @@ impl World {
             }
         }
         let (p, t) = self.vox_pick(e, ax, *phase);
+        // (audit S4: the gathering's seat that was lost (a wedding took it, it ran out, the dawn wiped it): the pick only looks, so it answers the same cell while it is free: the
+        // goal takes it again, or ends when another villager has it by now)
+        if *phase == PHASE_PLAZA && self.place_of(e.id).is_none() && !(p == *phase && t == *target && self.place_commit(e.id, [t.0, t.1, t.2]).is_some()) {
+            return false;
+        }
         if p == *phase && t == *target {
             return true;
         }
@@ -556,8 +561,8 @@ impl World {
                     *repath = 0;
                     *crop = None;
                 }
-            } else if *phase == PHASE_EVENT {
-                // (the seat of a show that the owner took, or that ran out: another one, or the villager stands where it is)
+            } else if matches!(*phase, PHASE_EVENT | PHASE_MUSTER) {
+                // (the seat of a show that the owner took, or that ran out: another one, or the villager stands where it is; audit S2: the muster's seat too)
                 if let Some(c) = self.vox_goto(&*e, &*ax, *phase, *target).filter(|c| c != goto) {
                     *goto = c;
                     *repath = 0;

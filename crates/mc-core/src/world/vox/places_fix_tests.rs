@@ -318,3 +318,153 @@ fn placesfix_r6_a_blocked_seat_yields_another_seat() {
     let Some((_, Claim::Seat { cell, .. })) = held else { unreachable!() };
     assert!((p.0 - (f64::from(cell[0]) + 0.5)).hypot(p.2 - (f64::from(cell[2]) + 0.5)) <= 1.5, "on its new seat {cell:?}: {p:?}");
 }
+
+// ---- places audit 2026-11-24 (`places-audit-1124.md`): S1 queue cells in the grid, S4 a lost gathering seat, S7 a bed that is gone, S8 a blocked waiting cell ----
+
+fn chest_claim(w: &mut World, id: u64, chest: [i32; 3]) -> Claim {
+    let (e, _) = base_of(w, id);
+    w.place_ask(plaza_key(BELL), id, AnchorKey { kind: Kind::Chest, at: chest }, Prio::Need, 0, 0, Ask { near: Some((e.x, e.z)), heart: Some(BELL), ..Ask::default() })
+}
+
+fn chest_queue(w: &World, chest: [i32; 3]) -> Vec<[i32; 3]> {
+    let vp = &w.vox.as_ref().unwrap().rt.places.villages[&plaza_key(BELL)];
+    vp.anchors.iter().find(|a| a.key == AnchorKey { kind: Kind::Chest, at: chest }).expect("the chest's place").queue.clone()
+}
+
+fn set_chest_queue(w: &mut World, chest: [i32; 3], q: Vec<[i32; 3]>) {
+    let vp = w.vox.as_mut().unwrap().rt.places.villages.get_mut(&plaza_key(BELL)).unwrap();
+    vp.anchors.iter_mut().find(|a| a.key == AnchorKey { kind: Kind::Chest, at: chest }).unwrap().queue = q;
+}
+
+/// S1: two chests whose waiting cells fall on the same cells: every villager that waits or sits at either chest has a cell of its own.
+#[test]
+fn placesaudit_s1_two_chests_never_give_one_waiting_cell_twice() {
+    let (mut w, ids) = town(12, Prof::Unemployed, |i| (-6.5 + i as f64, 8.5));
+    let chests = [[20, 61, 5], [22, 61, 5]];
+    for c in chests {
+        put(&mut w, c[0], c[1], c[2], 54, 0);
+    }
+    set_time(&mut w, 11_100);
+    let mut cells = Vec::new();
+    for (i, c) in chests.iter().enumerate() {
+        if let Claim::Seat { cell, .. } = chest_claim(&mut w, ids[i], *c) {
+            cells.push(cell);
+        }
+    }
+    // (the second chest builds the same waiting cells as the first one)
+    let q = chest_queue(&w, chests[0]);
+    assert!(q.len() >= 2, "the first chest has waiting cells: {q:?}");
+    set_chest_queue(&mut w, chests[1], q);
+    for (i, id) in ids.iter().enumerate().skip(2) {
+        if let Claim::Seat { cell, .. } | Claim::Queue { cell, .. } = chest_claim(&mut w, *id, chests[i % 2]) {
+            cells.push(cell);
+        }
+    }
+    assert!(cells.len() >= 6, "{cells:?}");
+    let mut sorted = cells.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), cells.len(), "two villagers on one cell: {cells:?}");
+}
+
+/// S1: a waiting cell is never a heart seat somebody holds, and a heart seat is never given to the one that waits on it.
+#[test]
+fn placesaudit_s1_a_waiting_cell_and_a_heart_seat_are_never_one_cell() {
+    let (mut w, ids) = town(8, Prof::Unemployed, |i| (-6.5 + i as f64, 8.5));
+    let cfg = w.vox.as_ref().unwrap().cfg.clone();
+    set_time(&mut w, 24_000 + 9_100);
+    w.plaza_ensure(&cfg, BELL, 1);
+    let vk = plaza_key(BELL);
+    let heart = AnchorKey { kind: Kind::Heart, at: BELL };
+    let (s, t) = {
+        let vp = &w.vox.as_ref().unwrap().rt.places.villages[&vk];
+        let a = vp.anchors.iter().find(|a| a.key.kind == Kind::Heart).expect("the heart");
+        (a.seats[0].cell, a.seats[1].cell)
+    };
+    let chest = [20, 61, 5];
+    put(&mut w, chest[0], chest[1], chest[2], 54, 0);
+    assert!(matches!(chest_claim(&mut w, ids[0], chest), Claim::Seat { .. }));
+    set_chest_queue(&mut w, chest, vec![s, t]);
+    assert!(matches!(chest_claim(&mut w, ids[1], chest), Claim::Seat { .. }));
+    let q = chest_claim(&mut w, ids[2], chest);
+    assert!(matches!(q, Claim::Queue { cell, .. } if cell == s), "{q:?}");
+    let r = w.place_ask(vk, ids[3], heart, Prio::Social, 0, 0, Ask { only: Some(s), ..Ask::default() });
+    assert!(!matches!(r, Claim::Seat { cell, .. } if cell == s), "a heart seat on a waiting villager's cell: {r:?}");
+    // the other way round: the seat is held first, the waiting cell is not given
+    let r = w.place_ask(vk, ids[4], heart, Prio::Social, 0, 0, Ask { only: Some(t), ..Ask::default() });
+    assert!(matches!(r, Claim::Seat { cell, .. } if cell == t), "{r:?}");
+    let q = chest_claim(&mut w, ids[5], chest);
+    assert!(!matches!(q, Claim::Queue { cell, .. } if cell == t), "a waiting cell on a held heart seat: {q:?}");
+}
+
+/// S8: a block a player put on a waiting cell: the cell is dropped, the next villager waits on the next cell.
+#[test]
+fn placesaudit_s8_a_blocked_waiting_cell_is_skipped() {
+    let (mut w, ids) = town(4, Prof::Unemployed, |i| (-6.5 + i as f64, 8.5));
+    let chest = [20, 61, 5];
+    put(&mut w, chest[0], chest[1], chest[2], 54, 0);
+    set_time(&mut w, 11_100);
+    for id in &ids[..2] {
+        assert!(matches!(chest_claim(&mut w, *id, chest), Claim::Seat { .. }));
+    }
+    let q = chest_queue(&w, chest);
+    assert!(q.len() >= 2, "{q:?}");
+    put(&mut w, q[0][0], q[0][1], q[0][2], 1, 0);
+    let r = chest_claim(&mut w, ids[2], chest);
+    assert!(matches!(r, Claim::Queue { cell, .. } if cell == q[1]), "the blocked cell {:?} was given or skipped wrongly: {r:?}", q[0]);
+    assert_eq!(chest_queue(&w, chest).len(), q.len() - 1, "the blocked cell is dropped");
+}
+
+/// S7: a bed broken in the day: its foot has no places any more, the ones that had one let go; a bed set up again has places.
+#[test]
+fn placesaudit_s7_a_bed_that_is_gone_has_no_places_and_comes_back() {
+    let (mut w, ids) = town(4, Prof::Unemployed, |i| (36.5, 30.5 + i as f64));
+    let head = [30, 61, 30];
+    let place = |w: &mut World| {
+        put(w, head[0], head[1], head[2] - 1, 26, 0);
+        put(w, head[0], head[1], head[2], 26, 8);
+    };
+    let claim = |w: &mut World, id: u64| {
+        let (e, _) = base_of(w, id);
+        w.place_ask(plaza_key(BELL), id, AnchorKey { kind: Kind::BedFoot, at: head }, Prio::Social, 0, 0, Ask { near: Some((e.x, e.z)), ..Ask::default() })
+    };
+    set_time(&mut w, 11_100);
+    place(&mut w);
+    assert!(matches!(claim(&mut w, ids[0]), Claim::Seat { .. }));
+    assert!(matches!(claim(&mut w, ids[1]), Claim::Seat { .. }));
+    for z in [head[2] - 1, head[2]] {
+        put(&mut w, head[0], head[1], z, 0, 0);
+    }
+    assert_eq!(claim(&mut w, ids[2]), Claim::Full, "no places beside a bed that is gone");
+    assert!(w.place_of(ids[0]).is_none() && w.place_of(ids[1]).is_none(), "the children at the foot let go");
+    place(&mut w);
+    assert!(matches!(claim(&mut w, ids[3]), Claim::Seat { .. }), "the bed is back: its places are");
+}
+
+/// S4: a gathering seat lost under the running goal (the wedding took it, the dawn wiped it) is taken again while it is free; when another villager has it by now, the goal ends.
+#[test]
+fn placesaudit_s4_a_lost_gathering_seat_is_taken_again_or_the_goal_ends() {
+    let (mut w, ids) = town(2, Prof::Unemployed, |i| (-12.5 + i as f64 * 2.0, 12.5));
+    let cfg = w.vox.as_ref().unwrap().cfg.clone();
+    set_time(&mut w, 24_000 + 9_100);
+    w.plaza_ensure(&cfg, BELL, 1);
+    let id = ids[0];
+    let (e, v) = base_of(&w, id);
+    let ax = ctx(&w, id, v);
+    let mut goal = Goal::VoxSchedule { phase: PHASE_NONE, target: (0, 0, 0), goto: (0, 0, 0), repath: 0, crop: None, task: 0 };
+    assert!(w.vox_goal_can_start(&e, &mut goal, &ax), "the gathering starts");
+    let Goal::VoxSchedule { phase, target, .. } = goal else { unreachable!() };
+    assert_eq!(phase, PHASE_PLAZA);
+    let cell = [target.0, target.1, target.2];
+    let running = Goal::VoxSchedule { phase: PHASE_PLAZA, target, goto: target, repath: 0, crop: None, task: 10 };
+    w.place_release(id);
+    assert!(w.place_of(id).is_none());
+    assert!(w.vox_goal_continue(&e, &running, &ax), "the seat is free: the goal goes on");
+    assert!(matches!(w.place_of(id), Some((k, Claim::Seat { cell: c, .. })) if k.kind == Kind::Heart && c == cell), "the seat is held again");
+    // another villager has the cell now
+    w.place_release(id);
+    let (group, centre) = w.plaza_show_group(BELL, &base_of(&w, ids[1]).0).unwrap_or((0, 0));
+    let r = w.place_ask(plaza_key(BELL), ids[1], AnchorKey { kind: Kind::Heart, at: BELL }, Prio::Social, group, centre, Ask { only: Some(cell), ..Ask::default() });
+    assert!(matches!(r, Claim::Seat { cell: c, .. } if c == cell), "{r:?}");
+    assert!(!w.vox_goal_continue(&e, &running, &ax), "the seat is another villager's: the goal ends");
+}
