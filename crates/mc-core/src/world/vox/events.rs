@@ -489,6 +489,12 @@ impl World {
     /// seats (each looks at the other), everyone else a seat of the heart of its gather group; a village with no area uses the ring round the bell. `None`: the place is full
     /// (or not built yet this tick): the goal does not start and the villager keeps its own day. Every other target (a refuge house, a home, a post) is walked to as it is.
     pub(in crate::world) fn vox_event_goto(&mut self, e: &EntityBase, ax: &AnimalCtx, t: (i32, i32, i32)) -> Option<(i32, i32, i32)> {
+        self.vox_event_goto_as(e, ax, t, false)
+    }
+
+    /// [`Self::vox_event_goto`]; `muster`: the guard's line-up (`PHASE_MUSTER`) takes the garrison's outer seats of the heart like the alarm does (VOX places P6: the muster stands on
+    /// the places' seats, never crowding the bell).
+    pub(in crate::world) fn vox_event_goto_as(&mut self, e: &EntityBase, ax: &AnimalCtx, t: (i32, i32, i32), muster: bool) -> Option<(i32, i32, i32)> {
         let Some(v) = ax.vil.vox.as_deref() else { return Some(t) };
         let Some(bell) = v.bell.filter(|b| (b[0], b[1], b[2]) == t) else { return Some(t) };
         let Some(ri) = ax.vil.village.and_then(|a| self.vox_rec_of_arena(a)) else { return Some(t) };
@@ -498,8 +504,8 @@ impl World {
         let ringer = vox.rt.show_step.get(&key(vid, K_RINGER)).copied();
         let show = vox.rt.show.get(&vid).copied();
         let ringing = alarm && ringer.is_some() && v.bed.map(bed_key) == ringer;
-        let consul = v.prof == Prof::Consul && (alarm || show.is_none());
-        let garrison = alarm && v.prof == Prof::Guard;
+        let consul = !muster && v.prof == Prof::Consul && (alarm || show.is_none());
+        let garrison = (alarm || muster) && v.prof == Prof::Guard;
         let pair = show.is_some_and(|(k, _)| k == show_kind::WEDDING) && vox.rt.moments.pairs.get(&vid).is_some_and(|p| p.contains(&e.id));
         let vk = super::plaza::plaza_key(bell);
         let at = |c: super::places::PCell| Some((c[0], c[1], c[2]));
