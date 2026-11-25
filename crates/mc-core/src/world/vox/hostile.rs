@@ -855,7 +855,7 @@ mod tests {
         let walking = chase_pace(Some(0.6));
         let old = chase_pace(Some(1.2));
         let now = chase_pace(None);
-        panic!("MEASURED bandit chase pace: walking villager (0.6) {walking:.2} b/s, old (1.2) {old:.2} b/s, now {now:.2} b/s");
+        println!("MEASURED bandit chase pace: walking villager (0.6) {walking:.2} b/s, old (1.2) {old:.2} b/s, now {now:.2} b/s");
         assert!(walking > 3.0 && old > 12.0, "the old pace {old}, walking {walking}");
         assert!(now <= 5.7 && now >= walking * 0.95, "chase {now} b/s must be a run at most (5.6 is a sprint), walk {walking}");
         assert!(now <= walking * 1.4, "chase {now} b/s against walking {walking}");
