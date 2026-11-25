@@ -4,11 +4,11 @@
 //              counts its commands under key = arena * 64 + distance bin
 //   cs_scan    one invocation: exclusive prefix of the counts inside each arena's segment of the command buffer, the arena totals (the draw counts)
 //   cs_scatter one invocation per table slot: writes the section's VkDrawIndirectCommands (one per run of visible faces, up to three) at their place
-// The table entry (16 words): [x, y, z, mw, solid_first, solid_count, water_first, water_count, f1, f2, f3, f4, f5, side, cards, skirts]; mw = level | solid arena << 4 |
+// The table entry (17 words): [x, y, z, mw, solid_first, solid_count, water_first, water_count, f1, f2, f3, f4, f5, side, cards, skirts01, skirts23]; mw = level | solid arena << 4 |
 // water arena << 8 | birth << 12; f1..f5 = where the faces 1..5 (+Y, -Z, +Z, -X, +X) start in the solid quads (sorted by face; -Y starts at 0); side = the side data
 // offset (lod.wgsl); cards (LK-6) = where the plant cards start (= the end of the faces when none), they end where the skirts begin: drawn as one more run, when the
 // section is within `u.range.z` blocks (Chebyshev, the plants' band; 0 = no cards).
-// V2-1: word 15 holds the skirt counts (8 bits a side: -Z, +Z, -X, +X), the last quads of the solid part (after the faces and the cards, which end at count - the skirts).
+// V2-1: words 15 and 16 hold the skirt counts (16 bits a side: -Z, +Z in word 15, -X, +X in word 16; LOD-SEAL: full-depth walls), the last quads of the solid part (after the faces and the cards, which end at count - the skirts).
 // binof[slot] = NONE, or key (10 bits) | run mask << 10 (bits 0..5 the faces, 6 the cards, 7..10 the skirt sides) | role word << 21 (cull.rs `pack_role`: the V2 dither role,
 // LOD-FIX-D the section's own and its children's birth codes).
 // V2 thin dither (docs/extensions/lod/MORPH.md, "Thin dither"; cull.rs `draw_role` is this file's rule in Rust): u.sel.z = the band's start (0 = off). A node that
@@ -85,7 +85,7 @@ const RETEST: u32 = 3096u;
 const MARGIN: f32 = 0.25;
 const NODE_MASK: u32 = 65535u;
 const MAX_PROBES: u32 = 512u;
-const ENTRY: u32 = 16u;
+const ENTRY: u32 = 17u;
 const SKIRT_WORD: u32 = 15u;
 // V2 thin dither: the roles (cull.rs ROLE_CHILD, ROLE_FADE) and the vertex indices a slot spans (cull.rs SLOT_VERTICES)
 const ROLE_CHILD: u32 = 1u;
@@ -369,7 +369,7 @@ struct Runs {
 }
 
 fn skirt_count(h: u32, side: u32) -> u32 {
-    return (table[h + SKIRT_WORD] >> (8u * side)) & 255u;
+    return (table[h + SKIRT_WORD + (side >> 1u)] >> (16u * (side & 1u))) & 65535u;
 }
 
 // V2-1: the neighbour of the node on `side` (-Z, +Z, -X, +X) is not drawn at this level: not ready, coarser (its parent is fine enough: drawn instead) or
@@ -392,7 +392,7 @@ fn skirt_open(level: u32, nx: i32, nz: i32, side: u32) -> bool {
 // bits 7..10 of the run mask: the skirt sides drawn (cull.rs `skirt_mask`)
 fn skirt_bits(h: u32, level: u32, nx: i32, nz: i32, faces: u32) -> u32 {
     var m = 0u;
-    if (table[h + SKIRT_WORD] == 0u) {
+    if ((table[h + SKIRT_WORD] | table[h + SKIRT_WORD + 1u]) == 0u) {
         return 0u;
     }
     for (var s = 0u; s < 4u; s++) {

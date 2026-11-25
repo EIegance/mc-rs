@@ -1526,6 +1526,12 @@ impl Inner {
         }
         // (LOD-G6: the solid quads sorted by face, the offsets of the faces; the mesher emits them in that order already)
         let (solid, faces, skirts) = cull::face_layout(solid);
+        // (LOD-SEAL: a buried section holds nothing but its seal walls; it is the first to go when the table is nearly full, so the sections with real faces keep their slots,
+        // and it never takes AO side data: a skirt is drawn without occlusion)
+        let seal_only = water.is_empty() && !solid.is_empty() && solid.len() == skirts.iter().sum::<u32>() as usize;
+        if seal_only && (self.next_slot as usize - self.free_slots.len()) >= MAX_SECTIONS / 8 * 7 {
+            return true;
+        }
         let slot = match self.free_slots.pop() {
             Some(s) => s,
             None if (self.next_slot as usize) < MAX_SECTIONS => {
@@ -1585,7 +1591,7 @@ impl Inner {
             }
         }
         let born = (self.start.elapsed().as_secs_f64() * 16.0) as u32;
-        let side = if solid.is_empty() { None } else { occupancy.and_then(|o| self.alloc_side(key, o, light, level)) };
+        let side = if solid.is_empty() || seal_only { None } else { occupancy.and_then(|o| self.alloc_side(key, o, light, level)) };
         let mut entry = cull::with_skirts(cull::pack_entry(origin, level, sp, wp, born, faces), skirts);
         if let Some((first, _)) = side {
             entry[cull::SIDE_WORD] = first;

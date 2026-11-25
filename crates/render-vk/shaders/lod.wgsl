@@ -185,7 +185,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @location(0) q: vec2<u32>) -> VsOut {
 @vertex
 fn vs_indirect(@builtin(vertex_index) vi: u32, @location(0) q: vec2<u32>) -> VsOut {
     let slot = vi >> 14u;
-    let h = slot * 16u;
+    let h = slot * 17u;
     let o = vec3<i32>(bitcast<i32>(sections[h]), bitcast<i32>(sections[h + 1u]), bitcast<i32>(sections[h + 2u]));
     let origin = vec3<f32>(o - frame.cami.xyz) - frame.camf.xyz;
     let scale = f32(1u << (sections[h + 3u] & 15u));
