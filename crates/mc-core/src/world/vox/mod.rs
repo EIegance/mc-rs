@@ -46,6 +46,7 @@ pub mod nbt;
 pub mod patrols;
 pub mod pens;
 pub mod places;
+pub mod places_slots; // VOX places P5
 pub mod plaza;
 pub mod poi;
 pub mod rules;

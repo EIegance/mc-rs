@@ -277,7 +277,9 @@ impl MapView {
                 self.seed_text = self.seed.to_string();
             }
         });
-        if self.seed_text.trim().parse::<i64>().is_err() && !self.seed_text.trim().is_empty() {
+        if self.seed_text == "0" {
+            ui.weak("0 is a random seed in the game: this map keeps the last seed.");
+        } else if self.seed_text.parse::<i64>().is_err() && !self.seed_text.is_empty() {
             ui.weak(format!("text seed = {}", self.seed));
         }
         ui.horizontal(|ui| {

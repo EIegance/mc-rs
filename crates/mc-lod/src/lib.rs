@@ -59,6 +59,9 @@ pub(crate) mod testutil {
     pub const TALLGRASS: u16 = 31;
     /// LK-6: a plant drawn as crossed squares (the table marks it as a card plant).
     pub const FLOWER: u16 = 37;
+    /// LOD-RAILS: a fence (thin, translucent) and a fence gate (a fence connects to it); stone is a link too.
+    pub const FENCE: u16 = 85;
+    pub const GATE: u16 = 107;
     /// A small hand-made classification: stone / grass opaque, water / leaves / glass translucent, tall grass a plant.
     pub fn table() -> ClassTable {
         let mut t = ClassTable::new();
@@ -72,6 +75,11 @@ pub(crate) mod testutil {
         t.set(TALLGRASS, Class::Plant, false);
         t.set(FLOWER, Class::Plant, false);
         t.set_card(FLOWER, true);
+        t.set(FENCE, Class::Translucent, false);
+        t.set_thin(FENCE, true);
+        t.set(GATE, Class::Translucent, false);
+        t.set_link(GATE, true);
+        t.set_link(STONE, true);
         t
     }
     pub fn v(id: u16) -> u32 {

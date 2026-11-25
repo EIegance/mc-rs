@@ -166,3 +166,204 @@ fn the_decoration_page_links_to_the_surface_page() {
     assert_eq!(app.page, Page::Surface);
     assert!(!app.editor.dirty(), "a jump changes no value");
 }
+
+// ---------------------------------------------------------------------------------------------------------------- audit 1125
+
+fn poll_until(app: &mut App, ctx: &egui::Context, what: &str, done: impl Fn(&App) -> bool) {
+    let start = std::time::Instant::now();
+    while !done(app) {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "{what}: {:?}", app.message);
+        app.poll_live(ctx);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+fn connected_app(dir: &std::path::Path) -> (App, egui::Context, impl Sized) {
+    let server = live::tests::fake_server(dir, true);
+    let ctx = egui::Context::default();
+    let mut app = bare_app();
+    app.pack_page.name = "t".into();
+    app.connect_server(&ctx, dir.to_path_buf());
+    poll_until(&mut app, &ctx, "the connection", |a| matches!(a.source, Source::Live(_)));
+    (app, ctx, server)
+}
+
+/// M1: a publish saves the pages as they were when it was sent; a table added while it ran stays modified (title, draft, close question).
+#[test]
+fn edits_made_while_a_publish_runs_stay_modified() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut app, ctx, _server) = connected_app(tmp.path());
+    app.loot.copy_vanilla(0).unwrap();
+    assert!(app.loot.dirty());
+    app.run_pack_action(content_ui::PackAction::PublishContent);
+    assert!(matches!(&app.message, Some((true, m)) if m.contains("Publishing")), "{:?}", app.message);
+    // the person goes on editing while the server answers
+    app.loot.copy_vanilla(1).unwrap();
+    poll_until(&mut app, &ctx, "the answer", |a| a.live.as_ref().is_some_and(|l| l.pending == 0));
+    assert!(app.loot.dirty(), "the second table is not on the server");
+    assert_eq!(app.unsaved_parts(), vec!["loot tables"]);
+    // nothing edited after this one: it saves everything
+    app.run_pack_action(content_ui::PackAction::PublishContent);
+    poll_until(&mut app, &ctx, "the second answer", |a| a.live.as_ref().is_some_and(|l| l.pending == 0));
+    assert!(!app.has_unsaved(), "{:?}", app.unsaved_parts());
+}
+
+/// M1, for "Apply to this world" (a worker answers later): the same rule.
+#[test]
+fn edits_made_while_an_apply_runs_stay_modified() {
+    let ctx = egui::Context::default();
+    let mut app = bare_app();
+    // (a send fixes the pack id: the fingerprint it carries is the one with the id)
+    app.pack_page.id = "t".into();
+    app.pack_page.mark_saved();
+    app.loot.copy_vanilla(0).unwrap();
+    let sent = app.page_gens();
+    app.pack_page.fake_task(Ok("Added t".into()), Some(sent));
+    app.loot.copy_vanilla(1).unwrap();
+    app.poll_apply(&ctx);
+    assert!(app.loot.dirty(), "the table added while the worker ran is not in the world");
+    assert!(matches!(&app.message, Some((true, m)) if m == "Added t"));
+    // an answer with nothing edited since saves the pages; a failed one saves nothing
+    let sent = app.page_gens();
+    app.pack_page.fake_task(Err("no".into()), Some(sent));
+    app.poll_apply(&ctx);
+    assert!(app.loot.dirty(), "a failed apply saves nothing");
+    app.pack_page.fake_task(Ok("Added t".into()), Some(sent));
+    app.poll_apply(&ctx);
+    assert!(!app.has_unsaved(), "{:?}", app.unsaved_parts());
+}
+
+/// S4: a lost connection says so instead of sending into the void.
+#[test]
+fn a_publish_to_a_lost_connection_says_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut app, ctx, _server) = connected_app(tmp.path());
+    assert!(app.can_save());
+    // the fake server hangs up on this one
+    app.live.as_mut().unwrap().send(live::Cmd::Activate(99));
+    poll_until(&mut app, &ctx, "the loss", |a| a.live.as_ref().is_some_and(|l| matches!(l.status, live::Status::Lost(_))));
+    assert!(!app.can_save(), "Ctrl+S on a lost connection has nothing to send to");
+    app.loot.copy_vanilla(0).unwrap();
+    app.run_pack_action(content_ui::PackAction::PublishContent);
+    assert!(matches!(&app.message, Some((false, m)) if m.contains("Not connected")), "{:?}", app.message);
+    assert_eq!(app.live.as_ref().unwrap().pending, 0, "nothing is waiting for an answer that never comes");
+    app.message = None;
+    app.publish_live();
+    assert!(matches!(&app.message, Some((false, m)) if m.contains("Not published")), "{:?}", app.message);
+    assert!(app.loot.dirty());
+}
+
+/// S8: edits made while "Connecting ..." ran are kept; the server's version is offered, not forced.
+#[test]
+fn edits_made_while_connecting_are_not_replaced_silently() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _server = live::tests::fake_server(tmp.path(), true);
+    let ctx = egui::Context::default();
+    let mut app = bare_app();
+    app.apply(vec![Op::Set("terrain.sea_level".into(), json!(66))], 0.0);
+    app.connect_server(&ctx, tmp.path().to_path_buf());
+    poll_until(&mut app, &ctx, "the connection", |a| matches!(a.source, Source::Live(_)));
+    assert_eq!(app.editor.cfg().gen.terrain.sea_level, 66, "the edit is still there");
+    assert!(app.editor.dirty());
+    let Some(Action::LoadVersion(n, cfg)) = app.confirm.clone() else { panic!("no question: {:?}", app.confirm) };
+    assert_eq!(cfg.gen.terrain.sea_level, 63);
+    // "Discard" opens the server's version
+    app.confirm = None;
+    app.perform(&ctx, Action::LoadVersion(n, cfg));
+    assert_eq!(app.editor.cfg().gen.terrain.sea_level, 63);
+    assert!(matches!(app.source, Source::Live(_)));
+}
+
+/// S3: while a worker writes the world, nothing else may write it.
+#[test]
+fn nothing_writes_the_world_while_the_pack_worker_runs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = world_with_worldgen(tmp.path());
+    let mut app = opened(&w);
+    app.apply(vec![Op::Set("terrain.sea_level".into(), json!(70))], 0.0);
+    assert!(app.can_apply());
+    app.pack_page.fake_task(Ok("Added t".into()), None);
+    assert!(!app.can_apply(), "no second world gen version while the worker runs");
+    app.save();
+    assert!(matches!(&app.message, Some((false, m)) if m.contains("still being added")), "{:?}", app.message);
+    app.apply_to_world();
+    assert_eq!(versions(&w), (0, 1), "nothing was written");
+    app.activate_previous();
+    assert_eq!(versions(&w), (0, 1));
+}
+
+/// S2: Ctrl+Z belongs to the page it is pressed on.
+#[test]
+fn undo_belongs_to_the_page_on_screen() {
+    assert_eq!(undo_target(true, None), UndoTarget::Editor);
+    assert_eq!(undo_target(true, Some(shell::ATMOSPHERE_ENTRY)), UndoTarget::Atmos);
+    for i in [shell::PACK_ENTRY, shell::STRUCTURES_ENTRY, shell::LOOT_ENTRY, shell::ENTITIES_ENTRY, shell::SPAWNS_ENTRY, shell::TEXTURES_ENTRY, shell::STAMPS_ENTRY] {
+        assert_eq!(undo_target(true, Some(i)), UndoTarget::Nothing, "page {i}");
+    }
+    // (a search result list shows world gen pages)
+    assert_eq!(undo_target(false, Some(shell::LOOT_ENTRY)), UndoTarget::Editor);
+}
+
+/// M2: a restored draft owns only what it had; the pages do not claim the whole pack.
+#[test]
+fn a_restored_draft_does_not_claim_the_whole_pack() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("draft");
+    let restore = |a: &App| {
+        draft::write(&dir, &a.draft_snapshot()).unwrap();
+        let found = draft::read(&dir).unwrap();
+        let mut b = bare_app();
+        b.draft = draft::DraftState::from_dir(Some(dir.clone()));
+        b.draft.offer = None;
+        b.draft_restore(&found);
+        b
+    };
+    // loot tables added to an empty page (nothing was loaded from the pack): the draft owns no section
+    let mut a = bare_app();
+    a.loot.copy_vanilla(0).unwrap();
+    let b = restore(&a);
+    assert_eq!(b.loot.items.len(), 1);
+    assert!(b.replace_sections().is_empty(), "an Apply would delete the pack's structures, entities, spawns and atmosphere: {:?}", b.replace_sections());
+    // a page that was loaded from the pack owns its section when restored too
+    a.loot.from_pack = true;
+    let b = restore(&a);
+    assert_eq!(b.replace_sections(), vec![mc_content::pack::Section::Loot]);
+    // (also when the page is empty now: its tables were removed on purpose)
+    a.loot.items.clear();
+    let b = restore(&a);
+    assert_eq!(b.replace_sections(), vec![mc_content::pack::Section::Loot]);
+}
+
+/// S1: one half-typed item does not take its page (or the draft's good pages file) out of the draft.
+#[test]
+fn an_invalid_item_does_not_empty_the_draft() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("draft");
+    let mut a = bare_app();
+    a.ents.items.push(entities_ui::VariantItem { name: "ok".into(), def: mc_content::entities::EntityDef { name: "Ok".into(), base: "zombie".into(), ..Default::default() } });
+    let half = mc_content::entities::EntityDef::default();
+    assert!(half.validate().is_err());
+    a.ents.items.push(entities_ui::VariantItem { name: "half".into(), def: half });
+    assert!(a.ents.pack_entries().is_err());
+    a.loot.copy_vanilla(0).unwrap();
+    draft::write(&dir, &a.draft_snapshot()).unwrap();
+    let found = draft::read(&dir).unwrap();
+    assert!(found.snapshot.pages.is_some(), "the valid items are in the draft");
+    let mut b = bare_app();
+    b.draft = draft::DraftState::from_dir(Some(dir.clone()));
+    b.draft.offer = None;
+    b.draft_restore(&found);
+    assert_eq!(b.ents.items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["ok"]);
+    assert_eq!(b.loot.items.len(), 1);
+    // only an invalid item left: the last good pages file stays
+    a.ents.items.remove(0);
+    a.loot.items.clear();
+    let snap = a.draft_snapshot();
+    assert!(snap.pages.is_none() && snap.keep_pages);
+    draft::write(&dir, &snap).unwrap();
+    assert!(draft::read(&dir).unwrap().snapshot.pages.is_some(), "the previous good draft of the pages is not deleted");
+    // nothing on the pages at all: no pages
+    a.ents.items.clear();
+    draft::write(&dir, &a.draft_snapshot()).unwrap();
+    assert!(draft::read(&dir).unwrap().snapshot.pages.is_none());
+}

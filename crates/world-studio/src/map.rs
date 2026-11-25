@@ -740,14 +740,16 @@ pub fn render(engine: &MapEngine, view: &View, w: usize, h: usize) -> Vec<u8> {
 
 // ---------------------------------------------------------------- seed text
 
-/// The original's seed rule: a whole number is the seed, any other text is its Java `String.hashCode()`; empty is none.
+/// The game's seed rule (the create-world screen and `server.properties`), character for character: a whole number is the seed, any other text
+/// (spaces included: no trimming) is its Java `String.hashCode()`; empty is none, and so is `0` (the game makes a random seed of it, which a
+/// preview cannot show).
 pub fn parse_seed(text: &str) -> Option<i64> {
-    let t = text.trim();
+    let t = text;
     if t.is_empty() {
         return None;
     }
     if let Ok(n) = t.parse::<i64>() {
-        return Some(n);
+        return (n != 0).then_some(n);
     }
     let mut h: i32 = 0;
     for u in t.encode_utf16() {
@@ -1207,7 +1209,11 @@ mod tests {
     #[test]
     fn seeds_follow_the_original_rule() {
         assert_eq!(parse_seed("12345"), Some(12345));
-        assert_eq!(parse_seed(" -7 "), Some(-7));
+        assert_eq!(parse_seed("-7"), Some(-7));
+        // S7: the game does not trim, and makes a random seed of 0: so does the preview's rule
+        assert_eq!(parse_seed(" -7 "), Some(" -7 ".encode_utf16().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(i32::from(c))) as i64));
+        assert_ne!(parse_seed(" hills"), parse_seed("hills"));
+        assert_eq!(parse_seed("0"), None);
         assert_eq!(parse_seed(""), None);
         assert_eq!(parse_seed("hello"), Some(99162322)); // "hello".hashCode()
         assert_eq!(parse_seed("glacier"), Some(108_181_935));

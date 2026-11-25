@@ -15,6 +15,7 @@
 //! The beats' rules hold: an audience (a player within `beats.player-range`) or nothing, one cached beat per hop (`rt.beats.cur`), hashes not `Random`, entity
 //! queries only when a beat is made (the chase follows its target by id, re-pathing every [`k::CHASE_REPATH`] ticks).
 
+use super::places_slots::SlotKey;
 use super::schedule::{dist2, PHASE_NONE};
 use super::*;
 use super::super::ai::{LookControl, Navigation};
@@ -83,7 +84,7 @@ impl World {
     fn vox_kid_game(&mut self, e: &EntityBase, home: &Home, day: i64, hop: u64, uh: u64, key: u64) -> Cur {
         let dead = Cur { key, pt: DEAD, kind: K_PLAY, aim: DEAD };
         let Some(anchor) = home.bell.or(home.bed) else { return dead };
-        if !self.vox_kid_play_slot(anchor, day, hop) {
+        if !self.vox_kid_play_slot(e.id, anchor, day, hop) {
             return dead;
         }
         let round = hop / k::ROUND_HOPS;
@@ -123,17 +124,12 @@ impl World {
         game.unwrap_or_else(|| Cur { key, pt: self.beat_play_spot(home, day, hop, key), kind: K_PLAY, aim: DEAD })
     }
 
-    /// One place in the hop's play at `anchor` (false past [`k::PLAY_CAP`]).
-    fn vox_kid_play_slot(&mut self, anchor: [i32; 3], day: i64, hop: u64) -> bool {
-        let Some(w) = self.vox.as_mut() else { return false };
-        let rt = &mut w.rt.kids;
-        rt.prune();
-        let n = rt.play.entry((anchor, b::mix(day as u64, hop))).or_insert(0);
-        if *n >= k::PLAY_CAP {
+    /// One place in the hop's play at `anchor` (false past [`k::PLAY_CAP`]): the `Play` place of `places_slots.rs` (VOX places P5), per anchor and hop.
+    fn vox_kid_play_slot(&mut self, id: u64, anchor: [i32; 3], day: i64, hop: u64) -> bool {
+        if self.vox.is_none() {
             return false;
         }
-        *n += 1;
-        true
+        self.place_slot_claim(id, SlotKey { kind: super::places::Kind::Play, at: anchor, epoch: b::mix(day as u64, hop) }, k::PLAY_CAP)
     }
 
     fn vox_kid_chase_set(&mut self, id: u64, target: u64) {

@@ -11,7 +11,7 @@
 //! next round. No tilling (the player makes the fields). `farm.cells-per-check` is the most cells it re-reads in one tick while it picks.
 //!
 //! H1 (review 2026-11-16, F5): a harvested crop is always replanted (the plant is its own seed; roots give 2-4 less the one that went back), the pocket holds at most
-//! `farm.keep-seeds` seeds (the surplus goes into the composter's store and from there into its fill; user 2026-11-16: no free seeds), and a cell on the way to is claimed (`rt.field_claims`) so two farmers never
+//! `farm.keep-seeds` seeds (the surplus goes into the composter's store and from there into its fill; user 2026-11-16: no free seeds), and a cell on the way to is claimed (`Kind::Field` of `places_slots.rs`) so two farmers never
 //! share one. What the pocket cannot hold is dropped at the farmer's feet.
 
 use super::super::ai::{LookControl, Navigation};
@@ -29,7 +29,7 @@ const SEEDS: i32 = 295;
 /// Ticks a farmer rests at the composter after a pass that found nothing to do.
 pub const REST_TICKS: i64 = 600;
 /// Ticks a farmer may spend on one cell before it gives the cell up (a cell it cannot reach).
-const CELL_TICKS: i64 = 400;
+const CELL_TICKS: i64 = super::places_slots::FIELD_TICKS;
 /// Ticks a walk to a cell may go without getting closer before the cell is given up (a cell behind a fence or a wall).
 const STUCK_TICKS: i64 = 80;
 /// Squared distance (feet to the crop cell) from which a farmer works a cell (1.14: within about a block).
@@ -346,29 +346,15 @@ impl World {
         }
     }
 
-    /// Claims the farmland cell `c` for the farmer `id` until `now + CELL_TICKS`; false when another farmer holds a live claim (runtime, `rt.field_claims`).
-    fn farm_claim(&mut self, c: [i32; 3], id: u64, now: i64) -> bool {
-        let Some(w) = self.vox.as_mut() else { return true };
-        let claims = &mut w.rt.field_claims;
-        if claims.len() > PRUNE_AT {
-            claims.retain(|_, (_, until)| *until > now);
-        }
-        match claims.get(&c) {
-            Some((other, until)) if *other != id && *until > now => false,
-            _ => {
-                claims.insert(c, (id, now + CELL_TICKS));
-                true
-            }
-        }
+    /// Claims the farmland cell `c` for the farmer `id` until `now + CELL_TICKS`; false when another farmer holds a live claim (VOX places P5: the `Field` place of
+    /// `places_slots.rs`, one farmer per cell; a farmer holds one cell at a time).
+    fn farm_claim(&mut self, c: [i32; 3], id: u64, _now: i64) -> bool {
+        self.place_slot_claim(id, field_key(c), 1)
     }
 
     /// Ends the claim of `id` on the cell `c` (worked, or given up).
     fn farm_release(&mut self, c: [i32; 3], id: u64) {
-        if let Some(w) = self.vox.as_mut() {
-            if w.rt.field_claims.get(&c).is_some_and(|(o, _)| *o == id) {
-                w.rt.field_claims.remove(&c);
-            }
-        }
+        self.place_slot_release_at(id, field_key(c));
     }
 
     /// What a villager could not pocket or store lies on the ground at its feet (an item entity), never away (H1 / H2, finding #14).
@@ -488,3 +474,8 @@ impl World {
 #[cfg(test)]
 #[path = "farm_tests.rs"]
 mod tests;
+
+/// The `Field` place of the farmland cell `c`.
+fn field_key(c: [i32; 3]) -> super::places_slots::SlotKey {
+    super::places_slots::SlotKey { kind: super::places::Kind::Field, at: c, epoch: 0 }
+}

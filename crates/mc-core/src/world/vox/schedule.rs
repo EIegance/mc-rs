@@ -484,9 +484,7 @@ impl World {
             *crop = None;
         }
         // G4 (audit 2026-11-18): a farmer interrupted on its way to a field cell lets the claim go (another farmer would skip the cell for 400 ticks)
-        if let Some(w) = self.vox.as_mut().filter(|w| !w.rt.field_claims.is_empty()) {
-            w.rt.field_claims.retain(|_, (owner, _)| *owner != id);
-        }
+        self.place_slot_release(id, Kind::Field);
         if !keep {
             nav.path = None;
             // (AI-5: the step aside ends)

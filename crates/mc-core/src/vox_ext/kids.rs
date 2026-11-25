@@ -281,8 +281,6 @@ pub fn jumps(uh: u64, day: i64) -> u8 {
 pub struct KidsRt {
     /// The entity a chaser runs after, a child the chickens' chaser follows, a snow thrower aims at (by the chaser's entity id).
     pub chase: HashMap<u64, u64>,
-    /// The children at play per place and hop ((anchor, hash of day and hop) -> count): the cap.
-    pub play: HashMap<([i32; 3], u64), u8>,
     /// The bed jumps a child made in the beat of `key` (id -> (key, jumps)).
     pub jumps: HashMap<u64, (u64, u8)>,
     /// The item a child holds and the world time it holds it until (id -> (item, until)).
@@ -295,9 +293,6 @@ impl KidsRt {
         let keep = super::beats::KEEP;
         if self.chase.len() > keep {
             self.chase.clear();
-        }
-        if self.play.len() > keep {
-            self.play.clear();
         }
         if self.jumps.len() > keep {
             self.jumps.clear();

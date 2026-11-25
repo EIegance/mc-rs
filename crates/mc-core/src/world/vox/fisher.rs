@@ -18,6 +18,7 @@
 //! Random draws: all from the fisherman's own Random (`LivingBase::random`), only with the overhaul on.
 
 use super::super::ai::{LookControl, Navigation};
+use super::places::Kind;
 use super::schedule::{add_item, vox_mut};
 use super::stores::{pos_hash, thin};
 use super::*;
@@ -305,6 +306,8 @@ impl World {
                 w.rt.fishing.retain(|k, _| live.contains(k));
             }
             w.rt.fishing.insert(e.id, Fishing { job, day, spots, started: now, ..Default::default() });
+            // (a new list has no spot in use: the old one is free)
+            self.place_slot_release(e.id, Kind::Shore);
         }
         let taken = self.fish_taken(e.id);
         let f = self.vox.as_mut()?.rt.fishing.get_mut(&e.id)?;
@@ -315,11 +318,15 @@ impl World {
         }
         // (a spot another fisherman took meanwhile, or none yet: the first free one)
         f.cur = None;
-        let i = (0..f.spots.len()).find(|&i| !taken.contains(&f.spots[i].stand))?;
+        let Some(i) = (0..f.spots.len()).find(|&i| !taken.contains(&f.spots[i].stand)) else {
+            self.place_slot_release(e.id, Kind::Shore);
+            return None;
+        };
         f.cur = Some(i);
         f.stage = Stage::Walk;
         f.started = now;
         let s = f.spots[i].stand;
+        self.place_slot_claim(e.id, shore_key(s), 1);
         Some((s[0], s[1], s[2]))
     }
 
@@ -329,14 +336,19 @@ impl World {
         self.vox.as_ref().and_then(|w| w.rt.fishing.get(&id)).is_some_and(|f| matches!(f.stage, Stage::Reel | Stage::Landed) && f.day == day)
     }
 
-    /// The spots the other fishermen stand on (or walk to); a fisherman that is gone (dead, unloaded) holds none.
+    /// The spots the other fishermen stand on (or walk to): the `Shore` places of `places_slots.rs` (VOX places P5); a fisherman that is gone (dead, unloaded) holds none.
     fn fish_taken(&self, me: u64) -> Vec<[i32; 3]> {
-        let Some(w) = self.vox.as_ref() else { return Vec::new() };
-        w.rt.fishing
-            .iter()
-            .filter(|(id, _)| **id != me && self.entity_map.contains_key(*id))
-            .filter_map(|(_, f)| f.cur.and_then(|i| f.spots.get(i)).map(|s| s.stand))
-            .collect()
+        self.place_slots_held_by_others(me, Kind::Shore)
+    }
+
+    /// The spot in use (`f.cur`) is the fisherman's `Shore` place: claimed when it is set, let go when it is not.
+    fn fish_hold(&mut self, me: u64, f: &Fishing) {
+        match f.cur.and_then(|i| f.spots.get(i)) {
+            Some(s) => {
+                self.place_slot_claim(me, shore_key(s.stand), 1);
+            }
+            None => self.place_slot_release(me, Kind::Shore),
+        }
     }
 
     /// The schedule goal's stop: the line comes in (no bobber left on the water), the throw starts over at the next visit; the spot list is kept.
@@ -357,6 +369,7 @@ impl World {
     pub(in crate::world) fn vox_fish_goal_tick(&mut self, cfg: &VoxConfig, e: &mut EntityBase, l: &mut LivingBase, nav: &mut Navigation, look: &mut LookControl, ax: &mut AnimalCtx, target: (i32, i32, i32)) {
         let Some(mut f) = self.vox.as_mut().and_then(|w| w.rt.fishing.remove(&e.id)) else { return };
         self.vox_fish_step(cfg, e, l, nav, look, ax, target, &mut f);
+        self.fish_hold(e.id, &f);
         if let Some(w) = self.vox.as_mut() {
             w.rt.fishing.insert(e.id, f);
         }
@@ -652,4 +665,9 @@ impl World {
     fn fish_sound(&mut self, at: (f64, f64, f64), name: &'static str, volume: f32, pitch: f32) {
         self.entity_notify(EntityEvent::Sound { name: crate::villager_sound::tagged(crate::villager_sound::Kind::Work, name), x: at.0, y: at.1, z: at.2, volume, pitch, except: None });
     }
+}
+
+/// The `Shore` place of the fishing stand cell `c`.
+fn shore_key(c: [i32; 3]) -> super::places_slots::SlotKey {
+    super::places_slots::SlotKey { kind: super::places::Kind::Shore, at: c, epoch: 0 }
 }

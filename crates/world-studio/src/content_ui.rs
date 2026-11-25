@@ -50,6 +50,9 @@ pub enum PackAction {
     RemoveLive(String),
 }
 
+/// The running apply: its answer channel, and the pages' fingerprints it saves when the answer is good.
+type ApplyTask = (std::sync::mpsc::Receiver<Result<String, String>>, Option<crate::live::Gens>);
+
 pub struct PackPage {
     pub name: String,
     /// The pack's id; empty = made from the name until a build fixes it. Stays when the name changes: a renamed config updates the pack.
@@ -60,7 +63,7 @@ pub struct PackPage {
     base_fp: u64,
     /// An apply to a world that runs on a worker thread (a backup of every pack and a world gen takeover take seconds): its answer, and whether
     /// a good answer means the pages are saved.
-    task: Option<(std::sync::mpsc::Receiver<Result<String, String>>, bool)>,
+    task: Option<ApplyTask>,
     pub author: String,
     pub version: String,
     pub description: String,
@@ -189,7 +192,8 @@ impl PackPage {
     }
 
     /// Run an apply to the world `folder` on a worker thread; [`poll_task`](Self::poll_task) brings the answer.
-    pub fn start_apply(&mut self, folder: PathBuf, bytes: Vec<u8>, merge: Option<Vec<mc_content::pack::Section>>, saves: bool) {
+    /// `saves`: the pages' fingerprints at this moment when a good answer saves the pages (what is edited while the worker runs stays modified).
+    pub fn start_apply(&mut self, folder: PathBuf, bytes: Vec<u8>, merge: Option<Vec<mc_content::pack::Section>>, saves: Option<crate::live::Gens>) {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(apply_pack_to_world(&folder, &bytes, merge.as_deref()));
@@ -202,7 +206,7 @@ impl PackPage {
     }
 
     /// The answer of the apply that was running, once (and whether it saved the pages).
-    pub fn poll_task(&mut self) -> Option<(Result<String, String>, bool)> {
+    pub fn poll_task(&mut self) -> Option<(Result<String, String>, Option<crate::live::Gens>)> {
         let (rx, saves) = self.task.as_ref()?;
         let saves = *saves;
         match rx.try_recv() {
@@ -227,11 +231,29 @@ impl PackPage {
         }
     }
 
-    fn fingerprint(&self) -> u64 {
+    pub fn fingerprint(&self) -> u64 {
+        self.fingerprint_as(&self.id)
+    }
+
+    /// The fingerprint the page will have once its id is `id` (a build fixes an empty id to the one it made the pack with).
+    pub fn fingerprint_as(&self, id: &str) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (&self.name, &self.author, &self.version, &self.description, self.include_worldgen, self.include_preview, &self.id).hash(&mut h);
+        (&self.name, &self.author, &self.version, &self.description, self.include_worldgen, self.include_preview, id).hash(&mut h);
         h.finish()
+    }
+
+    /// Saved as it was when `fp` was taken: edits made since stay modified.
+    pub fn mark_saved_at(&mut self, fp: u64) {
+        self.base_fp = fp;
+    }
+
+    /// For the tests of the callers: an apply that already has its answer.
+    #[cfg(test)]
+    pub fn fake_task(&mut self, answer: Result<String, String>, saves: Option<crate::live::Gens>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(answer).unwrap();
+        self.task = Some((rx, saves));
     }
 
     /// The texts were changed since the page was last saved (exported, applied, published).
@@ -389,13 +411,14 @@ impl PackPage {
         if let Some(world) = env.world {
             crate::theme::section(ui, p, "Packs in this world");
             ui.weak(format!("{}  (applied in this order, a later pack wins on the same id)", mc_content::world::folder(world).display()));
-            self.list(ui, env.read_only, false, &mut out);
+            // (a worker is writing this folder: nothing else may move, switch off or remove its packs meanwhile)
+            self.list(ui, env.read_only || self.task.is_some(), false, &mut out);
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(!env.read_only && self.task.is_none(), egui::Button::new("Add a pack file ...")).on_hover_text("Add an .mcsp (or an old .mcwg) to this world; a backup is made first").clicked() {
                     out = Some(PackAction::AddFile);
                 }
                 let tip = format!("Put the content folder back as it was before the last change ({} backup{} kept)", self.backups, if self.backups == 1 { "" } else { "s" });
-                if ui.add_enabled(!env.read_only && self.backups > 0, egui::Button::new("Restore previous")).on_hover_text(tip).clicked() {
+                if ui.add_enabled(!env.read_only && self.backups > 0 && self.task.is_none(), egui::Button::new("Restore previous")).on_hover_text(tip).clicked() {
                     out = Some(PackAction::Restore);
                 }
             });

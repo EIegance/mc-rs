@@ -80,7 +80,7 @@ pub enum Class {
 /// Per block id (0..4096): its [`Class`] and whether it is water. Filled by the voxelizer (L2) from the block registry; tests fill it by hand.
 #[derive(Clone)]
 pub struct ClassTable {
-    cells: Box<[u8; 4096]>,
+    cells: Box<[u16; 4096]>,
 }
 
 impl Default for ClassTable {
@@ -89,14 +89,18 @@ impl Default for ClassTable {
     }
 }
 
-const WATER_BIT: u8 = 4;
+const WATER_BIT: u16 = 4;
 /// LK-3: the block is leaves (the mip keeps a fill quartile for them, the mesher a depth).
-const LEAVES_BIT: u8 = 8;
+const LEAVES_BIT: u16 = 8;
 /// LK-6: the block is a plant drawn as crossed squares (render types 1 and 6): at level 0 the mesher gives it two cards.
-const CARD_BIT: u8 = 16;
+const CARD_BIT: u16 = 16;
 /// LOD-SHAPES: bits 5..7 of a cell: the partial block shape of the id ([`Shape`]).
 const SHAPE_SHIFT: u8 = 5;
-const SHAPE_MASK: u8 = 3 << SHAPE_SHIFT;
+const SHAPE_MASK: u16 = 3 << SHAPE_SHIFT;
+/// LOD-RAILS: the block is a thin post (a fence or a wall, render types 11 and 32): the level-0 / 1 mesher gives its faces the rails toward its connected neighbours.
+const THIN_BIT: u16 = 128;
+/// LOD-RAILS: a fence or wall connects to this block (a full opaque cube, a fence gate), besides the blocks of its own id.
+const LINK_BIT: u16 = 256;
 
 /// LOD-SHAPES: the partial blocks whose top the level-0 mesher draws lower than a cube (the height comes from [`ClassTable::shape_fill`], through the fill plane the
 /// snow layers already use). Such an id is [`Class::Opaque`] (like the snow layer: from far away it is the ground).
@@ -129,7 +133,7 @@ impl ClassTable {
         t
     }
     pub fn set(&mut self, id: u16, class: Class, water: bool) {
-        self.cells[(id & 4095) as usize] = class as u8 | if water { WATER_BIT } else { 0 };
+        self.cells[(id & 4095) as usize] = class as u16 | if water { WATER_BIT } else { 0 };
     }
     /// LK-3: marks (or unmarks) a block id as leaves; call after [`ClassTable::set`] (which clears it).
     pub fn set_leaves(&mut self, id: u16, leaves: bool) {
@@ -144,7 +148,7 @@ impl ClassTable {
     /// LOD-SHAPES: gives a block id a partial shape; call after [`ClassTable::set`] (which clears it).
     pub fn set_shape(&mut self, id: u16, shape: Shape) {
         let c = &mut self.cells[(id & 4095) as usize];
-        *c = (*c & !SHAPE_MASK) | (shape as u8) << SHAPE_SHIFT;
+        *c = (*c & !SHAPE_MASK) | (shape as u16) << SHAPE_SHIFT;
     }
     /// LOD-SHAPES: the partial shape of the voxel's block.
     #[inline]
@@ -175,8 +179,28 @@ impl ClassTable {
     pub fn is_card(&self, v: Voxel) -> bool {
         self.cell(v) & CARD_BIT != 0
     }
+    /// LOD-RAILS: marks (or unmarks) a block id as a thin post (fence, wall); call after [`ClassTable::set`] (which clears it).
+    pub fn set_thin(&mut self, id: u16, thin: bool) {
+        let c = &mut self.cells[(id & 4095) as usize];
+        *c = (*c & !THIN_BIT) | if thin { THIN_BIT } else { 0 };
+    }
+    /// LOD-RAILS: marks (or unmarks) a block id a fence connects to besides its own kind (a full cube, a fence gate); call after [`ClassTable::set`].
+    pub fn set_link(&mut self, id: u16, link: bool) {
+        let c = &mut self.cells[(id & 4095) as usize];
+        *c = (*c & !LINK_BIT) | if link { LINK_BIT } else { 0 };
+    }
+    /// LOD-RAILS: whether the voxel is a fence or a wall post.
     #[inline]
-    fn cell(&self, v: Voxel) -> u8 {
+    pub fn is_thin(&self, v: Voxel) -> bool {
+        self.cell(v) & THIN_BIT != 0
+    }
+    /// LOD-RAILS: whether a fence / wall voxel `a` has a rail toward the voxel `b` beside it: `b` is the same block or one that a fence connects to.
+    #[inline]
+    pub fn connects(&self, a: Voxel, b: Voxel) -> bool {
+        !is_air(b) && (block_id(a) == block_id(b) || self.cell(b) & LINK_BIT != 0)
+    }
+    #[inline]
+    fn cell(&self, v: Voxel) -> u16 {
         if is_air(v) {
             0
         } else {
@@ -203,7 +227,7 @@ impl ClassTable {
     }
     #[inline]
     pub fn is_opaque(&self, v: Voxel) -> bool {
-        self.cell(v) & 3 == Class::Opaque as u8
+        self.cell(v) & 3 == Class::Opaque as u16
     }
 }
 

@@ -58,6 +58,12 @@ pub enum Kind {
     Spot,
     /// The wedding pair's two seats, the two heart seats nearest to the bell's floor, each facing the other (P3).
     Front,
+    /// P5, counted places (`places_slots.rs`, never an anchor with seats): a farmland cell a farmer works,
+    Field,
+    /// a fishing spot on the shore,
+    Shore,
+    /// and a place where children play in a hop.
+    Play,
 }
 
 /// The key of an anchor: its kind and the cell it is built at (the bell, the stall's spot).
@@ -213,6 +219,8 @@ pub struct PlacesRt {
     pub probe: bool,
     /// villager -> the last answer a pick looked at (claimed by `place_commit` when its goal starts).
     pub pending: HashMap<u64, Pending>,
+    /// P5: the counted places (field cells, fishing spots, play places), `places_slots.rs`.
+    pub slots: super::places_slots::Slots,
 }
 
 fn d2xz(a: PCell, b: PCell) -> i64 {
@@ -571,6 +579,8 @@ impl World {
             Kind::Door => Some(self.places_door(a, ask.hint)),
             Kind::BedFoot => Some(self.places_bedfoot(a)),
             Kind::Spot => Some(Self::places_spot(a)),
+            // (the counted places have no seats: `places_slots.rs`)
+            Kind::Field | Kind::Shore | Kind::Play => None,
         }
     }
 

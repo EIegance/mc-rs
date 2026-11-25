@@ -46,7 +46,8 @@ pub const FLAG_LEAVES: u32 = 4;
 
 /// LOD-PT0718-B (L-e): the blocks of the LOD that are a thin post in the real world (fences, walls) are drawn as a cube, so a well's corner posts were fat planks blocks (dark under
 /// the roof: the "soul sand" corners of the user's shot). Their tiles carry a mask instead: a post of `lo..hi` sixteenths in the middle of every face (a strip on the sides, a square on
-/// the top and bottom), the rest a hole; the cut-out path of the shader does the rest. (Rails between posts are not drawn: a fence line shows its posts.)
+/// the top and bottom), the rest a hole; the cut-out path of the shader does the rest. LOD-RAILS: the meta nibble of a fence / wall state is its connections (`mc-lod` mesh.rs
+/// `rail_bits`: 1 west, 2 east, 4 north, 8 south), and the tile of a state adds the rails toward them (`thin_frame`).
 fn thin_post(id: i32) -> Option<(usize, usize)> {
     match mc_core::block::by_id(id)?.render_type {
         // fences (also the nether brick fence and the backports' wooden ones): a post 4 / 16 wide
@@ -67,6 +68,48 @@ fn post_frame(frame: &[u32], lo: usize, hi: usize, square: bool) -> Vec<u32> {
         .map(|(i, &p)| {
             let (x, y) = (i % e, i / e);
             let keep = (a..b).contains(&x) && (!square || (a..b).contains(&y));
+            if keep { p } else { 0 }
+        })
+        .collect()
+}
+
+/// LOD-RAILS: the bits of the connection nibble that a face's tile shows: the top and bottom all four, a side face the two along its own horizontal axis (west / east for the north and
+/// south faces, north / south for the west and east ones, as its left and right); a rail toward the viewer lies inside the post's own width and one away from him behind it.
+fn rail_code(face: i32, meta: i32) -> u32 {
+    (match face {
+        0 | 1 => meta & 15,
+        2 | 3 => meta & 3,
+        _ => (meta >> 2) & 3,
+    }) as u32
+}
+
+/// `frame` as a thin post with the rails of `code` ([`rail_code`]): the post `lo..hi` plus, toward each connected side, a fence's two rails (2 / 16 wide, rows 1..4 and 7..10 of a
+/// side face) or a wall's section (6 / 16 wide, 13 / 16 high), out to the face's edge. A top or bottom (`square`) shows the rails as strips between the post and the edge.
+/// With no rails it is [`post_frame`].
+fn thin_frame(frame: &[u32], lo: usize, hi: usize, square: bool, code: u32) -> Vec<u32> {
+    if code == 0 {
+        return post_frame(frame, lo, hi, square);
+    }
+    let Some(e) = frame_edge(frame) else { return frame.to_vec() };
+    let wall = lo == 4;
+    let range = |a: usize, b: usize| (a * e / 16, (b * e / 16).max(a * e / 16 + 1));
+    let post = range(lo, hi);
+    let strip = if wall { range(5, 11) } else { range(7, 9) };
+    // (the extent along a rail's axis: out to the edge on a connected side, the post's edge on the other)
+    let span = |near: bool, far: bool| (if near { 0 } else { post.0 }, if far { e } else { post.1 });
+    let inr = |v: usize, (a, b): (usize, usize)| (a..b).contains(&v);
+    let (west, east, north, south) = (code & 1 != 0, code & 2 != 0, code & 4 != 0, code & 8 != 0);
+    let rows = |y: usize| if wall { y >= 3 * e / 16 } else { inr(y, range(1, 4)) || inr(y, range(7, 10)) };
+    frame
+        .iter()
+        .enumerate()
+        .map(|(i, &p)| {
+            let (x, y) = (i % e, i / e);
+            let keep = if square {
+                (inr(x, post) && inr(y, post)) || ((west || east) && inr(x, span(west, east)) && inr(y, strip)) || ((north || south) && inr(y, span(north, south)) && inr(x, strip))
+            } else {
+                inr(x, post) || ((west || east) && inr(x, span(west, east)) && rows(y))
+            };
             if keep { p } else { 0 }
         })
         .collect()
@@ -316,7 +359,9 @@ pub fn build(atlas: &Atlas, colors: &Colormaps, max_tiles: usize, fancy: bool) -
         let Some(br) = crate::backport_blocks::render(id) else { continue };
         for meta in 0..16i32 {
             for face in 0..6i32 {
-                let idx = br.sprite_index(face, meta);
+                // (a thin post's meta nibble is its connections, not a type: the sprite is the plain one, a wall's mossy type is not told apart)
+                let thin = thin_post(id);
+                let idx = br.sprite_index(face, if thin.is_some() { 0 } else { meta });
                 if idx == 0 {
                     continue;
                 }
@@ -325,13 +370,14 @@ pub fn build(atlas: &Atlas, colors: &Colormaps, max_tiles: usize, fancy: bool) -
                     (18, false) => atlas.try_sprite(["leaves_oak_opaque", "leaves_spruce_opaque", "leaves_birch_opaque", "leaves_jungle_opaque"][(meta & 3) as usize]).unwrap_or_else(|| atlas.table_sprite(idx)),
                     _ => atlas.table_sprite(idx),
                 };
-                let post = thin_post(id);
-                let mask = post.map_or(0, |(lo, hi)| (1 + u32::from(face < 2)) | ((lo as u32) << 4) | ((hi as u32) << 12));
+                let post = thin;
+                let code = rail_code(face, meta);
+                let mask = post.map_or(0, |(lo, hi)| (1 + u32::from(face < 2)) | ((lo as u32) << 4) | ((hi as u32) << 12) | code << 20);
                 let slot = *slot_of.entry((spr.x, spr.y, mask)).or_insert_with(|| {
                     if tiles.len() >= max_tiles {
                         return 0;
                     }
-                    let own = post.and_then(|(lo, hi)| spr.frames.first().map(|f| post_frame(f, lo, hi, face < 2)));
+                    let own = post.and_then(|(lo, hi)| spr.frames.first().map(|f| thin_frame(f, lo, hi, face < 2, code)));
                     if let Some(f) = &own {
                         tile_frame.insert(tiles.len(), f.clone());
                     }
@@ -589,6 +635,51 @@ mod tests {
         assert_ne!(tile(85, 1), tile(85, 2), "the top and the sides have their own masks");
         assert_eq!(tile(85, 2), tile(85, 3));
         assert_eq!(t.tiles[tile(1, 2) as usize][3] & FLAG_HOLES, 0, "stone has no holes");
+    }
+
+    #[test]
+    fn a_fence_tile_adds_its_rails_toward_the_connected_sides() {
+        let frame = vec![0xFF80_4020u32; 256];
+        let px = |f: &[u32], x: usize, y: usize| f[y * 16 + x] != 0;
+        // no connections: the post alone
+        assert_eq!(thin_frame(&frame, 6, 10, false, 0), post_frame(&frame, 6, 10, false));
+        // a side face with a rail to the west: two rails (rows 1..4 and 7..10) from the left edge to the post, nothing in between and above
+        let w = thin_frame(&frame, 6, 10, false, 1);
+        assert!(px(&w, 0, 2) && px(&w, 5, 8) && px(&w, 6, 0) && px(&w, 9, 15), "rails and the whole post");
+        assert!(!px(&w, 0, 5) && !px(&w, 0, 12) && !px(&w, 0, 0) && !px(&w, 12, 2), "between the rails, and nothing east of the post");
+        // both sides: the rails cross the face
+        let both = thin_frame(&frame, 6, 10, false, 3);
+        assert!(px(&both, 15, 8) && px(&both, 0, 8) && !px(&both, 15, 5));
+        assert_eq!(both.iter().filter(|&&p| p != 0).count(), 4 * 16 + 2 * 3 * 12, "the post plus the rail rows left of / right of it: 2 rails x 3 rows x 12 columns");
+        // a top: the post's square plus strips 2 wide along the connected sides; north is the top rows
+        let top = thin_frame(&frame, 6, 10, true, 1 | 4);
+        assert!(px(&top, 2, 7) && px(&top, 7, 2) && px(&top, 8, 8));
+        assert!(!px(&top, 12, 7) && !px(&top, 7, 12) && !px(&top, 2, 2));
+        // a wall: a 6 / 16 section 13 / 16 high beside the 8 / 16 post
+        let wall = thin_frame(&frame, 4, 12, false, 2);
+        assert!(px(&wall, 15, 3) && px(&wall, 15, 15) && !px(&wall, 15, 2) && px(&wall, 5, 0), "the post is full height, the section starts 3 down");
+        // the codes: a top sees all four bits, a north / south face west and east, a west / east face north and south
+        assert_eq!((rail_code(1, 0b1010), rail_code(0, 0b1010), rail_code(2, 0b1010), rail_code(3, 0b0110), rail_code(4, 0b1110), rail_code(5, 0b0011)), (10, 10, 2, 2, 3, 0));
+    }
+
+    #[test]
+    fn the_fence_states_with_connections_get_tiles_and_equal_looks_share_one() {
+        let opaque = |name: &str, x: i32, y: i32| {
+            let mut s = Sprite::test_sprite(name, x, y, 16);
+            s.frames[0] = vec![0xFF80_8080; 256];
+            s
+        };
+        let atlas = Atlas::test_atlas(64, 64, vec![opaque("stone", 32, 16), opaque("missingno", 0, 0)]);
+        let t = build(&atlas, &colors(), 4096, true);
+        let tile = |id: usize, meta: usize, face: usize| t.faces[((id << 4) | meta) * 6 + face] & 0xFFFF;
+        assert_ne!(tile(85, 1, 2), tile(85, 0, 2), "a rail to the west changes the north face");
+        assert_eq!(tile(85, 4, 2), tile(85, 0, 2), "a rail to the north is behind the post of the north face");
+        assert_eq!(tile(85, 1, 2), tile(85, 4, 4), "the same rails on another face share the tile");
+        assert_ne!(tile(85, 5, 1), tile(85, 1, 1), "the top sees all four");
+        assert_eq!(tile(85, 5, 0), tile(85, 5, 1), "the bottom is the top's mask");
+        assert!(tile(85, 15, 1) != 0 && tile(85, 15, 3) != 0);
+        // (the stone block keeps one tile for every meta)
+        assert_eq!(tile(1, 0, 2), tile(1, 7, 2));
     }
 
     fn argb(a: u32, r: u32, g: u32, b: u32) -> u32 {
