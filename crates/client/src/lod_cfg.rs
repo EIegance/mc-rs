@@ -266,7 +266,7 @@ mod tests {
         // slice 5 (user 2026-11-15): Distant Plants default on
         assert!(p.plants || !p.enabled);
         assert_eq!(mc_settings::setting("lod_plants").unwrap().default_value(true, false), Some("on"));
-        // LOD-FADE-ONE (user 2026-11-25): the one Fade In switch (`chunk_fade_in`, for real chunks and distant terrain) is on by default and follows `lod`
+        // LOD-FADE-ONE (user 2026-11-25): the one Fade In switch (`chunk_fade_in`) is on by default and follows `lod`; it is the LOD birth fade's alone (real chunks never fade, `chunk_fade.rs`)
         assert!(mc_settings::setting("lod_fade").is_none());
         assert_eq!(mc_settings::setting("chunk_fade_in").unwrap().default_value(true, false), Some("on"));
         assert!(p.fade_in || !p.enabled);

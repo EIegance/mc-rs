@@ -1,12 +1,12 @@
-//! FADE-IN (not vanilla; Vulkan renderer only): newly loaded terrain sections fade in from see-through to opaque over a short time instead of popping in.
+//! FADE-IN (not vanilla; Vulkan renderer only): distant (LOD) terrain pieces fade in instead of popping in.
 //!
-//! Keys (Video > Details; user 2026-11-25: one "Fade In" switch for these sections and for distant terrain, on by default; off, the terrain pass is the one it always was, bit for bit):
-//! - `chunk_fade_in=on|off` (default on).
-//! - `chunk_fade_time=0.2..2.0` seconds (default 0.6); the opacity is a smoothstep from 0 to 1 (no colour shift: the opaque layers are dithered away in
-//!   proportion, the translucent layer's alpha is scaled).
+//! User 2026-11-25 (verbatim): "the dithering should be exclusively for LOD terrian not native terrain, cause it seems like random chunk updates make the game
+//! redeitehr and load in random chuncks that typically would just insta refresh with no visisasble change". So the switch drives ONLY the LOD birth fade
+//! (`lod_cfg`: `fade_in`, `lod_draw` -> `set_birth_fade`); real (native) chunks never dither or fade: not on a remesh, not on first load.
 //!
-//! The renderer keeps, per terrain section, the time it was first made drawable (`render_vk::terrain` book): a rebuild of a section already there (a block
-//! change) keeps that time, so it never fades again; sections made at the same time fade together.
+//! Keys (Video > Details):
+//! - `chunk_fade_in=on|off` (default on): the LOD birth fade. Read by `lod_cfg`, kept in this file's key list for the file order.
+//! - `chunk_fade_time`: no longer used (it timed the real-chunk fade, removed); still parsed and written so an old file keeps its line.
 
 use crate::gfx_options::parse_bool;
 
@@ -35,9 +35,10 @@ impl Default for FadeOptions {
 // (read by the Vulkan backend only)
 #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
 impl FadeOptions {
-    /// The fade time in seconds for the renderer: 0 while the option is off (the renderer's "no fade").
-    pub fn seconds(self) -> f32 {
-        if self.on { f32::from(self.time_cs) / 100.0 } else { 0.0 }
+    /// The fade seconds the native (real chunk) terrain gets: always 0, whatever the options say (user 2026-11-25: the Fade In switch is for LOD terrain only;
+    /// the terrain pass of real chunks is the one it always was, bit for bit).
+    pub fn native_seconds(self) -> f32 {
+        0.0
     }
 }
 
@@ -97,16 +98,18 @@ mod tests {
     fn the_default_is_on_and_off_asks_the_renderer_for_no_fade() {
         let (o, w) = opts(&[]);
         assert_eq!((o, w.len()), (FadeOptions { on: true, time_cs: 60 }, 0));
-        assert_eq!(o.seconds(), 0.6);
-        // off asks for no fade whatever the time says
+        // real chunks never fade (on or off, any time): the switch is the LOD birth fade's
+        assert_eq!(o.native_seconds(), 0.0);
+        let (o, _) = opts(&[("chunk_fade_in", "on"), ("chunk_fade_time", "2.0")]);
+        assert_eq!(o.native_seconds(), 0.0);
         let (o, _) = opts(&[("chunk_fade_in", "off"), ("chunk_fade_time", "2.0")]);
-        assert_eq!(o.seconds(), 0.0);
+        assert_eq!(o.native_seconds(), 0.0);
     }
 
     #[test]
-    fn on_gives_the_time_in_seconds() {
+    fn the_time_is_kept_for_the_file_but_gives_real_chunks_no_fade() {
         let (o, w) = opts(&[("chunk_fade_in", "on"), ("chunk_fade_time", "1.5")]);
-        assert_eq!((o.seconds(), w.len()), (1.5, 0));
+        assert_eq!((o.time_cs, o.native_seconds(), w.len()), (150, 0.0, 0));
     }
 
     #[test]
