@@ -254,8 +254,9 @@ impl World {
         let Some(Entity::PathMob(s)) = shooter.and_then(|s| self.entity_map.get(&s)) else { return false };
         if s.living.minion {
             // VOX-CLERIC-SUMMON: a minion's arrow flies through villagers, golems, other minions and every player but the one it is shooting at
+            // (audit 1124 S5: and every animal or pet in its line: only its target and the hostile mobs stop it)
             return match self.entity_map.get(&hit) {
-                Some(Entity::PathMob(o)) => o.living.minion || matches!(o.kind, MobKind::Villager | MobKind::IronGolem | MobKind::SnowGolem),
+                Some(Entity::PathMob(o)) => s.mob.attack_target != Some(hit) && (o.living.minion || !super::minions::is_enemy(o)),
                 Some(Entity::Player(_)) => s.mob.attack_target != Some(hit),
                 _ => false,
             };

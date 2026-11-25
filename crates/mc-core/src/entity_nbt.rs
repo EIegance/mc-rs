@@ -447,6 +447,10 @@ pub fn zero_uuids(n: &mut NbtCompound) {
 /// `Entity.writeNbt(nbt)` itself (the `Riding` compound of a player's save is its vehicle's, rider and all).
 pub fn write_entity_with_rider(e: &Entity) -> Option<NbtCompound> {
     let b = e.base();
+    // VOX-CLERIC-SUMMON (audit 1124 M1): a spectral minion has no saved form, whoever asks (a chunk save, a dimension copy)
+    if matches!(e, Entity::PathMob(m) if m.living.minion) {
+        return None;
+    }
     // LeadKnotEntity.writeNbtIfNotMount: false - a knot is never saved (a leashed mob keeps its block)
     if matches!(e, Entity::Hanging(h) if matches!(h.kind, crate::entity::HangingKind::LeashKnot)) {
         return None;
