@@ -187,6 +187,8 @@ fn a_get_up_while_falling_is_queued_and_at_rest_is_at_once() {
     for _ in 0..30 {
         s.tick();
     }
+    // (the get-up teleported the player: the client confirms it with its next move)
+    s.net().players[a].teleported = true;
     up(&mut s, a, ch::Up::Collapse);
     for _ in 0..200 {
         s.tick();
