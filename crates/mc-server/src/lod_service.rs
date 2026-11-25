@@ -68,6 +68,12 @@ const REPLAN_CHUNKS: i32 = 24;
 const STORE_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
 /// The store format: a different one empties `<world>/lod/`.
 const STORE_VERSION: &str = "lod-server-store 1";
+/// A read the `lod-send` threads have not answered after this many ticks (60 s) is given up (a job that panicked is dropped by the pool): its slot is free again.
+const READ_TIMEOUT_TICKS: i32 = 1200;
+/// The answers waiting for budget hold at most this many bytes (2 s of a player's budget) before no new read is started for the player.
+pub const OUTBOX_MAX_BYTES: usize = BYTES_PER_TICK * 40;
+/// ... and at most this many answers (the small `Same` ones).
+pub const OUTBOX_MAX_ANSWERS: usize = MAX_QUEUE;
 /// Brake level from which nothing new is read or sent.
 const BRAKE_STOP: i32 = 6;
 /// Brake level from which the import waits.
@@ -107,6 +113,14 @@ fn regions_ready(node: Node, has_file: impl Fn(i32, i32) -> bool, region_ready: 
 }
 
 impl Answer {
+    /// What the answer costs of the send budget.
+    fn cost(&self) -> usize {
+        match self {
+            Answer::Same(_) => 9,
+            Answer::Column { payloads, .. } => payloads.iter().map(|p| lc::wire_cost(p)).sum::<usize>(),
+        }
+    }
+
     fn node(&self) -> Node {
         match self {
             Answer::Same(n) => *n,
@@ -123,21 +137,94 @@ impl LodState {
         let mut in_queue = false;
         for n in &set {
             in_queue |= self.queued.remove(n);
-            if self.inflight > 0 && self.cancelled.len() < MAX_CANCELLED {
+            if !self.pending.is_empty() && self.cancelled.len() < MAX_CANCELLED {
                 self.cancelled.insert(*n);
             }
         }
         if in_queue {
             self.queue.retain(|e| !set.contains(&e.0));
         }
+        let before = self.outbox.len();
         self.outbox.retain(|a| !set.contains(&a.node()));
+        if self.outbox.len() != before {
+            self.outbox_bytes = self.outbox.iter().map(Answer::cost).sum();
+        }
+    }
+
+    fn outbox_push(&mut self, a: Answer) {
+        self.outbox_bytes += a.cost();
+        self.outbox.push_back(a);
+    }
+
+    fn outbox_pop(&mut self) -> Option<Answer> {
+        let a = self.outbox.pop_front()?;
+        self.outbox_bytes = self.outbox_bytes.saturating_sub(a.cost());
+        Some(a)
+    }
+
+    /// The answers waiting are as many as the player's budget can carry in a couple of seconds: no new read is started (back-pressure: the nodes stay
+    /// in the queue, none is dropped, and they are read as the outbox drains).
+    fn outbox_full(&self) -> bool {
+        self.outbox_bytes >= OUTBOX_MAX_BYTES || self.outbox.len() >= OUTBOX_MAX_ANSWERS
+    }
+
+    /// A read was handed to the `lod-send` threads.
+    fn begin_read(&mut self, node: Node, have: u32, tick: i32) {
+        self.pending.push(Pending { node, have, at: tick, stale: false });
+    }
+
+    /// A read finished: the entry of the oldest read of the node. `None`: it was given up (or never asked of this link), the answer is dropped.
+    fn finish_read(&mut self, node: Node) -> Option<Pending> {
+        let i = self.pending.iter().position(|p| p.node == node)?;
+        Some(self.pending.remove(i))
+    }
+
+    /// Reads that never came back (a job lost to a panic, a pool that did not get to it) free their slot.
+    fn expire_reads(&mut self, tick: i32) {
+        self.pending.retain(|p| tick - p.at < READ_TIMEOUT_TICKS);
+    }
+
+    /// The player holds, waits for or is being read something: a change of the store matters to it.
+    fn has_stake(&self) -> bool {
+        !self.held.is_empty() || !self.pending.is_empty() || !self.outbox.is_empty()
+    }
+
+    /// Queues the node again (an answer made before a change of its sections is not sent). `have` 0: the whole column.
+    fn requeue(&mut self, node: Node, have: u32, tick: i32) {
+        if self.queued.insert(node) {
+            self.queue.push_back((node, have, tick, 0));
+        }
+    }
+
+    /// The sections of the `routed` nodes changed: what the client holds of them is announced (`Dirty`); a read under way or an answer waiting that was
+    /// made before the change is not sent (the node is read again), so the client never keeps a column older than the announcement.
+    fn apply_changes(&mut self, dim: i8, routed: &HashSet<(i8, Node)>, tick: i32) {
+        for &(d, n) in routed {
+            if d == dim && self.held.contains(&n) {
+                self.dirty.insert(n);
+            }
+        }
+        for p in &mut self.pending {
+            if routed.contains(&(dim, p.node)) {
+                p.stale = true;
+            }
+        }
+        let hit: Vec<Node> = self.outbox.iter().map(Answer::node).filter(|n| routed.contains(&(dim, *n))).collect();
+        if !hit.is_empty() {
+            let set: HashSet<Node> = hit.iter().copied().collect();
+            self.outbox.retain(|a| !set.contains(&a.node()));
+            self.outbox_bytes = self.outbox.iter().map(Answer::cost).sum();
+            for n in hit {
+                self.requeue(n, 0, tick);
+            }
+        }
     }
 
     /// The reads to start now (at most the room left of [`MAX_INFLIGHT`]): coarse levels first, then the nearest to the player's chunk `center`, a node
     /// that is not ready (`ready`; at most [`SCAN_PER_TICK`] are looked at in a tick) is tried again [`RETRY_TICKS`] later, and one that waited
     /// [`WAIT_TICKS`] is read as it is. They leave the queue.
     fn pick_reads(&mut self, center: (i32, i32), tick: i32, mut ready: impl FnMut(Node) -> bool) -> Vec<(Node, u32)> {
-        let room = MAX_INFLIGHT.saturating_sub(self.inflight);
+        let room = if self.outbox_full() { 0 } else { MAX_INFLIGHT.saturating_sub(self.pending.len()) };
         if room == 0 || self.queue.is_empty() {
             return Vec::new();
         }
@@ -204,7 +291,8 @@ enum Answer {
 
 struct ReadDone {
     at: Instant,
-    eid: u64,
+    /// The connection the read is for (`PlayerEntry::conn`, which a respawn keeps: the entity id does not).
+    link: u64,
     epoch: u32,
     answer: Answer,
 }
@@ -222,6 +310,16 @@ impl LodLink {
     /// The nodes wanted and not read yet (tests).
     pub fn queued_len(&self) -> usize {
         self.st.queue.len()
+    }
+
+    /// The reads handed to the `lod-send` threads and not finished (tests).
+    pub fn reads_pending(&self) -> usize {
+        self.st.pending.len()
+    }
+
+    /// The wanted nodes with the tick they were first asked (tests).
+    pub fn queue_ticks(&self) -> Vec<(Node, i32)> {
+        self.st.queue.iter().map(|e| (e.0, e.2)).collect()
     }
 }
 
@@ -252,9 +350,24 @@ pub(crate) struct LodState {
     cancelled: HashSet<Node>,
     dirty: HashSet<Node>,
     dirty_tick: i32,
-    inflight: usize,
+    /// The reads handed to the `lod-send` threads and not finished (the slots of [`MAX_INFLIGHT`]).
+    pending: Vec<Pending>,
     /// Finished payloads waiting for budget.
     outbox: VecDeque<Answer>,
+    /// What the answers in `outbox` cost.
+    outbox_bytes: usize,
+    /// The chunk the player was at in its last tick (a `Want` far from it is not taken).
+    center: Option<(i32, i32)>,
+}
+
+/// A read under way.
+struct Pending {
+    node: Node,
+    /// The version the client had when it asked (for asking again).
+    have: u32,
+    at: i32,
+    /// A section of the node changed while the read was under way: the answer is dropped and the node is read again.
+    stale: bool,
 }
 
 /// Counters of the service (tests, measurements).
@@ -288,8 +401,9 @@ pub(crate) struct LodService {
     uid: u64,
     pool: JobPool<ReadDone>,
     dims: HashMap<i8, DimInfo>,
-    /// Where each player is: (dim, chunk, the tick it was last seen).
+    /// Where each connection's player is: (dim, chunk, the tick it was last seen).
     seen: HashMap<u64, (i8, (i32, i32), i32)>,
+    /// Finished reads by connection (not by entity id: a respawn gives the player a new one).
     done: HashMap<u64, Vec<ReadDone>>,
     housekeeping_tick: i32,
     /// The nodes (with their neighbours) whose sections changed in the drain of tick `routed_tick`.
@@ -368,7 +482,7 @@ impl LodService {
         self.ingest.set_paused(brake >= BRAKE_PAUSE_IMPORT);
         self.seen.retain(|_, v| tick - v.2 < 100);
         for r in self.pool.poll_many(256) {
-            self.done.entry(r.eid).or_default().push(r);
+            self.done.entry(r.link).or_default().push(r);
         }
         if tick % 100 == 0 {
             self.done.retain(|_, v| {
@@ -463,13 +577,18 @@ fn read_column(store: &StoreHandle, dim: i8, node: Node, have: u32) -> Answer {
     }
     let mut payloads = Vec::new();
     let mut rows = Vec::new();
+    let mut sent_parts = Vec::new();
     for k in &shown {
         let Ok(Some(bytes)) = store.get_bytes(*k) else { continue };
         if let Some(p) = lc::section_payloads(k.raw(), &bytes) {
             payloads.extend(p);
             rows.push(k.y() as i16);
+            sent_parts.extend(parts.iter().find(|p| p.0 == k.y()).copied());
         }
     }
+    // (a section that could not be read — evicted or compacted away meanwhile — is a hole: the version names what was sent, so the client asks again
+    // instead of keeping the hole under the current version)
+    let version = if sent_parts.len() == parts.len() { version } else { column_version(&sent_parts) };
     let sections = rows.len();
     payloads.push(lc::ToClient::ColumnEnd { dim, node, version, rows }.encode());
     Answer::Column { node, payloads, sections }
@@ -572,16 +691,26 @@ impl Net {
                     if node.0 > DEFAULT_TOP_LEVEL || !node_in_range(node) {
                         continue;
                     }
+                    // (a node far past the player's LOD distance: no client's plan has it; it would only cost reads and `held` entries)
+                    if l.st.center.is_some_and(|c| node_edge_dist(node, c) > i64::from(l.distance) + HELD_MARGIN) {
+                        continue;
+                    }
                     // (asked again: the older entry goes, and what the client holds is not "held" any more until it is answered; a
                     // flood of asks again is left with the older entry, which is answered all the same)
+                    // (the tick of the first ask stays: a client asking every 20 s must not push the forced read of a node that never gets ready
+                    // back for ever)
+                    let mut asked_at = tick;
                     if !l.st.queued.insert(node) {
                         if l.st.reasks >= MAX_REASKS_PER_TICK {
                             continue;
                         }
                         l.st.reasks += 1;
+                        if let Some(e) = l.st.queue.iter().find(|e| e.0 == node) {
+                            asked_at = e.2;
+                        }
                         l.st.queue.retain(|e| e.0 != node);
                     }
-                    l.st.queue.push_back((node, have, tick, 0));
+                    l.st.queue.push_back((node, have, asked_at, 0));
                 }
                 if let Some(s) = self.lod_svc.as_mut() {
                     s.stats.wants += 1;
@@ -611,7 +740,7 @@ impl Net {
         let covered = world.dimension == 0 || world.dimension == 1;
         let Some(storage) = world.storage.as_ref() else { return };
         let tick = self.ticks;
-        let eid = self.players[idx].eid;
+        let link_id = u64::from(self.players[idx].conn);
         let center = ((x.floor() as i32) >> 4, (z.floor() as i32) >> 4);
         if self.lod_svc.is_none() {
             let world_dir = if world.dimension == 0 { storage.dir.clone() } else { storage.dir.parent().map(Path::to_path_buf).unwrap_or_else(|| storage.dir.clone()) };
@@ -626,7 +755,7 @@ impl Net {
         }
         let brake = self.far_brake.level();
         let far_max = self.far_max;
-        let any_held = self.players.iter().any(|p| !p.lod.st.held.is_empty());
+        let any_held = self.players.iter().any(|p| p.lod.st.has_stake());
         let mut svc = self.lod_svc.take().expect("made above");
         svc.housekeeping(tick, brake, far_max, any_held);
         if covered {
@@ -639,7 +768,7 @@ impl Net {
                 planned: Vec::new(),
                 refresh_tick: tick,
             });
-            svc.seen.insert(eid, (dim, center, tick));
+            svc.seen.insert(link_id, (dim, center, tick));
         }
         // a new dimension starts the client over
         let mut link = std::mem::take(&mut self.players[idx].lod);
@@ -653,32 +782,44 @@ impl Net {
             svc.stats.caps += 1;
             out.push(lc::ToClient::Caps { world_uid: svc.uid, max_distance_chunks: far_max as u16, top_level: DEFAULT_TOP_LEVEL }.encode());
         }
-        if covered && brake < BRAKE_STOP {
+        link.st.center = Some(center);
+        if covered {
             let st = &mut link.st;
-            // 1. finished reads
-            if let Some(list) = svc.done.remove(&eid) {
+            // 1. finished reads (whatever the brake says: a read not claimed would hold its slot for good)
+            st.expire_reads(tick);
+            if let Some(list) = svc.done.remove(&link_id) {
                 for d in list {
-                    if d.epoch == st.epoch {
-                        st.inflight = st.inflight.saturating_sub(1);
-                        // (the client cancelled the node while this read was under way: the answer is not sent)
-                        if st.cancelled.remove(&d.answer.node()) {
-                            continue;
-                        }
-                        st.outbox.push_back(d.answer);
+                    if d.epoch != st.epoch {
+                        continue;
+                    }
+                    let node = d.answer.node();
+                    // (a read that was given up: its answer is not wanted any more)
+                    let Some(p) = st.finish_read(node) else { continue };
+                    // (the client cancelled the node while this read was under way: the answer is not sent)
+                    if st.cancelled.remove(&node) {
+                        continue;
+                    }
+                    if p.stale {
+                        st.requeue(node, p.have, tick);
+                    } else {
+                        st.outbox_push(d.answer);
                     }
                 }
             }
-            if st.inflight == 0 {
+            if st.pending.is_empty() {
                 st.cancelled.clear();
             }
+        }
+        if covered && brake < BRAKE_STOP {
+            let st = &mut link.st;
             // 2. new reads: the wanted nodes whose region is imported, coarse first, the nearest to the player first
             let store = svc.ingest.store_handle();
             let reads = st.pick_reads(center, tick, |node| svc.node_ready(dim, node));
             for (node, have) in reads {
-                st.inflight += 1;
+                st.begin_read(node, have, tick);
                 svc.stats.nodes_read += 1;
                 let (s2, epoch) = (store.clone(), st.epoch);
-                svc.pool.submit(0, move || ReadDone { at: Instant::now(), eid, epoch, answer: read_column(&s2, dim, node, have) });
+                svc.pool.submit(0, move || ReadDone { at: Instant::now(), link: link_id, epoch, answer: read_column(&s2, dim, node, have) });
             }
             // 3. send within the budget (the brake scales it)
             let scale = (mc_net::far_ring::Brake::MAX_LEVEL - brake).max(0) as usize;
@@ -687,14 +828,11 @@ impl Net {
             let (mut bytes, mut sections) = (0usize, 0usize);
             let mut same: Vec<Node> = Vec::new();
             while let Some(a) = st.outbox.front() {
-                let (cost, n) = match a {
-                    Answer::Same(_) => (9, 0),
-                    Answer::Column { payloads, sections, .. } => (payloads.iter().map(|p| lc::wire_cost(p)).sum::<usize>(), *sections),
-                };
+                let (cost, n) = (a.cost(), if let Answer::Column { sections, .. } = a { *sections } else { 0 });
                 if (bytes > 0 || sections > 0) && (bytes + cost > max_bytes || sections + n > max_sections) {
                     break;
                 }
-                let a = st.outbox.pop_front().expect("peeked");
+                let a = st.outbox_pop().expect("peeked");
                 bytes += cost;
                 sections += n;
                 match a {
@@ -724,12 +862,8 @@ impl Net {
             }
         }
         // 4. what changed since it was sent (batched)
-        if svc.routed_tick == tick && !link.st.held.is_empty() {
-            for &(d, n) in &svc.routed {
-                if d == dim && link.st.held.contains(&n) {
-                    link.st.dirty.insert(n);
-                }
-            }
+        if svc.routed_tick == tick && link.st.has_stake() {
+            link.st.apply_changes(dim, &svc.routed, tick);
         }
         if !link.st.dirty.is_empty() && tick - link.st.dirty_tick >= DIRTY_TICKS {
             link.st.dirty_tick = tick;
@@ -762,6 +896,16 @@ mod tests {
             st.queue.push_back((n, 0, 0, 0));
         }
         st
+    }
+
+    fn fill_pending(st: &mut LodState, n: usize) {
+        for i in 0..n {
+            st.begin_read((0, 90_000 + i as i32, 0), 0, 0);
+        }
+    }
+
+    fn column(node: Node, bytes: usize) -> Answer {
+        Answer::Column { node, payloads: vec![vec![0u8; bytes]], sections: 1 }
     }
 
     /// `node_ready`'s old scan of the file list, for the comparison.
@@ -814,7 +958,7 @@ mod tests {
         let got: Vec<Node> = st.pick_reads((79, 0), 100, |_| true).into_iter().map(|p| p.0).collect();
         assert_eq!(&got[2..5], &[(0, 39, 0), (0, 38, 0), (0, 37, 0)]);
         // no room: nothing
-        st.inflight = MAX_INFLIGHT;
+        fill_pending(&mut st, MAX_INFLIGHT);
         assert!(st.pick_reads((0, 0), 100, |_| true).is_empty());
     }
 
@@ -828,7 +972,7 @@ mod tests {
         assert!(got.iter().all(|p| p.0 .0 == 0), "the coarse node that is not ready is passed over");
         assert_eq!(st.queue.iter().find(|e| e.0 == (5, 0, 0)).map(|e| e.3), Some(10 + RETRY_TICKS), "and looked at again later");
         // until then it is not even asked about
-        st.inflight = 0;
+        st.pending.clear();
         let mut asked = Vec::new();
         let got = st.pick_reads((0, 0), 12, |n| {
             asked.push(n);
@@ -837,7 +981,7 @@ mod tests {
         assert_eq!(got.len(), 6);
         assert!(!asked.contains(&(5, 0, 0)));
         // a node that waited WAIT_TICKS is read as it is
-        st.inflight = 0;
+        st.pending.clear();
         let got = st.pick_reads((0, 0), WAIT_TICKS, |_| panic!("a forced read is not looked at"));
         assert_eq!(got.iter().map(|p| p.0).collect::<Vec<_>>(), vec![(5, 0, 0)]);
         assert!(st.queue.is_empty() && st.queued.is_empty());
@@ -866,7 +1010,7 @@ mod tests {
         let mut st = st_with(&[(0, 1, 1), (0, 2, 2), (0, 3, 3)]);
         st.outbox.push_back(Answer::Same((0, 2, 2)));
         st.outbox.push_back(Answer::Same((0, 9, 9)));
-        st.inflight = 1;
+        fill_pending(&mut st, 1);
         st.unwant(&[(0, 2, 2), (0, 3, 3), (0, 7, 7)]);
         assert_eq!(st.queue.iter().map(|e| e.0).collect::<Vec<_>>(), vec![(0, 1, 1)]);
         assert_eq!(st.queued, HashSet::from([(0, 1, 1)]));
@@ -878,7 +1022,7 @@ mod tests {
         st.unwant(&[(0, 1, 1)]);
         assert!(st.cancelled.is_empty());
         // the cap holds
-        st.inflight = 1;
+        fill_pending(&mut st, 1);
         let many: Vec<Node> = (0..MAX_CANCELLED as i32 + 50).map(|i| (0, i, 0)).collect();
         st.unwant(&many);
         assert_eq!(st.cancelled.len(), MAX_CANCELLED);
@@ -918,6 +1062,7 @@ mod tests {
 
     #[test]
     fn node_distances() {
+        assert!(node_in_range((0, (1 << 20) - 1, -((1 << 20) - 1))) && !node_in_range((0, 1 << 20, 0)) && !node_in_range((0, i32::MIN, 0)));
         // level 0, node 0: chunks 0..1, centre at chunk 1 (block 16 -> chunk 1)
         assert_eq!(node_edge_dist((0, 0, 0), (0, 0)), 0);
         assert_eq!(node_edge_dist((0, 0, 0), (5, 0)), 4);
@@ -928,5 +1073,113 @@ mod tests {
         // the extreme corner does not overflow
         let _ = node_dist2((7, (1 << 20) - 1, -(1 << 20) + 1), (1_875_000, -1_875_000));
         let _ = node_edge_dist((7, (1 << 20) - 1, -(1 << 20) + 1), (i32::MIN, i32::MAX));
+    }
+    #[test]
+    fn a_read_that_never_comes_back_frees_its_slot_and_a_late_answer_is_dropped() {
+        let mut st = LodState::default();
+        fill_pending(&mut st, MAX_INFLIGHT);
+        st.queue.push_back(((0, 1, 1), 0, 0, 0));
+        st.queued.insert((0, 1, 1));
+        assert!(st.pick_reads((0, 0), 5, |_| true).is_empty(), "all slots are taken");
+        st.expire_reads(READ_TIMEOUT_TICKS - 1);
+        assert_eq!(st.pending.len(), MAX_INFLIGHT, "not yet");
+        st.expire_reads(READ_TIMEOUT_TICKS);
+        assert!(st.pending.is_empty());
+        let got = st.pick_reads((0, 0), READ_TIMEOUT_TICKS, |_| true);
+        assert_eq!(got.len(), 1, "a read starts again");
+        st.begin_read(got[0].0, got[0].1, READ_TIMEOUT_TICKS);
+        // the answer of an expired read finds no entry: it is dropped, it does not free a slot of another read
+        assert!(st.finish_read((0, 90_000, 0)).is_none());
+        assert_eq!(st.pending.len(), 1);
+    }
+
+    #[test]
+    fn a_flood_of_wanted_nodes_cannot_grow_the_outbox_past_its_cap() {
+        // every read finishes at once with a big column; the client's budget drains BYTES_PER_TICK a tick
+        let mut st = LodState::default();
+        let col = 20 * 1024;
+        let mut next = 0i32;
+        let mut peak = 0usize;
+        for tick in 0..2000 {
+            // (a modified client keeps the queue full of nodes it holds nothing of)
+            while st.queue.len() < MAX_QUEUE {
+                st.queued.insert((0, next, 0));
+                st.queue.push_back(((0, next, 0), 0, tick, 0));
+                next += 1;
+            }
+            for (node, have) in st.pick_reads((0, 0), tick, |_| true) {
+                st.begin_read(node, have, tick);
+                let p = st.finish_read(node).expect("pending");
+                assert_eq!(p.have, have);
+                st.outbox_push(column(node, col));
+            }
+            // the send: a tick's bytes
+            let mut bytes = 0;
+            while let Some(a) = st.outbox.front() {
+                if bytes > 0 && bytes + a.cost() > BYTES_PER_TICK {
+                    break;
+                }
+                bytes += a.cost();
+                st.outbox_pop();
+            }
+            peak = peak.max(st.outbox_bytes);
+            assert_eq!(st.outbox_bytes, st.outbox.iter().map(Answer::cost).sum::<usize>(), "the byte count follows the list");
+        }
+        assert!(peak <= OUTBOX_MAX_BYTES + MAX_INFLIGHT * (col + 64), "outbox peaked at {peak} bytes");
+        assert!(peak >= OUTBOX_MAX_BYTES, "the flood did reach the cap ({peak}): the test is not vacuous");
+        // nothing was dropped silently: the nodes not read yet are all still in the queue, and the reads go on as it drains
+        assert_eq!(st.queued.len(), st.queue.len());
+        assert!(st.queue.len() >= MAX_QUEUE - MAX_INFLIGHT);
+        // many tiny answers are capped by count
+        let mut st = LodState::default();
+        for i in 0..OUTBOX_MAX_ANSWERS as i32 {
+            st.outbox_push(Answer::Same((0, i, 0)));
+        }
+        assert!(st.outbox_full());
+        st.queued.insert((1, 0, 0));
+        st.queue.push_back(((1, 0, 0), 0, 0, 0));
+        assert!(st.pick_reads((0, 0), 1, |_| true).is_empty());
+        st.outbox_pop();
+        assert_eq!(st.pick_reads((0, 0), 1, |_| true).len(), 1);
+    }
+
+    #[test]
+    fn unwant_keeps_the_outbox_byte_count() {
+        let mut st = LodState::default();
+        st.outbox_push(column((0, 1, 1), 1000));
+        st.outbox_push(column((0, 2, 2), 2000));
+        st.unwant(&[(0, 1, 1)]);
+        assert_eq!(st.outbox_bytes, st.outbox.iter().map(Answer::cost).sum::<usize>());
+        assert_eq!(st.outbox.len(), 1);
+    }
+
+    #[test]
+    fn a_change_while_an_answer_is_under_way_or_waiting_is_never_lost() {
+        let mut st = LodState::default();
+        let routed: HashSet<(i8, Node)> = HashSet::from([(0, (0, 1, 1)), (0, (0, 2, 2)), (0, (0, 3, 3)), (1, (0, 4, 4))]);
+        // 1: a read under way: its answer is not sent but read again, with the version the client had
+        st.begin_read((0, 1, 1), 77, 5);
+        // 2: an answer waiting: it leaves the outbox and the node is read again
+        st.outbox_push(column((0, 2, 2), 500));
+        // 3: sent before: announced
+        st.held.insert((0, 3, 3));
+        // 4: another dimension's change is not ours
+        st.begin_read((0, 4, 4), 0, 5);
+        assert!(st.has_stake());
+        st.apply_changes(0, &routed, 9);
+        assert!(st.pending[0].stale && !st.pending[1].stale);
+        assert!(st.outbox.is_empty() && st.outbox_bytes == 0);
+        assert_eq!(st.queue.iter().map(|e| e.0).collect::<Vec<_>>(), vec![(0, 2, 2)]);
+        assert_eq!(st.dirty, HashSet::from([(0, 3, 3)]));
+        // the stale read finishes: requeue (what the tick does)
+        let p = st.finish_read((0, 1, 1)).unwrap();
+        assert!(p.stale);
+        st.requeue((0, 1, 1), p.have, 10);
+        assert!(st.queue.iter().any(|e| e.0 == (0, 1, 1) && e.1 == 77));
+        // asked twice is one entry
+        st.requeue((0, 1, 1), 0, 11);
+        assert_eq!(st.queue.len(), 2);
+        // nothing at stake: nothing to do
+        assert!(!LodState::default().has_stake());
     }
 }
