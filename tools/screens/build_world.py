@@ -2090,10 +2090,6 @@ def main():
     fn().write(dest, spawn)
 
 
-if __name__ == "__main__":
-    main()
-
-
 def world_voxplaces():
     """VOX places P5 look (`tools/scripts/voxplaces_shots.py`): a wheat field (x 8..16, z 20..22), a pond with a pier bank (x 24..36, z 14..24) and a play yard (x 8..14,
     z 8..12) on a stone floor with a white wool backdrop at z 26; the villagers are posed by the scene file."""
@@ -2109,3 +2105,8 @@ def world_voxplaces():
 
 
 WORLDS["voxplaces"] = (world_voxplaces, (16, 4, 4))
+
+
+if __name__ == "__main__":
+    main()
+

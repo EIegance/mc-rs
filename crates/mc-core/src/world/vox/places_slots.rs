@@ -87,6 +87,9 @@ impl World {
             if let Some(old) = s.of.get(&(id, key.kind)).copied().filter(|o| *o != key) {
                 if let Some(sl) = s.map.get_mut(&old) {
                     sl.holders.retain(|(o, _)| *o != id);
+                    if sl.holders.is_empty() {
+                        s.map.remove(&old);
+                    }
                 }
                 s.of.remove(&(id, key.kind));
             }
