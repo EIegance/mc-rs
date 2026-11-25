@@ -250,11 +250,11 @@ fn the_bedrock_switch_is_a_button_on_the_world_rules_page_under_gameplay() {
     assert!(children(PageId::Gameplay).any(|c| c.id == PageId::WorldRules));
     assert!(!SERVER_DIFFERENCES.iter().any(|d| d.0 == "breakable_bedrock"), "the registry's default is the server's");
     // the rows of the two pages: the sub-page holds the world rules, Gameplay keeps the rest with its sub-page button under the cap
-    assert_eq!(page_settings(PageId::WorldRules).map(|s| s.key).collect::<Vec<_>>(), ["breakable_bedrock", "fix_traveller_position", "announce_sleep", "spectator_mode", "server_hardening", "modern_commands", "modern_trapdoors", "world_newer_warning", "ca_enabled", "sonar_block"]);
+    assert_eq!(page_settings(PageId::WorldRules).map(|s| s.key).collect::<Vec<_>>(), ["breakable_bedrock", "fix_traveller_position", "dry_nether_end", "announce_sleep", "spectator_mode", "server_hardening", "modern_commands", "modern_trapdoors", "world_newer_warning", "ca_enabled", "sonar_block"]);
     assert_eq!(page_settings(PageId::Structures).map(|s| s.key).collect::<Vec<_>>(), ["world_gen", "content_packs"]);
     assert_eq!(page(PageId::Structures).parent, Some(PageId::WorldRules));
     let gameplay = page_settings(PageId::Gameplay).count() + children(PageId::Gameplay).count();
-    assert_eq!(gameplay, 12, "Gameplay has {gameplay} controls and navs (the update row, the World Rules button and the Voice Chat screen's button among them)");
+    assert_eq!(gameplay, 11, "Gameplay has {gameplay} controls and navs (the update row, the World Rules button and the Voice Chat screen's button among them)");
     assert!(page_settings(PageId::WorldRules).count() + children(PageId::WorldRules).count() <= MAX_CONTROLS);
 }
 
@@ -614,4 +614,115 @@ fn the_villager_overhaul_is_one_switch_with_ten_sub_options() {
         let p = setting(s.parent.unwrap()).unwrap();
         assert!(matches!(p.control, Control::Toggle) && p.parent.is_none(), "{}", s.key);
     }
+}
+
+/// SETTINGS-AUDIT (the decision note settings-audit-fixes): the findings of the registry audit that are about the table itself.
+#[test]
+fn the_unbuilt_shine_rows_are_in_no_list_but_still_parse() {
+    // Coloured Light and Glow Bloom: nothing draws them (`shine.rs`), so no screen, no launcher page and no search lists them until their slice lands; the keys stay
+    // rows (an old file that names them still loads and is written back)
+    for key in ["shine_tint", "shine_bloom"] {
+        let s = setting(key).unwrap();
+        assert!(!s.has_button() && !s.has_ui_row() && !s.has_launcher_button(), "{key} is listed");
+        assert!(s.accepts("on") && s.accepts("off"), "{key} no longer parses");
+        assert!(!launcher_page_settings(PageId::Shine).any(|r| r.key == key) && !ui_page_settings(UiPage::Graphics).iter().any(|r| r.key == key), "{key}");
+    }
+    assert!(page_settings(PageId::Shine).map(|s| s.key).eq(["shine_emissive", "shine_glow"]));
+}
+
+#[test]
+fn every_extension_row_is_on_a_screen_of_the_game_except_the_unbuilt_and_the_launcher_only_backports() {
+    for s in SETTINGS {
+        if s.shown == Shown::FileOnly {
+            assert!(matches!(s.key, "shine_tint" | "shine_bloom"), "{} is on no screen", s.key);
+        }
+        if s.shown == Shown::Launcher {
+            // (the Backports switches: the user's decision, docs/extensions/backports/PLAN.md; the master switch and the `bp_*` rows)
+            assert!(s.key == "backports" || s.key.starts_with("bp_"), "{} is launcher-only", s.key);
+        }
+    }
+    for key in ["update_auto", "client_relight", "dry_nether_end"] {
+        assert!(setting(key).unwrap().has_ui_row(), "{key} has no row in the game");
+    }
+}
+
+#[test]
+fn the_dedicated_servers_keys_have_a_single_player_row_where_the_audit_found_a_gap() {
+    for (key, server_key, default) in [
+        ("craft_shift_into_grid", "craft-shift-into-grid", "on"),
+        ("voice_range", "voice-range", "48"),
+        ("voice_shout_range", "voice-shout-range", "112"),
+        ("voice_max_bitrate", "voice-max-bitrate", "48"),
+        ("voice_groups", "voice-groups", "on"),
+        ("voice_group_cross_dimension", "voice-group-cross-dimension", "off"),
+        ("share_skins", "share-skins", "on"),
+        ("lod_share_worldgen", "lod-share-worldgen", "on"),
+        ("ca_uploads", "ca-uploads", "everyone"),
+        ("ca_max_paintings", "ca-max-paintings", "100"),
+        ("ca_paintings_mb", "ca-paintings-mb", "32"),
+        ("ca_max_discs", "ca-max-discs", "20"),
+        ("ca_discs_mb", "ca-discs-mb", "128"),
+        ("ca_total_mb", "ca-total-mb", "2048"),
+        ("ca_ops_unlimited", "ca-ops-unlimited", "on"),
+        ("ca_trash_days", "ca-trash-days", "30"),
+        ("ca_rate_kbps", "ca-rate-kbps", "512"),
+        ("ca_max_px", "ca-max-px", "64"),
+        ("ca_max_disc_secs", "ca-max-disc-secs", "360"),
+        ("ca_fetch_timeout", "ca-fetch-timeout", "20"),
+        ("ca_fallback_painting", "ca-fallback-painting", "canvas"),
+        ("ca_fallback_disc", "ca-fallback-disc", "silent"),
+    ] {
+        let s = setting(key).unwrap_or_else(|| panic!("{key} has no row"));
+        assert_eq!(s.side, Side::Integrated { server_key }, "{key}");
+        assert!(s.has_ui_row() && s.has_launcher_button(), "{key} is on no screen");
+        assert!(server_keys().contains(&server_key), "{server_key}");
+        assert!(setting(server_key).is_none(), "{server_key} is still a dedicated-only row");
+        assert_eq!(s.default_value(false, true), Some(default), "{key}: the single-player default is the server's");
+        assert!(!page(s.page).dedicated_only, "{key}");
+    }
+}
+
+#[test]
+fn live_rows_and_restart_rows_say_so() {
+    // chunk delivery of the single-player server is live (a request through the pipe, `Tuning`)
+    for key in ["chunk_send_rate", "local_chunks_raw"] {
+        assert_eq!(setting(key).unwrap().apply, Apply::Live, "{key}");
+    }
+    // what cannot be live says what it needs in its hint
+    for key in ["renderer", "gl_no_error_context", "vk_tier", "perf_layer"] {
+        let s = setting(key).unwrap();
+        assert_eq!(s.apply, Apply::Restart, "{key}");
+        assert!(s.hint.contains("needs a restart"), "{key}: {}", s.hint);
+    }
+    for key in ["far_chunks", "fill_order", "net_decode_thread"] {
+        let s = setting(key).unwrap();
+        assert_eq!(s.apply, Apply::NextWorld, "{key}");
+        assert!(s.hint.contains("applies when a world opens"), "{key}: {}", s.hint);
+    }
+}
+
+#[test]
+fn a_row_sits_on_the_launcher_page_that_matches_its_header_in_the_game() {
+    for (key, page_id, category) in [
+        ("tick_limit_to_view", PageId::Simulation, "Simulation"),
+        ("server_relight", PageId::Simulation, "Simulation"),
+        ("network_io_threads", PageId::Simulation, "Simulation"),
+        ("entity_net_smooth", PageId::Multiplayer, "Multiplayer"),
+        ("update_from_servers", PageId::Multiplayer, "Multiplayer"),
+        ("update_auto", PageId::Multiplayer, "Multiplayer"),
+        ("sort_assist", PageId::InventorySorting, "Inventory Sorting"),
+        ("craft_shift_into_grid", PageId::Controls, "Controls"),
+        ("craft_shift_into_inv_grid", PageId::Controls, "Controls"),
+    ] {
+        let s = setting(key).unwrap();
+        assert_eq!((s.page, s.category), (page_id, category), "{key}");
+    }
+}
+
+#[test]
+fn every_particle_slider_has_its_own_hint() {
+    let rows: Vec<&Setting> = SETTINGS.iter().filter(|s| s.key.starts_with("particle_amount_")).collect();
+    assert_eq!(rows.len(), 10);
+    let hints: HashSet<&str> = rows.iter().map(|s| s.hint).collect();
+    assert_eq!(hints.len(), rows.len());
 }

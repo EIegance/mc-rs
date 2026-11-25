@@ -133,11 +133,12 @@ pub fn category_of(key: &str) -> &'static str {
     }
     match page_of(key) {
         Some(PageId::Server) => "server",
-        Some(PageId::Gameplay) | Some(PageId::WorldRules) | Some(PageId::Structures) | Some(PageId::Villagers) => "gameplay",
+        Some(PageId::Gameplay) | Some(PageId::WorldRules) | Some(PageId::Structures) | Some(PageId::Villagers) | Some(PageId::Controls) => "gameplay",
+        Some(PageId::Multiplayer) | Some(PageId::Simulation) => "server",
         Some(PageId::MobRules) | Some(PageId::MobCaps) | Some(PageId::Ragdolls) => "mobs",
         Some(PageId::WorldGen) => "world-gen",
         Some(PageId::ClientUpdates) => "client-updates",
-        Some(PageId::VoiceServer) => "voice-chat",
+        Some(PageId::VoiceServer) | Some(PageId::VoiceLan) => "voice-chat",
         Some(PageId::CustomArtServer) => "custom-art",
         Some(PageId::CustomArtFallbacks) => "art-fallbacks",
         Some(PageId::Backports) => "backports",

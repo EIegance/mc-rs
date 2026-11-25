@@ -19,9 +19,6 @@ use super::*;
 use crate::vox_ext::events::show_kind;
 use crate::vox_ext::types::{duty, flag};
 
-/// Ticks of rest at the bed for one health (audit M1): 20 health in 12000 ticks, a night's sleep from near death.
-pub const REST_HEAL_TICKS: i64 = 600;
-
 /// Which gathering a villager is asked to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gathering {
@@ -67,8 +64,8 @@ impl World {
     }
 
     /// VOX places P6, the "sick" need (PLACES.md section 6 rule 4: "hurt or sick: it goes home (bed)"): a hurt villager (`HURT_NOW`, below half its health) does not work through its work
-    /// hours: it rests at its bed (`PHASE_EVENT` to the bed, the walk-and-stand the gathering's `Away::Home` uses). It heals there (`vox_rest_heal`, audit M1, user 2026-11-24)
-    /// and goes back to work once above half its health. A guard on duty and a villager with no bed or whose walk home was given up keep their day.
+    /// hours: it rests at its bed (`PHASE_EVENT` to the bed, the walk-and-stand the gathering's `Away::Home` uses). Its healing is NOT touched (the rate is an open user question):
+    /// the rest only ends when the health does (a cleric's splash, a potion) or the work hours do. A guard on duty and a villager with no bed or whose walk home was given up keep their day.
     pub(in crate::world) fn vox_sick_pick(&self, cfg: &VoxConfig, v: &VoxVillager, act: super::rules::Activity, blocked: u8) -> Option<(u8, (i32, i32, i32))> {
         if !cfg.parts.village_life || v.bandit || v.flags & flag::HURT_NOW == 0 || act != super::rules::Activity::Work {
             return None;
@@ -78,21 +75,6 @@ impl World {
         }
         let b = v.bed?;
         (blocked & super::walk::unreach::bit(super::walk::unreach::EVENT) == 0).then_some((super::schedule::PHASE_EVENT, (b[0], b[1], b[2])))
-    }
-
-    /// Audit M1 (user 2026-11-24: "Heal while resting, and it can be pretty quick to basically by the next day they are full hp"): a villager at rest at its bed regains
-    /// 1 health every `REST_HEAL_TICKS` (the sick rest of the work hours, a bed walk of a gathering, the night's sleep). Called every tick by the goal ticks at the bed (`events.rs`
-    /// `vox_event_tick`, `sleep.rs` `vox_sleep_tick`): the beat is the villager's own phase of the clock, so a village does not heal in one tick. No healing while an alarm
-    /// rings (the walk to the bed of a raid is a flight, not a rest) or off the bed (the callers check the place).
-    pub(in crate::world) fn vox_rest_heal(&self, e: &EntityBase, l: &mut LivingBase, ax: &AnimalCtx) {
-        let Some(vox) = self.vox.as_ref() else { return };
-        if !vox.cfg.parts.village_life || l.health <= 0.0 || l.health >= l.max_health || (self.time + e.id as i64) % REST_HEAL_TICKS != 0 {
-            return;
-        }
-        if !ax.vil.vox.as_deref().is_some_and(|v| !v.bandit) || self.vox_alarm_of(ax) {
-            return;
-        }
-        l.health = (l.health + 1.0).min(l.max_health);
     }
 
     /// The `HURT_NOW` bit of the villager (every 20 ticks, `eval.rs`): below half its health.

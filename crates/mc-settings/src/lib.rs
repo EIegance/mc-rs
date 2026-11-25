@@ -78,6 +78,8 @@ pub enum PageId {
     Sounds,
     /// Music & Sounds > Voice Chat (VOICE): the microphone, the talk mode and the voice quality.
     VoiceChat,
+    /// Voice on LAN (SETTINGS-AUDIT): the talk range, the shout range, the bitrate cap and the groups of the voice relay of a world opened to LAN (the dedicated server's `voice-*` keys).
+    VoiceLan,
     /// Music & Sounds > "Villager Sounds..." (VOX-SND): one volume slider per kind of sound the villagers cause (a client sound option, not an overhaul switch).
     VillagerSounds,
     QualityOfLife,
@@ -90,6 +92,12 @@ pub enum PageId {
     /// Quality of Life > Sorting: how a chest is laid out and how fast the clicks go (EXT-SORT).
     InventorySorting,
     Gameplay,
+    /// Multiplayer (SETTINGS-AUDIT): what the game's lists file under Gameplay > Multiplayer: the update switches, skin sharing, the exact mob positions and the world rules of players who join.
+    Multiplayer,
+    /// Simulation (SETTINGS-AUDIT): the world's tick radius, the held chunks, relight and the network threads (the World > Simulation header of the game).
+    Simulation,
+    /// Controls (SETTINGS-AUDIT): the crafting shift-click switches (the Gameplay > Controls header of the game).
+    Controls,
     /// Gameplay > World Rules (titled "World Rules"): the bedrock and TNT switch (BEDROCK-TNT), the trapdoors, the world generation and the content packs.
     /// It holds the four rows that did not fit the Gameplay page (12 controls and navs at most).
     WorldRules,
@@ -198,7 +206,7 @@ impl UiPage {
             UiPage::Gameplay => &["Controls", "Travel", "Enchanting", "Mobs", "Villagers", "Statistics", "Multiplayer", "Voice Chat"],
             UiPage::Interface => &["HUD", "Screens", "Camera", "Light Overlay", "Inventory Sorting", "Mouse Tweaks"],
             UiPage::Backports => &["Backports", "Fixes", "Building", "Gameplay", "New Blocks"],
-            UiPage::World => &["World Generation", "Rules", "Simulation"],
+            UiPage::World => &["World Generation", "Rules", "Simulation", "Custom Art"],
             UiPage::Sounds => &["Sound", "Villager Sounds"],
             UiPage::Server => &["Server", "World Generation", "Client Updates", "Voice Chat", "Custom Art"],
         }

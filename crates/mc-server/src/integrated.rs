@@ -85,6 +85,17 @@ struct Shared {
     owner_flags: AtomicI32,
     /// The client's wish for the view distance in chunks (0: none made): Render Distance and Server View, changed while the world runs.
     view_request: AtomicI32,
+    /// The client's wish for the transport options (SETTINGS-AUDIT: Chunks Per Tick and Raw Local Chunks are live): the server acts on a change only.
+    tuning: Mutex<Option<Tuning>>,
+}
+
+/// The transport options of the single-player server the client can change while the world runs: the chunks sent a tick (`chunk_send_rate`,
+/// `chunk_send_auto`) and whether the bulk chunk packets of the in-memory connection go uncompressed (`memory_raw_chunks`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tuning {
+    pub chunk_send_rate: usize,
+    pub chunk_send_auto: bool,
+    pub raw_chunks: bool,
 }
 
 /// The connection between the client and the integrated server. Cloning shares it (the client keeps one end, the server
@@ -202,6 +213,18 @@ impl MemoryPipe {
 
     fn view_request(&self) -> i32 {
         self.0.view_request.load(Ordering::Relaxed)
+    }
+
+    /// Client: the transport options the single-player server should have now (a plain store every frame is fine: the server thread acts on a change).
+    pub fn set_tuning(&self, t: Tuning) {
+        let mut g = lock(&self.0.tuning);
+        if *g != Some(t) {
+            *g = Some(t);
+        }
+    }
+
+    fn tuning(&self) -> Option<Tuning> {
+        *lock(&self.0.tuning)
     }
 
     /// Client: `LocalConnection.setPaused` (the game loop: a pausing screen in single-player, not published).
@@ -699,6 +722,8 @@ pub struct IntegratedServer {
     admin: Option<crate::worldgen_admin::AdminServer>,
     /// The last view distance the client asked for (the server acts on a change only).
     last_view_request: i32,
+    /// The last transport options the client asked for (the server acts on a change only).
+    last_tuning: Option<Tuning>,
 }
 
 impl IntegratedServer {
@@ -747,6 +772,7 @@ impl IntegratedServer {
             pause_saves: 0,
             admin: None,
             last_view_request: 0,
+            last_tuning: None,
         }
     }
 
@@ -794,6 +820,14 @@ impl IntegratedServer {
         if want > 0 && want != self.last_view_request {
             self.last_view_request = want;
             self.host.server.set_view_distance(want);
+        }
+        // (Chunks Per Tick and Raw Local Chunks, live: the next chunks sent follow them)
+        if let Some(t) = self.link.pipe.tuning().filter(|t| self.last_tuning != Some(*t)) {
+            self.last_tuning = Some(t);
+            let net = self.host.server.net();
+            net.chunk_send_rate = t.chunk_send_rate;
+            net.chunk_send_auto = t.chunk_send_auto;
+            net.memory_raw_chunks = t.raw_chunks;
         }
         // (before the pause check: the app's requests are answered while the game menu is open too)
         if let Some(a) = self.admin.as_mut() {
@@ -1618,6 +1652,25 @@ mod tests {
             s.step();
         }
         assert_eq!((held(&mut s).0, held(&mut s).1), (3, 49), "limited to 3..=80 like the server's own view");
+    }
+
+    /// SETTINGS-AUDIT: Chunks Per Tick and Raw Local Chunks are live: a request through the pipe changes the running server's transport options, an
+    /// identical request later changes nothing, and with no request the options stay as the world opened with them.
+    #[test]
+    fn a_live_tuning_request_changes_the_chunk_transport_of_the_running_server() {
+        let tmp = Temp::new("live-tuning");
+        let mut s = open(&tmp.0);
+        let pipe = s.pipe().clone();
+        let before = s.host.server.with_net(|net, _| (net.chunk_send_rate, net.chunk_send_auto, net.memory_raw_chunks));
+        s.step();
+        assert_eq!(s.host.server.with_net(|net, _| (net.chunk_send_rate, net.chunk_send_auto, net.memory_raw_chunks)), before, "no request: unchanged");
+        let want = Tuning { chunk_send_rate: 17, chunk_send_auto: true, raw_chunks: !before.2 };
+        pipe.set_tuning(want);
+        s.step();
+        assert_eq!(s.host.server.with_net(|net, _| (net.chunk_send_rate, net.chunk_send_auto, net.memory_raw_chunks)), (17, true, !before.2));
+        pipe.set_tuning(Tuning { chunk_send_rate: 5, chunk_send_auto: false, raw_chunks: before.2 });
+        s.step();
+        assert_eq!(s.host.server.with_net(|net, _| (net.chunk_send_rate, net.chunk_send_auto, net.memory_raw_chunks)), (5, false, before.2), "and back");
     }
 
     #[test]

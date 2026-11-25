@@ -3626,6 +3626,7 @@ impl App {
             // (Render Distance and Server View are live: the single-player server's view follows them)
             if let Some(ctx) = self.ctx.as_ref() {
                 i.set_view_distance(integrated_start::wanted_view_now(&ctx.options));
+                i.set_tuning(integrated_start::wanted_tuning_now());
             }
         }
     }

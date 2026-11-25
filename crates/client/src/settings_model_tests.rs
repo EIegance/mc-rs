@@ -141,7 +141,9 @@ fn search_matches_label_and_description_across_the_pages() {
     assert!(keys("compute shader", NO_VULKAN).is_empty() && keys("compute shader", OPENGL_RUNS).contains(&"gpu_culling"));
     // the partner key of a pair and the file-only keys are not found
     assert!(!keys("opengl renderer draws", OPENGL_RUNS).contains(&"render_distance_gl"));
-    assert!(!keys("repairs stale light itself", VULKAN_RUNS).contains(&"client_relight"));
+    // (SETTINGS-AUDIT: Client Relight is a row of the game now; the two unbuilt Shine rows are the file-only ones left)
+    assert!(keys("repairs stale light itself", VULKAN_RUNS).contains(&"client_relight"));
+    assert!(!keys("colour of its source", VULKAN_RUNS).contains(&"shine_tint") && !keys("soft halo", VULKAN_RUNS).contains(&"shine_bloom"));
     // the Backports are found too
     assert!(keys("observer", VULKAN_RUNS).contains(&"bp_observer"));
 }

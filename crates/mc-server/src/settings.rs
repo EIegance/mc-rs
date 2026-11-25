@@ -283,6 +283,21 @@ pub struct CommandLine {
     pub world_given: bool,
 }
 
+/// The `voice-*` keys of `server.properties` as a [`VoiceConfig`](crate::voice_net::VoiceConfig): a missing key keeps the default and is never added to the file; a
+/// number out of range is clamped. The single-player server's LAN relay reads its own rows through this too (`voice_range` ... in an in-memory file).
+pub fn voice_config(p: &mut ServerProperties) -> crate::voice_net::VoiceConfig {
+    let int = |p: &mut ServerProperties, key: &str, default: i32, lo: i32, hi: i32| if p.contains(key) { p.get_int(key, default).clamp(lo, hi) } else { default };
+    crate::voice_net::VoiceConfig {
+        enabled: p.contains("voice-enabled") && p.get_bool("voice-enabled", false),
+        port: int(p, "voice-port", 0, 0, 65535) as u16,
+        range: int(p, "voice-range", 48, 8, 64),
+        shout_range: int(p, "voice-shout-range", 112, 96, 128),
+        max_bitrate_kbps: int(p, "voice-max-bitrate", 48, 8, 128),
+        groups: if p.contains("voice-groups") { p.get_bool("voice-groups", true) } else { true },
+        group_cross_dimension: p.contains("voice-group-cross-dimension") && p.get_bool("voice-group-cross-dimension", false),
+    }
+}
+
 /// The `ca-*` keys of `server.properties` (CUSTOM-ART A2, ART-MANAGE M1; not vanilla properties) as an [`ArtConfig`](crate::art_net::ArtConfig): a missing key keeps the
 /// default and is never added to the file; a value out of range is clamped. `art reload` calls it on a fresh read of the file. The old `ca-quota-mb` (before M1: one
 /// number for both kinds) is copied into both MB keys when they are absent.
@@ -440,18 +455,7 @@ impl DedicatedSettings {
             DEFAULT_CHUNK_SEND_RATE
         };
         let serve_client_updates = if p.contains("serve-client-updates") { p.get_bool("serve-client-updates", true) } else { true };
-        let voice = {
-            let int = |p: &mut ServerProperties, key: &str, default: i32, lo: i32, hi: i32| if p.contains(key) { p.get_int(key, default).clamp(lo, hi) } else { default };
-            crate::voice_net::VoiceConfig {
-                enabled: p.contains("voice-enabled") && p.get_bool("voice-enabled", false),
-                port: int(p, "voice-port", 0, 0, 65535) as u16,
-                range: int(p, "voice-range", 48, 8, 64),
-                shout_range: int(p, "voice-shout-range", 112, 96, 128),
-                max_bitrate_kbps: int(p, "voice-max-bitrate", 48, 8, 128),
-                groups: if p.contains("voice-groups") { p.get_bool("voice-groups", true) } else { true },
-                group_cross_dimension: p.contains("voice-group-cross-dimension") && p.get_bool("voice-group-cross-dimension", false),
-            }
-        };
+        let voice = voice_config(p);
         let announce_achievements = if p.contains("announce-achievements") { p.get_bool("announce-achievements", false) } else { false };
         // (the dedicated default is on, `mc_settings::SERVER_DIFFERENCES`; a file that lacks the key is never given it)
         let stats_survival_only = if p.contains("stats-survival-only") { p.get_bool("stats-survival-only", true) } else { true };
