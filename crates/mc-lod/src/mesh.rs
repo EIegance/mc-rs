@@ -1304,8 +1304,8 @@ mod tests {
         assert_eq!(count(&|x, y, z| if (x, y, z) == (5, 0, 5) { v(FENCE) } else { 0 }), 6);
         // a line of six: the two long sides, the top and the bottom each split into end / middle / end (3 quads), plus the two end faces: 14 (a bare run was 6)
         assert_eq!(count(&|x, y, z| if y == 0 && z == 5 && (5..11).contains(&x) { v(FENCE) } else { 0 }), 14);
-        // a line of two: both are ends, no middle: 2 per long face
-        assert_eq!(count(&|x, y, z| if y == 0 && z == 5 && (5..7).contains(&x) { v(FENCE) } else { 0 }), 12);
+        // a line of two: both are ends, no middle: 2 per long face (4 x 2 + the two end faces)
+        assert_eq!(count(&|x, y, z| if y == 0 && z == 5 && (5..7).contains(&x) { v(FENCE) } else { 0 }), 10);
     }
 
     #[test]
