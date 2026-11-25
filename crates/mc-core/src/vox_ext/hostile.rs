@@ -7,6 +7,8 @@ use super::config::VoxConfig;
 use crate::item::ItemStack;
 use mc_jvm::JavaRandom;
 
+/// The shipped default of `hostile.one-in` (`VoxConfig`): one new village in this many is held by bandits.
+pub const DEFAULT_ONE_IN: i32 = 20;
 const SALT_START: u64 = 0x5E17_E500;
 const SALT_ROLE: u64 = 0x5E17_E501;
 const SALT_LEVEL: u64 = 0x5E17_E502;
@@ -183,6 +185,38 @@ mod tests {
         assert_ne!(a, b);
         assert!(!start_is_hostile(1, 0, 0, 0));
         assert!(start_is_hostile(1, 0, 0, 1));
+    }
+
+    /// The start chunk of region (rx, rz) of the overworld's village grid (`grid_chunk`, distance 32, gap 8, salt 10387312).
+    fn village_chunk(seed: i64, rx: i32, rz: i32) -> (i32, i32) {
+        let s = (rx as i64).wrapping_mul(341873128712).wrapping_add((rz as i64).wrapping_mul(132897987541)).wrapping_add(seed).wrapping_add(10387312);
+        let r = JavaRandom::new(s);
+        (rx * 32 + r.next_int_bounded(24), rz * 32 + r.next_int_bounded(24))
+    }
+
+    #[test]
+    fn measured_over_many_seeds_and_regions_the_real_village_starts_are_hostile_at_the_configured_rate() {
+        // the chunks the generator really starts villages at (one per 32x32-chunk region), over 200 seeds x 21x21 regions
+        let (mut starts, mut hostile) = (0u32, 0u32);
+        let (mut per_seed_min, mut per_seed_max) = (u32::MAX, 0u32);
+        for seed in 0..200i64 {
+            let mut h = 0u32;
+            for rx in -10..=10 {
+                for rz in -10..=10 {
+                    let (cx, cz) = village_chunk(seed * 7919 + 13, rx, rz);
+                    starts += 1;
+                    if start_is_hostile(seed * 7919 + 13, cx, cz, DEFAULT_ONE_IN) {
+                        h += 1;
+                    }
+                }
+            }
+            hostile += h;
+            (per_seed_min, per_seed_max) = (per_seed_min.min(h), per_seed_max.max(h));
+        }
+        let rate = hostile as f64 / starts as f64;
+        println!("MEASURED hostile rate: {hostile} / {starts} = {rate:.4} (one in {:.1}); per seed (441 villages) {per_seed_min}..{per_seed_max}", 1.0 / rate);
+        let want = 1.0 / DEFAULT_ONE_IN as f64;
+        assert!((rate - want).abs() < want * 0.12, "{rate}");
     }
 
     #[test]
