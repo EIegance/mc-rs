@@ -27,6 +27,8 @@ pub const SUPPORT_GAP: f64 = 0.08;
 /// A torso that loses more horizontal speed than this in a tick (blocks per tick) slammed into something: `(lost * 10 - 3)` damage (the modern
 /// "flew into a wall").
 pub const IMPACT_SPEED: f64 = 0.35;
+/// The most parts a rig has ([`PLAYER`]; a boxed mob has one).
+const MAX_PARTS: usize = 6;
 /// The fastest a part may move (blocks per second), against an explosion of the solver.
 const MAX_SPEED: f32 = 80.0;
 /// The liquid is looked for this far above a part's centre (blocks): a floating part rides with its upper half out.
@@ -134,6 +136,9 @@ pub struct Body {
     in_liquid: Vec<Liquid>,
     /// The solver blew up once: nothing is stepped any more.
     broken: bool,
+    /// Tests: step a sleeping body too (the reference of the rest skip).
+    #[cfg(test)]
+    pub force_step: bool,
 }
 
 fn v3(a: [f64; 3]) -> Vector {
@@ -167,6 +172,7 @@ pub fn rest_frame(p: &PartSpec, yaw_deg: f64) -> (Vector, Rotation) {
 
 impl Body {
     pub fn new(s: &Start) -> Body {
+        assert!(s.rig.len() <= MAX_PARTS, "a rig has at most {MAX_PARTS} parts");
         let mut world = PhysicsWorld::new();
         world.gravity = Vector::new(0.0, -GRAVITY, 0.0);
         world.integration_parameters.dt = 1.0 / 60.0;
@@ -224,7 +230,7 @@ impl Body {
             }
         }
         let n = parts.len();
-        let mut b = Body { world, origin: s.feet, parts, shapes, blocks: Vec::new(), block_key: Vec::new(), last_torso: [0.0; 3], last_vel_h: 0.0, in_liquid: vec![Liquid::None; n], broken: false };
+        let mut b = Body { world, origin: s.feet, parts, shapes, blocks: Vec::new(), block_key: Vec::new(), last_torso: [0.0; 3], last_vel_h: 0.0, in_liquid: vec![Liquid::None; n], broken: false, #[cfg(test)] force_step: false };
         b.last_torso = b.torso();
         b.last_vel_h = (s.vel[0] * s.vel[0] + s.vel[2] * s.vel[2]).sqrt();
         b
@@ -464,18 +470,30 @@ impl Body {
         let in_water = self.liquids(env);
         // (liquid drag slows a fast body hard: that is not a slam either)
         let in_liquid = self.in_liquid.iter().any(|l| *l != Liquid::None);
-        let before: Vec<Pose> = self.parts.iter().map(|h| *self.world.bodies[*h].position()).collect();
-        let was_clear = !self.torso_in_block();
-        for _ in 0..SUBSTEPS {
-            self.world.step();
-        }
-        if was_clear && self.torso_in_block() {
-            // the safety net: the body ended inside a block (a tunnelling the colliders and CCD missed): back to where it was, at rest
-            for (h, pose) in self.parts.iter().zip(&before) {
-                let rb = self.world.bodies.get_mut(*h).expect("a part");
-                rb.set_position(*pose, true);
-                rb.set_linvel(Vector::ZERO, true);
-                rb.set_angvel(Vector::ZERO, true);
+        // (RAGDOLL-REST: a body whose parts all sleep after the block and liquid checks - they wake it when something changed - cannot move: a step
+        // would integrate nothing, wake nothing (the only other colliders are static) and leave the pose, so neither the steps nor the pose copy
+        // for the safety net are needed; the checks and the outputs below are the same as for a step)
+        #[cfg(test)]
+        let skip = self.settled() && !self.force_step;
+        #[cfg(not(test))]
+        let skip = self.settled();
+        if !skip {
+            let mut before = [Pose::IDENTITY; MAX_PARTS];
+            for (slot, h) in before.iter_mut().zip(&self.parts) {
+                *slot = *self.world.bodies[*h].position();
+            }
+            let was_clear = !self.torso_in_block();
+            for _ in 0..SUBSTEPS {
+                self.world.step();
+            }
+            if was_clear && self.torso_in_block() {
+                // the safety net: the body ended inside a block (a tunnelling the colliders and CCD missed): back to where it was, at rest
+                for (h, pose) in self.parts.iter().zip(&before) {
+                    let rb = self.world.bodies.get_mut(*h).expect("a part");
+                    rb.set_position(*pose, true);
+                    rb.set_linvel(Vector::ZERO, true);
+                    rb.set_angvel(Vector::ZERO, true);
+                }
             }
         }
         let mut bad = false;

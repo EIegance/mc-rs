@@ -289,3 +289,56 @@ fn a_fast_entry_into_water_is_no_impact() {
         assert_eq!(o.impact, 0.0);
     }
 }
+
+/// RAGDOLL-REST: skipping the steps of a sleeping body gives the very same outputs and frames as stepping it, through a fall, the rest, a kick, a block
+/// that goes, water that comes and a rest again.
+#[test]
+fn a_sleeping_body_skips_its_steps_with_identical_results() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    fn scene(floor: &Rc<Cell<i32>>, water: &Rc<Cell<i32>>) -> Fake {
+        let (f, w, f2) = (floor.clone(), water.clone(), floor.clone());
+        Fake { solid: Box::new(move |_, y, _| y < f.get()), water: Box::new(move |_, y, _| y < w.get() && y >= f2.get()), extra: Vec::new() }
+    }
+    for (boxed, seed_vel) in [(false, [0.2, 0.0, 0.0]), (true, [0.0, 0.0, 0.1])] {
+        let (floor, water) = (Rc::new(Cell::new(64)), Rc::new(Cell::new(0)));
+        let (floor2, water2) = (Rc::new(Cell::new(64)), Rc::new(Cell::new(0)));
+        let (mut ea, mut eb) = (scene(&floor, &water), scene(&floor2, &water2));
+        let rig: Vec<PartSpec> = if boxed { vec![PLAYER[TORSO]] } else { PLAYER.to_vec() };
+        let start = Start { rig: &rig, feet: [0.5, 70.0, 0.5], yaw_deg: 30.0, vel: seed_vel, seed: 7, boxed };
+        let (mut skipping, mut stepping) = (Body::new(&start), Body::new(&start));
+        stepping.force_step = true;
+        let mut asleep = 0;
+        for t in 0..900 {
+            match t {
+                300 => {
+                    skipping.kick([0.3, 0.1, 0.0]);
+                    stepping.kick([0.3, 0.1, 0.0]);
+                }
+                450 => {
+                    floor.set(60);
+                    floor2.set(60);
+                }
+                600 => {
+                    water.set(63);
+                    water2.set(63);
+                }
+                750 => {
+                    water.set(0);
+                    water2.set(0);
+                    skipping.bump([0.5, 61.0, 0.5], [0.05, 0.0, 0.02]);
+                    stepping.bump([0.5, 61.0, 0.5], [0.05, 0.0, 0.02]);
+                }
+                _ => {}
+            }
+            let (oa, ob) = (skipping.tick(&mut ea), stepping.tick(&mut eb));
+            assert_eq!(oa, ob, "tick {t}: the outputs (boxed {boxed})");
+            for i in 0..skipping.parts() {
+                assert_eq!(skipping.frame(i), stepping.frame(i), "tick {t}: part {i} (boxed {boxed})");
+            }
+            assert_eq!(skipping.settled(), stepping.settled(), "tick {t}");
+            asleep += usize::from(oa.settled);
+        }
+        assert!(asleep > 300, "the scene rests for a good part of the run, or the test proves nothing: {asleep} (boxed {boxed})");
+    }
+}

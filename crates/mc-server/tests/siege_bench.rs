@@ -181,6 +181,13 @@ fn build(v: Variant) -> Scene {
     world.spawn_point = (0, 61, 0);
     world.time = NIGHT;
     world.day_time = NIGHT;
+    if std::env::var_os("SIEGE_RAIN").is_some() {
+        // (SIEGE_RAIN=1: it rains for the whole run, at full strength: every moved entity asks `is_raining_at`)
+        world.weather.raining = true;
+        world.weather.rain = 1.0;
+        world.weather.prev_rain = 1.0;
+        world.weather.rain_time = i32::MAX / 2;
+    }
     // (a wider square than the platform: a mob that wanders off must not make the world generate a chunk inside the measured tick)
     for cx in -9..=9 {
         for cz in -8..=8 {
