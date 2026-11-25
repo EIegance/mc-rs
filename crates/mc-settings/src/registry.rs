@@ -421,7 +421,7 @@ pub static SETTINGS: &[Setting] = &[
     tog("chunk_fade_in", Details, "Fade In", "on", Live)
         .vk()
         .env(&["MC_GFX_CHUNK_FADE_IN"])
-        .hint("Distant terrain fades in instead of popping in. Nearby chunks always appear at once.")
+        .hint("Distant terrain fades in instead of popping in; nearby chunks always appear at once.")
         .at(U::Graphics, "Details").cost(C::LowCost),
     // (no longer used since 2026-11-25: it timed the real-chunk fade; the file key still parses)
     choice("chunk_fade_time", Details, "Fade Time", CHUNK_FADE_TIMES, "0.6", Live)

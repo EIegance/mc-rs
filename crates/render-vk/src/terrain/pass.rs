@@ -945,4 +945,41 @@ mod tests {
         assert_eq!(f32::from_le_bytes(b[UNIFORM_OFF_AA..UNIFORM_OFF_AA + 4].try_into().unwrap()), -1.0);
         assert!(b[UNIFORM_OFF_AA + 4..UNIFORM_OFF_GRP].iter().all(|v| *v == 0), "the fade lanes are not touched");
     }
+
+    /// User 2026-11-25 (screenshot of the bug): the client (`chunk_fade::FadeOptions::native_seconds`) always hands the native terrain 0 s, whatever the Fade In
+    /// switch says (it is the LOD's). A remesh or first load of a chunk with leaves (opaque / cut-out layer) and water (translucent layer, depth-only and
+    /// blended passes) must then not dither or fade: every pass block stays the plain one and every section's fade is 1.
+    #[test]
+    fn with_no_fade_seconds_a_remesh_or_first_load_of_a_chunk_with_water_and_leaves_never_dithers() {
+        use crate::terrain::book::{Book, LayerShape};
+        let secs = 0.0;
+        let mut book = Book::new();
+        let key = (1, 2, 3);
+        let counts = [Some(8), Some(8)];
+        let first = book.insert(key, 0, counts, [LayerShape::default(); 2], book.first_drawn_for(key, 10.0), 1);
+        let remesh = book.insert(key, 0, counts, [LayerShape::default(); 2], book.first_drawn_for(key, 500.0), 2);
+        let fresh = book.insert((9, 9, 9), 0, counts, [LayerShape::default(); 2], book.first_drawn_for((9, 9, 9), 900.0), 3);
+        for (slot, now) in [(first.slot, 10.0), (remesh.slot, 500.0), (fresh.slot, 900.0)] {
+            let fd = book.section(slot).unwrap().first_drawn;
+            for dt in [0.0, 0.05, 0.3] {
+                assert_eq!(fade_amount(now + dt, fd, secs), 1.0, "no fade at {now} + {dt}");
+            }
+        }
+        for (layer, depth_only) in [(0, false), (1, true), (1, false)] {
+            let p = PassParams {
+                layer,
+                depth_only,
+                cam: (0.0, 0.0, 0.0),
+                proj: IDENTITY,
+                model_view: IDENTITY,
+                fog: Fog { mode: FogMode::Off, start: 0.0, end: 0.0, density: 0.0, color: [0.0; 3], radial: false },
+                alpha_ref: 0.1,
+                lightmap: [0; 256],
+            };
+            let plain = uniform_bytes(&p);
+            let mut block = plain;
+            set_fade_lanes(&mut block, secs, 500.0, layer == 1 && !depth_only);
+            assert_eq!(block, plain, "layer {layer} depth_only {depth_only} keeps the plain pass block");
+        }
+    }
 }
