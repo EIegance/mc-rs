@@ -335,6 +335,10 @@ impl LodClient {
             std::thread::sleep(Duration::from_millis(500));
             if marked.is_dir() {
                 mc_core::lod_cache_admin::touch_used(&marked);
+                // (a game not started by the launcher keeps the total in bounds too: `lodcache/<server>/<world>`, the oldest folders go first)
+                if let Some(root) = marked.parent().and_then(Path::parent) {
+                    mc_core::lod_cache_admin::prune_to_total(root, mc_core::lod_cache_admin::TOTAL_CAP_BYTES);
+                }
             }
         });
         let rx = LodIngest::open_in_background(root.clone(), cache_mb as u64 * 1024 * 1024, mc_lod::DEFAULT_TOP_LEVEL, wipe)?;

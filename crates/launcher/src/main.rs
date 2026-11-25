@@ -141,6 +141,8 @@ impl App {
             let (dir, days) = (mc_core::lod_cache_admin::cache_root(&l.run_dir().join("client-rust")), settings.lod_cache_prune_days);
             std::thread::spawn(move || {
                 mc_core::lod_cache_admin::prune_older_than(&dir, mc_core::lod_cache_admin::days(days), std::time::SystemTime::now());
+                // (and the folders together stay under a total, whatever the age: the oldest go first)
+                mc_core::lod_cache_admin::prune_to_total(&dir, mc_core::lod_cache_admin::TOTAL_CAP_BYTES);
             });
         }
         let saved_settings = serde_json::to_string(&settings).unwrap_or_default();

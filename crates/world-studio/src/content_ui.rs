@@ -243,6 +243,22 @@ impl PackPage {
         self.base_fp = self.fingerprint();
     }
 
+    /// The texts of the recovery draft (`name`, `id`, `author`, `version`, `description`, `include_worldgen`, `include_preview`): modified against a
+    /// fresh page, as they were when the draft was written.
+    pub fn restore_texts(&mut self, v: &serde_json::Value) {
+        let text = |k: &str| v.get(k).and_then(serde_json::Value::as_str).map(str::to_string);
+        let flag = |k: &str| v.get(k).and_then(serde_json::Value::as_bool);
+        let fresh = PackPage::default().base_fp;
+        self.name = text("name").unwrap_or_default();
+        self.id = text("id").unwrap_or_default();
+        self.author = text("author").unwrap_or_default();
+        self.version = text("version").unwrap_or_else(|| "1".into());
+        self.description = text("description").unwrap_or_default();
+        self.include_worldgen = flag("include_worldgen").unwrap_or(true);
+        self.include_preview = flag("include_preview").unwrap_or(true);
+        self.base_fp = fresh;
+    }
+
     /// The name follows the config's name until the person types another (done every frame, not only while the page is shown: the Loot page's
     /// publish builds from this page too).
     pub fn sync_name(&mut self, cfg_name: &str) {
@@ -575,6 +591,19 @@ mod tests {
 
     fn studio_row(id: &str, studio: bool) -> Row {
         Row { file: format!("10-{id}.mcsp"), id: id.into(), name: id.into(), version: "1".into(), summary: String::new(), enabled: true, active: true, pending_restart: false, size: 1, removal: Vec::new(), studio }
+    }
+
+    /// S1: the texts that come back from the recovery draft are modified work; a draft of a fresh page is not.
+    #[test]
+    fn restored_pack_texts_count_as_modified_unless_they_are_the_default() {
+        let mut p = PackPage::default();
+        p.restore_texts(&serde_json::json!({"name": "Mine", "id": "mine", "author": "me", "version": "2", "description": "d", "include_worldgen": false}));
+        assert!(p.dirty() && p.name == "Mine" && !p.include_worldgen && p.include_preview);
+        p.mark_saved();
+        assert!(!p.dirty());
+        let mut q = PackPage::default();
+        q.restore_texts(&serde_json::json!({}));
+        assert!(!q.dirty(), "nothing in the draft: nothing modified");
     }
 
     #[test]

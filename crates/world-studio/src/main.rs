@@ -80,6 +80,7 @@ mod exactness_fuzz;
 mod content_ui;
 
 mod dock;
+mod draft;
 mod inspector;
 mod map_overlay;
 mod problems;
@@ -201,6 +202,8 @@ struct App {
     confirm: Option<Action>,
     allow_close: bool,
     last_title: String,
+    /// S1: the recovery draft (written while something is modified, offered at the next start after a crash).
+    draft: draft::DraftState,
     /// MC_STUDIO_FRAMELOG: the frame timings.
     framelog: Option<framelog::FrameLog>,
     /// MC_STUDIO_SHOT=file.png: save a screenshot of the window after a moment and close (for checking the layout).
@@ -363,6 +366,7 @@ impl App {
             confirm: None,
             allow_close: false,
             last_title: String::new(),
+            draft: draft::DraftState::from_env(),
             framelog: framelog::FrameLog::from_env(),
             shot: None,
             map: map_ui::MapView::new(),
@@ -646,10 +650,20 @@ impl App {
         }
     }
 
+    /// The pack details and the content pages are in a file / the world / on the server.
+    fn mark_pages_saved(&mut self) {
+        self.pack_page.mark_saved();
+        self.ents.mark_saved();
+        self.loot.mark_saved();
+        self.atmos.mark_saved();
+        self.structs.mark_saved();
+    }
+
     /// The connection's news, once a frame.
     fn poll_live(&mut self, ctx: &egui::Context) {
         let Some(live) = self.live.as_mut() else { return };
         let folder = live.folder.clone();
+        let mut marked = false;
         for out in live.poll() {
             match out {
                 live::Out::Connected(info, cfg) => {
@@ -667,7 +681,13 @@ impl App {
                 live::Out::Fetched(n, cfg) => self.request(ctx, Action::LoadVersion(n, cfg)),
                 // (a publish went through: the server's registry has the new biomes)
                 live::Out::Done => self.reg_names = registry_names(&self.source),
+                // what the Publish buttons sent is on the server now: the pages are saved (the title loses its `*`)
+                live::Out::Published => marked = true,
+                live::Out::PublishFailed(why) => self.message = Some((false, format!("Not published: {why} The pages stay modified."))),
             }
+        }
+        if marked {
+            self.mark_pages_saved();
         }
         // a document the server has stored as a version has nothing to lose: not "modified"
         if self.editor.dirty() && self.live.as_ref().is_some_and(|l| l.version_of(self.editor.hash()).is_some()) {
@@ -795,6 +815,7 @@ impl App {
             Source::World(w) => Some(w.folder.clone()),
             _ => None,
         };
+        let live_publish = matches!(action, A::Publish | A::PublishContent);
         let (built, with_worldgen) = (matches!(action, A::Export | A::Apply | A::Publish | A::PublishContent), !matches!(action, A::PublishContent));
         let replace = self.replace_sections();
         let replace_keys: Vec<String> = replace.iter().map(|s| s.label().to_string()).collect();
@@ -851,7 +872,7 @@ impl App {
             A::Publish | A::PublishContent => build(self, with_worldgen).and_then(|pack| pack.to_bytes().map_err(|e| e.to_string())).and_then(|bytes| match self.live.as_mut() {
                 Some(l) => {
                     // laid over the server's pack with this id: what this Studio does not define stays there
-                    l.send(live::Cmd::PublishContent(bytes, Some(replace_keys)));
+                    l.send_marking(live::Cmd::PublishContent(bytes, Some(replace_keys)));
                     Ok("Publishing the pack to the server ...".to_string())
                 }
                 None => Err("Not connected to a server.".into()),
@@ -874,15 +895,14 @@ impl App {
         };
         // what was built is now in a file / the world / on its way to the server: the pack keeps its id from here on, and the pages are saved
         // (an apply saves the pages when its worker thread answers: `poll_apply`)
+        // (a live publish saves them when the server answers ok: `poll_live`; a failed one leaves them modified)
         if built && result.as_ref().is_ok_and(|t| t != "Export cancelled." && !t.starts_with("Applying")) {
             if self.pack_page.id.trim().is_empty() {
                 self.pack_page.id = pack_id;
             }
-            self.pack_page.mark_saved();
-            self.ents.mark_saved();
-            self.loot.mark_saved();
-            self.atmos.mark_saved();
-            self.structs.mark_saved();
+            if !live_publish {
+                self.mark_pages_saved();
+            }
         }
         self.message = Some(match result {
             Ok(t) => (true, t),
@@ -1044,6 +1064,10 @@ impl App {
             }
             Action::Close => {
                 self.allow_close = true;
+                // (the person chose to discard: nothing to recover next time)
+                if self.draft.active() {
+                    self.draft.clear();
+                }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
@@ -1570,9 +1594,14 @@ impl App {
         let now = ctx.input(|i| i.time);
 
         // closing with unsaved changes asks first
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.has_unsaved() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.confirm = Some(Action::Close);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if !self.allow_close && self.has_unsaved() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.confirm = Some(Action::Close);
+            } else if self.draft.active() {
+                // a clean close: nothing to recover next time
+                self.draft.clear();
+            }
         }
         // (the pages' content is hashed to know whether it changed: twice a second is enough for the title)
         let pages_dirty = {
@@ -1587,6 +1616,7 @@ impl App {
             }
         };
         let unsaved = self.editor.dirty() || pages_dirty || self.pack_page.dirty() || self.stamps.sculpt_dirty();
+        self.draft_tick(now, unsaved);
         let title = format!("World Studio - {}{} - {}", self.editor.cfg().name, if unsaved { " *" } else { "" }, VERSION);
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -2914,7 +2944,131 @@ impl App {
         }
     }
 
+    /// S1: what a crash would lose, as a draft: the config, the pack page's texts and the pages' content (a page that does not build is left out).
+    fn draft_snapshot(&self) -> draft::Snapshot {
+        let mut entries = std::collections::BTreeMap::new();
+        for page in [self.structs.pack_entries(), self.ents.pack_entries(), self.loot.pack_entries(), self.atmos.pack_entries()] {
+            if let Ok(m) = page {
+                entries.extend(m);
+            }
+        }
+        let pages = if entries.is_empty() {
+            None
+        } else {
+            let meta = mc_content::Meta { id: draft::PAGES_ID.into(), name: "Studio draft".into(), author: String::new(), description: String::new(), version: "1".into(), needs: Vec::new() };
+            mc_content::ContentPack::build(&meta, "World Studio draft", None, entries).ok().and_then(|p| p.to_bytes().ok())
+        };
+        let p = &self.pack_page;
+        draft::Snapshot {
+            title: self.editor.cfg().name.clone(),
+            cfg_json: self.editor.cfg().pretty_json(),
+            pack: serde_json::json!({"name": p.name, "id": p.id, "author": p.author, "version": p.version, "description": p.description, "include_worldgen": p.include_worldgen, "include_preview": p.include_preview}),
+            pages,
+        }
+    }
+
+    /// S1, once a frame: while something is modified the draft is written every [`draft::INTERVAL`] seconds; when nothing is modified any more (saved,
+    /// applied, published, discarded) the draft file goes. Not while the offer of the last run's draft waits for an answer.
+    fn draft_tick(&mut self, now: f64, unsaved: bool) {
+        if !self.draft.active() {
+            return;
+        }
+        if !unsaved {
+            if self.draft.written {
+                self.draft.clear();
+            }
+            self.draft.pending_since = None;
+            return;
+        }
+        let since = *self.draft.pending_since.get_or_insert(now);
+        if self.read_only() || now - since.max(self.draft.last_write) < draft::INTERVAL {
+            return;
+        }
+        self.draft.last_write = now;
+        let snap = self.draft_snapshot();
+        let Some(dir) = self.draft.dir.clone() else { return };
+        match draft::write(&dir, &snap) {
+            Ok(()) => {
+                self.draft.written = true;
+                self.draft.error = None;
+            }
+            Err(e) => {
+                // (said once; the next write may work)
+                if self.draft.error.is_none() {
+                    self.message = Some((false, format!("The recovery draft could not be written: {e}")));
+                }
+                self.draft.error = Some(e.to_string());
+            }
+        }
+    }
+
+    /// S1: the offer at the start after a crash: the document, the pack texts and the pages of the draft come back as modified work.
+    fn draft_dialog(&mut self, ctx: &egui::Context) {
+        let Some(found) = self.draft.offer.clone() else { return };
+        let mut answer = None;
+        egui::Window::new("Recover unsaved work").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.label(format!("World Studio did not close normally last time. '{}' had changes that were not saved ({}).", found.snapshot.title, draft::ago(found.saved_at)));
+            ui.horizontal(|ui| {
+                if ui.button("Restore").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Discard").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        match answer {
+            Some(true) => {
+                self.draft.offer = None;
+                self.draft_restore(&found);
+                // (the draft files stay: they are the safety net until the work is saved)
+                self.draft.written = true;
+                self.draft.last_write = ctx.input(|i| i.time);
+            }
+            Some(false) => {
+                self.draft.offer = None;
+                self.draft.clear();
+            }
+            None => {}
+        }
+    }
+
+    fn draft_restore(&mut self, found: &draft::Found) {
+        let s = &found.snapshot;
+        let cfg = match mc_worldgen_config::WorldgenConfig::from_json_str(&s.cfg_json) {
+            Ok(c) => c,
+            Err(e) => {
+                self.message = Some((false, format!("The draft's world gen could not be read: {e}")));
+                return;
+            }
+        };
+        self.shell.start_open = false;
+        self.replace(cfg, Source::Untitled("recovered draft".into()));
+        self.editor.mark_unsaved();
+        self.pack_page.restore_texts(&s.pack);
+        let mut notes = Vec::new();
+        if let (Some(bytes), Some(dir)) = (&s.pages, self.draft.dir.clone()) {
+            match draft::pages_world(&dir, bytes) {
+                Ok(world) => {
+                    for r in [self.structs.load_from_world(&world, draft::PAGES_ID), self.ents.load_from_world(&world, draft::PAGES_ID), self.loot.load_from_world(&world, draft::PAGES_ID), self.atmos.load_from_world(&world, draft::PAGES_ID)] {
+                        if let Err(e) = r {
+                            notes.push(e);
+                        }
+                    }
+                    let _ = std::fs::remove_dir_all(&world);
+                    self.structs.mark_unsaved();
+                    self.ents.mark_unsaved();
+                    self.loot.mark_unsaved();
+                    self.atmos.mark_unsaved();
+                }
+                Err(e) => notes.push(e),
+            }
+        }
+        self.message = Some(if notes.is_empty() { (true, "Restored the unsaved work of the last run.".to_string()) } else { (false, format!("Restored the world gen; the pages could not be restored: {}", notes.join("; "))) });
+    }
+
     fn dialogs(&mut self, ctx: &egui::Context) {
+        self.draft_dialog(ctx);
         self.layers_dialog(ctx);
         self.upgrade_dialog(ctx);
         self.pack_dialog(ctx);
@@ -2972,6 +3126,7 @@ mod tests {
             confirm: None,
             allow_close: false,
             last_title: String::new(),
+            draft: draft::DraftState::default(),
             framelog: framelog::FrameLog::from_env(),
             shot: None,
             map: map_ui::MapView::new(),
@@ -3042,6 +3197,7 @@ mod tests {
             confirm: None,
             allow_close: false,
             last_title: String::new(),
+            draft: draft::DraftState::default(),
             framelog: framelog::FrameLog::from_env(),
             shot: None,
             map: map_ui::MapView::new(),
@@ -3214,6 +3370,7 @@ mod tests {
             confirm: None,
             allow_close: false,
             last_title: String::new(),
+            draft: draft::DraftState::default(),
             framelog: framelog::FrameLog::from_env(),
             shot: None,
             map: map_ui::MapView::new(),
