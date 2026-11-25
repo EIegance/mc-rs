@@ -355,10 +355,15 @@ fn worker(sh: Arc<Shared>, idx: usize) {
         if sh.populate && level <= 1 {
             sampler.set_near_quick(quick);
         }
-        let stamp = sh.level_stamp_for(level, quick);
-        // (the quick land never replaces the populated version a cache holds: it counts as made)
-        let cached = if quick { sh.sink.coverage(level, x, z, sh.level_stamp_for(level, false)) } else { Coverage::Missing };
-        match if cached == Coverage::Full { cached } else { sh.sink.coverage(level, x, z, stamp) } {
+        // (the quick land never replaces the populated version a cache holds: it counts as made, under the populated stamp, so the answer removes nothing)
+        let populated_stamp = sh.level_stamp_for(level, false);
+        let (stamp, cover) = if quick && sh.sink.coverage(level, x, z, populated_stamp) == Coverage::Full {
+            (populated_stamp, Coverage::Full)
+        } else {
+            let stamp = sh.level_stamp_for(level, quick);
+            (stamp, sh.sink.coverage(level, x, z, stamp))
+        };
+        match cover {
             Coverage::Full => {
                 sh.sink.put_node(level, x, z, stamp, std::collections::BTreeMap::new(), false);
                 sh.skipped.fetch_add(1, Ordering::Relaxed);
