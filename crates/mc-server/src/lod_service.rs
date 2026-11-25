@@ -1065,9 +1065,7 @@ mod tests {
             let tick = 5000 + round as i32;
             let center = ((round as i32 % 17) - 8, (round as i32 % 11) - 5);
             let mut a = random_state(&mut seed, n, tick);
-            let mut b = LodState::default();
-            b.queue = a.queue.clone();
-            b.queued = a.queued.clone();
+            let mut b = LodState { queue: a.queue.clone(), queued: a.queued.clone(), ..LodState::default() };
             fill_pending(&mut a, round % 25);
             fill_pending(&mut b, round % 25);
             // (a node is "not ready" by a fixed rule of its coordinates, so both runs see the same answers; the order of the calls is the same too)
