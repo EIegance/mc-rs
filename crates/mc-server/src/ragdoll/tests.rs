@@ -523,9 +523,12 @@ fn a_walker_bumps_a_resting_body_but_a_spectator_does_not() {
         let (mut s, a, b, _c, nid) = three();
         lie_down(&mut s, a, nid);
         let beid = eid_of(&mut s, b);
+        // (B stands at the body's torso: the bumps of the settling ticks may have thrown the body away from where all three spawned)
+        let t = s.net().ragdolls[&nid].body.torso();
+        s.with_net(|n, w| n.handler_teleport(w, b, t[0], t[1] - 0.3, t[2], 0.0, 0.0));
         s.with_net(|_n, w| {
             with_player(w, beid, |_w, p| {
-                // (all three spawned at one spot: B is beside the body; it walked 0.3 this tick)
+                // (B walked 0.3 this tick)
                 p.base.prev_x = p.base.x - 0.3;
                 if spectator {
                     p.game_mode = 3;
