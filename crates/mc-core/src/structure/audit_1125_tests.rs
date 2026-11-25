@@ -56,7 +56,10 @@ fn stronghold_positions_stay_out_of_a_beta_core_without_structures() {
         let got = positions(seed, &cfg);
         assert!(!got.is_empty(), "a position survives (only one point is in the zone)");
         for &(x, z) in &got {
-            assert!(!beta_zone_near(&mut StartContext { seed, biome_source: &mut source, world_random: &mc_jvm::JavaRandom::new(0) }, x, z), "({x},{z}) would never be built");
+            // (the chunk itself and the 8-chunk reach of a stronghold's pieces, checked without the function under test)
+            for (dx, dz) in [(0, 0), (-8, -8), (0, -8), (8, -8), (-8, 0), (8, 0), (-8, 8), (0, 8), (8, 8)] {
+                assert!(!source.beta_skips_structures(x + dx, z + dz), "({x},{z}) would never be built (reach {dx},{dz})");
+            }
         }
         // a world without Beta regions keeps the vanilla positions
         assert_eq!(positions(seed, &GenConfig::default()).len(), 3);
