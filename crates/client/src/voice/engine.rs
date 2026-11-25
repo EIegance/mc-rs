@@ -218,7 +218,10 @@ impl Engine {
         let shared = Arc::new(Shared::new(settings));
         crate::audio_stats::global().engine_starts.fetch_add(1, Ordering::Relaxed);
         let s2 = shared.clone();
-        let thread = std::thread::Builder::new().name("voice".into()).spawn(move || drop(supervise(&s2, RESTART_DELAY, || run(s2.clone(), mixer.clone())))).ok();
+        let thread = std::thread::Builder::new().name("voice".into()).spawn(move || {
+            supervise(&s2, RESTART_DELAY, || run(s2.clone(), mixer.clone()));
+        })
+        .ok();
         Engine { shared, thread }
     }
 }
@@ -692,16 +695,18 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
                 if !speakers.contains_key(&v.speaker) && !may_open_speaker(known.contains_key(&v.speaker) || names.contains_key(&v.speaker), v.flags & FLAG_GROUP != 0, speakers.len()) {
                     continue;
                 }
-                if !speakers.contains_key(&v.speaker) {
-                    // (no decoder: this voice is dropped, the loop goes on)
-                    let Ok(decoder) = SpeakerStream::new() else { continue };
-                    let ring = Ring::new(FRAME_SAMPLES * 16);
-                    if let Some(m) = &mixer {
-                        m.open_stream(v.speaker as i64, ring.clone(), StreamParams { gain: 0.0, pos: None, range });
+                let sp = match speakers.entry(v.speaker) {
+                    std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        // (no decoder: this voice is dropped, the loop goes on)
+                        let Ok(decoder) = SpeakerStream::new() else { continue };
+                        let ring = Ring::new(FRAME_SAMPLES * 16);
+                        if let Some(m) = &mixer {
+                            m.open_stream(v.speaker as i64, ring.clone(), StreamParams { gain: 0.0, pos: None, range });
+                        }
+                        slot.insert(Speaker { stream: decoder, ring, last_packet_ms: now_ms, group: false, whisper: false })
                     }
-                    speakers.insert(v.speaker, Speaker { stream: decoder, ring, last_packet_ms: now_ms, group: false, whisper: false });
-                }
-                let Some(sp) = speakers.get_mut(&v.speaker) else { continue };
+                };
                 sp.last_packet_ms = now_ms;
                 sp.group = v.flags & FLAG_GROUP != 0;
                 sp.whisper = v.flags & FLAG_WHISPER != 0;
