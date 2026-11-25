@@ -77,7 +77,7 @@ mod real {
             });
         }
         /// LOD-ATOMIC: one closure, one lock in the renderer: the sections of a batch (new, changed, re-meshed neighbours) become drawable in the same frame.
-        fn upload_batch(&mut self, items: Vec<(SectionKey, Option<Arc<SectionMesh>>)>) {
+        fn upload_batch(&mut self, items: crate::lod_render::MeshBatch) {
             for (key, mesh) in &items {
                 self.surface(*key, mesh.as_ref().and_then(|m| m.surface.clone()));
             }

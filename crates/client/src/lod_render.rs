@@ -139,6 +139,9 @@ pub fn mesh_workers(logical: usize) -> usize {
     if v22() { (logical / 4).clamp(2, 6) } else { 2 }
 }
 
+/// LOD-ATOMIC: the sections of a batch with their meshes (`None` removes the section).
+pub type MeshBatch = Vec<(SectionKey, Option<Arc<SectionMesh>>)>;
+
 /// Where finished meshes go.
 pub trait LodTarget {
     /// Makes the section drawable (replaces an older mesh of the key).
@@ -146,7 +149,7 @@ pub trait LodTarget {
     fn remove(&mut self, key: SectionKey);
     /// LOD-ATOMIC: several sections at once (`None` removes): the new and changed sections of one node and their re-meshed neighbours, which the target must make
     /// drawable in one step (no frame with half of them). The default is one by one.
-    fn upload_batch(&mut self, items: Vec<(SectionKey, Option<Arc<SectionMesh>>)>) {
+    fn upload_batch(&mut self, items: MeshBatch) {
         for (k, m) in items {
             match m {
                 Some(m) => self.upload(k, m),
@@ -1148,7 +1151,7 @@ impl LodView {
     }
 
     /// Hands one finished mesh to the target (or into `batch`); returns (hand-overs, bytes) spent of the update's budget.
-    fn hand_over(&mut self, r: MeshResult, cam: (f64, f64), target: &mut dyn LodTarget, batch: &mut Option<Vec<(SectionKey, Option<Arc<SectionMesh>>)>>) -> (usize, usize) {
+    fn hand_over(&mut self, r: MeshResult, cam: (f64, f64), target: &mut dyn LodTarget, batch: &mut Option<MeshBatch>) -> (usize, usize) {
         self.queued.remove(&r.key);
         let relevant = self.wanted_set.contains(&Node::of_key(r.key)) || self.layers.contains(r.key);
         // (the data changed while this job ran: it is meshed again; this result is still used, it is the best picture until the new one is there)
@@ -1619,6 +1622,7 @@ fn note_no_plane(k: SectionKey) {
     }
 }
 
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
 fn clear_no_plane() {
     if let Ok(mut g) = NO_PLANE.lock() {
         *g = None;
@@ -1755,7 +1759,7 @@ mod tests {
     }
 
     impl LodTarget for Rec {
-        fn upload_batch(&mut self, items: Vec<(SectionKey, Option<Arc<SectionMesh>>)>) {
+        fn upload_batch(&mut self, items: MeshBatch) {
             self.batches.push(items.iter().map(|(k, _)| *k).collect());
             for (k, m) in items {
                 match m {
