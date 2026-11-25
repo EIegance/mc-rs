@@ -836,11 +836,14 @@ impl ArtState {
                 let Some(row) = store.row(&key(&hash)) else {
                     out.push((conn, ToClient::Missing(hash)));
                     link.queue.pop_front();
+                    // (packets audit 1125 S3: an answer of a miss counts against the tick's budget too)
+                    sent += 1;
                     continue;
                 };
                 if row.state == State::Removed {
                     out.push((conn, ToClient::Removed(hash)));
                     link.queue.pop_front();
+                    sent += 1;
                     continue;
                 }
                 let total = row.bytes.min(u32::MAX as u64) as u32;
@@ -930,14 +933,11 @@ impl Net {
             ToServer::Begin(b) => {
                 // (audit 1122 #3: every start checks the quota (a pass over the index) and a new one takes a slot: one per player per `ART_START_GAP` ticks, the refused
                 // one is told the server is busy)
-                if self.hardening {
-                    if self.ticks.wrapping_sub(self.players[idx].art_begin_tick) < crate::hardening::ART_START_GAP {
-                        vec![ToClient::Result { hash: b.hash, code: Code::Busy, offset: 0 }]
-                    } else {
-                        self.players[idx].art_begin_tick = self.ticks;
-                        self.art.begin(&who, b, tick)
-                    }
+                // (packets audit 1125 S1: a short gap without the switch too)
+                if self.ticks.wrapping_sub(self.players[idx].art_begin_tick) < crate::hardening::gap(self.hardening, crate::hardening::ART_START_GAP) {
+                    vec![ToClient::Result { hash: b.hash, code: Code::Busy, offset: 0 }]
                 } else {
+                    self.players[idx].art_begin_tick = self.ticks;
                     self.art.begin(&who, b, tick)
                 }
             }
@@ -955,12 +955,10 @@ impl Net {
             ToServer::WriteDisc { .. } | ToServer::WritePainting { .. } => return,
             ToServer::ListMine => {
                 // (audit 1122 #3: a scan, a sort and up to a thousand rows each; dropped like the other My Art actions)
-                if self.hardening {
-                    if self.ticks.wrapping_sub(self.players[idx].art_list_tick) < crate::hardening::ART_START_GAP {
-                        return;
-                    }
-                    self.players[idx].art_list_tick = self.ticks;
+                if self.ticks.wrapping_sub(self.players[idx].art_list_tick) < crate::hardening::gap(self.hardening, crate::hardening::ART_START_GAP) {
+                    return;
                 }
+                self.players[idx].art_list_tick = self.ticks;
                 self.art.my_list(&who)
             }
             ToServer::DeleteMine(hash) => {
@@ -983,12 +981,10 @@ impl Net {
             return;
         }
         // (hardening, audit 1115 / 11-13 row 10: each answers with the list and the bars and saves a file)
-        if self.hardening {
-            if self.ticks.wrapping_sub(self.players[idx].art_action_tick) < crate::hardening::ART_ACTION_GAP {
-                return;
-            }
-            self.players[idx].art_action_tick = self.ticks;
+        if self.ticks.wrapping_sub(self.players[idx].art_action_tick) < crate::hardening::gap(self.hardening, crate::hardening::ART_ACTION_GAP) {
+            return;
         }
+        self.players[idx].art_action_tick = self.ticks;
         let (code, changed) = if restore { self.art.restore_mine(who, &hash) } else { self.art.delete_mine(who, &hash) };
         if changed {
             println!("[art] saved");

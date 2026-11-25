@@ -412,7 +412,13 @@ fn bad_declarations_and_hostile_chunks_are_refused_without_a_panic() {
     for c in many.chunks(16) {
         a.want(5, c);
     }
-    let sent = a.poll_downloads(|_| true);
+    // (packets audit 1125 S3: the answers of misses count against the per-tick budget: CHUNKS_PER_TICK a tick)
+    let mut sent = Vec::new();
+    for _ in 0..MAX_QUEUE {
+        let tick = a.poll_downloads(|_| true);
+        assert!(tick.len() <= CHUNKS_PER_TICK, "{} answers in one tick", tick.len());
+        sent.extend(tick);
+    }
     assert!(sent.iter().all(|(c, m)| *c == 5 && matches!(m, ToClient::Missing(_))));
     assert_eq!(sent.len(), MAX_QUEUE, "the queue holds {MAX_QUEUE}; the rest of the wants were dropped");
     a.housekeeping(1, &HashSet::new());

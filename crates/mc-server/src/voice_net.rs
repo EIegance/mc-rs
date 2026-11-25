@@ -214,8 +214,9 @@ impl Net {
         // A State is always applied (it is idempotent: the last one wins) and only its broadcast waits (`voice_publish` flushes it); a gated group
         // request is answered with a notice (not silence).
         let mut gated = false;
-        if self.hardening && matches!(msg, Some(Message::State { .. } | Message::GroupCreate { .. } | Message::GroupJoin { .. } | Message::GroupLeave)) {
-            if self.ticks.wrapping_sub(self.players[idx].voice_change_tick) < crate::hardening::VOICE_GAP {
+        // (packets audit 1125 S1: a shorter gap without the switch)
+        if matches!(msg, Some(Message::State { .. } | Message::GroupCreate { .. } | Message::GroupJoin { .. } | Message::GroupLeave)) {
+            if self.ticks.wrapping_sub(self.players[idx].voice_change_tick) < crate::hardening::gap(self.hardening, crate::hardening::VOICE_GAP) {
                 if !matches!(msg, Some(Message::State { .. })) {
                     self.voice_write(idx, control::encode_notice(Notice::TooFast));
                     return;
@@ -338,7 +339,7 @@ impl Net {
         }
         // (V2: a State the gate held back is announced once the gap has passed: the latest state, whatever came between)
         let due: Vec<usize> = (0..self.players.len())
-            .filter(|&i| self.players[i].voice_state_pending && self.ticks.wrapping_sub(self.players[i].voice_change_tick) >= crate::hardening::VOICE_GAP)
+            .filter(|&i| self.players[i].voice_state_pending && self.ticks.wrapping_sub(self.players[i].voice_change_tick) >= crate::hardening::gap(self.hardening, crate::hardening::VOICE_GAP))
             .collect();
         for i in due {
             self.players[i].voice_state_pending = false;
