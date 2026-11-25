@@ -394,6 +394,12 @@ struct DimInfo {
     files_tick: i32,
     planned: Vec<(i32, i32)>,
     refresh_tick: i32,
+    /// The reach of the last import plan (chunks from `planned`).
+    radius: i32,
+    /// `files` holds a listing (the first one comes from a thread: the tick does not read the folder).
+    listed: bool,
+    /// A listing under way.
+    listing: Option<std::sync::mpsc::Receiver<Vec<RegionFileInfo>>>,
 }
 
 pub(crate) struct LodService {
@@ -767,6 +773,9 @@ impl Net {
                 files_tick: i32::MIN / 2,
                 planned: Vec::new(),
                 refresh_tick: tick,
+                radius: 0,
+                listed: false,
+                listing: None,
             });
             svc.seen.insert(link_id, (dim, center, tick));
         }
@@ -915,6 +924,102 @@ mod tests {
         let (rx0, rx1) = ((x0 >> 9) as i32, ((x0 + size - 1) >> 9) as i32);
         let (rz0, rz1) = ((z0 >> 9) as i32, ((z0 + size - 1) >> 9) as i32);
         (rz0..=rz1).all(|rz| (rx0..=rx1).all(|rx| !files.iter().any(|f| f.rx == rx && f.rz == rz) || ready(rx, rz)))
+    }
+
+    fn tmp_world(tag: &str) -> PathBuf {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let p = std::env::temp_dir().join(format!("mc-lodsvc-unit-{tag}-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(p.join("region")).unwrap();
+        p
+    }
+
+    fn fake_region(world: &Path, rx: i32, rz: i32) {
+        std::fs::write(world.join("region").join(format!("r.{rx}.{rz}.mca")), vec![0u8; 9000]).unwrap();
+    }
+
+    fn dim_info(world: &Path) -> DimInfo {
+        DimInfo {
+            region_dir: world.join("region"),
+            has_sky: true,
+            files: Vec::new(),
+            file_set: HashSet::new(),
+            files_tick: i32::MIN / 2,
+            planned: Vec::new(),
+            refresh_tick: 0,
+            radius: 0,
+            listed: false,
+            listing: None,
+        }
+    }
+
+    /// Audit S1: a region the import plan does not reach is never going to be ready, so a node over it is not held back while the import is busy.
+    #[test]
+    fn a_region_outside_the_import_plan_does_not_hold_a_node_back() {
+        let world = tmp_world("s1");
+        fake_region(&world, 0, 0);
+        fake_region(&world, 50, 50);
+        let mut svc = LodService::open(&world).unwrap();
+        let mut info = dim_info(&world);
+        info.files = list_regions(&info.region_dir);
+        info.file_set = info.files.iter().map(|f| (f.rx, f.rz)).collect();
+        info.planned = vec![(0, 0)];
+        info.radius = 28;
+        info.listed = true;
+        svc.dims.insert(0, info);
+        // the import is busy (paused inside the first region)
+        svc.ingest.set_paused(true);
+        svc.ingest.plan_import(ImportPlan { region_dir: world.join("region"), dim: 0, has_sky: true, center: (0, 0), radius: 28, more: Vec::new(), track_saves: true });
+        let t0 = Instant::now();
+        while svc.ingest.paused_waits() == 0 && t0.elapsed() < std::time::Duration::from_secs(20) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(!svc.ingest.import_idle());
+        let far = (0u8, 50 * 16, 50 * 16);
+        let near = (0u8, 1, 1);
+        assert!(svc.node_ready(0, far), "region (50,50) is outside the plan: the node is read as it is");
+        assert!(!svc.node_ready(0, near), "region (0,0) is in the plan and not imported yet");
+        svc.ingest.set_paused(false);
+        let _ = std::fs::remove_dir_all(&world);
+    }
+
+    /// Audit S1: a player who moved less than `REPLAN_CHUNKS` from the planned centre sees nothing past the plan's radius.
+    #[test]
+    fn the_replan_distance_is_inside_the_import_margin() {
+        assert!(REPLAN_CHUNKS <= IMPORT_MARGIN, "a player {REPLAN_CHUNKS} chunks from the plan's centre would see regions the plan did not import");
+    }
+
+    /// Audit S5: the region folder is listed on a thread, not by the tick; a node is not read before the first listing is in.
+    #[test]
+    fn the_region_folder_is_listed_off_the_tick_thread() {
+        let world = tmp_world("s5l");
+        fake_region(&world, 0, 0);
+        fake_region(&world, 1, 0);
+        let mut svc = LodService::open(&world).unwrap();
+        svc.dims.insert(0, dim_info(&world));
+        svc.seen.insert(1, (0, (0, 0), 0));
+        svc.housekeeping(0, 6, 12, false);
+        assert!(svc.dims[&0].files.is_empty(), "the tick did not read the folder");
+        assert!(!svc.node_ready(0, (0, 1, 1)), "no listing yet: not ready");
+        let mut tick = 1;
+        let t0 = Instant::now();
+        while svc.dims[&0].files.len() < 2 && t0.elapsed() < std::time::Duration::from_secs(20) {
+            svc.housekeeping(tick, 6, 12, false);
+            tick += 1;
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(svc.dims[&0].files.len(), 2, "the listing arrived");
+        assert!(svc.dims[&0].file_set.contains(&(1, 0)));
+        // a folder listed again later is picked up (every 100 ticks)
+        fake_region(&world, 2, 0);
+        let t0 = Instant::now();
+        while svc.dims[&0].files.len() < 3 && t0.elapsed() < std::time::Duration::from_secs(20) {
+            tick += 1;
+            svc.housekeeping(tick + 100, 6, 12, false);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(svc.dims[&0].files.len(), 3);
+        svc.ingest.set_paused(false);
+        let _ = std::fs::remove_dir_all(&world);
     }
 
     #[test]

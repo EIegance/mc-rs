@@ -77,6 +77,8 @@ struct Counters {
     import_ns: AtomicU64,
     mips_ns: AtomicU64,
     remote_ns: AtomicU64,
+    /// Sleeps of an import or refresh that waits for the server's brake (tests: the job is inside a region).
+    pause_waits: AtomicU64,
 }
 
 /// The mips waiting to be rebuilt: the level-0 keys written since the last rebuild.
@@ -127,6 +129,9 @@ struct Core {
     last_plan: Mutex<Option<ImportPlan>>,
     /// Serializes the read-modify-write of the `import-d<dim>.txt` files.
     state_lock: Mutex<()>,
+    /// Tests: every commit fails (a full disk).
+    #[cfg(test)]
+    fail_commits: AtomicBool,
     /// LOD cache fix M3: the lock on the store's folder (`lod_cache_admin::LOCK_FILE`), held until the last handle on the store is gone: no other process appends to
     /// the same region files, and the launcher does not delete them under it. `None` when the file system would not give one. Last: dropped after the store.
     _dir_lock: Option<std::fs::File>,
@@ -217,6 +222,11 @@ impl Core {
 
     fn commit(&self, cols: &[ChunkColumn]) {
         let _g = lock(&self.commit);
+        #[cfg(test)]
+        if self.fail_commits.load(Ordering::Relaxed) {
+            self.fail("commit", &"injected");
+            return;
+        }
         match lod_vox::commit_l0(&self.store, cols, lod_vox::class_table()) {
             Ok(c) => {
                 self.stats.l0_written.fetch_add(c.l0.len() as u64, Ordering::Relaxed);
@@ -719,6 +729,8 @@ impl LodIngest {
             has_save: AtomicBool::new(false),
             last_plan: Mutex::new(None),
             state_lock: Mutex::new(()),
+            #[cfg(test)]
+            fail_commits: AtomicBool::new(false),
             _dir_lock: dir_lock,
         };
         Ok(LodIngest {
@@ -848,6 +860,11 @@ impl LodIngest {
             core.stats.import_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
             Outcome::Done
         });
+    }
+
+    /// How many times an import or refresh slept because the server's brake paused it (tests: it is inside a region when this moves).
+    pub fn paused_waits(&self) -> u64 {
+        self.core.stats.pause_waits.load(Ordering::Relaxed)
     }
 
     /// LOD-SERVER-CACHE: the import (and the refresh) wait while `paused` (a server whose ticks run long).
@@ -1122,6 +1139,7 @@ fn wait_while_paused(core: &Core, my: u64) -> bool {
         if core.epoch.load(Ordering::Acquire) != my {
             return false;
         }
+        core.stats.pause_waits.fetch_add(1, Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(25));
     }
     core.epoch.load(Ordering::Acquire) == my
@@ -1551,6 +1569,111 @@ mod tests {
         assert!(ing.finish(Duration::from_secs(60)));
         // (either the first job was dropped from the queue or it stopped at the epoch check: it never finishes a region it was not allowed to)
         assert!(ing.stats().imported_regions <= 4);
+    }
+
+    fn state_rows(cache: &Path) -> usize {
+        ImportState::load(&cache.join("import-d0.txt")).0.len()
+    }
+
+    /// Audit S3: a commit that fails (a full disk) leaves the region neither ready nor recorded as imported, and the next plan reads it again.
+    #[test]
+    fn a_failed_commit_leaves_the_region_not_ready_and_not_recorded() {
+        let world = tempfile::tempdir().unwrap();
+        saved_world(world.path());
+        let cache = tempfile::tempdir().unwrap();
+        let ing = open(cache.path());
+        let plan = tracked(world.path());
+        let files = list_regions(&plan.region_dir);
+        assert!(!files.is_empty());
+        ing.core.fail_commits.store(true, Ordering::Relaxed);
+        ing.plan_import(plan.clone());
+        assert!(ing.finish(Duration::from_secs(60)));
+        assert!(ing.stats().errors > 0, "the failure was counted");
+        for r in &files {
+            assert!(!ing.region_ready(0, r.rx, r.rz), "region {} {} is not ready after a failed commit", r.rx, r.rz);
+        }
+        assert_eq!(state_rows(cache.path()), 0, "nothing is recorded as imported");
+        assert_eq!(ing.stats().imported_regions, 0);
+        // the disk has room again: the next plan reads the regions
+        ing.core.fail_commits.store(false, Ordering::Relaxed);
+        ing.plan_import(plan);
+        assert!(ing.finish(Duration::from_secs(60)));
+        for r in &files {
+            assert!(ing.region_ready(0, r.rx, r.rz), "region {} {} is ready now", r.rx, r.rz);
+        }
+        assert_eq!(state_rows(cache.path()), files.len());
+        assert!(ing.store().contains(SectionKey::new(0, 0, 0, 0, 0)));
+    }
+
+    /// Audit S4: what the import recorded as imported is on disk (synced) before the state file says so.
+    #[test]
+    fn the_store_is_synced_before_a_region_is_recorded() {
+        let world = tempfile::tempdir().unwrap();
+        saved_world(world.path());
+        let cache = tempfile::tempdir().unwrap();
+        let ing = open(cache.path());
+        ing.plan_import(tracked(world.path()));
+        assert!(ing.finish(Duration::from_secs(60)));
+        assert!(ing.stats().imported_regions > 0);
+        assert!(ing.store().synced_files() > 0, "the store files were synced");
+    }
+
+    /// Audit S4: a store file that came back shorter after a crash (a torn tail) takes its save region out of the import state, so the region is read again.
+    #[test]
+    fn a_torn_store_file_makes_its_region_be_imported_again() {
+        let world = tempfile::tempdir().unwrap();
+        saved_world(world.path());
+        let cache = tempfile::tempdir().unwrap();
+        let plan = tracked(world.path());
+        let k = SectionKey::new(0, 0, 0, 0, 0);
+        let ing = open(cache.path());
+        ing.plan_import(plan.clone());
+        assert!(ing.finish(Duration::from_secs(60)));
+        assert!(ing.region_ready(0, 0, 0));
+        drop(ing);
+        // the power went: the file lost the end of its last record, the state file survived
+        let path = cache.path().join(k.region().rel_path());
+        let len = std::fs::metadata(&path).unwrap().len();
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(len - 5).unwrap();
+        let ing = open(cache.path());
+        ing.plan_import(plan.clone());
+        assert!(ing.finish(Duration::from_secs(60)));
+        assert!(ing.region_ready(0, 0, 0), "the state file says it is current");
+        // the first use of the file finds the torn tail
+        let _ = ing.store().region_keys(k.region());
+        ing.tick_flush();
+        assert!(ing.finish(Duration::from_secs(60)));
+        assert!(!ing.region_ready(0, 0, 0), "the region is not ready any more");
+        assert!(!ImportState::load(&cache.path().join("import-d0.txt")).0.contains_key(&(0, 0)), "and is not recorded as imported");
+        // the next plan reads it again and the sections are back
+        ing.plan_import(plan);
+        assert!(ing.finish(Duration::from_secs(60)));
+        assert!(ing.region_ready(0, 0, 0));
+        assert!(ing.store().contains(k));
+        assert!(ing.stats().imported_regions >= 1);
+    }
+
+    /// Audit S6: a new plan lets the region that is being read finish (it was cancelled and read again from the start by every replan, so a player who kept
+    /// replanning never got a region ready).
+    #[test]
+    fn a_new_plan_lets_the_region_under_way_finish() {
+        let world = tempfile::tempdir().unwrap();
+        saved_world(world.path());
+        let cache = tempfile::tempdir().unwrap();
+        let ing = open(cache.path());
+        let plan = tracked(world.path());
+        ing.set_paused(true);
+        ing.plan_import(plan.clone());
+        let t0 = Instant::now();
+        while ing.paused_waits() == 0 && t0.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(ing.paused_waits() > 0, "the import is inside its first region");
+        // the player teleported: nothing of the old plan is in reach of the new one
+        ing.plan_import(ImportPlan { center: (9000, 9000), radius: 5, ..plan });
+        ing.set_paused(false);
+        assert!(ing.finish(Duration::from_secs(60)));
+        assert!(ing.region_ready(0, 0, 0), "the region under way was finished");
     }
 
     #[test]

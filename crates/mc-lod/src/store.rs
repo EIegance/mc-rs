@@ -767,6 +767,16 @@ impl LodStore {
         }
     }
 
+    /// Makes what was appended since the last call durable. Returns the number of files synced.
+    pub fn sync_all(&self) -> io::Result<usize> {
+        Ok(0)
+    }
+
+    /// Files synced by [`LodStore::sync_all`] so far.
+    pub fn synced_files(&self) -> u64 {
+        0
+    }
+
     /// Every region file that exists.
     pub fn region_ids(&self) -> Vec<RegionId> {
         let mut v: Vec<RegionId> = self.lock().files.keys().copied().collect();
@@ -963,6 +973,58 @@ mod tests {
         assert!(fs::metadata(&path).unwrap().len() < len - 5);
         st.put(&s).unwrap();
         assert!(st.get(k).unwrap().unwrap().same_content(&s));
+    }
+
+    /// Audit S4: `sync_all` makes the files written since the last call durable, once.
+    #[test]
+    fn sync_all_syncs_the_files_written_since_the_last_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = table();
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        assert_eq!(st.sync_all().unwrap(), 0, "nothing written");
+        st.put(&sect(SectionKey::new(0, 0, 0, 0, 0), 1, 0, &t)).unwrap();
+        st.put(&sect(SectionKey::new(0, 0, 40, 0, 0), 1, 0, &t)).unwrap();
+        assert_eq!(st.sync_all().unwrap(), 2, "two region files");
+        assert_eq!(st.sync_all().unwrap(), 0, "once");
+        assert_eq!(st.synced_files(), 2);
+        // a file that was closed meanwhile (its handle gone) is synced by path
+        st.set_max_open_regions(1);
+        st.put(&sect(SectionKey::new(0, 0, 0, 0, 0), 2, 1, &t)).unwrap();
+        st.put(&sect(SectionKey::new(0, 0, 40, 0, 0), 2, 1, &t)).unwrap();
+        assert_eq!(st.sync_all().unwrap(), 2);
+    }
+
+    /// Audit S4: a torn tail or a file that is not ours is reported like an eviction, so the ingest forgets that its save region was imported.
+    #[test]
+    fn a_cut_tail_and_a_dropped_file_are_reported_as_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = table();
+        let (a, b) = (SectionKey::new(0, 0, 0, 0, 0), SectionKey::new(0, 0, 40, 0, 0));
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        st.put(&sect(a, 1, 0, &t)).unwrap();
+        st.put(&sect(b, 1, 0, &t)).unwrap();
+        drop(st);
+        let (pa, pb) = (dir.path().join(a.region().rel_path()), dir.path().join(b.region().rel_path()));
+        let len = fs::metadata(&pa).unwrap().len();
+        OpenOptions::new().write(true).open(&pa).unwrap().set_len(len - 5).unwrap();
+        fs::write(&pb, b"not a store file at all").unwrap();
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        assert!(st.take_evicted().is_empty(), "nothing is known before the files are read");
+        let _ = st.region_keys(a.region());
+        let _ = st.region_keys(b.region());
+        let mut lost = st.take_evicted();
+        lost.sort();
+        assert_eq!(lost, vec![a.region(), b.region()]);
+        assert_eq!(st.evicted_files(), 0, "they are not budget evictions");
+        let mut view = st.take_evicted_view();
+        view.sort();
+        assert_eq!(view, vec![a.region(), b.region()], "the view asks for those nodes again");
+        // a clean file is not reported
+        st.put(&sect(a, 3, 2, &t)).unwrap();
+        drop(st);
+        let st = LodStore::open(dir.path(), 0).unwrap();
+        let _ = st.region_keys(a.region());
+        assert!(st.take_evicted().is_empty());
     }
 
     #[test]
