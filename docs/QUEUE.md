@@ -7,27 +7,29 @@ Open rows only (a row <= ~250 chars; details live in the plan / decision file). 
 are moved verbatim to `docs/history/queue-YYYY-MM.md` by `python -I tools/scripts/queue_archive.py` (run it after each land
 batch); find an old id with `grep -n ID docs/history/queue-*.md`. Edit this file with `Read offset/limit` around the grep'd row.
 
-## TOP OF QUEUE (2026-11-24; order: bugs > perf > LOD > features; open rows only, details in the plan / decision files)
-State: main 1139cc3b5 (COMPAT 52). 0.7.19 shipped; 0.7.20 build in progress (gate #3, then package_personal.py). VMs: civo, ovh (32 vCPU, default big), oracle + akamai (overflow). gcp closed, aws gone.
+## TOP OF QUEUE (2026-11-24 ~02:00 UTC 11-25; order: bugs > perf > LOD > features; open rows only, details in the plan / decision files)
+State: main eb035abeb (COMPAT 52, VERSION 0.7.22). 0.7.21 shipped (d59f3e12, docs/playtest/PLAYTEST-0.7.21.md). VMs: ovh (32 vCPU, default big), civo, oracle + akamai (overflow).
 | ID | Task | Size | Agent | Status |
 |---|---|---|---|---|
-| BUILD-0720 | Build 0.7.20 gate #3 (`land.py --full`) with gate-0720-fix a0868aaa7, vox-fuse-trade 969d46a0f, bench-siege-cost 430b43bd0; then package_personal.py | M | coordinator | running (gate #3) |
-| FLAKE-LOGINNET | oracle_loginnet c06 eofdisc last field 0 vs 1 (socket timing) failed gates #1 and #2; make the check robust | S | Sonnet | running (flake-loginnet) |
-| VOX-PLACES-P34 | Places P3/P4 (ff50ddf52, PRELAND OK): festival on heart seats, attendance by need. Open: muster not on seats, 'sick' not implemented | M | Sonnet | ready; land after the 0.7.20 gate |
-| VOX-FIGHT-LEFTOVERS | Combat bench within bands but worse than fight-3: A3/A5 dmg/k (6.0-6.2), A4/A7/A8b idle (39/66/2005). Fix or accept | M | Opus | open |
+| LODSVC-AUDIT-2 | lod-service audit 11-24: S3-S6 (commit errors counted, state file fsync, first-player store wipe on tick thread, replan aborts the running region); S1 rest. `lod-service-audit-1124.md` | M | Sonnet | running (lodsvc-audit-2) |
+| RAGDOLL-AUDIT-FIXES | Ragdoll audit M1 (tunnelling on long falls / noclip), M2 (idle kick of a limp player panics the tick) | M | Sonnet | running (ragdoll-audit-fixes) |
+| RAGDOLL-AUDIT-S | Ragdoll audit S1-S8: low-ceiling eyes, crawl exploit, save while limp, kick on gravity / fire, impact on reversal, teleport confirm, O(bodies x entities) scan (`ragdoll-audit-1124.md`) | M | Sonnet | todo (after M1/M2) |
+| PLACES-AUDIT-FIXES | Places audit S1-S9: double-booked queue cells, unreachable muster seat, Role evicts, lost seat still stood on, part gates, rope, stale anchors, queue cells never re-checked (`places-audit-1124.md`) | M | Sonnet | running (places-audit-fixes) |
+| VOX-REST-HEAL | Places audit M1 + user 11-24: hurt villagers heal while resting at the bed, quick (~1 HP / 600 ticks, full by the next day) | S | Sonnet | running (vox-rest-heal) |
+| LOD-V2-5-REST | V2-5 open after lod-v2-5 c39091d39 (near LOD smooth light, landing): coarse-level bricks, merge-key relax, half-res planes; fence rails, stairs / slabs shapes | M | builder | todo |
+| PLAYTEST-0722 | 0.7.22 playtest items: muster on heart seats, sick rest, Distant Fog (lod_fog), LOD smooth light, light shafts | S | coordinator | todo (at the next build) |
 | VOX-PLACES-P5 | Places P5 (optional, `docs/extensions/villagers/PLACES.md`) | S | Sonnet | open (optional) |
-| USER-QUESTIONS | Open user answers: biome tuning (Windcut, Maple, Basalt, Terraced); LOD detail by screen resolution; Alpine Tarns turquoise water. Biome Size seams: handled by share_draw flag (1c5240a87) | S | user | open |
+| USER-QUESTIONS | Open user answers: biome tuning (Windcut, Maple, Basalt, Terraced); LOD detail by screen resolution; Alpine Tarns turquoise water. Villager heal answered 11-24 (VOX-REST-HEAL) | S | user | open |
 | WORLDGEN-0005-RENAME | Before the user's first 0.7.12+ server start: rename MinecraftU worldgen/versions/0005-272c1bcb39b0a419.json to 0005-206971192855eddd.json (user asked) | S | coordinator | open (check if done) |
 | ORACLE-DISK | Oracle (193 GB) is overflow only now (11-23); a full preland there still hits ENOSPC. Keep it for captures or grow it (user call) | S | user | open |
 | HDR | HDR highlights (user 11-18): not worth it unless doable well in one evening | L | user | parked (later, low) |
-| LOD-PT0718-B | partly: 22b013ad8, 7f38bd288, cb9dfa8c2 landed. Open: well blocks, near shading, leaf depth 4->1 (user 11-21) | M | Sonnet | partly |
 
 ## LOD V2 (docs/extensions/lod/V2-PLAN.md + answers rounds 1-3; tech: BEST-LOD-TECH.md, LOD-TECH-2-HORIZON.md, LOD-TECH-HARDENED.md; discrete GPUs only)
 Build order (HARDENED): rig -> seams + skirts -> fast refine + T7 -> format 4 bump -> T1 morph -> T4 -> T3 -> T2 GPU mesher -> zoom / population / T5 / gate. V2-0 rig landed (batch 12).
 Shelved (not landed): lod-v2-1 e660e7b4a (no seam win, +0.06 ms), LK-7 worktree-agent-a3c4d90a (no seam win, +3-7 % GPU), LK-6 plant cards (dE worse; retune in V2-8), GEN-POOL-WIDE a659b58a (no gain).
 | ID | Task | Size | Agent | Status |
 |---|---|---|---|---|
-| V2-3..V2-11 | Zoom + LRU (L5), fill plane + format (L11), shading bricks, level crossfade (L6), populated seed (L3), plants far (L9), grain tier (L10), GPU mesher, tuning | L | builder | todo (one `lod.wgsl` builder at a time) |
+| V2-3..V2-11 | Zoom + LRU (L5), fill plane + format (L11), shading bricks, level crossfade (L6), populated seed (L3), plants far (L9), grain tier (L10), GPU mesher, tuning | L | builder | V2-5 partial (see LOD-V2-5-REST); rest todo (one `lod.wgsl` builder at a time) |
 | LOD-IGPU-SERVER | Weak iGPUs: small server-hosted LOD (6-16 chunks) instead of the standard LOD (user 11-15) | M | builder | later (low) |
 
 ## PLAYTEST-1115 (user notes on 0.7.13: docs/playtest/NOTES-0.7.13.md)
