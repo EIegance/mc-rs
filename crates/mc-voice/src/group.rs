@@ -121,6 +121,24 @@ impl Groups {
         }
     }
 
+    /// The key wrong tries are counted under: an IPv4 address as it is, an IPv6 address by its /64 (one holder of a /64 has 2^64 addresses; an
+    /// IPv4-mapped one counts as the IPv4 address), anything else (`local`, `conn7`) as it is. Brackets and a zone id are ignored.
+    fn ip_key(ip: &str) -> String {
+        let bare = ip.trim().trim_start_matches('[').trim_end_matches(']');
+        let bare = bare.split('%').next().unwrap_or(bare);
+        match bare.parse::<std::net::IpAddr>() {
+            Ok(std::net::IpAddr::V4(a)) => a.to_string(),
+            Ok(std::net::IpAddr::V6(a)) => match a.to_ipv4_mapped() {
+                Some(v4) => v4.to_string(),
+                None => {
+                    let s = a.segments();
+                    format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+                }
+            },
+            Err(_) => ip.to_string(),
+        }
+    }
+
     fn locked_key(&self, ip: &str, group: &str, now_ms: u64) -> bool {
         self.fails.get(&(ip.to_string(), group.to_string())).is_some_and(|&(n, at)| now_ms.saturating_sub(at) < Self::lock_ms(n))
     }
@@ -179,6 +197,7 @@ impl Groups {
     pub fn join_from(&mut self, conn: u32, ip: &str, name: &str, password: &str, now_ms: u64) -> Result<Change, Notice> {
         let Some(name) = clean(name, true) else { return Err(Notice::BadName) };
         let group = name.to_lowercase();
+        let ip = &Self::ip_key(ip);
         if self.locked_key(ip, UNKNOWN, now_ms) || self.locked_key(ip, &group, now_ms) {
             return Err(Notice::TooManyTries);
         }
@@ -380,6 +399,31 @@ mod tests {
         g.create(5, GroupKind::Normal, "B", "pw").unwrap();
         assert!(g.join_from(6, "10.0.0.10", "A", "pw", 300).is_ok());
         assert!(g.join_from(3, "10.0.0.9", "B", "pw", 300).is_ok());
+    }
+
+    #[test]
+    fn ipv6_wrong_tries_are_counted_per_64_and_ipv4_per_address() {
+        let mut g = Groups::new();
+        g.create(1, GroupKind::Normal, "A", "pw").unwrap();
+        // five tries, each from another address of one /64 (and one bracketed, as the server hands them over): the /64 is locked
+        let spread = ["2001:db8:1:2::1", "2001:db8:1:2::2", "[2001:db8:1:2:aaaa:bbbb:cccc:dddd]", "2001:db8:1:2:ffff::9", "2001:DB8:1:2::7"];
+        assert_eq!(spread.len(), LOCK_AFTER as usize);
+        for (i, ip) in spread.iter().enumerate() {
+            assert_eq!(g.join_from(2, ip, "A", "no", i as u64), Err(Notice::WrongPassword));
+        }
+        assert_eq!(g.join_from(3, "2001:db8:1:2:1234::1", "A", "pw", 100), Err(Notice::TooManyTries), "a sixth address of the same /64, right password");
+        // another /64 is not affected
+        assert!(g.join_from(4, "2001:db8:1:3::1", "A", "pw", 100).is_ok());
+        // IPv4 stays per address: five tries from .1 do not lock .2
+        let mut g = Groups::new();
+        g.create(1, GroupKind::Normal, "A", "pw").unwrap();
+        for i in 0..LOCK_AFTER as u64 {
+            let _ = g.join_from(2, "10.0.0.1", "A", "no", i);
+        }
+        assert_eq!(g.join_from(3, "10.0.0.1", "A", "pw", 100), Err(Notice::TooManyTries));
+        assert!(g.join_from(4, "10.0.0.2", "A", "pw", 100).is_ok());
+        // an IPv4-mapped IPv6 address is the IPv4 address
+        assert_eq!(g.join_from(5, "::ffff:10.0.0.1", "A", "pw", 100), Err(Notice::TooManyTries));
     }
 
     #[test]

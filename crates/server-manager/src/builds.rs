@@ -501,26 +501,46 @@ impl Store {
         Ok(freed)
     }
 
-    /// Deletes blobs (and half-copied `.part` files) that no version in the store lists. Does nothing when a version's manifest cannot be read (a
-    /// transient failure must not delete the blobs the live version needs; audit 2026-11-25 S6): a folder with no manifest at all, and the leftovers
-    /// of a failed republish (`.tmp-` / `.old-`), are not versions and are skipped.
+    /// Deletes blobs (and half-copied `.part` files) that no version in the store lists. Does nothing when a version's manifest cannot be read for
+    /// another reason than "it is not there" (a transient failure must not delete the blobs the live version needs; audit 2026-11-25 S6), and when the
+    /// CURRENT version's manifest does not parse (its blobs cannot be known). A folder with no manifest at all, and the leftovers of a failed republish
+    /// (`.tmp-` / `.old-`), are not versions and are skipped. Any other version whose manifest does not parse is quarantined (renamed to `.corrupt-<name>`,
+    /// logged) and the clean-up goes on with the readable manifests: no blob one of them lists is ever deleted.
     fn collect_garbage(&self) {
         let mut used = BTreeSet::new();
+        let current = self.current_name();
         let Ok(rd) = fs::read_dir(self.versions()) else { return };
+        let mut corrupt = Vec::new();
         for e in rd {
             let Ok(e) = e else { return };
             if !e.path().is_dir() {
                 continue;
             }
-            let leftover = e.file_name().to_string_lossy().starts_with('.');
+            let name = e.file_name().to_string_lossy().into_owned();
+            let leftover = name.starts_with('.');
             match fs::read(e.path().join(suite::MANIFEST_FILE)) {
                 Ok(b) => match serde_json::from_slice::<SuiteManifest>(&b) {
                     Ok(m) => used.extend(m.files.into_iter().map(|f| f.sha256)),
                     Err(_) if leftover => {}
-                    Err(_) => return,
+                    Err(_) if current.as_deref() == Some(name.as_str()) => return,
+                    Err(_) => corrupt.push(name),
                 },
                 Err(err) if leftover || err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => return,
+            }
+        }
+        for name in corrupt {
+            let from = self.versions().join(&name);
+            let mut to = self.versions().join(format!(".corrupt-{name}"));
+            for i in 2..100 {
+                if !to.exists() {
+                    break;
+                }
+                to = self.versions().join(format!(".corrupt-{name}-{i}"));
+            }
+            match fs::rename(&from, &to) {
+                Ok(()) => eprintln!("[builds] version {name}: its manifest cannot be parsed; the folder was moved to {} and is skipped", to.display()),
+                Err(e) => eprintln!("[builds] version {name}: its manifest cannot be parsed ({e}); the folder is skipped"),
             }
         }
         if let Ok(rd) = fs::read_dir(self.blobs()) {
@@ -1032,6 +1052,30 @@ mod tests {
         for sha in &live {
             assert!(s.blobs().join(sha).is_file());
         }
+    }
+
+    /// A version (not the live one) whose manifest does not parse is quarantined and logged; the blob clean-up goes on and keeps what the readable
+    /// manifests list.
+    #[test]
+    fn a_corrupt_old_version_is_quarantined_and_the_blob_clean_up_goes_on() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::new(&t.path().join("app"));
+        publish(&s, &make_src(t.path(), "a", "1.0", "2026-10-31T09:00:00Z", &[("o", b"old only")])).unwrap();
+        publish(&s, &make_src(t.path(), "b", "1.1", "2026-10-31T10:00:00Z", &[("m", b"middle only")])).unwrap();
+        publish(&s, &make_src(t.path(), "c", "1.2", "2026-10-31T11:00:00Z", &[("n", b"live only")])).unwrap();
+        let readable: BTreeSet<String> = s.manifest_blobs("1.1-abcd1234").unwrap().union(&s.manifest_blobs("1.2-abcd1234").unwrap()).cloned().collect();
+        fs::write(s.versions().join("1.0-abcd1234").join(suite::MANIFEST_FILE), b"{ corrupt").unwrap();
+        let stray = "d".repeat(64);
+        fs::write(s.blobs().join(&stray), b"stale").unwrap();
+        s.prune();
+        assert!(!s.blobs().join(&stray).exists(), "the clean-up was not blocked by the corrupt folder");
+        for sha in &readable {
+            assert!(s.blobs().join(sha).is_file(), "blob {sha} of a readable version survived");
+        }
+        assert!(s.versions().join(".corrupt-1.0-abcd1234").is_dir(), "the corrupt folder is quarantined");
+        assert!(!s.versions().join("1.0-abcd1234").exists());
+        assert_eq!(s.list().iter().map(|e| e.version.as_str()).collect::<Vec<_>>(), ["1.2", "1.1"], "it no longer lists");
+        assert_eq!(s.current_name().as_deref(), Some("1.2-abcd1234"));
     }
 
     #[test]

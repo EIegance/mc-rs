@@ -96,7 +96,7 @@ fn mb(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1_048_576.0)
 }
 
-/// The plan for both places: the newest of each is kept.
+/// The plan for both places: the live one of each and the one before it are kept.
 fn plan_clear(state: &BuildsState) -> ClearPlan {
     ClearPlan { store: state.store.plan_clear_old(), bundles: client_update::plan_clear_bundles(&state.app_dir.join(mc_update::server::FOLDER), state.pubkey.as_ref()) }
 }
@@ -419,7 +419,7 @@ fn clear_dialog(ctx: &egui::Context, state: &mut BuildsState) {
             ui.label(format!("Published: keep {} (current){}.", plan.store.kept, if plan.store.previous.is_empty() { String::new() } else { format!(" and {} (the one before)", plan.store.previous) }));
         }
         if !plan.bundles.kept.is_empty() {
-            ui.label(format!("Client updates: keep {}, the newest by number.", plan.bundles.kept));
+            ui.label(format!("Client updates: keep {} (on offer) and {} (the one before).", plan.bundles.kept, plan.bundles.previous));
         }
         ui.add_space(4.0);
         ui.strong("Delete:");
@@ -450,7 +450,7 @@ fn clear_dialog(ctx: &egui::Context, state: &mut BuildsState) {
     });
     if go {
         state.clear = None;
-        let kept: Vec<&str> = [plan.store.kept.as_str(), plan.store.previous.as_str(), plan.bundles.kept.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
+        let kept: Vec<&str> = [plan.store.kept.as_str(), plan.store.previous.as_str(), plan.bundles.kept.as_str(), plan.bundles.previous.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
         state.message = Some(match apply_clear(state, &plan) {
             Ok(freed) => (true, format!("Cleared old updates: kept {}. Freed {}.", kept.join(", "), mb(freed))),
             Err(e) => (false, e),
