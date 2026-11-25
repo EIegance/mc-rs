@@ -375,19 +375,13 @@ impl Store {
                 let _ = fs::remove_file(self.root.join(SETUP_FILE));
             }
         }
-        let pruned = self.prune_claimed();
+        let pruned = self.prune();
         Ok(Published { name, files: m.files.len(), new_blobs: wanted.len(), new_bytes: total, pruned, setup: setup_state })
     }
 
     /// Keeps the current version and the newest others up to [`KEEP`]; deletes the rest and every blob no kept version lists.
-    pub fn prune(&self) -> Vec<String> {
-        match self.claim() {
-            Ok(_busy) => self.prune_claimed(),
-            Err(_) => Vec::new(),
-        }
-    }
-
-    fn prune_claimed(&self) -> Vec<String> {
+    /// (The caller holds the store's claim.)
+    fn prune(&self) -> Vec<String> {
         let current = self.current_name();
         let list = self.list();
         let mut keep: Vec<&Entry> = list.iter().filter(|e| e.current).collect();
