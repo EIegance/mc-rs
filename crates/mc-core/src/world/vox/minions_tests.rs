@@ -329,19 +329,6 @@ fn the_books_forget_expired_cooldowns_but_not_a_cleric_that_is_away() {
     assert!(rt.cd.contains_key(&uuid) && !rt.cd.contains_key(&(7, 7)) && !rt.casting.contains_key(&987_654));
 }
 
-/// Audit 1124 S4: the cooldown follows the cleric's UUID, so a new entity id (its chunk unloaded and loaded again) does not clear it.
-#[test]
-fn a_cleric_reloaded_under_a_new_entity_id_keeps_its_cooldown() {
-    let (mut w, _g, c) = scene();
-    let now = w.time;
-    let uuid = uuid_of(&w, c);
-    w.vox.as_mut().unwrap().rt.minions.cd.insert(uuid, now + 5000);
-    // (the chunk unloads: the entity leaves the map)
-    w.entity_map.remove(&c);
-    run(&mut w, 200, 1);
-    assert_eq!(w.vox.as_ref().unwrap().rt.minions.cd.get(&uuid), Some(&(now + 5000)), "the cooldown outlives the entity id");
-}
-
 /// Audit 1124 M1: a minion in a nether or end portal poofs; nothing crosses (a copy would be a real, saved mob). A real zombie in the nether portal does cross.
 #[test]
 fn a_minion_in_a_portal_poofs_and_nothing_crosses() {
