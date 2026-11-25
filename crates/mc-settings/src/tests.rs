@@ -742,5 +742,5 @@ fn the_dropped_duplicates_are_off_every_screen_and_one_fade_in_switch_remains() 
     assert_eq!((fade.label, fade.default_value(true, false), fade.apply), ("Fade In", Some("on"), Apply::Live));
     assert!(fade.has_ui_row() && fade.needs.is_none());
     // the file migration knows every retired key
-    assert!(crate::file::MIGRATION_LEVEL >= 2);
+    const { assert!(crate::file::MIGRATION_LEVEL >= 2) };
 }
