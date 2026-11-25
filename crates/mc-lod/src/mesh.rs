@@ -2105,7 +2105,7 @@ mod tests {
         let lit = |sky: u8, blk: u8| move |_: usize, y: usize, _: usize| if y <= 8 { v(STONE) } else { voxel::with_light(0, sky, blk) };
         let nbr = section(lit(3, 5));
         let nb = Neighbors { sides: [None, None, None, None, None, Some(&nbr)] };
-        let m = mesh_section(&section(lit(15, 0)), &nb, &table(), &|_, _| false);
+        let m = sealed(false, || mesh_section(&section(lit(15, 0)), &nb, &table(), &|_, _| false));
         assert_eq!(m.skirts[3], 1);
         assert_eq!(unpack_quad(*m.solid.last().unwrap()).7, 0x35);
     }
