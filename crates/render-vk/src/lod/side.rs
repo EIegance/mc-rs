@@ -117,7 +117,7 @@ mod tests {
             for i in 0..400 {
                 assert!(a.alloc_plane().is_some(), "plane slot {i} of 400 ({b:?})");
             }
-            assert!(a.words() as u64 * 4 <= 128 << 20, "within the guaranteed storage binding range: {} MiB", a.words() as u64 * 4 >> 20);
+            assert!(a.words() as u64 * 4 <= 128 << 20, "within the guaranteed storage binding range: {} MiB", (a.words() as u64 * 4) >> 20);
         }
     }
 
