@@ -154,6 +154,31 @@ impl EntityContent {
         Ok(out)
     }
 
+    /// What the recovery draft keeps: as [`Self::pack_entries`], but a variant (or the spawn rules) that is not valid is left out alone, not the page.
+    pub fn draft_entries(&self) -> BTreeMap<String, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        for t in &self.textures {
+            out.insert(ce::texture_path(&t.stem), t.png.clone());
+        }
+        for i in &self.items {
+            let tex = (!i.def.texture.is_empty()).then(|| self.textures.iter().find(|t| t.stem == i.def.texture)).flatten();
+            if (!i.def.texture.is_empty() && tex.is_none()) || i.def.validate().is_err() {
+                continue;
+            }
+            if let Ok(mut m) = ce::pack_entries(&i.name, &i.def, tex.map(|t| t.png.as_slice())) {
+                m.retain(|k, _| k.starts_with("entities/"));
+                out.extend(m);
+            }
+        }
+        if !self.rules.is_empty() {
+            let f = SpawnsFile { rules: self.rules.clone(), ..SpawnsFile::default() };
+            if SpawnsFile::parse(f.to_json().as_bytes()).is_ok() {
+                out.insert(mc_content::pack::SPAWNS.to_string(), f.to_json().into_bytes());
+            }
+        }
+        out
+    }
+
     /// What the page would write into a pack, as one number (0: nothing).
     pub fn fingerprint(&self) -> u64 {
         crate::content_ui::fingerprint(self.pack_entries())
@@ -166,6 +191,11 @@ impl EntityContent {
 
     pub fn mark_saved(&mut self) {
         self.base_fp = self.fingerprint();
+    }
+
+    /// Saved as it was when `fp` ([`Self::fingerprint`]) was taken: edits made since stay modified.
+    pub fn mark_saved_at(&mut self, fp: u64) {
+        self.base_fp = fp;
     }
 
     /// A page restored from the recovery draft: what it holds is not in any file, so it stays modified (a page with nothing on it stays clean).

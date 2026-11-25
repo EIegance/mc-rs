@@ -124,6 +124,19 @@ impl StructuresPage {
         Ok(out)
     }
 
+    /// What the recovery draft keeps: as [`Self::pack_entries`], but a structure that is not valid is left out alone (not the whole page).
+    pub fn draft_entries(&self) -> BTreeMap<String, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        for i in &self.items {
+            if i.def.validate(Some((i.schem.width, i.schem.height, i.schem.length))).is_ok() {
+                if let Ok(m) = st::pack_entries(&i.name, &i.def, &i.file) {
+                    out.extend(m);
+                }
+            }
+        }
+        out
+    }
+
     /// The structures as the server places them (and what is wrong with the ones left out). Rebuilt when something changed.
     pub fn placed_set(&mut self) -> (Arc<CustomStructures>, Vec<String>) {
         if self.built.as_ref().is_none_or(|b| b.0 != self.rev) {
@@ -185,6 +198,11 @@ impl StructuresPage {
 
     pub fn mark_saved(&mut self) {
         self.base_fp = self.fingerprint();
+    }
+
+    /// Saved as it was when `fp` ([`Self::fingerprint`]) was taken: edits made since stay modified.
+    pub fn mark_saved_at(&mut self, fp: u64) {
+        self.base_fp = fp;
     }
 
     /// A page restored from the recovery draft: what it holds is not in any file, so it stays modified (a page with nothing on it stays clean).

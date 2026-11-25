@@ -11,6 +11,7 @@ mod builder;
 mod camera;
 mod caves2_ui;
 mod caves_ui;
+mod checks;
 mod curve_ui;
 mod flythrough;
 mod framelog;
@@ -650,7 +651,23 @@ impl App {
         }
     }
 
-    /// The pack details and the content pages are in a file / the world / on the server.
+    /// The fingerprints of the pack details and the four content pages now (the pack id counts as the one a build fixes, see `run_pack_action`).
+    fn page_gens(&self) -> live::Gens {
+        let id = if self.pack_page.id.trim().is_empty() { self.pack_page.effective_id() } else { self.pack_page.id.clone() };
+        [self.pack_page.fingerprint_as(&id), self.ents.fingerprint(), self.loot.fingerprint(), self.atmos.fingerprint(), self.structs.fingerprint()]
+    }
+
+    /// What a publish / apply carried is in the world / on the server: the pages count as saved as they were when it was sent. Whatever was edited
+    /// after stays modified (title `*`, the draft, the close question).
+    fn mark_pages_saved_at(&mut self, g: live::Gens) {
+        self.pack_page.mark_saved_at(g[0]);
+        self.ents.mark_saved_at(g[1]);
+        self.loot.mark_saved_at(g[2]);
+        self.atmos.mark_saved_at(g[3]);
+        self.structs.mark_saved_at(g[4]);
+    }
+
+    /// The pack details and the content pages are in a file (synchronous: nothing can change between the build and this).
     fn mark_pages_saved(&mut self) {
         self.pack_page.mark_saved();
         self.ents.mark_saved();
@@ -663,31 +680,42 @@ impl App {
     fn poll_live(&mut self, ctx: &egui::Context) {
         let Some(live) = self.live.as_mut() else { return };
         let folder = live.folder.clone();
-        let mut marked = false;
+        let mut marked: Vec<live::Gens> = Vec::new();
         for out in live.poll() {
             match out {
                 live::Out::Connected(info, cfg) => {
                     let name = info.level_name.clone();
-                    self.replace(*cfg, Source::Live(Box::new(LiveSource { name: name.clone(), seed: info.seed, folder: folder.clone() })));
+                    let source = Source::Live(Box::new(LiveSource { name: name.clone(), seed: info.seed, folder: folder.clone() }));
+                    // S8: edits made while "Connecting ..." ran are not replaced silently: the document stays and the person is asked
+                    if self.editor.dirty() && self.live_hook.is_none() && self.deferred_sets.is_none() {
+                        self.source = source;
+                        self.reg_names = registry_names(&self.source);
+                        self.confirm = Some(Action::LoadVersion(info.active, cfg));
+                        self.message = Some((true, format!("Connected to '{name}'. Your edits were kept: open the server's active version (#{}) only if you want to drop them.", info.active)));
+                        continue;
+                    }
+                    self.replace(*cfg, source);
                     self.message = Some((true, format!("Connected to '{name}': the active version (#{}) is open.", info.active)));
                     if let Some(sets) = self.deferred_sets.take() {
                         self.apply_env_sets(&sets);
                     }
                     if let (Some(activate), Some(live)) = (self.live_hook.take(), self.live.as_mut()) {
                         let cfg = Box::new(self.editor.cfg().clone());
-                        live.send(live::Cmd::Publish { cfg, activate });
+                        if !live.send(live::Cmd::Publish { cfg, activate }) {
+                            self.message = Some((false, "Not published: the connection to the server is gone.".into()));
+                        }
                     }
                 }
                 live::Out::Fetched(n, cfg) => self.request(ctx, Action::LoadVersion(n, cfg)),
                 // (a publish went through: the server's registry has the new biomes)
                 live::Out::Done => self.reg_names = registry_names(&self.source),
                 // what the Publish buttons sent is on the server now: the pages are saved (the title loses its `*`)
-                live::Out::Published => marked = true,
+                live::Out::Published(g) => marked.push(g),
                 live::Out::PublishFailed(why) => self.message = Some((false, format!("Not published: {why} The pages stay modified."))),
             }
         }
-        if marked {
-            self.mark_pages_saved();
+        for g in marked {
+            self.mark_pages_saved_at(g);
         }
         // a document the server has stored as a version has nothing to lose: not "modified"
         if self.editor.dirty() && self.live.as_ref().is_some_and(|l| l.version_of(self.editor.hash()).is_some()) {
@@ -778,6 +806,11 @@ impl App {
     /// (the server's publish / activate path: the frontier of the existing chunks is taken, so chunks made later blend against them).
     fn apply_to_world(&mut self) {
         let Source::World(w) = &self.source else { return };
+        if self.pack_page.busy() {
+            self.message = Some((false, "Not applied: the pack is still being added to the world.".into()));
+            return;
+        }
+        checks::invalidate();
         let folder = w.folder.clone();
         match mc_core::worldgen_upgrade::apply_config(&folder, self.editor.cfg(), false) {
             Ok(report) => {
@@ -816,10 +849,13 @@ impl App {
             _ => None,
         };
         let live_publish = matches!(action, A::Publish | A::PublishContent);
+        let action_kind = if matches!(action, A::Apply) { ActionKind::Apply } else { ActionKind::Other };
         let (built, with_worldgen) = (matches!(action, A::Export | A::Apply | A::Publish | A::PublishContent), !matches!(action, A::PublishContent));
         let replace = self.replace_sections();
         let replace_keys: Vec<String> = replace.iter().map(|s| s.label().to_string()).collect();
         let pack_id = self.pack_page.effective_id();
+        // (the pages as they are now: what the apply / publish below carries; later edits are not covered by it)
+        let gens = self.page_gens();
         let build = |this: &Self, worldgen: bool| -> Result<mc_content::ContentPack, String> {
             let preview = this.map.snapshot_rgba().and_then(|(w, h, rgba)| pack_ui::encode_preview(w, h, &rgba, pack_ui::PREVIEW_SIDE));
             let mut structures = this.structs.pack_entries()?;
@@ -839,7 +875,7 @@ impl App {
             }),
             A::Apply => match (&world, build(self, true)) {
                 (Some(w), Ok(pack)) => pack.to_bytes().map_err(|e| e.to_string()).map(|b| {
-                    self.pack_page.start_apply(w.clone(), b, Some(replace.clone()), true);
+                    self.pack_page.start_apply(w.clone(), b, Some(replace.clone()), Some(gens));
                     "Applying the pack to the world ...".to_string()
                 }),
                 (_, Err(e)) => Err(e),
@@ -847,7 +883,7 @@ impl App {
             },
             A::AddFile => match (&world, pick_pack()) {
                 (Some(w), Some(path)) => std::fs::read(&path).map_err(|e| e.to_string()).map(|b| {
-                    self.pack_page.start_apply(w.clone(), b, None, false);
+                    self.pack_page.start_apply(w.clone(), b, None, None);
                     "Adding the pack to the world ...".to_string()
                 }),
                 (None, _) => Err("Open a world folder first.".into()),
@@ -872,23 +908,32 @@ impl App {
             A::Publish | A::PublishContent => build(self, with_worldgen).and_then(|pack| pack.to_bytes().map_err(|e| e.to_string())).and_then(|bytes| match self.live.as_mut() {
                 Some(l) => {
                     // laid over the server's pack with this id: what this Studio does not define stays there
-                    l.send_marking(live::Cmd::PublishContent(bytes, Some(replace_keys)));
-                    Ok("Publishing the pack to the server ...".to_string())
+                    if l.send_marking(live::Cmd::PublishContent(bytes, Some(replace_keys)), gens) {
+                        Ok("Publishing the pack to the server ...".to_string())
+                    } else {
+                        Err("Not connected to the server (the connection is lost).".into())
+                    }
                 }
                 None => Err("Not connected to a server.".into()),
             }),
             A::PublishFile => match (self.live.as_mut(), pick_pack()) {
-                (Some(l), Some(path)) => std::fs::read(&path).map_err(|e| e.to_string()).map(|b| {
-                    l.send(live::Cmd::PublishContent(b, None));
-                    "Publishing the pack to the server ...".to_string()
+                (Some(l), Some(path)) => std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| {
+                    if l.send(live::Cmd::PublishContent(b, None)) {
+                        Ok("Publishing the pack to the server ...".to_string())
+                    } else {
+                        Err("Not connected to the server (the connection is lost).".to_string())
+                    }
                 }),
                 (None, _) => Err("Not connected to a server.".into()),
                 _ => Ok("Nothing picked.".into()),
             },
             A::RemoveLive(file) => match self.live.as_mut() {
                 Some(l) => {
-                    l.send(live::Cmd::RemoveContent(file));
-                    Ok("Removing the pack from the server ...".to_string())
+                    if l.send(live::Cmd::RemoveContent(file)) {
+                        Ok("Removing the pack from the server ...".to_string())
+                    } else {
+                        Err("Not connected to the server (the connection is lost).".to_string())
+                    }
                 }
                 None => Err("Not connected to a server.".into()),
             },
@@ -896,11 +941,12 @@ impl App {
         // what was built is now in a file / the world / on its way to the server: the pack keeps its id from here on, and the pages are saved
         // (an apply saves the pages when its worker thread answers: `poll_apply`)
         // (a live publish saves them when the server answers ok: `poll_live`; a failed one leaves them modified)
-        if built && result.as_ref().is_ok_and(|t| t != "Export cancelled." && !t.starts_with("Applying")) {
+        // (the id is fixed when the build is sent, as `gens` assumed: an apply's answer saves the pages with it)
+        if built && result.as_ref().is_ok_and(|t| t != "Export cancelled.") {
             if self.pack_page.id.trim().is_empty() {
                 self.pack_page.id = pack_id;
             }
-            if !live_publish {
+            if !live_publish && !matches!(action_kind, ActionKind::Apply) {
                 self.mark_pages_saved();
             }
         }
@@ -973,15 +1019,10 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         let Some((result, saves)) = self.pack_page.poll_task() else { return };
-        if saves && result.is_ok() {
-            if self.pack_page.id.trim().is_empty() {
-                self.pack_page.id = self.pack_page.effective_id();
-            }
-            self.pack_page.mark_saved();
-            self.ents.mark_saved();
-            self.loot.mark_saved();
-            self.atmos.mark_saved();
-            self.structs.mark_saved();
+        checks::invalidate();
+        // (the pages as they were when the apply was sent: what was edited while the worker ran stays modified)
+        if let (Some(g), true) = (saves, result.is_ok()) {
+            self.mark_pages_saved_at(g);
         }
         self.message = Some(match result {
             Ok(t) => (true, t),
@@ -999,6 +1040,10 @@ impl App {
     /// WG-QUICK, "Activate previous": the undo of the last apply.
     fn activate_previous(&mut self) {
         let Source::World(w) = &self.source else { return };
+        if self.pack_page.busy() {
+            return;
+        }
+        checks::invalidate();
         let folder = w.folder.clone();
         let Some(target) = self.wg.undo_target() else { return };
         match mc_core::worldgen_upgrade::activate_version(&folder, target, false) {
@@ -1084,6 +1129,8 @@ impl App {
             Source::World(_) => {
                 if self.can_apply() {
                     self.apply_to_world();
+                } else if self.pack_page.busy() {
+                    self.message = Some((false, "Not applied: the pack is still being added to the world.".into()));
                 } else {
                     self.message = Some((false, "Not applied: fix the problems first; the world must be closed in the game and have custom world gen enabled.".into()));
                 }
@@ -1101,7 +1148,9 @@ impl App {
         }
         let cfg = Box::new(self.editor.cfg().clone());
         if let Some(live) = self.live.as_mut() {
-            live.send(live::Cmd::Publish { cfg, activate: false });
+            if !live.send(live::Cmd::Publish { cfg, activate: false }) {
+                self.message = Some((false, "Not published: the connection to the server is lost. Connect to the server again.".into()));
+            }
         }
     }
 
@@ -1110,7 +1159,7 @@ impl App {
         let valid = self.editor.issues().is_empty();
         match &self.source {
             Source::World(_) => self.can_apply(),
-            Source::Live(_) => valid && self.live.is_some(),
+            Source::Live(_) => valid && self.live.as_ref().is_some_and(|l| l.status == live::Status::Connected),
             Source::Pack(_) => valid && self.editor.dirty(),
             Source::Untitled(_) => valid,
         }
@@ -1272,18 +1321,23 @@ impl App {
             self.save();
         }
         // (the Atmosphere page has its own undo: Ctrl+Z there must not undo a world gen edit and regenerate the test bed)
-        let on_atmos = self.shell.query.trim().is_empty() && self.shell.coming == Some(shell::ATMOSPHERE_ENTRY);
-        if (redo || redo_y) && !self.read_only() {
-            if on_atmos {
-                self.atmos.redo();
-            } else {
-                self.editor.redo();
-            }
-        } else if undo && !self.read_only() {
-            if on_atmos {
-                self.atmos.undo();
-            } else {
-                self.editor.undo();
+        // (the other content pages have none: Ctrl+Z there must not undo a world gen edit made on another page)
+        let target = undo_target(self.shell.query.trim().is_empty(), self.shell.coming);
+        if (redo || redo_y || undo) && !self.read_only() {
+            match (target, redo || redo_y) {
+                (UndoTarget::Atmos, true) => {
+                    self.atmos.redo();
+                }
+                (UndoTarget::Atmos, false) => {
+                    self.atmos.undo();
+                }
+                (UndoTarget::Editor, true) => {
+                    self.editor.redo();
+                }
+                (UndoTarget::Editor, false) => {
+                    self.editor.undo();
+                }
+                (UndoTarget::Nothing, _) => self.message = Some((false, "No undo on this page: Undo and Redo are for the world gen pages.".into())),
             }
         }
         // ST-1: search, filter, windows, groups, dock
@@ -2151,7 +2205,7 @@ impl App {
     /// Whether "Apply to this world" can run now.
     fn can_apply(&self) -> bool {
         let Source::World(w) = &self.source else { return false };
-        self.wg.versions.is_some() && self.editor.issues().is_empty() && matches!(self.upgrade, UpgradeUi::Idle) && mc_core::worldgen_upgrade::check_apply(&w.folder, false).is_ok()
+        self.wg.versions.is_some() && self.editor.issues().is_empty() && matches!(self.upgrade, UpgradeUi::Idle) && !self.pack_page.busy() && checks::apply_ok(&w.folder)
     }
 
     /// The menu bar: File / Edit / View / World / Help. Returns an action that needs the "discard?" check.
@@ -2355,7 +2409,7 @@ impl App {
                     self.apply_to_world();
                     ui.close();
                 }
-                if ui.add_enabled(self.wg.undo_target().is_some() && !read_only && matches!(self.source, Source::World(_)), egui::Button::new("Activate previous version")).clicked() {
+                if ui.add_enabled(self.wg.undo_target().is_some() && !read_only && !self.pack_page.busy() && matches!(self.source, Source::World(_)), egui::Button::new("Activate previous version")).clicked() && !self.pack_page.busy() {
                     self.activate_previous();
                     ui.close();
                 }
@@ -2388,20 +2442,20 @@ impl App {
         let valid = self.editor.issues().is_empty();
         let wg = self.wg.clone();
         let dirty = self.editor.dirty();
-        let busy = !matches!(self.upgrade, UpgradeUi::Idle);
+        let busy = !matches!(self.upgrade, UpgradeUi::Idle) || self.pack_page.busy();
         let want_height = self.editor.cfg().gen.terrain.max_height;
         if let Source::World(w) = &mut self.source {
             ui.horizontal_wrapped(|ui| {
                 ui.weak(format!("Seed {}   generator {}", w.seed, w.generator));
                 // (WG-UPG: only for a world that can be upgraded: layered, not upgraded yet, nobody has it open)
                 // (WG-QUICK: custom world gen at the world's own height, then the apply button and the version line)
-                if mc_core::worldgen_upgrade::check_enable(&w.folder, false).is_ok() {
+                if checks::enable_ok(&w.folder) {
                     let b = ui.add_enabled(!dirty && !busy, egui::Button::new("Enable custom world gen ..."));
                     let b = if dirty { b.on_disabled_hover_text("Save or discard the changes first: the world is read again after this") } else { b.on_hover_text("A backup of the world folder is made first (a .zip next to it); the world keeps its height and its chunks") };
                     want_enable = b.clicked();
                 }
                 if let Some((active, all)) = &wg.versions {
-                    let can = valid && !busy && mc_core::worldgen_upgrade::check_apply(&w.folder, false).is_ok();
+                    let can = valid && !busy && checks::apply_ok(&w.folder);
                     let b = ui.add_enabled(can, egui::Button::new("Apply to this world"));
                     let b = if can {
                         b.on_hover_text("Store this config as a new version of the world and make it the active one. Chunks made from now on use it and blend into the existing ones; chunks that exist keep their terrain")
@@ -2946,15 +3000,23 @@ impl App {
 
     /// S1: what a crash would lose, as a draft: the config, the pack page's texts and the pages' content (a page that does not build is left out).
     fn draft_snapshot(&self) -> draft::Snapshot {
+        // (item by item: one structure that needs a change or a half-typed entity does not take its page, or the others, out of the draft)
         let mut entries = std::collections::BTreeMap::new();
-        for m in [self.structs.pack_entries(), self.ents.pack_entries(), self.loot.pack_entries(), self.atmos.pack_entries()].into_iter().flatten() {
+        for m in [self.structs.draft_entries(), self.ents.draft_entries(), self.loot.draft_entries(), self.atmos.draft_entries()] {
             entries.extend(m);
         }
+        let any_item = !self.structs.items.is_empty() || !self.ents.items.is_empty() || !self.ents.textures.is_empty() || !self.ents.rules.is_empty() || !self.loot.items.is_empty() || !self.atmos.emitters.is_empty() || !self.atmos.profiles.is_empty();
+        let mut keep_pages = false;
         let pages = if entries.is_empty() {
+            // (pages that hold something but nothing valid: the last good draft of them stays)
+            keep_pages = any_item;
             None
         } else {
             let meta = mc_content::Meta { id: draft::PAGES_ID.into(), name: "Studio draft".into(), author: String::new(), description: String::new(), version: "1".into(), needs: Vec::new() };
-            mc_content::ContentPack::build(&meta, "World Studio draft", None, entries).ok().and_then(|p| p.to_bytes().ok())
+            let built = mc_content::ContentPack::build(&meta, "World Studio draft", None, entries).ok().and_then(|p| p.to_bytes().ok());
+            // (a build that fails keeps the previous good pages file instead of deleting it)
+            keep_pages = built.is_none();
+            built
         };
         let p = &self.pack_page;
         draft::Snapshot {
@@ -2962,6 +3024,8 @@ impl App {
             cfg_json: self.editor.cfg().pretty_json(),
             pack: serde_json::json!({"name": p.name, "id": p.id, "author": p.author, "version": p.version, "description": p.description, "include_worldgen": p.include_worldgen, "include_preview": p.include_preview}),
             pages,
+            keep_pages,
+            owns: [self.structs.from_pack, self.ents.from_pack, self.loot.from_pack, self.atmos.from_pack],
         }
     }
 
@@ -3062,6 +3126,9 @@ impl App {
                 Err(e) => notes.push(e),
             }
         }
+        // M2: the pages hold what the draft has, but they own their whole section of a pack only when they did when it was written (an Apply /
+        // Publish deletes what a page owning its section lacks: the pack's other structures, entities, spawns and atmosphere)
+        [self.structs.from_pack, self.ents.from_pack, self.loot.from_pack, self.atmos.from_pack] = s.owns;
         self.message = Some(if notes.is_empty() { (true, "Restored the unsaved work of the last run.".to_string()) } else { (false, format!("Restored the world gen; the pages could not be restored: {}", notes.join("; "))) });
     }
 
@@ -3093,6 +3160,30 @@ impl App {
             Some(false) => self.confirm = None,
             None => {}
         }
+    }
+}
+
+/// What `run_pack_action` needs to know of its action after the match moved it.
+enum ActionKind {
+    Apply,
+    Other,
+}
+
+/// What Ctrl+Z / Ctrl+Y act on for the page on screen (S2): the world gen edits belong to the world gen pages only.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum UndoTarget {
+    Editor,
+    Atmos,
+    /// A content page without an undo of its own: the shortcut does nothing (and says so).
+    Nothing,
+}
+
+fn undo_target(search_empty: bool, coming: Option<usize>) -> UndoTarget {
+    match coming {
+        _ if !search_empty => UndoTarget::Editor,
+        None => UndoTarget::Editor,
+        Some(shell::ATMOSPHERE_ENTRY) => UndoTarget::Atmos,
+        Some(_) => UndoTarget::Nothing,
     }
 }
 
@@ -3420,6 +3511,8 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = App::new(&ctx);
         app.apply(vec![Op::Set("terrain.sea_level".into(), json!(66))], 0.0);
+        // (a clean document is replaced by the server's active version; an edited one is kept, see edits_made_while_connecting_are_not_replaced_silently)
+        app.editor.mark_saved();
         app.connect_server(&ctx, tmp.path().to_path_buf());
         let start = std::time::Instant::now();
         while !matches!(app.source, Source::Live(_)) {

@@ -28,6 +28,10 @@ pub struct Snapshot {
     pub pack: Value,
     /// The pages as `.mcsp` bytes; `None` when no page holds anything.
     pub pages: Option<Vec<u8>>,
+    /// `pages` is `None` because the pages did not build (not because they are empty): the pages file of the last good draft stays.
+    pub keep_pages: bool,
+    /// Which pages (structures, entities, loot, atmosphere) were loaded from a pack: only those own their whole section of it when applied (M2).
+    pub owns: [bool; 4],
 }
 
 /// A draft read back, with its time (unix seconds).
@@ -57,13 +61,18 @@ fn now_secs() -> u64 {
 /// Writes the draft (`pages.mcsp` first, then `draft.json`: a draft counts once its `draft.json` is whole).
 pub fn write(dir: &Path, s: &Snapshot) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    match &s.pages {
-        Some(bytes) => mc_core::atomic_io::write_atomic(&dir.join(PAGES), bytes)?,
+    let pages = match &s.pages {
+        Some(bytes) => {
+            mc_core::atomic_io::write_atomic(&dir.join(PAGES), bytes)?;
+            true
+        }
+        None if s.keep_pages => dir.join(PAGES).is_file(),
         None => {
             let _ = std::fs::remove_file(dir.join(PAGES));
+            false
         }
-    }
-    let head = json!({"format": 1, "saved_at": now_secs(), "title": s.title, "pack": s.pack, "cfg": s.cfg_json, "pages": s.pages.is_some()});
+    };
+    let head = json!({"format": 1, "saved_at": now_secs(), "title": s.title, "pack": s.pack, "cfg": s.cfg_json, "pages": pages, "owns": s.owns});
     mc_core::atomic_io::write_atomic(&dir.join(FILE), head.to_string().as_bytes())
 }
 
@@ -76,7 +85,21 @@ pub fn read(dir: &Path) -> Option<Found> {
     let pages = if head.get("pages").and_then(Value::as_bool) == Some(true) { Some(std::fs::read(dir.join(PAGES)).ok()?) } else { None };
     Some(Found {
         saved_at: head.get("saved_at").and_then(Value::as_u64)?,
-        snapshot: Snapshot { title: head.get("title")?.as_str()?.to_string(), cfg_json: head.get("cfg")?.as_str()?.to_string(), pack: head.get("pack")?.clone(), pages },
+        snapshot: Snapshot {
+            title: head.get("title")?.as_str()?.to_string(),
+            cfg_json: head.get("cfg")?.as_str()?.to_string(),
+            pack: head.get("pack")?.clone(),
+            pages,
+            keep_pages: false,
+            // (a draft without the key owns nothing: the safe reading)
+            owns: {
+                let mut o = [false; 4];
+                for (slot, v) in o.iter_mut().zip(head.get("owns").and_then(Value::as_array).into_iter().flatten()) {
+                    *slot = v.as_bool() == Some(true);
+                }
+                o
+            },
+        },
     })
 }
 
@@ -153,7 +176,7 @@ mod tests {
     use super::*;
 
     fn snap(pages: bool) -> Snapshot {
-        Snapshot { title: "My gen".into(), cfg_json: "{\"name\":\"x\"}".into(), pack: json!({"name": "My gen", "id": "my_gen"}), pages: pages.then(|| b"PK".to_vec()) }
+        Snapshot { title: "My gen".into(), cfg_json: "{\"name\":\"x\"}".into(), pack: json!({"name": "My gen", "id": "my_gen"}), pages: pages.then(|| b"PK".to_vec()), keep_pages: false, owns: [false, true, false, true] }
     }
 
     #[test]
@@ -173,6 +196,37 @@ mod tests {
         clear(&d);
         assert!(read(&d).is_none());
         clear(&d); // nothing there: fine
+    }
+
+    /// S1: a draft whose pages did not build keeps the pages file of the last good draft (and says it still has pages).
+    #[test]
+    fn a_failed_page_build_keeps_the_last_good_pages_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        write(d, &snap(true)).unwrap();
+        let mut failed = snap(false);
+        failed.keep_pages = true;
+        write(d, &failed).unwrap();
+        let f = read(d).expect("a whole draft");
+        assert_eq!(f.snapshot.pages.as_deref(), Some(&b"PK"[..]), "the old pages are still offered");
+        // nothing there to keep: no pages
+        clear(d);
+        write(d, &failed).unwrap();
+        assert!(read(d).unwrap().snapshot.pages.is_none());
+    }
+
+    /// M2: which pages own their section travels with the draft; a draft without the key owns nothing.
+    #[test]
+    fn the_owned_sections_travel_with_the_draft() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        write(d, &snap(false)).unwrap();
+        assert_eq!(read(d).unwrap().snapshot.owns, [false, true, false, true]);
+        let text = std::fs::read_to_string(d.join(FILE)).unwrap();
+        let mut head: Value = serde_json::from_str(&text).unwrap();
+        head.as_object_mut().unwrap().remove("owns");
+        std::fs::write(d.join(FILE), head.to_string()).unwrap();
+        assert_eq!(read(d).unwrap().snapshot.owns, [false; 4]);
     }
 
     #[test]
