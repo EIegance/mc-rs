@@ -1165,3 +1165,36 @@ fn the_light_run_from_the_highest_block_equals_the_walk_over_every_row() {
         assert!(compared >= 24);
     });
 }
+
+/// F2 baseline bench (env `MC_F2_BENCH`, a VM-only measurement: the report comes back as the failure text).
+#[test]
+fn f2_bench_baseline() {
+    if std::env::var_os("MC_F2_BENCH").is_none() {
+        return;
+    }
+    big(|| {
+        let i = vanilla(4242);
+        let mut s = Sampler::new(&i).unwrap();
+        s.populate = false;
+        let _ = s.node(2, 7, 7);
+        let mut rep = String::new();
+        for level in [3u8, 4, 5] {
+            for (label, forests) in [("forests off", false), ("forests on", true)] {
+                s.forests = forests;
+                let n = 6;
+                let t0 = std::time::Instant::now();
+                for k in 0..n {
+                    let _ = s.node(level, 11 + 3 * k, -9 + 2 * k);
+                }
+                let node = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+                let t0 = std::time::Instant::now();
+                for k in 0..n {
+                    let _ = s.heights(level, 11 + 3 * k + 40, -9 + 2 * k);
+                }
+                let heights = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+                rep += &format!("L{level} {label}: node {node:.2} ms, heights alone {heights:.2} ms\n");
+            }
+        }
+        panic!("\nF2 BENCH\n{rep}");
+    });
+}
