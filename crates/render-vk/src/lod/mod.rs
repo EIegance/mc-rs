@@ -275,6 +275,15 @@ struct Arena {
     alloc: RangeAlloc,
 }
 
+/// Swap crossfade: the old mesh of a key whose new mesh was just set, still drawn (as the stand-in of the new one, `cull::swap_role`) until `until` (ms).
+struct Ghost {
+    sec: Sec,
+    until: u32,
+    /// The slot of the new mesh and the stamp its entry carries (to clear its flag when the ghost goes).
+    new_slot: u32,
+    stamp: u32,
+}
+
 /// LG-3: a section whose quads wait for their copy into device-local arenas. Its table entry is set when the copy is recorded, so the section appears whole.
 struct PendingSec {
     key: u64,
@@ -401,6 +410,8 @@ struct Inner {
     quad_stage: Vec<HostBuffer>,
     quad_used: Vec<(u64, u64)>,
     pending_quads: Vec<PendingSec>,
+    /// Swap crossfade: the replaced meshes that are still drawn.
+    ghosts: Vec<Ghost>,
     arena_logged: Option<vk::MemoryPropertyFlags>,
     layers: [Layer; 2],
     sections: HashMap<u64, Sec>,
@@ -799,6 +810,7 @@ impl LodRenderer {
             quad_stage: Vec::new(),
             quad_used: vec![(0, 0); FRAME_SLOTS],
             pending_quads: Vec::new(),
+            ghosts: Vec::new(),
             arena_logged: None,
             layers: [Layer::default(), Layer::default()],
             sections: HashMap::new(),
@@ -1012,6 +1024,7 @@ impl LodRenderer {
         for k in keys {
             g.remove(k);
         }
+        g.retire_ghosts(true);
         g.nodes.clear();
         g.hiz_epoch += 1;
     }
@@ -1476,11 +1489,8 @@ impl Inner {
         self.quad_used[fs] = (serial, off);
         let done: Vec<PendingSec> = self.pending_quads.drain(..taken).collect();
         for p in done {
-            self.set_entry(p.slot, p.entry);
-            // (LOD-ATOMIC: the replaced section goes in the same step as the new entry comes)
-            if let Some(o) = p.old {
-                self.retire(o);
-            }
+            // (LOD-ATOMIC: the replaced section goes in the same step as the new entry comes; the swap crossfade keeps it a while as a ghost)
+            self.swap_in(p.slot, p.entry, p.old);
         }
         if regions.is_empty() {
             return;
@@ -1498,6 +1508,50 @@ impl Inner {
         }
         let visible = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::VERTEX_ATTRIBUTE_READ);
         unsafe { d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::VERTEX_INPUT, vk::DependencyFlags::empty(), &[visible], &[], &[]) };
+    }
+
+    /// Sets the entry of a section that replaces `old`: the old mesh is retired at once, or (the swap crossfade: the hierarchy walk on, Level Blend on, a slot to spare)
+    /// kept as a ghost for the fade's length while the two entries carry complementary roles (`cull::swap_role`). Nothing but a replaced section ever fades:
+    /// a section drawn for the first time appears at once.
+    fn swap_in(&mut self, slot: u32, mut entry: [u32; ENTRY_WORDS], old: Option<Sec>) {
+        let Some(o) = old else {
+            self.set_entry(slot, entry);
+            return;
+        };
+        let fade = self.select.birth_ms;
+        let on = fade > 0 && self.select.enabled && self.birth_gate && self.band_e > 1.0 && dither_cell_px().is_some();
+        let roomy = (self.next_slot as usize).saturating_sub(self.free_slots.len()) < cull::MAX_SECTIONS / 16 * 15;
+        let ghost_row = self.shadow.get(o.slot as usize).copied().filter(|r| r[5] > 0 || r[7] > 0);
+        let Some(mut row) = ghost_row.filter(|_| on && roomy) else {
+            self.set_entry(slot, entry);
+            self.retire(o);
+            return;
+        };
+        let now = self.now_ms();
+        entry[3] = cull::swap_mark(entry[3], cull::SWAP_NEW, now);
+        self.set_entry(slot, entry);
+        row[3] = cull::swap_mark(row[3], cull::SWAP_GHOST, now);
+        self.set_entry(o.slot, row);
+        self.ghosts.push(Ghost { sec: o, until: now.wrapping_add(fade + 48), new_slot: slot, stamp: now & cull::SWAP_STAMP_MASK });
+    }
+
+    /// Retires the ghosts whose fade is over (`all`: every one, for a clear): the old mesh goes and the new entry loses its swap flag.
+    fn retire_ghosts(&mut self, all: bool) {
+        if self.ghosts.is_empty() {
+            return;
+        }
+        let now = self.now_ms();
+        let (done, keep): (Vec<Ghost>, Vec<Ghost>) = std::mem::take(&mut self.ghosts).into_iter().partition(|g| all || now.wrapping_sub(g.until) as i32 >= 0);
+        self.ghosts = keep;
+        for g in done {
+            if let Some(mut row) = self.shadow.get(g.new_slot as usize).copied() {
+                if row[3] & cull::SWAP_FLAGS == cull::SWAP_NEW && (row[3] >> 12) & cull::SWAP_STAMP_MASK == g.stamp {
+                    row[3] &= !cull::SWAP_FLAGS;
+                    self.set_entry(g.new_slot, row);
+                }
+            }
+            self.retire(g.sec);
+        }
     }
 
     /// Marks a table slot changed (the next [`Inner::prepare`] copies it to the GPU).
@@ -1724,10 +1778,7 @@ impl Inner {
             entry[cull::SIDE_WORD] = first;
         }
         if copies.is_empty() {
-            self.set_entry(slot, entry);
-            if let Some(o) = old {
-                self.retire(o);
-            }
+            self.swap_in(slot, entry, old);
         } else {
             self.pending_quads.push(PendingSec { key, slot, entry, copies, batch: self.cur_batch, old });
         }
@@ -1988,6 +2039,7 @@ impl Inner {
     }
 
     fn prepare(&mut self, cmd: vk::CommandBuffer, slot: usize, serial: u64, p: &DrawParams<'_>, hiz: bool) -> Result<(), VkError> {
+        self.retire_ghosts(false);
         if self.sections.is_empty() && self.layers.iter().any(|l| !l.arenas.is_empty()) {
             self.release(serial);
             self.trim_idle_arenas();
@@ -2173,7 +2225,9 @@ impl Inner {
         let card_range = walk.card_range;
         let mut order = std::mem::take(&mut self.order);
         order.clear();
-        for (&key, s) in &self.sections {
+        // (the swap crossfade's ghosts are drawn with the sections; their pseudo keys come after every real one)
+        let drawn = self.sections.iter().map(|(&k, s)| (k, s)).chain(self.ghosts.iter().enumerate().map(|(i, g)| (u64::MAX - i as u64, &g.sec)));
+        for (key, s) in drawn {
             let part = s.parts[layer];
             if part.count == 0 || (!self.pending_quads.is_empty() && self.pending_quads.iter().any(|p| p.key == key)) {
                 continue;
@@ -2192,7 +2246,9 @@ impl Inner {
             }
             // (the walk; V2 thin dither: the same roles as `cs_cull`, pushed in `Pc.info.w`)
             let role = if self.select.enabled {
-                match walk.draw_role(&self.nodes, s.level as u32, (s.origin[0] >> (5 + s.level)) as i32, (s.origin[2] >> (5 + s.level)) as i32) {
+                let meta = self.shadow.get(s.slot as usize).map_or(0, |e| e[3]);
+                let base = walk.draw_role(&self.nodes, s.level as u32, (s.origin[0] >> (5 + s.level)) as i32, (s.origin[2] >> (5 + s.level)) as i32);
+                match cull::swap_role(base, meta, if layer == 0 { sel.birth_ms } else { 0 }, sel.now_ms, layer == 1) {
                     Some(r) => r,
                     None => {
                         stats.culled += 1;

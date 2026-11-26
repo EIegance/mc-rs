@@ -100,6 +100,8 @@ struct Pc {
 
 // far-look slice: a voxel of more than FAR_SCALE blocks (level >= 1) draws its tile once over the face; its variation fades in between VAR_PX0 and VAR_PX1 pixels a voxel
 const FAR_SCALE: f32 = 1.5;
+// user 2026-11-25: voxels of this many blocks or more (level >= 3) take the tile's mean colour, not its texture (see `fs_main`)
+const FLAT_SCALE: f32 = 8.0;
 // LOD-PT0718-B (L-g, user 2026-11-21): the leaves of the voxel sizes up to this (levels 0 .. 2: 1, 2, 4 blocks) have real inner faces behind their holes (mc-lod `leaf_layers`: 4, 3, 2 layers),
 // so they keep their holes (the filtered coverage, hashed) instead of the opaque far-leaf look, and their quads' depth field counts only the leaves behind the LAST drawn layer
 // (0 in front of it: one layer); from the next size on the shell is plain (opaque far leaves, the depth field = depth - 1).
@@ -964,6 +966,15 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
             // the coverage of a cut-out tile is a fraction here: the half of it is the test (the foliage has its own: LK-3, below)
             if (cut_out && !foliage) {
                 alpha_ref = 0.5;
+            }
+        }
+        // (user 2026-11-25, LOD like Distant Horizons / Voxy: a big voxel never shows the block's texture stretched over its face: the tile's mean colour, the per-face variation
+        // of `far_variation` on top; the same colour the far mips of the tile give, so the voxel does not change when it shrinks)
+        if (in.qd.z >= FLAT_SCALE) {
+            col = avg;
+            if (has_ov) {
+                // (a grass side's overlay: its smallest mip, the mean of the tile)
+                ov = textureLoad(tile_tex, vec2<i32>(0, 0), ov_layer, i32(firstLeadingBit(textureDimensions(tile_tex).x)));
             }
         }
         // (no grain at any level: far-look slice)
