@@ -133,7 +133,7 @@ pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -
             votes[plant_mark(gv, table) as usize] += 1;
         }
         for c in 1..4u8 {
-            if votes[c as usize] > votes[mark as usize] {
+            if votes[c as usize] > 0 && (mark == 0 || votes[c as usize] > votes[mark as usize]) {
                 mark = c;
             }
         }
