@@ -15,7 +15,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.append(site.getusersitepackages())
 sys.path.insert(0, str(HERE))
-SCR = Path("D:/mc-offload/scratch/agent-a89863b216ea2b0ee")
+SCR = Path(os.environ.get("MC_LL2_DIR", "D:/mc-offload/scratch/agent-a89863b216ea2b0ee"))
 os.environ.setdefault("MC_CI_DIR", str(SCR / "work"))
 import chunk_insert_bench as cb  # noqa: E402
 import lod_seam_shots as ls  # noqa: E402
@@ -24,7 +24,7 @@ import rig_creative  # noqa: E402
 import setup_reference as s  # noqa: E402
 
 SRC_WORLD = Path("D:/mc-offload/scratch/stress/rdx/world80")
-OUT = Path("U:/mcwt/reports/lod-look2-shots")
+OUT = Path(os.environ.get("MC_LL2_OUT", "U:/mcwt/reports/lod-look2-shots"))
 SETTLE = ls.SETTLE
 # spot -> (x, z, yaw)  (the survey's cameras)
 SPOTS = {
@@ -59,7 +59,8 @@ def run(a):
         (save / "session.lock").unlink(missing_ok=True)
         rig_creative.creative_world(save)
         (save / "lod-world-id.txt").write_text("lodlook2-" + a.spot + "\n" + "%016x\n" % 0x5EA11C0DE, encoding="utf-8")
-    (g / "rust-graphics.txt").write_text(f"renderer=vulkan\nrender_distance={a.view}\nlod=on\n", encoding="utf-8")
+    extra = "".join(kv + "\n" for kv in os.environ.get("MC_LL2_EXTRA", "").split(";") if kv)  # (more settings words, e.g. lod_ring_chunks=2)
+    (g / "rust-graphics.txt").write_text(f"renderer=vulkan\nrender_distance={a.view}\nlod=on\n" + extra, encoding="utf-8")
     pitch = a.pitch if a.pitch is not None else PITCH.get(int(y_asked), 6.0)
     spec = SCR / "work" / f"spec-{a.spot}-{a.view}-{int(y)}-{a.cmd}.txt"
     spec.parent.mkdir(parents=True, exist_ok=True)

@@ -125,6 +125,16 @@ const SNOW_SIDE_TINT: vec3<f32> = vec3<f32>(0.05, 0.07, 0.06);
 const SNOW_LIFT: f32 = 0.6;
 const SNOW_CAP_NEAR: f32 = 0.4;
 const SNOW_PX_NEAR: f32 = 0.08;
+// LOD-SNOWGRASS (user 2026-11-25, far snow shimmers): a snow top thinner than SNOW_THIN0 pixels on the screen (a tier seen at a grazing angle) has lost its white to the
+// sides around it (the pixel's coverage); from SNOW_THIN1 pixels up it is the flat white as before. `snow_thin` in look.rs is the CPU mirror.
+const SNOW_THIN0: f32 = 0.4;
+const SNOW_THIN1: f32 = 2.0;
+const SNOW_THIN_KEEP: f32 = 0.15;
+const SNOW_THIN_SIDE: f32 = 0.6;
+// ... and a thin top of any other bright block (snow layers, snow blocks, sand) is dimmed by up to SNOW_THIN_DIM, by how far its luminance lies over SNOW_BRIGHT0 .. SNOW_BRIGHT1
+const SNOW_THIN_DIM: f32 = 0.4;
+const SNOW_BRIGHT0: f32 = 0.65;
+const SNOW_BRIGHT1: f32 = 0.9;
 const SNOW_PX_FAR: f32 = 0.2;
 const LEAF_LAYERS_MAX: f32 = 8.0;
 // LK-4: the clipmap's levels, the texels of a window's edge, the margin kept inside a window (texels)
@@ -141,6 +151,9 @@ const JITTER_XZ: f32 = 0.5 / 15.0;
 const JITTER_Y: f32 = 0.2 / 15.0;
 // lod-fix-e: a card's height at the end of the plants' band (a share of a block), and how far its texel contrast flattens toward the tile's mean colour there
 const CARD_FAR_HEIGHT: f32 = 0.4;
+// LOD-SNOWGRASS: the tuft a card of a coarse level draws: its width across the voxel (blocks, the x / z extent of the diagonal) and its height (blocks)
+const CARD_COARSE_W: f32 = 1.2;
+const CARD_COARSE_H: f32 = 1.0;
 const CARD_FLATTEN: f32 = 0.7;
 
 var<immediate> pc: Pc;
@@ -343,7 +356,10 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32, ro
         var jx = 0.0;
         var jy = 0.0;
         var jz = 0.0;
-        if ((q.y & 0xFFFFu) >> 4u == 31u) {
+        // LOD-SNOWGRASS: a card of a coarse level (1, 2) is a tuft of CARD_COARSE_W blocks across and one block high, standing at the base height (16ths of the voxel) in the
+        // quad's biome byte, centred in its voxel, no jitter
+        let coarse = scale > FAR_SCALE;
+        if (!coarse && (q.y & 0xFFFFu) >> 4u == 31u) {
             jx = f32((q.x >> 15u) & 15u) * JITTER_XZ - 0.25;
             jz = f32((q.x >> 20u) & 15u) * JITTER_XZ - 0.25;
             jy = f32((q.y >> 24u) & 15u) * JITTER_Y - 0.2;
@@ -352,9 +368,17 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32, ro
         // shape stands over the ground tint that takes over; `card_height_scale` in look.rs is the same curve
         let card_t = select(0.0, smoothstep(frame.ao.y, frame.ao.z, max(abs(centre.x), abs(centre.z))), frame.ao.z > 0.0);
         let card_hs = 1.0 - (1.0 - CARD_FAR_HEIGHT) * card_t;
-        p[0] = x + tt + jx;
-        p[1] = y + cv * card_hs + jy;
-        p[2] = z + select(tt, 1.0 - tt, second) + jz;
+        if (coarse) {
+            let u = select(cu, 1.0 - cu, back);
+            let tc = 0.5 + (u - 0.5) * min(0.9, CARD_COARSE_W / scale);
+            p[0] = x + tc;
+            p[1] = y + f32(q.y >> 24u) / 16.0 + cv * card_hs * CARD_COARSE_H / scale;
+            p[2] = z + select(tc, 1.0 - tc, second);
+        } else {
+            p[0] = x + tt + jx;
+            p[1] = y + cv * card_hs + jy;
+            p[2] = z + select(tt, 1.0 - tt, second) + jz;
+        }
     }
     // GP-1 R1 / LK-1: a water surface (mc-lod mesh.rs FLAG_WATER_TOP) lies below the top of its voxel: at level 0 by 1/9 of a block, as vanilla's fluid
     // renderer has it; at a coarser level the mip keeps the fill height (16ths of the voxel, 0 = full) in the water's meta nibble. The top face, and the
@@ -443,6 +467,11 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32, ro
     return out;
 }
 
+// LOD-SNOWGRASS: 0 for a snow top under SNOW_THIN0 pixels thick on the screen, 1 from SNOW_THIN1 (look.rs `snow_thin`)
+fn snow_thin(thick: f32) -> f32 {
+    return smoothstep(SNOW_THIN0, SNOW_THIN1, thick);
+}
+
 fn shade_of(face: u32) -> f32 {
     var shade = array<f32, 6>(0.5, 1.0, 0.8, 0.8, 0.6, 0.6);
     return shade[face];
@@ -453,7 +482,7 @@ fn lm_color(light: u32) -> vec3<f32> {
     return vec3<f32>(f32((px >> 16u) & 255u), f32((px >> 8u) & 255u), f32(px & 255u)) / 255.0;
 }
 
-// LK-0 debug views (`MC_LOD_DEBUG=n`, see tools/scripts/lod_look_shots.py): 1 level colour, 2 light only, 3 face id, 4 quad edges, 5 ambient occlusion (the raw
+// LK-0 debug views (`MC_LOD_DEBUG=n`, see tools/scripts/lod_look_shots.py): 13 the plant cards in magenta, 1 level colour, 2 light only, 3 face id, 4 quad edges, 5 ambient occlusion (the raw
 // factor, whatever the option says), 6 distance (blocks x 64 in red / green), 8 water tops only, 9 water sides only (both draw the normal colours), 11 the face id of faces without sky light (the rest grey), 12 the chunk grid with such faces red, 10 class and distance band
 // of the metrics (magenta-blue with the class and band in green).
 fn level_color(l: u32) -> vec3<f32> {
@@ -855,6 +884,10 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
         if (dbg == 9u && water_layer && in.face == 1u) {
             discard;
         }
+        if (dbg == 13u && in.card != 0u) {
+            // the plant cards in magenta, the rest as it is (LOD-SNOWGRASS)
+            return vec4<f32>(1.0, 0.0, 1.0, 1.0);
+        }
         if (dbg == 1u) {
             return vec4<f32>(level_color(u32(round(log2(in.qd.z)))) * shade_of(in.face), 1.0);
         }
@@ -981,7 +1014,8 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
         let dims = textureDimensions(tile_tex);
         let lg = firstLeadingBit(dims.x);
         var blk = vec3<i32>(0);
-        let open_leaf = foliage && in.qd.z <= LEAF_OPEN_SCALE;
+        // (LOD-SNOWGRASS: a coarse card is never a far leaf: it keeps its holes)
+        let open_leaf = foliage && (in.qd.z <= LEAF_OPEN_SCALE || is_card);
         if (foliage && (!far || open_leaf)) {
             blk = world_block(in);
         }
@@ -1068,6 +1102,15 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
                 col = vec4<f32>(col.rgb * far_variation(world_block(in) >> vec3<u32>(lvl), in.face, lvl, frame.look.y, wv), col.a);
             }
         }
+        // LOD-SNOWGRASS: the thickness of this voxel's top on the screen, in pixels: the blocks a pixel spans square to the face (the smaller gradient), the voxel's size times the
+        // sine of the elevation of the view of it; `snow_thin` is 0 under SNOW_THIN0 pixels and 1 from SNOW_THIN1
+        let thick = in.qd.z * abs(in.rel.y) / max(length(in.rel), 1e-3) / max(min(length(dx), length(dy)), 1e-6);
+        let thin = snow_thin(thick);
+        if (in.face == 1u && !foliage && in.card == 0u) {
+            // (a thin bright top beside dark ground is a white dash that flips from frame to frame: it gives up part of its brightness)
+            let bright = smoothstep(SNOW_BRIGHT0, SNOW_BRIGHT1, dot(col.rgb, vec3<f32>(0.3, 0.59, 0.11)));
+            col = vec4<f32>(col.rgb * mix(1.0, SNOW_THIN_DIM, (1.0 - thin) * bright), col.a);
+        }
         // snow on far canopies (lod-look-2, user 2026-11-18: far snowy trees white, near a frosted top): a leaf voxel of two blocks or more in a cold biome. The quads carry no
         // biome (lod-fix3 H1): the cold flag is the alpha of the column's texel in the foliage layer of the tint clipmap (lod_tint.rs), whatever the leaves' own tint kind.
         // The TOP goes to a flat clean white as the voxel shrinks under a few pixels (no texture or luminance term is left in it: nothing to speckle), near it keeps a frost over
@@ -1081,13 +1124,16 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
             let lum = dot(col.rgb, vec3<f32>(0.3, 0.59, 0.11));
             if (in.face == 1u) {
                 let white = SNOW_COLOR * mix(0.8 + 0.5 * lum, 1.0, ramp);
-                let cap = mix(SNOW_CAP_NEAR, SNOW_CAP, ramp) * cold;
+                let cap = mix(SNOW_CAP_NEAR, SNOW_CAP, ramp) * cold * mix(SNOW_THIN_KEEP, 1.0, thin);
                 col = vec4<f32>(mix(col.rgb, white, cap), col.a);
                 snow_amt = cap;
             } else {
                 // a side: the real canopy's side is the leaf's dark green (the snow lies on the tops only; compared on the jungle / taiga cameras with the real chunks at the same
                 // spot), so the side keeps its colour, a little lightened toward a snowy green, whatever the distance: the white tops then read against it as the tiers
                 col = vec4<f32>(mix(col.rgb, col.rgb * SNOW_SIDE_KEEP + SNOW_SIDE_TINT, SNOW_SIDE_MIX * ramp * cold), col.a);
+                // (the white the thin tops gave up: the sides carry it, so the region keeps its mean, the pixels no longer flip between a white dash and the dark green)
+                let lent = min(thick * (1.0 - thin) / max(1.0 - thick, 0.25), SNOW_THIN_SIDE) * ramp * cold;
+                col = vec4<f32>(mix(col.rgb, SNOW_COLOR * 0.9, lent), col.a);
             }
         }
     }

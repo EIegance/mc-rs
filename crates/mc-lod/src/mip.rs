@@ -1,7 +1,7 @@
 //! Mips: level L+1 from the eight children of level L, and the incremental pyramid update over a [`LodStore`].
 //!
 //! **The rule** (PLAN section 3, Voxy's idea of a representative block instead of an average): a 2x2x2 group of voxels becomes one voxel.
-//! 1. Plants count as air (dropped from level 1 up).
+//! 1. Plants count as air (dropped from level 1 up, except the plant marks of levels 1 and 2: see rule 12).
 //! 2. *Water keeps its surface:* if at least half of the group's top layer is water and it outnumbers the opaque ones, the group is water (a sea does not
 //!    sink into its floor at distance, and one shore column no longer turns a whole group into land: the shore and the floor depth stay unbiased).
 //! 3. Otherwise the highest [`Class`] present wins: opaque, then translucent.
@@ -26,7 +26,12 @@
 //!     fills (a child without a stored plane stands for 255 when opaque, else 0). The mesher draws the top face of a column's topmost opaque voxel at that height, so
 //!     the coarse ground lies where the mean ground is, not up to a whole voxel above it.
 //!
-//! A group with nothing but air/plants is air (state 0) but keeps its biome and light.
+//! 12. (LOD-SNOWGRASS) **Plant marks** at levels 1 and 2 ([`PLANT_MAX_LEVEL`]), so the near LOD shows tall grass and flowers as coarse cards: a group that holds a card plant
+//!     (tall grass / fern, dandelion, poppy; [`plant_code`]) and whose winner is a grass block stores the plant's code in the grass state's meta nibble (1 tall grass,
+//!     2 dandelion, 3 poppy: the most frequent code of the group's eight children, ties to the lower code); a group of nothing but air and plants is the plant's own
+//!     state. A parent of level 2 reads the marks of its children the same way; from level 3 up they are dropped (grass is plain grass again).
+//!
+//! A group with nothing but air/plants is air (state 0) but keeps its biome and light (at levels 1 and 2: the plant, when it holds one).
 
 use std::collections::BTreeSet;
 use std::io;
@@ -40,6 +45,45 @@ use crate::SECTION_VOLUME;
 
 /// Group index = dx | dz << 1 | dy << 2. The upper layer first, so ties prefer what is seen from above.
 const ORDER: [usize; 8] = [4, 5, 6, 7, 0, 1, 2, 3];
+
+/// The highest level that keeps plants (rule 12).
+pub const PLANT_MAX_LEVEL: u8 = 2;
+/// The grass block (`Block.grass`): the only block whose meta nibble carries a plant mark.
+const GRASS_BLOCK: u16 = 2;
+
+/// The plant code of a card plant: 1 tall grass / fern (any meta: the dead bush too, in a biome whose grass is tan), 2 dandelion, 3 poppy; 0 for any other plant.
+#[inline]
+pub fn plant_code(v: Voxel) -> u8 {
+    match voxel::block_id(v) {
+        31 => 1,
+        37 => 2,
+        38 => 3,
+        _ => 0,
+    }
+}
+
+/// The state a plant code is drawn with (tall grass with the grass tint: meta 1).
+#[inline]
+pub fn plant_state(code: u8) -> u16 {
+    match code {
+        1 => 31 << 4 | 1,
+        2 => 37 << 4,
+        3 => 38 << 4,
+        _ => 0,
+    }
+}
+
+/// The plant mark a voxel of a coarse level carries (0 = none): a plant voxel's code, or the meta code of a grass block.
+#[inline]
+pub fn plant_mark(v: Voxel, table: &ClassTable) -> u8 {
+    if table.is_card(v) {
+        plant_code(v)
+    } else if voxel::block_id(v) == GRASS_BLOCK && table.is_opaque(v) {
+        voxel::meta(v) & 3
+    } else {
+        0
+    }
+}
 
 /// The mip of one 2x2x2 group (index order above) whose children are level-0 voxels.
 pub fn reduce_group(g: &[Voxel; 8], table: &ClassTable) -> Voxel {
@@ -81,10 +125,34 @@ pub fn reduce_fill(f: &[u8; 8]) -> u8 {
 
 /// [`reduce_group`] for children of `child_level` (the water's meta means a fill above level 0).
 pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -> Voxel {
+    // (rule 12: the plant mark of the group, the most frequent code of its children; ties to the lower code)
+    let mut mark = 0u8;
+    if child_level < PLANT_MAX_LEVEL {
+        let mut votes = [0u8; 4];
+        for &gv in g {
+            votes[plant_mark(gv, table) as usize] += 1;
+        }
+        for c in 1..4u8 {
+            if votes[c as usize] > 0 && (mark == 0 || votes[c as usize] > votes[mark as usize]) {
+                mark = c;
+            }
+        }
+    }
+    // (a grass block's meta is its plant mark and no vote of its own: the groups below compare the blocks, not the marks)
+    let mut plain = *g;
+    for gv in plain.iter_mut() {
+        if voxel::block_id(*gv) == GRASS_BLOCK && table.is_opaque(*gv) {
+            *gv &= !15;
+        }
+    }
+    let g = &plain;
     let first = g[0];
     if g.iter().all(|&x| x == first) && !table.is_water(first) {
         return match table.class(first) {
+            Class::Plant if mark != 0 && table.is_card(first) => (first & 0xFFFF_0000) | plant_state(mark) as u32,
             Class::Plant => first & 0xFFFF_0000,
+            // (rule 12: eight grass blocks, with the plant they carry)
+            Class::Opaque if voxel::block_id(first) == GRASS_BLOCK => first | mark as u32,
             // (LK-3: eight level-0 leaves are a full group: the decay flags are not a fill code)
             _ if child_level == 0 && table.is_leaves(first) => first & !0xC,
             _ => first,
@@ -146,6 +214,9 @@ pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -
                 winner = i;
             }
         }
+        if !use_water && !leaf_mode && best == Class::Opaque && voxel::block_id(g[winner]) == GRASS_BLOCK {
+            st = (st & !15) | mark as u16;
+        }
         if !use_water && (best == Class::Translucent || leaf_mode) && table.is_leaves(g[winner]) {
             let sum: f32 = (0..8).filter(|&i| cls[i] == Class::Translucent && table.is_leaves(g[i])).map(|i| leaf_fill(g[i], child_level)).sum();
             st = (st & !0xC) | (leaf_fill_code(sum / 8.0) as u16) << 2;
@@ -164,6 +235,10 @@ pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -
             let bottom = (0..4).filter(|&i| water[i]).map(|i| voxel::sky_light(g[i])).max();
             sky = bottom.unwrap_or_else(|| (0..8).filter(|&i| water[i]).map(|i| voxel::sky_light(g[i])).max().unwrap_or(sky));
         }
+    }
+    // (rule 12: a group of nothing but air and plants is the plant)
+    if best == Class::Air && mark != 0 {
+        st = plant_state(mark);
     }
     let mut bio = 0u8;
     let mut best_count = 0;
@@ -316,7 +391,8 @@ pub fn seal_caves(vox: &mut [Voxel], table: &ClassTable) {
                     if table.class(w) != Class::Opaque {
                         continue;
                     }
-                    let st = voxel::state(w);
+                    // (a grass block's meta is a plant mark: a sealed voxel is plain rock)
+                    let st = if voxel::block_id(w) == GRASS_BLOCK { voxel::state(w) & !15 } else { voxel::state(w) };
                     match seen[..n].iter_mut().find(|e| e.0 == st) {
                         Some(e) => e.1 += 1,
                         None => {
@@ -409,7 +485,7 @@ pub fn update_pyramid_reach(store: &LodStore, changed: &[SectionKey], table: &Cl
 mod tests {
     use super::*;
     use crate::mesh;
-    use crate::testutil::{table, v, GLASS, GRASS, LEAVES, STONE, TALLGRASS, WATER};
+    use crate::testutil::{table, v, FLOWER, GLASS, GRASS, LEAVES, STONE, TALLGRASS, WATER};
     use crate::voxel::pack;
 
     const AIR: Voxel = 0;
@@ -517,6 +593,91 @@ mod tests {
         let g = grp([AIR; 4], [v(TALLGRASS), AIR, AIR, AIR]);
         assert_eq!(voxel::state(reduce_group(&g, &t)), 0, "a group of only a plant is air");
         assert_eq!(voxel::state(reduce_group(&[v(TALLGRASS); 8], &t)), 0);
+    }
+
+    /// A table whose tall grass (31) is a card plant, as the game's is.
+    fn card_table() -> ClassTable {
+        let mut t = table();
+        t.set_card(TALLGRASS, true);
+        t
+    }
+
+    fn grass_marked(code: u16) -> Voxel {
+        pack(GRASS << 4 | code, 1, 0)
+    }
+
+    /// LOD-SNOWGRASS: a plant over grass in one group marks the grass (the mark is the plant's code), whatever the parity of the ground's height.
+    #[test]
+    fn a_plant_over_grass_marks_the_grass_block_of_the_mip_at_levels_1_and_2() {
+        let t = card_table();
+        let g = grp([v(GRASS); 4], [v(TALLGRASS), AIR, AIR, AIR]);
+        let m = reduce_group(&g, &t);
+        assert_eq!(voxel::state(m), GRASS << 4 | 1, "tall grass: code 1");
+        assert!(t.is_opaque(m) && !t.is_card(m));
+        let g = grp([v(GRASS); 4], [v(FLOWER), AIR, AIR, AIR]);
+        assert_eq!(voxel::state(reduce_group(&g, &t)), GRASS << 4 | 2, "a dandelion: code 2");
+        let g = grp([v(GRASS); 4], [AIR; 4]);
+        assert_eq!(voxel::state(reduce_group(&g, &t)), GRASS << 4, "no plant, no mark");
+        // (a plant over stone has no grass to mark: it is dropped as before)
+        let g = grp([v(STONE); 4], [v(TALLGRASS), AIR, AIR, AIR]);
+        assert_eq!(voxel::state(reduce_group(&g, &t)), STONE << 4);
+        // (the most frequent plant wins, ties to the lower code)
+        let g = grp([v(GRASS); 4], [v(FLOWER), v(FLOWER), v(TALLGRASS), AIR]);
+        assert_eq!(voxel::state(reduce_group(&g, &t)), GRASS << 4 | 2);
+        let g = grp([v(GRASS); 4], [v(FLOWER), v(TALLGRASS), AIR, AIR]);
+        assert_eq!(voxel::state(reduce_group(&g, &t)), GRASS << 4 | 1);
+    }
+
+    #[test]
+    fn a_group_of_air_and_plants_is_the_plant_at_levels_1_and_2() {
+        let t = card_table();
+        let g = grp([AIR; 4], [v(TALLGRASS), AIR, AIR, AIR]);
+        let m = reduce_group(&g, &t);
+        assert_eq!(voxel::state(m), 31 << 4 | 1);
+        assert!(t.is_card(m) && !t.is_opaque(m));
+        let g = grp([AIR; 4], [v(FLOWER), AIR, AIR, AIR]);
+        assert_eq!(voxel::state(reduce_group(&g, &t)), 37 << 4);
+        // (a sapling or a mushroom is no plant mark: dropped)
+        let mut t2 = card_table();
+        t2.set(6, Class::Plant, false);
+        t2.set_card(6, true);
+        let g = grp([AIR; 4], [v(6), AIR, AIR, AIR]);
+        assert_eq!(voxel::state(reduce_group(&g, &t2)), 0);
+        // (eight tall grass: a group of the plant)
+        assert_eq!(voxel::state(reduce_group(&[v(TALLGRASS); 8], &t)), 31 << 4 | 1);
+    }
+
+    /// Level 2 reads the marks of level 1 (child level 1); level 3 drops them (child level 2).
+    #[test]
+    fn the_marks_ride_up_to_level_2_and_are_gone_from_level_3() {
+        let t = card_table();
+        let plant1 = pack(31 << 4 | 1, 1, 0);
+        // level 1 -> 2: a marked grass voxel under a plant voxel and a plain neighbour
+        let g = grp([grass_marked(1), v(GRASS), v(GRASS), v(GRASS)], [AIR; 4]);
+        assert_eq!(voxel::state(reduce_group_level(&g, &t, 1)), GRASS << 4 | 1, "the mark rides up");
+        let g = grp([v(GRASS); 4], [plant1, AIR, AIR, AIR]);
+        assert_eq!(voxel::state(reduce_group_level(&g, &t, 1)), GRASS << 4 | 1, "a plant voxel over grass marks it");
+        let g = grp([AIR; 4], [plant1, plant1, AIR, AIR]);
+        assert_eq!(voxel::state(reduce_group_level(&g, &t, 1)), 31 << 4 | 1);
+        assert_eq!(voxel::state(reduce_group_level(&[grass_marked(2); 8], &t, 1)), GRASS << 4 | 2, "eight marked blocks");
+        // level 2 -> 3: plain grass, no plant
+        let g = grp([grass_marked(1), grass_marked(1), v(GRASS), v(GRASS)], [AIR; 4]);
+        assert_eq!(voxel::state(reduce_group_level(&g, &t, 2)), GRASS << 4);
+        assert_eq!(voxel::state(reduce_group_level(&[grass_marked(1); 8], &t, 2)), GRASS << 4);
+        let g = grp([AIR; 4], [plant1, plant1, AIR, AIR]);
+        assert_eq!(voxel::state(reduce_group_level(&g, &t, 2)), 0);
+        assert_eq!(voxel::state(reduce_group_level(&[plant1; 8], &t, 2)), 0);
+    }
+
+    #[test]
+    fn marked_and_plain_grass_are_one_candidate_so_a_mark_never_loses_the_vote() {
+        let t = card_table();
+        // (two marked, two plain, four dirt: grass is four of eight, dirt four; the upper layer wins ties, and the mark is the group's)
+        let dirt = pack(3 << 4, 1, 0);
+        let mut tt = t.clone();
+        tt.set(3, Class::Opaque, false);
+        let g = grp([dirt; 4], [grass_marked(1), v(GRASS), grass_marked(1), v(GRASS)]);
+        assert_eq!(voxel::state(reduce_group_level(&g, &tt, 1)), GRASS << 4 | 1);
     }
 
     fn leaf(meta: u16) -> Voxel {

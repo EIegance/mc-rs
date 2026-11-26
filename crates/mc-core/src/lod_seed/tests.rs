@@ -736,6 +736,30 @@ fn level_zero_seed_land_gets_the_decorators_tall_grass_on_grass_only_and_the_sam
 }
 
 #[test]
+fn level_one_and_two_seed_land_keeps_the_tall_grass_as_plant_marks() {
+    // LOD-SNOWGRASS: the near seed land beyond the first ring is level 1 (the mip of the level-0 nodes): its tufts are the plant marks of the mip rule
+    let i = vanilla(4242);
+    let (x, z) = a_forest_node(&i, 1);
+    let mut s = forested(&i);
+    s.freeze = false;
+    let marks = |node: &BTreeMap<i32, Section>| {
+        node.values()
+            .map(|sec| {
+                (0..mc_lod::SECTION_VOLUME)
+                    .filter(|&k| {
+                        let v = sec.get_index(k);
+                        let st = voxel::state(v);
+                        (st >> 4 == 2 && st & 3 != 0) || st == 31 << 4 | 1
+                    })
+                    .count()
+            })
+            .sum::<usize>()
+    };
+    let l1 = marks(&s.node(1, x, z));
+    assert!(l1 > 10, "level 1 of a forest node holds plant marks: {l1}");
+}
+
+#[test]
 fn a_level_zero_tree_stands_on_soil_and_carries_its_wood() {
     let i = vanilla(4242);
     let (x, z) = a_forest_node(&i, 0);

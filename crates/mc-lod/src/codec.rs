@@ -28,8 +28,9 @@ use crate::SECTION_VOLUME;
 /// 4: LOD data audit 1115: "no data" air has biome 255 and real air a chunk reported is stored as known air, all-air sections of it are stored; import state
 /// mtimes are nanoseconds;
 /// 5: seam fix: a coarse water voxel takes its sky light from the bottom layer of its water children, so the old mips are rebuilt;
-/// 6: V2-4: the fill plane (flag bit 4) and the mean-light mip, so every cache and server store of format 5 is rebuilt)
-pub const FORMAT: u8 = 6;
+/// 6: V2-4: the fill plane (flag bit 4) and the mean-light mip, so every cache and server store of format 5 is rebuilt;
+/// 7: LOD-SNOWGRASS: the plant marks of levels 1 and 2 (a grass block's meta nibble, plant voxels: `mip.rs` rule 12))
+pub const FORMAT: u8 = 7;
 /// Bytes before the payload.
 pub const HEADER_LEN: usize = 11;
 const FLAG_DEFLATE: u8 = 4;

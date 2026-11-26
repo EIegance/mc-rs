@@ -1757,6 +1757,15 @@ fn mesh_job_with(store: &StoreHandle, cache: &SectionCache, key: SectionKey, pla
     if plane && key.level() <= SMOOTH_LIGHT_MAX_LEVEL && !mesh.solid.is_empty() && !crate::cp3_switch::off("lightplane") {
         mesh.light = light_plane(&section, &nb, mc_core::lod_vox::class_table());
     }
+    // (LOD-SNOWGRASS diagnostics, `MC_LOD_LOG`: the sections of levels 0 to 2 that carry card quads, with their origin (blocks) and level; at most 400 lines)
+    if key.level() <= 2 && std::env::var_os("MC_LOD_LOG").is_some() {
+        static PRINTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let cards = mesh.solid.iter().filter(|q| (q[0] >> 25) & 7 >= 6).count();
+        if cards > 0 && PRINTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 400 {
+            let o = key.origin();
+            eprintln!("[lod-cards] level {} origin x {} z {} y {} source {:?}: {} card quads", key.level(), o[0], o[2], o[1], section.source, cards);
+        }
+    }
     // (the mesh depends on the neighbours' faces too: its version is the section's and the six neighbours' together, 0 for an absent one)
     let mut version = section.version();
     for o in &owned {
