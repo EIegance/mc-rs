@@ -59,7 +59,8 @@ def run(a):
         (save / "session.lock").unlink(missing_ok=True)
         rig_creative.creative_world(save)
         (save / "lod-world-id.txt").write_text("lodlook2-" + a.spot + "\n" + "%016x\n" % 0x5EA11C0DE, encoding="utf-8")
-    (g / "rust-graphics.txt").write_text(f"renderer=vulkan\nrender_distance={a.view}\nlod=on\n", encoding="utf-8")
+    extra = "".join(kv + "\n" for kv in os.environ.get("MC_LL2_EXTRA", "").split(";") if kv)  # (more settings words, e.g. lod_ring_chunks=2)
+    (g / "rust-graphics.txt").write_text(f"renderer=vulkan\nrender_distance={a.view}\nlod=on\n" + extra, encoding="utf-8")
     pitch = a.pitch if a.pitch is not None else PITCH.get(int(y_asked), 6.0)
     spec = SCR / "work" / f"spec-{a.spot}-{a.view}-{int(y)}-{a.cmd}.txt"
     spec.parent.mkdir(parents=True, exist_ok=True)
