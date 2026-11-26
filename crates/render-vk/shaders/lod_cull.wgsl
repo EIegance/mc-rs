@@ -125,6 +125,20 @@ fn birth_code(born: u32) -> u32 {
     return (15u * (fade - age) + fade - 1u) / fade;
 }
 
+// the swap crossfade (cull.rs `swap_role`): bit 31 of the entry's meta word marks the ghost (the old mesh of a key whose new mesh was just set), bit 30 the new mesh; bits 12..30
+// are the swap's clock in ms modulo 2^18. The ghost is the stand-in (ROLE_FADE), the new mesh keeps the other pixels (ROLE_BIRTH): the same code, complementary pixel sets.
+fn swap_code(mw: u32) -> u32 {
+    let fade = birth_ms();
+    if (fade == 0u) {
+        return 0u;
+    }
+    let age = (u.segs[0].w - (mw >> 12u)) & 0x3FFFFu;
+    if (age >= fade) {
+        return 0u;
+    }
+    return (15u * (fade - age) + fade - 1u) / fade;
+}
+
 // the birth time (ms) of the node the last successful `node_has` found
 var<private> probe_born: u32;
 
@@ -217,6 +231,7 @@ fn fade_band(level: u32, nx: i32, nz: i32) -> bool {
 // u.sel.w = quality / the focal of the plan's zoom factor (not the frame's: a zoom press keeps what the plan keeps); the distance and the cover gap get a slack
 // for the plan's age (cull.rs COARSE_SLACK).
 const COARSE_SLACK: f32 = 32.0;
+const NEAR_CAP_LEVELS: u32 = 2u;
 
 fn too_coarse(level: u32, nx: i32, nz: i32) -> bool {
     // (user 2026-11-25, "never a gap": u.sel.w < 0 = the rule is off, a node with unready children stands in at any level; cull.rs `Selection::hide_coarse`)
@@ -227,6 +242,14 @@ fn too_coarse(level: u32, nx: i32, nz: i32) -> bool {
     let gap = cover_gap(level, nx, nz) + COARSE_SLACK;
     if (f32(1u << level) <= u.sel.w * d && gap > 32.0 * f32(1u << (level - 1u))) {
         return false;
+    }
+    // near stand-in cap (cull.rs `near_capped`; u.range.w = its reach in blocks, 0 = the old rule below): within the reach a node more than NEAR_CAP_LEVELS above the finest fine level never stands in
+    if (u.range.w > 0.0) {
+        if (level <= NEAR_CAP_LEVELS || d - COARSE_SLACK > u.range.w) {
+            return false;
+        }
+        let lc = level - NEAR_CAP_LEVELS;
+        return !(f32(1u << lc) <= u.sel.w * d && gap > 32.0 * f32(1u << (lc - 1u)));
     }
     if (level < 3u) {
         return true;
@@ -333,6 +356,17 @@ fn node_state(level: u32, nx: i32, nz: i32) -> u32 {
                 // (a refined node is drawn only as a thin-dither fade candidate: with the dither off the ancestors need no walk, the node is dropped either way)
                 if (splits && u.sel.z <= 0.0 && !birth) {
                     return 0u;
+                }
+                // (lod-order-2, the cull's cost: a refined node that cannot be drawn as a fade candidate (not in its children's band, no group of children that is fading in) is
+                // dropped here, before the walk up its ancestors: most rows of a scene are such nodes. The test is the one `cs_cull` makes of the result)
+                if (splits) {
+                    var fp = u.misc.y == 0u && u.sel.z > 0.0 && fade_band(l, x, z);
+                    if (!fp && birth && g_kids_any && !tc && swap_old_enough(g_own_born, g_kids_born) && birth_code(g_kids_born) > 0u) {
+                        fp = true;
+                    }
+                    if (!fp) {
+                        return 0u;
+                    }
                 }
             } else {
                 ok = splits || tc;
@@ -543,7 +577,8 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         var code_g = 0u;
         var par_has = false;
         var par_born = 0u;
-        if (lv < u.selu.y) {
+        // (the parent is probed only when its readiness can matter: the group of the node is complete and the parent's band or a fade of the group could show it)
+        if (lv < u.selu.y && g_sib_all && ((birth && g_sib_any) || (dither && fade_band(lv + 1u, nx >> 1u, nz >> 1u)))) {
             par_has = node_has(lv + 1u, nx >> 1u, nz >> 1u);
             par_born = probe_born;
         }
@@ -555,6 +590,25 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
             code_c = code_g;
         }
         role |= (code_c << ROLE_CODE_C) | (code_f << ROLE_CODE_F);
+        // (the swap crossfade, cull.rs `swap_role`: the ghost is hidden on the water layer, once faded, and where the walk draws the node as a fade candidate)
+        let mark = mw >> 30u;
+        if (mark != 0u) {
+            let wet = u.misc.y != 0u;
+            var sc = 0u;
+            if (!wet) {
+                sc = swap_code(mw);
+            }
+            if ((mark & 2u) != 0u) {
+                if (sc == 0u || (role & ROLE_FADE) != 0u) {
+                    binof[i] = NONE;
+                    return;
+                }
+                role = ROLE_FADE | (sc << ROLE_CODE_F);
+            } else if (sc > 0u && (role & ROLE_FADE) == 0u) {
+                let cc = max((role >> ROLE_CODE_C) & 15u, sc);
+                role = (role & ~(15u << ROLE_CODE_C)) | ROLE_BIRTH | (cc << ROLE_CODE_C);
+            }
+        }
     }
     if (phase == 1u) {
         // the box and its projection

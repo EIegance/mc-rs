@@ -982,6 +982,107 @@ fn the_gpu_walk_gives_young_node_groups_their_birth_codes_and_keeps_the_stand_in
     e.finish();
 }
 
+/// lod-order-2: a section that is replaced (the quick land -> populated swap) crossfades: the old mesh stays drawn as a ghost in the stand-in's role and the new one
+/// takes the other pixels, the GPU walk draws the reference's commands, and after the fade only the new mesh is left (the ghost's slot is freed, the flags are gone).
+#[test]
+fn a_replaced_section_crossfades_with_its_ghost_on_the_gpu_walk_and_leaves_only_the_new_mesh_after_the_fade() {
+    use mc_lod::select::{pyramid, select, SelectParams};
+    let Some(e) = env() else { return };
+    let mut r = rig(&e);
+    if !r.lod.gpu_driven() {
+        eprintln!("SKIPPED: the device has no drawIndirectCount, the CPU path is the only one");
+        drop(r);
+        e.finish();
+        return;
+    }
+    r.lod.set_gpu_readback(true).unwrap();
+    let lm = [0xFFFF_FFFFu32; 256];
+    let cam = (8.0f64, 30.0f64, 8.0f64);
+    let q = 6.0;
+    let sp = SelectParams::new(cam.0, cam.2, None, 700.0, q);
+    let all = pyramid(&select(&sp), sp.top_level);
+    let sel_at = |now: u32| Selection { enabled: true, quality_px: q as f32, focal_px: sp.focal_px as f32, top_level: sp.top_level as u32, cover: None, max_distance: 700.0, dither: false, birth_ms: cull::BIRTH_MS, now_ms: now, ..Selection::default() };
+    // everything ready long ago (a cold fill appears at once; nothing is a replacement yet)
+    let t0 = 1000;
+    r.lod.set_test_clock(Some(t0));
+    r.lod.set_selection(sel_at(t0));
+    for n in &all {
+        let s = ground_section(SectionKey::new(0, n.level, n.x, 0, n.z), 4, 4);
+        assert!(r.lod.upload(s.key.raw(), s.key.origin(), s.key.level(), &mesh(&s).solid, &mesh(&s).water));
+        r.lod.set_node_ready(n.level, n.x, n.z, true);
+    }
+    let mut p = params(cam, [1.0, -0.15, 0.4], &lm);
+    p.max_distance = 700.0;
+    p.proj = perspective(70.0, W as f32 / H as f32, 0.05, 2000.0);
+    let t1 = t0 + 5000;
+    r.lod.set_test_clock(Some(t1));
+    r.lod.set_selection(sel_at(t1));
+    r.render(SKY, &p).unwrap();
+    let (pass, table, nodes) = pass_of(&r, &p, sel_at(t1), 1);
+    let plain = cull::reference(&table, &pass, &nodes);
+    assert!(table.iter().all(|e| e[3] & cull::SWAP_FLAGS == 0), "a first upload carries no swap mark");
+    // a drawn section with the plain role: replace it with another mesh
+    let Some(victim) = plain.per_arena[0].iter().find(|s| s.4 == 0) else { panic!("no plainly drawn section") };
+    let e0 = table[victim.1 as usize];
+    let level = (e0[3] & 15) as u8;
+    let (nx, nz) = (e0[0] as i32 >> (5 + level), e0[2] as i32 >> (5 + level));
+    let key = SectionKey::new(0, level, nx, 0, nz);
+    let new = ground_section(key, 6, 4);
+    let t2 = t1 + 10;
+    r.lod.set_test_clock(Some(t2));
+    r.lod.set_selection(sel_at(t2));
+    assert!(r.lod.upload(key.raw(), key.origin(), key.level(), &mesh(&new).solid, &mesh(&new).water));
+    // 100 ms into the fade
+    let t3 = t2 + 100;
+    r.lod.set_test_clock(Some(t3));
+    r.lod.set_selection(sel_at(t3));
+    let (_, stats) = r.render(SKY, &p).unwrap();
+    let (pass, table, nodes) = pass_of(&r, &p, sel_at(t3), 1);
+    assert_eq!(table.iter().filter(|e| e[3] & cull::SWAP_FLAGS == cull::SWAP_GHOST).count(), 1, "one ghost");
+    assert_eq!(table.iter().filter(|e| e[3] & cull::SWAP_FLAGS == cull::SWAP_NEW).count(), 1, "one new mesh");
+    let fading = cull::reference(&table, &pass, &nodes);
+    assert_eq!(fading.visible, plain.visible + 1, "both meshes are drawn during the fade");
+    let code = cull::birth_code(cull::BIRTH_MS, t3, t2);
+    let roles: Vec<u32> = fading.per_arena[0].iter().map(|s| s.4).collect();
+    assert!(roles.contains(&cull::pack_role(cull::ROLE_FADE, 0, code)), "the ghost is the stand-in: {roles:?}");
+    assert!(roles.iter().any(|&x| x & cull::ROLE_BIRTH != 0 && (x >> cull::ROLE_CODE_C) & 15 == code), "the new mesh takes the other pixels: {roles:?}");
+    assert!((stats[0].drawn as i64 - fading.visible as i64).abs() <= 3, "gpu {} sections, reference {}", stats[0].drawn, fading.visible);
+    let (ctl, cmds) = r.lod.gpu_pass(0, 0).expect("readback");
+    let off: u32 = ctl[cull::CTL_COUNTS..cull::CTL_COUNTS + cull::KEYS].iter().zip(&fading.counts).map(|(a, b)| a.abs_diff(*b)).sum();
+    assert!(off <= 6, "{off} sections are in other bins than the reference puts them");
+    if off == 0 {
+        let n0 = ctl[cull::CTL_TOTALS] as usize;
+        let mut gpu: Vec<[u32; 4]> = cmds[..n0].to_vec();
+        let mut want = cull::reference_commands(&fading, 0);
+        gpu.sort();
+        want.sort();
+        assert_eq!(gpu, want, "the GPU's commands, swap roles included, are the reference's");
+    }
+    // the CPU path draws the ghost as well
+    r.lod.set_gpu_driven(false);
+    let (_, cpu) = r.render(SKY, &p).unwrap();
+    assert!((cpu[0].drawn as i64 - stats[0].drawn as i64).abs() <= 3, "cpu {} gpu {}", cpu[0].drawn, stats[0].drawn);
+    r.lod.set_gpu_driven(true);
+    // after the fade: the ghost is retired, the flags are gone
+    let t4 = t2 + cull::BIRTH_MS + 200;
+    r.lod.set_test_clock(Some(t4));
+    r.lod.set_selection(sel_at(t4));
+    r.render(SKY, &p).unwrap();
+    let (pass, table, nodes) = pass_of(&r, &p, sel_at(t4), 1);
+    assert!(table.iter().all(|e| e[3] & cull::SWAP_FLAGS == 0), "no swap mark is left");
+    let done = cull::reference(&table, &pass, &nodes);
+    assert_eq!(done.visible, plain.visible, "only the new mesh is drawn");
+    // the level crossfade off: a replacement is an instant swap (no ghost)
+    r.lod.set_level_blend(0);
+    let new2 = ground_section(key, 5, 4);
+    assert!(r.lod.upload(key.raw(), key.origin(), key.level(), &mesh(&new2).solid, &mesh(&new2).water));
+    r.render(SKY, &p).unwrap();
+    let (_, table, _) = pass_of(&r, &p, sel_at(t4), 1);
+    assert!(table.iter().all(|e| e[3] & cull::SWAP_FLAGS == 0), "Level Blend 0: no ghost");
+    drop(r);
+    e.finish();
+}
+
 /// LOD-FIX-D: with the `lod_fade` gate off the renderer draws exactly what it draws with no birth length at all (the old walk and shader: nodes appear at once), on
 /// both paths, whatever the selection says; on, the same scene differs (the stand-ins and the dithered newcomers).
 #[test]

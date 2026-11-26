@@ -130,6 +130,15 @@ mod real {
         })
     }
 
+    /// The reach of the near stand-in cap in blocks: unset = `cull::NEAR_STANDIN_BLOCKS`; `MC_LOD_NEAR_CAP=0` is off (the A/B), a number sets the reach.
+    fn near_cap_blocks() -> f32 {
+        static V: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+        *V.get_or_init(|| match std::env::var("MC_LOD_NEAR_CAP") {
+            Ok(v) => v.trim().parse::<f32>().unwrap_or(lod::cull::NEAR_STANDIN_BLOCKS).clamp(0.0, 4096.0),
+            Err(_) => lod::cull::NEAR_STANDIN_BLOCKS,
+        })
+    }
+
     pub fn selection_of(p: &PlanInfo) -> lod::cull::Selection {
         lod::cull::Selection {
             enabled: true,
@@ -146,6 +155,8 @@ mod real {
             too_coarse_focal_px: 0.0,
             // (user 2026-11-25, "never a gap": a node with unready children stands in at any level; `MC_LOD_HIDE_COARSE=1` brings back the 2026-11-19 rule for an A/B)
             hide_coarse: std::env::var("MC_LOD_HIDE_COARSE").ok().as_deref() == Some("1"),
+            // (user 2026-11-25: near the camera a stand-in is at most a couple of levels coarser than the distance wants; `MC_LOD_NEAR_CAP=0` switches it off, `=<blocks>` sets its reach)
+            near_cap_blocks: near_cap_blocks(),
             // (LOD-FIX-D: a node group that has just become ready fades in; `MC_LOD_BIRTH=0` switches it off, `MC_LOD_BIRTH=<ms>` sets the length)
             birth_ms: birth_fade_ms(),
             now_ms: 0,
