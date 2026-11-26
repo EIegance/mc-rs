@@ -1,23 +1,26 @@
-# PT22-BUGS: chickens flapping (B1), glass under water (B2)
+# PT22-BUGS: chickens flapping (B1, fixed), glass under water (B2, not a defect of the defaults)
 
-Status: NOT root-caused. No code change to the game; tests and a shot rig only.
-
-## B1 chickens flap all the time
-- Render and tick match 1.6.4 (`RenderChicken` bob = (sin(oFlap..wingRotation) + 1) * (oFlapSpeed..destPos); `chicken_client_tick` = `onLivingUpdate`).
-- Server: a chicken walking on a floor has EXACTLY the floor's y on every ground tick (`mc-core/src/world/chicken_ground_tests.rs`, 6 chickens x 1200 ticks).
-- Client: a chicken fed relative moves on a floor (entity_net_smooth on and off, y exact or one step above) is on the ground on every tick but the spawn tick
-  (`a_chicken_walking_on_a_floor_stays_on_the_ground_...` in `net_client/entities.rs`).
-- Found failure mode (vanilla physics, kept out of the test): a server y that rounds to one 1/32 step BELOW the floor (`floor(y*32)`) puts the client box
-  inside the floor; `Entity.move` does not clamp it, the chicken sinks, `onGround` stays false and the wings flap until the next packet. The server does
-  not produce such a y on full blocks (probe above), so the user's case needs another source (a floor top that is not a multiple of 1/32, e.g. a lily pad;
-  terrain steps with the 4-unit send threshold; or something only the real server + client pair shows). Needs a playtest log (`g=` / `fs=` of the
-  remote anim dump, game/remote.rs) from a flapping chicken.
-- Not done: a client-side snap of a box that is <= 1/32 inside a floor (it would differ from vanilla physics; decide after the real case is known).
+## B1 chickens flap all the time - cause and fix
+- Cause: `entity_net_smooth` (MOB-WALL-SNAP; the registry default makes it on in single player and on servers that enable it). Its client guard
+  `World::net_smooth_guard` dropped the vertical velocity of a mob whose box touched a floor. `Entity.move` runs BEFORE the gravity, so the velocity a
+  tick starts with is the pull of the tick before; with it zeroed the move never presses the box into the floor, `onGround` stays false, and
+  `EntityChicken.onLivingUpdate` flaps the wings (`flap_speed` 1) - every standing or walking chicken, as soon as the flag was on for the world
+  (found with a real integrated server + client over the memory pipe: grounded until the first position packet, airborne after).
+- Fix (`mc-core/src/world/net_smooth.rs`): a floor the box only RESTS on (depth 0) leaves the velocity alone; a box a hair inside a floor (up to 0.05, the
+  1/32 rounding) is lifted onto it (by the overlap + 1e-9) and keeps its velocity, so the move stops it there and sets `onGround`. Deeper overlaps, ceilings
+  and walls behave as before. Flag off: untouched (vanilla).
+- Tests: `net_smooth::tests::a_standing_mob_is_on_the_ground_with_the_flag_on_and_off` (chicken, zombie, resting and a hair inside), the single-player
+  one `net_client/sp_chicken_tests.rs` (integrated server, 8 chickens on a floor, flag on and off), the server probe `world/chicken_ground_tests.rs`
+  (server y is exact on a floor) and the two client entity tests (walking chicken, 60-tick refresh).
+- Side effects of the fix: other remote mobs on the client (sheep eating grass, wolf shaking, slime landing, any `onGround` read) were affected the same way and are now vanilla again.
+- Decision: horizontal contact with a wall still drops the velocity into it (the guard's purpose); that clears `collidedHorizontally` on the client only.
 
 ## B2 glass under water
-- Rig: world `ptwg` (tools/screens/build_world.py), scenes `pt22_gw_*`, `tools/scripts/pt22_glass_water_shots.py`; shots in `U:/mcwt/reports/pt22-bugs/before/`
-  (`<scene>_default` = options at defaults, `_vanilla` = clear_glass_water and translucent_sort off).
-- From above (scenes a-e) default and vanilla differ in at most 60 pixels: no missing water overlay found with plain glass and stone bricks under 4 blocks
-  of water. Underwater scenes (f-j) are dark (light under 4 water blocks) and differ only by the translucent sort / water side faces.
-- Not reproduced; candidates left: stained glass / panes (translucent layer, sorted by quad centre), glass at the water surface level, LOD / fade.
-  No fix, no "after" shots.
+- Rig: worlds `ptwg` / `ptwg2` (tools/screens/build_world.py: glass, stained glass, panes, stone bricks under 1-6 blocks of water), scenes `pt22_gw_*`,
+  `tools/scripts/pt22_glass_water_shots.py`; shots in `U:/mcwt/reports/pt22-bugs/before/` and `before2/`.
+- With the defaults (translucent_sort on, clear_glass_water on) the water surface lies over glass, panes and stained glass at every depth and angle
+  tried (above, low angles, dusk): no spot without the water tint. With `translucent_sort` OFF (1.6.4's order: nearest translucent surface only, depth
+  prepass) the water texture is missing over glass, panes and stained glass, with sharp dark squares round them (`p_low25_sortoff.png`,
+  `k_far_down_sortoff.png`): that is the described symptom, so the user's build probably has translucent_sort off (or an older build). Not a code defect
+  of the option on; no change made. Check the user's `translucent_sort` setting. Night and LOD variants were not distinguishable here (the scene's night
+  time did not change the picture; LOD only matters beyond the render distance).
