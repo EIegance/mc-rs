@@ -72,11 +72,11 @@ fn run(b: &mut Body, env: &mut dyn Env, max: usize) -> (usize, f64) {
 fn a_body_dropped_ten_blocks_lands_with_the_vanilla_fall_distance() {
     let mut env = floor_at(64);
     let mut b = player([0.5, 74.0, 0.5], [0.0; 3]);
-    let (ticks, fall) = run(&mut b, &mut env, 600);
+    let (ticks, _) = run(&mut b, &mut env, 600);
     assert!(ticks < 600, "settles");
-    assert!((9.0..11.0).contains(&fall), "the torso fell about 10 blocks: {fall}");
-    let damage = (fall as f32 - 3.0).ceil();
-    assert!((6.0..=8.0).contains(&damage), "vanilla ceil(fall - 3): {damage}");
+    // (what the server deals: the first hard contact, `ceil(fall - 3)` of a fall of about 10 blocks)
+    let ev = damage_events(&mut player([0.5, 74.0, 0.5], [0.0; 3]), &mut floor_at(64), 600);
+    assert!(ev.first().is_some_and(|e| (6..=8).contains(&e.1)), "vanilla ceil(fall - 3) at the first contact: {ev:?}");
     let f = b.feet();
     assert!((f[1] - 64.0).abs() < 0.1, "lies on the floor: {f:?}");
     for i in 0..b.parts() {
@@ -528,25 +528,34 @@ fn a_landing_reports_the_block_it_hit_and_a_rest_is_quiet() {
 #[test]
 fn diag_landing() {
     let mut out = String::new();
-    for knobs in [0u32, 1, 2, 4, 8, 15] {
+    for knobs in [0u32, 8] {
         super::KNOBS.with(|k| k.set(knobs));
-        let mut env = floor_at(64);
-        let mut b = player([0.5, 74.0, 0.5], [0.0; 3]);
-        let (mut first, mut y_first, mut bounce) = (None, 0.0, 0.0f64);
-        for t in 0..60 {
-            let o = b.tick(&mut env);
-            let y = b.torso()[1];
-            if first.is_none() && o.land {
-                first = Some(t);
-                y_first = y;
-            } else if first.is_some() {
-                bounce = bounce.max(y - y_first);
+        let (mut sum, mut max, mut n) = (0.0f64, 0.0f64, 0);
+        let mut firsts = Vec::new();
+        for h in [70.0, 76.0, 90.0] {
+            for seed in 0..8u64 {
+                let mut env = floor_at(64);
+                let mut b = start([0.5, h, 0.5], [0.1, 0.0, 0.05], seed, None);
+                let (mut first, mut y_first, mut bounce) = (false, 0.0, 0.0f64);
+                for _ in 0..80 {
+                    let o = b.tick(&mut env);
+                    let y = b.torso()[1];
+                    if !first && o.land {
+                        first = true;
+                        y_first = y;
+                    } else if first {
+                        bounce = bounce.max(y - y_first);
+                    }
+                }
+                sum += bounce;
+                max = max.max(bounce);
+                n += 1;
+                let mut b = start([0.5, h, 0.5], [0.1, 0.0, 0.05], seed, None);
+                let ev = damage_events(&mut b, &mut floor_at(64), 300);
+                firsts.push(ev.first().map_or(0, |e| e.1));
             }
         }
-        let mut b = player([0.5, 74.0, 0.5], [0.0; 3]);
-        let ev = damage_events(&mut b, &mut floor_at(64), 300);
-        let (_, fall) = run(&mut player([0.5, 74.0, 0.5], [0.0; 3]), &mut floor_at(64), 600);
-        out += &format!("[knobs {knobs}: first land {first:?} bounce {bounce:.2} fall {fall:.1} events {ev:?}] ");
+        out += &format!("[knobs {knobs}: mean bounce {:.2} max {max:.2} first damages {firsts:?}] ", sum / n as f64);
     }
     panic!("DIAG {out}");
 }
