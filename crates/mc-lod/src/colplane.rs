@@ -157,8 +157,8 @@ impl ColumnPlane {
         }
         let mut p = ColumnPlane::empty();
         p.counts.copy_from_slice(counts);
-        for i in 0..COLUMNS {
-            for k in 0..counts[i] as usize {
+        for (i, &c) in counts.iter().enumerate() {
+            for k in 0..c as usize {
                 let u = |j: usize| u16::from_le_bytes([rest[j], rest[j + 1]]);
                 let s = Segment { top: u(0), bottom: u(2), state: u(4), sky: rest[6] };
                 if s.top <= s.bottom {
