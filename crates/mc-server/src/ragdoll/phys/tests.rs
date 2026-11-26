@@ -45,7 +45,7 @@ fn floor_at(y0: i32) -> Fake {
 }
 
 fn player(feet: [f64; 3], vel: [f64; 3]) -> Body {
-    Body::new(&Start { rig: &PLAYER, feet, yaw_deg: 30.0, vel, seed: 7, boxed: false })
+    Body::new(&Start { rig: &PLAYER, feet, yaw_deg: 30.0, vel, seed: 7, pose: None, boxed: false })
 }
 
 /// Ticks until settled (at most `max`), with the vanilla fall distance of the torso (`Entity.checkFallDamage`: grows while falling, the damage on
@@ -189,7 +189,7 @@ fn the_simulation_is_deterministic() {
 #[test]
 fn a_single_box_corpse_falls_and_rests() {
     let rig = [PartSpec { min: [-0.45, -0.65, -0.45], max: [0.45, 0.65, 0.45], pivot: [0.0; 3], mass: 5.0, parent: None, limits: [[0.0; 2]; 3] }];
-    let mut b = Body::new(&Start { rig: &rig, feet: [0.5, 66.0, 0.5], yaw_deg: 0.0, vel: [0.2, 0.0, 0.0], seed: 3, boxed: true });
+    let mut b = Body::new(&Start { rig: &rig, feet: [0.5, 66.0, 0.5], yaw_deg: 0.0, vel: [0.2, 0.0, 0.0], seed: 3, pose: None, boxed: true });
     let mut env = floor_at(64);
     let (ticks, _) = run(&mut b, &mut env, 800);
     assert!(ticks < 800);
@@ -290,15 +290,251 @@ fn a_fast_entry_into_water_is_no_impact() {
     }
 }
 
+// ---- PT22-RAG (0.7.22 playtest) ----
+
+fn start(feet: [f64; 3], vel: [f64; 3], seed: u64, pose: Option<[[f32; 3]; 6]>) -> Body {
+    Body::new(&Start { rig: &PLAYER, feet, yaw_deg: 0.0, vel, seed, pose, boxed: false })
+}
+
+/// The angle (radians) between two unit quaternions.
+fn turn_between(a: [f32; 4], b: [f32; 4]) -> f32 {
+    let dot: f32 = a.iter().zip(&b).map(|(x, y)| x * y).sum();
+    2.0 * dot.abs().min(1.0).acos()
+}
+
+/// A stride: the legs and arms swung against each other.
+fn stride() -> [[f32; 3]; 6] {
+    let mut a = [[0.0f32; 3]; 6];
+    a[0] = [0.0, 0.4, 0.0];
+    a[2] = [-0.6, 0.0, 0.0];
+    a[3] = [0.6, 0.0, 0.0];
+    a[4] = [0.7, 0.0, 0.0];
+    a[5] = [-0.7, 0.0, 0.0];
+    a
+}
+
+/// R1: the body starts in the drawn pose: the pivots are the model's, the angles are the ones given.
+#[test]
+fn a_body_starts_in_the_pose_it_was_drawn_in() {
+    let rest = start([0.5, 64.0, 0.5], [0.0; 3], 7, None);
+    let posed = start([0.5, 64.0, 0.5], [0.0; 3], 7, Some(stride()));
+    let want = [0.4, 0.0, 0.0, 0.0, 0.7, 0.7];
+    for i in 0..6 {
+        let (p0, q0) = rest.frame(i);
+        let (p1, q1) = posed.frame(i);
+        assert!((0..3).all(|k| (p0[k] - p1[k]).abs() < 1e-5), "part {i}: the pivot is the model's");
+        let turn = turn_between(q0, q1);
+        assert!((turn - want[i]).abs() < 0.02, "part {i} turned {turn}, wanted {}", want[i]);
+    }
+    // the same frames as the client draws (`Root::world_frame`): the model's order Rz * Ry * Rx
+    let (_, q) = posed_frame(&PLAYER[2], 0.0, [0.3, -0.2, 0.1]);
+    let (_, r) = rest_frame(&PLAYER[2], 0.0);
+    assert!(turn_between([q.x, q.y, q.z, q.w], [r.x, r.y, r.z, r.w]) > 0.3);
+    // an angle that is no number is not drawn
+    let mut bad = stride();
+    bad[4] = [f32::NAN, 0.0, 0.0];
+    let b = start([0.5, 64.0, 0.5], [0.0; 3], 7, Some(bad));
+    assert!(b.frame(4).1.iter().all(|c| c.is_finite()));
+}
+
+/// R1: walking, then the key: the body carries the walk (a body with no speed stays about where it is) and falls over, it does not stand.
+#[test]
+fn a_walking_body_carries_its_speed_and_falls_over() {
+    let run = |vel: [f64; 3]| {
+        let mut env = floor_at(64);
+        let mut b = start([0.5, 64.0, 0.5], vel, 11, Some(stride()));
+        let (h0, x0) = (b.torso()[1], b.torso()[2]);
+        for _ in 0..40 {
+            b.tick(&mut env);
+        }
+        (h0 - b.torso()[1], b.torso()[2] - x0, b)
+    };
+    let (_, still, _) = run([0.0; 3]);
+    let (fell, moved, b) = run([0.0, 0.0, 0.25]);
+    assert!(moved > still + 0.3, "the walk carries on: moved {moved}, standing still {still}");
+    assert!(fell > 0.4, "the body fell over: the torso is {fell} lower");
+    for i in 0..6 {
+        assert!(b.part_box(i)[1] > 63.95, "part {i} is not in the floor");
+    }
+}
+
+/// How deep (blocks) the corners of part `a`'s box are inside part `c`'s box.
+fn corner_depth(b: &Body, a: usize, c: usize) -> f32 {
+    let (ha, ca) = b.shapes[a];
+    let (hc, cc) = b.shapes[c];
+    let pa = *b.world.bodies[b.parts[a]].position();
+    let pc = *b.world.bodies[b.parts[c]].position();
+    let mut worst = 0.0f32;
+    for k in 0..8 {
+        let l = Vector::new(
+            ca[0] + if k & 1 == 0 { -ha[0] } else { ha[0] },
+            ca[1] + if k & 2 == 0 { -ha[1] } else { ha[1] },
+            ca[2] + if k & 4 == 0 { -ha[2] } else { ha[2] },
+        );
+        let q = pc.inverse().transform_point(pa.transform_point(l)) - Vector::new(cc[0], cc[1], cc[2]);
+        worst = worst.max((hc[0] - q.x.abs()).min(hc[1] - q.y.abs()).min(hc[2] - q.z.abs()));
+    }
+    worst
+}
+
+/// R2: the arms stay out of the torso through a tumble.
+#[test]
+fn the_arms_stay_out_of_the_torso() {
+    for seed in 0..6u64 {
+        let mut env = floor_at(64);
+        let mut b = start([0.5, 72.0, 0.5], [0.25, 0.0, 0.1], seed, if seed % 2 == 0 { Some(stride()) } else { None });
+        let mut worst = 0.0f32;
+        for _ in 0..200 {
+            b.tick(&mut env);
+            for arm in [2, 3] {
+                worst = worst.max(corner_depth(&b, arm, TORSO));
+            }
+        }
+        assert!(worst < 0.03, "seed {seed}: an arm's corner is {worst} blocks inside the torso");
+    }
+}
+
+/// The damage events the server would deal (`Entity.checkFallDamage` with `TickOut::land`, `fall_eq` as the server uses it): (tick, damage).
+fn damage_events(b: &mut Body, env: &mut dyn Env, ticks: usize) -> Vec<(usize, i32)> {
+    let mut fall = 0.0f64;
+    let mut out = Vec::new();
+    for t in 0..ticks {
+        let o = b.tick(env);
+        if o.fall_eq > 0.0 {
+            fall = fall.max(o.fall_eq);
+        }
+        if o.land {
+            let d = (fall - 3.0).ceil() as i32;
+            if d > 0 {
+                out.push((t, d));
+            }
+            fall = 0.0;
+        } else if o.dy < 0.0 {
+            fall -= o.dy;
+        }
+    }
+    out
+}
+
+/// R4: the first hard contact hurts, whichever part lands first, with vanilla's number for a plain single impact.
+#[test]
+fn the_first_hard_contact_hurts_with_the_vanilla_number() {
+    for seed in 0..8u64 {
+        let mut env = floor_at(64);
+        let mut b = start([0.5, 76.0, 0.5], [0.1, 0.0, 0.05], seed, None);
+        let ev = damage_events(&mut b, &mut env, 300);
+        assert!(!ev.is_empty(), "seed {seed}: no damage at all");
+        // a 12 block fall: ceil(12 - 3) = 9 (the torso's drop is a little under 12)
+        assert!((7..=10).contains(&ev[0].1), "seed {seed}: the first contact deals {:?}", ev);
+        let rest: i32 = ev[1..].iter().map(|e| e.1).sum();
+        assert!(rest <= 3, "seed {seed}: a plain landing is not hurt again and again: {ev:?}");
+    }
+}
+
+/// R4: a hard stop after little height since the last contact (a bounce, a slope) still hurts like the speed it stops.
+#[test]
+fn a_hard_stop_hurts_even_after_little_height() {
+    let mut env = floor_at(64);
+    let mut b = start([0.5, 64.8, 0.5], [0.0, -1.5, 0.0], 3, None);
+    let ev = damage_events(&mut b, &mut env, 60);
+    assert!(ev.first().is_some_and(|e| e.1 >= 8), "a 1.5 blocks per tick stop: {ev:?}");
+    // and a gentle landing does not
+    let mut b = start([0.5, 64.6, 0.5], [0.0; 3], 3, None);
+    assert!(damage_events(&mut b, &mut env, 100).is_empty());
+}
+
+/// R4 / R6: a fall into water hurts no one and is no hard stop.
+#[test]
+fn a_fall_into_deep_water_is_no_hard_stop() {
+    let mut env = Fake { solid: Box::new(|_, y, _| y < 40), water: Box::new(|_, y, _| (50..64).contains(&y)), extra: Vec::new() };
+    let mut b = start([0.5, 90.0, 0.5], [0.3, 0.0, 0.0], 5, None);
+    let mut hard = 0;
+    for _ in 0..200 {
+        let o = b.tick(&mut env);
+        if o.fall_eq > 0.0 && !o.in_water {
+            hard += 1;
+        }
+    }
+    assert_eq!(hard, 0, "no hard stop of the fall in the air or the water");
+}
+
+/// R5: floating in deep water, the body can get up (there is no block to rest on), and it does not flop about.
+#[test]
+fn a_body_floating_in_deep_water_can_get_up_and_lies_calm() {
+    let mut env = Fake { solid: Box::new(|_, y, _| y < 40), water: Box::new(|_, y, _| (41..64).contains(&y)), extra: Vec::new() };
+    let mut b = start([0.5, 70.0, 0.5], [0.0; 3], 9, None);
+    let mut flop = 0.0f32;
+    let mut n = 0;
+    for t in 0..400 {
+        b.tick(&mut env);
+        if t >= 250 {
+            flop += b.parts.iter().map(|h| b.world.bodies[*h].angvel().length()).sum::<f32>() / b.parts.len() as f32;
+            n += 1;
+        }
+    }
+    let flop = flop / n as f32;
+    assert!(!b.supported(), "nothing to rest on");
+    assert!(b.can_get_up(), "afloat: the get-up is allowed");
+    assert!(flop < 0.35, "the limbs hardly move on the surface: {flop} rad/s on average");
+    // a body falling through the air above the water has no such leave
+    let air = start([0.5, 100.0, 0.5], [0.0; 3], 9, None);
+    let mut falling = air;
+    for _ in 0..5 {
+        falling.tick(&mut env);
+    }
+    assert!(!falling.can_get_up());
+}
+
+/// R3: no stand spot is a hair inside the floor (a player there cannot walk); a blocked column stands aside.
+#[test]
+fn a_stand_spot_is_never_a_hair_inside_the_floor() {
+    let mut open = blocks_of(|_, y, _| y < 64);
+    for dip in [0.0005, 0.004, 0.01, 0.02] {
+        let s = stand_spot([0.5, 64.0 - dip, 0.5], &mut open).expect("a spot");
+        assert!(s[1] >= 64.0, "{dip}: {s:?}");
+        assert!(blocks_of(|_, y, _| y < 64)(&Aabb::new(0.2, s[1], 0.2, 0.8, s[1] + 1.8, 0.8)).is_empty(), "{dip}: the box is free at {s:?}");
+    }
+    assert_eq!(stand_spot([0.5, 64.0, 0.5], &mut open), Some([0.5, 64.0, 0.5]));
+    // a pillar beside the body reaches into the standing column at every height: the player stands to the side
+    let mut pillar = blocks_of(|x, y, _| y < 64 || (x == 1 && (64..90).contains(&y)));
+    let s = stand_spot([0.9, 64.0, 0.5], &mut pillar).expect("a spot aside");
+    assert!(s[0] < 0.75 && (s[1] - 64.0).abs() < 0.05, "{s:?}");
+    assert!(blocks_of(|x, y, _| y < 64 || (x == 1 && (64..90).contains(&y)))(&Aabb::new(s[0] - 0.3, s[1], s[2] - 0.3, s[0] + 0.3, s[1] + 1.8, s[2] + 0.3)).is_empty());
+}
+
+/// R7: a landing makes a sound: the block's cell and a speed; a body at rest makes none.
+#[test]
+fn a_landing_reports_the_block_it_hit_and_a_rest_is_quiet() {
+    let mut env = floor_at(64);
+    let mut b = start([0.5, 68.0, 0.5], [0.0; 3], 4, None);
+    let mut hits = Vec::new();
+    for _ in 0..80 {
+        if let Some(h) = b.tick(&mut env).hit {
+            hits.push(h);
+        }
+    }
+    assert!(!hits.is_empty(), "the landing was heard");
+    let big = hits.iter().fold(None::<Hit>, |a, h| if a.is_none_or(|x| h.speed > x.speed) { Some(*h) } else { a }).expect("a hit");
+    assert_eq!(big.block[1], 63, "the floor block");
+    assert!(big.speed > 0.5, "a landing from 4 blocks is fast: {}", big.speed);
+    for _ in 0..300 {
+        b.tick(&mut env);
+    }
+    for _ in 0..20 {
+        assert!(b.tick(&mut env).hit.is_none(), "a resting body is silent");
+    }
+}
+
 #[test]
 fn diag_water_entry() {
-    let mut env = Fake { solid: Box::new(|_, y, _| y < 40), water: Box::new(|_, y, _| (50..64).contains(&y)), extra: Vec::new() };
+    let mut env = Fake { solid: Box::new(|_, y, _| y < 40), water: Box::new(|_, y, _| (41..64).contains(&y)), extra: Vec::new() };
     let mut b = player([0.5, 90.0, 0.5], [0.3, 0.0, 0.0]);
-    for t in 0..80 {
+    let mut line = String::new();
+    for t in 0..70 {
         let o = b.tick(&mut env);
         let tt = b.torso();
-        let (v, w) = b.torso_motion();
-        eprintln!("DIAG t={t} y={:.2} dy={:.2} v={:.3} w={:.3} settled={} water={} sup={}", tt[1], o.dy, v, w, o.settled, o.in_water, o.supported);
+        let (v, _) = b.torso_motion();
+        line += &format!("{t}:{:.1}/{:.2}{} ", tt[1], v, if o.in_water { "w" } else { "" });
     }
-    panic!("diag");
+    panic!("DIAG {line}");
 }

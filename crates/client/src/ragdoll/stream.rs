@@ -148,6 +148,27 @@ mod tests {
         assert!(c.tick());
     }
 
+    /// R1: the server starts a body from the model's angles the client sends: the frames are the ones the client draws.
+    #[test]
+    fn the_angles_the_client_sends_start_the_server_body_in_the_drawn_pose() {
+        use crate::ragdoll::pose::MODEL_INDEX;
+        let anim = crate::entity_model::Anim { walk: 2.0, speed: 0.8, yaw: 20.0, pitch: -10.0, item_right: 1, ..Default::default() };
+        let root = crate::ragdoll::pose::Root { origin: [1.0, 64.0, 2.0], yaw_deg: 37.0 };
+        let frames = crate::ragdoll::start_frames(&anim, &root);
+        let mut h = crate::entity_model::Humanoid::biped(0.0);
+        h.setup(&anim);
+        let poses = crate::ragdoll::poses_of(&h);
+        for (i, p) in mc_server::ragdoll::phys::PLAYER.iter().enumerate() {
+            let angles = poses[MODEL_INDEX[i]].rot;
+            let (pos, rot) = mc_server::ragdoll::phys::posed_frame(p, 37.0, angles);
+            let (f, q) = (frames[i], Q { x: rot.x as f64, y: rot.y as f64, z: rot.z as f64, w: rot.w as f64 });
+            assert!((f.pos[0] - 1.0 - pos.x as f64).abs() < 1e-4 && (f.pos[1] - 64.0 - pos.y as f64).abs() < 1e-4 && (f.pos[2] - 2.0 - pos.z as f64).abs() < 1e-4, "part {i}");
+            for axis in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
+                assert!(len(sub(f.rot.rotate(axis), q.rotate(axis))) < 1e-4, "part {i}: {axis:?}");
+            }
+        }
+    }
+
     #[test]
     fn the_server_rig_and_rest_frames_are_the_client_models() {
         let rig = crate::ragdoll::pose::player_rig();

@@ -39,6 +39,10 @@ pub const VOID_FREEZE: f64 = -200.0;
 /// A pose is sent when a part moved more than this (blocks) or turned more than about half a degree.
 const SEND_MOVE: f64 = 1.0 / 256.0;
 const SEND_TURN: f32 = 0.004;
+/// Impact sounds: at least this many ticks apart, only for a touch this fast (blocks per tick), never louder than this.
+const SOUND_GAP: i32 = 4;
+const SOUND_MIN_SPEED: f64 = 0.15;
+const SOUND_MAX_VOLUME: f32 = 0.45;
 /// A damage's velocity (blocks per tick) under this is not a knock-back (one tick of gravity is 0.08).
 const KICK_MIN: f64 = 0.1;
 
@@ -61,6 +65,8 @@ pub struct Ragdoll {
     pub last_pose: Option<Vec<u8>>,
     sent: Vec<([f64; 3], [f32; 4])>,
     settled_sent: bool,
+    /// Ticks until the next impact sound may play.
+    sound_gap: i32,
 }
 
 /// The world's blocks for a body.
@@ -97,6 +103,35 @@ fn humanoid(loot: &Loot) -> bool {
     matches!(loot, Loot::Zombie | Loot::Pigman | Loot::Skeleton)
 }
 
+/// The speed (blocks per tick) a collapse starts with: what a player can do (a sprint jump is 0.4 across, a fall 3.9 down), nothing else.
+pub fn seed_vel(v: [f64; 3]) -> [f64; 3] {
+    if !v.iter().all(|c| c.is_finite()) {
+        return [0.0; 3];
+    }
+    let h = (v[0] * v[0] + v[2] * v[2]).sqrt();
+    let k = if h > MAX_SEED_H { MAX_SEED_H / h } else { 1.0 };
+    [v[0] * k, v[1].clamp(-MAX_SEED_FALL, MAX_SEED_UP), v[2] * k]
+}
+
+const MAX_SEED_H: f64 = 1.0;
+const MAX_SEED_FALL: f64 = 4.0;
+const MAX_SEED_UP: f64 = 1.0;
+
+/// The model's angles of a biped (head, torso, right arm, left arm, right leg, left leg) walking: `ModelBiped.setRotationAngles`. `head_yaw` is
+/// relative to the body (degrees), `arms_up` the zombie's raised arms.
+pub fn biped_angles(walk: f32, speed: f32, head_yaw: f32, pitch: f32, arms_up: bool) -> [[f32; 3]; 6] {
+    let (w, s) = (walk * 0.6662, speed.clamp(0.0, 1.0));
+    let arm = |phase: f32| if arms_up { -std::f32::consts::PI / 2.2 } else { (w + phase).cos() * 2.0 * s * 0.5 };
+    [
+        [pitch.to_radians(), head_yaw.to_radians(), 0.0],
+        [0.0; 3],
+        [arm(std::f32::consts::PI), 0.0, 0.0],
+        [arm(0.0), 0.0, 0.0],
+        [w.cos() * 1.4 * s, 0.0, 0.0],
+        [(w + std::f32::consts::PI).cos() * 1.4 * s, 0.0, 0.0],
+    ]
+}
+
 /// A player's seed for the slump: its network id and the tick (no Random draw).
 fn seed(nid: i32, tick: i32) -> u64 {
     (nid as u32 as u64) << 32 | tick as u32 as u64
@@ -105,7 +140,7 @@ fn seed(nid: i32, tick: i32) -> u64 {
 impl Ragdoll {
     fn new(body: Body, eid: u64, dim: i32, kind: Kind) -> Ragdoll {
         let last_set = body.feet();
-        Ragdoll { body: Box::new(body), eid, dim, kind, last_set, safe: last_set, last_pose: None, sent: Vec::new(), settled_sent: false }
+        Ragdoll { body: Box::new(body), eid, dim, kind, last_set, safe: last_set, last_pose: None, sent: Vec::new(), settled_sent: false, sound_gap: 0 }
     }
 
     fn flags(&self) -> u8 {
@@ -162,7 +197,7 @@ impl Net {
         rate.1 += 1;
         let eid = self.players[idx].eid;
         match m {
-            ch::Up::Collapse => {
+            ch::Up::Collapse | ch::Up::CollapseFrom(_) => {
                 if self.ragdolls.contains_key(&nid) {
                     return;
                 }
@@ -175,10 +210,13 @@ impl Net {
                     return;
                 }
                 let feet = [p.base.x, p.base.y, p.base.z];
-                // (a server player's speed: the last tick's move)
-                let vel = [p.base.x - p.base.prev_x, p.base.y - p.base.prev_y, p.base.z - p.base.prev_z];
-                let vel = if vel.iter().all(|v| v.abs() < 4.0) { vel } else { [0.0; 3] };
-                let body = Body::new(&Start { rig: &phys::PLAYER, feet, yaw_deg: p.living.body_yaw as f64, vel, seed: seed(nid, now), boxed: false });
+                let (vel, yaw, pose) = match m {
+                    // (the pose and the speed the client has now: it knows its own walk cycle and what it just did; a limit on what it may claim)
+                    ch::Up::CollapseFrom(sd) => (seed_vel(sd.vel.map(f64::from)), f64::from(sd.yaw), Some(sd.angles)),
+                    // (a server player's speed: the last tick's move)
+                    _ => (seed_vel([p.base.x - p.base.prev_x, p.base.y - p.base.prev_y, p.base.z - p.base.prev_z]), p.living.body_yaw as f64, None),
+                };
+                let body = Body::new(&Start { rig: &phys::PLAYER, feet, yaw_deg: yaw, vel, seed: seed(nid, now), pose, boxed: false });
                 let mut rd = Ragdoll::new(body, eid, world.dimension, Kind::Player { get_up: false, dead: false });
                 rd.last_set = feet;
                 world.ragdoll_limp.insert(eid);
@@ -367,8 +405,12 @@ impl Net {
                 (p.base.velocity_x, p.base.velocity_y, p.base.velocity_z) = (0.0, 0.0, 0.0);
             }
             if !dead {
-                // vanilla's fall damage from the torso's fall (`Entity.checkFallDamage`)
-                w.player_check_fall(p, out.dy, out.supported);
+                // vanilla's fall damage from the torso's fall (`Entity.checkFallDamage`): due on every hard stop (whichever part met the block
+                // first, a bounce or a tumble down a slope included) and on a slow rest, not only when the torso and legs rest on a block
+                if out.fall_eq > 0.0 {
+                    p.base.fall_distance = p.base.fall_distance.max(out.fall_eq as f32);
+                }
+                w.player_check_fall(p, out.dy, out.land);
                 if impact > 0.0 {
                     // the modern "flew into a wall": (speed lost * 10 - 3)
                     let d = (impact * 10.0 - 3.0) as f32;
@@ -381,6 +423,8 @@ impl Net {
         if let Some(i) = world.player_ids.iter().position(|&e| e == eid) {
             world.players[i] = (feet[0], feet[1], feet[2]);
         }
+        let at = rd.body.torso();
+        Self::ragdoll_impact_sound(world, rd, out.hit, at);
         self.drain_entity_events(world);
         self.player_manager_move(world, eid);
         if !dead && self.ticks % 10 == 0 && out.supported {
@@ -395,6 +439,20 @@ impl Net {
             return false;
         }
         true
+    }
+
+    /// A subtle sound for a part that hit a block: the block's step sound, quiet, louder with the speed, at most once per [`SOUND_GAP`] ticks.
+    fn ragdoll_impact_sound(world: &mut World, rd: &mut Ragdoll, hit: Option<phys::Hit>, at: [f64; 3]) {
+        rd.sound_gap = (rd.sound_gap - 1).max(0);
+        let Some(h) = hit.filter(|h| rd.sound_gap == 0 && h.speed >= SOUND_MIN_SPEED) else { return };
+        let id = world.get_block(h.block[0], h.block[1], h.block[2]);
+        if id <= 0 {
+            return;
+        }
+        let s = mc_core::bp_ext::bed::sounds_of(world.backports, id);
+        let volume = (s.volume * (0.1 + h.speed as f32 * 0.35)).min(SOUND_MAX_VOLUME);
+        rd.sound_gap = SOUND_GAP;
+        world.entity_notify(mc_core::world::EntityEvent::Sound { name: s.step_sound, x: at[0], y: at[1], z: at[2], volume, pitch: s.pitch * 0.8, except: None });
     }
 
     /// The point just above `feet` (the player's feet at the body's lowest point) is inside a block's collision box.
@@ -412,6 +470,8 @@ impl Net {
         }
         Self::ragdoll_pushes(world, rd);
         let out = rd.body.tick(&mut WorldEnv(world));
+        let at = rd.body.torso();
+        Self::ragdoll_impact_sound(world, rd, out.hit, at);
         let broken = out.broken || !rd.body.feet().iter().all(|c| c.is_finite()) || rd.body.torso()[1] < VOID_FREEZE;
         let feet = if broken { rd.last_set } else { rd.body.feet() };
         rd.last_set = feet;
@@ -450,11 +510,14 @@ impl Net {
         let yaw = m.living.body_yaw as f64;
         let s = seed(nid, self.ticks);
         let body = if humanoid(&m.living.loot) {
-            Body::new(&Start { rig: &phys::PLAYER, feet, yaw_deg: yaw, vel, seed: s, boxed: false })
+            // (the mob dies mid-stride: its limbs start in the walk the model shows)
+            let l = &m.living;
+            let pose = Some(biped_angles(l.walk_animation_progress, l.walk_animation_speed, l.head_yaw - l.body_yaw, l.pitch, matches!(l.loot, Loot::Zombie | Loot::Pigman)));
+            Body::new(&Start { rig: &phys::PLAYER, feet, yaw_deg: yaw, vel, seed: s, pose, boxed: false })
         } else {
             let (w, h) = (m.base.width as f64 * 0.5, m.base.height as f64 * 0.5);
             let rig = [phys::PartSpec { min: [-w, -h, -w], max: [w, h, w], pivot: [0.0; 3], mass: 5.0, parent: None, limits: [[0.0; 2]; 3] }];
-            Body::new(&Start { rig: &rig, feet, yaw_deg: yaw, vel, seed: s, boxed: true })
+            Body::new(&Start { rig: &rig, feet, yaw_deg: yaw, vel, seed: s, pose: None, boxed: true })
         };
         self.ragdolls.insert(nid, Ragdoll::new(body, eid, world.dimension, Kind::Corpse { age: 0, rested: 0 }));
     }

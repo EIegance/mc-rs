@@ -1667,8 +1667,24 @@ def scenario_lanscreen(run):
         run.check(any(v.startswith("4*3@") for v in steady(db["w0"]).values()), f"lanscreen: the joiner is an operator (its /give gave 3 cobblestone: {steady(db['w0'])})")
 
 
+def scenario_ragdoll_walk(run):
+    """PT22-R1 (ragdoll): walking, then the ragdoll key: the body falls over mid-stride carrying the walk (it used to stand straight and fall
+    back). Shots of the F5 view behind the body right after the key and a few ticks later."""
+    name = "McRag"
+    shots = [(run.work / f"ragdoll-walk-{n}.png").as_posix() for n in range(7)]
+    steps = [*arrive(), "look:-90,0", "keys:f,70", "wait:24", "ragdoll"]
+    for n, w in enumerate([1, 2, 3, 3, 5, 8, 14]):
+        steps += [f"wait:{w}", f"shot:{shots[n]}"]
+    steps += ["wait:5", "quit"]
+    a = run.spawn(name, "|".join(steps), "rag.log")
+    run.check(wait_login(run, name), f"{name}: the client is in")
+    text = run.finish(a, timeout=240)
+    run.check("[ragdoll] body of entity" in text and "own" in text, "ragdoll_walk: the own body started")
+    run.check(all(Path(x).exists() for x in shots), "ragdoll_walk: the shots were saved")
+
+
 SCENARIOS = {"drop": scenario_drop, "dropcreative": scenario_dropcreative, "xp": scenario_xp, "pick": scenario_pick, "horseride": scenario_horseride, "trade": scenario_trade, "horse": scenario_horse, "creative": scenario_creative, "creativeinv": scenario_creativeinv, "playerlist": scenario_playerlist, "sounds": scenario_sounds, "download": scenario_download, "menus": scenario_menus, "modes": scenario_modes, "throws": scenario_throws, "tables": scenario_tables, "more": scenario_more, "entities": scenario_entities, "riding": scenario_riding,
-             "ridequit": scenario_ridequit, "pvp": scenario_pvp, "pvpcrit": scenario_pvpcrit, "critcow": scenario_critcow, "remote_cart": scenario_remote_cart, "remote_high": scenario_remote_high, "remote_boat": scenario_remote_boat, "remote_ents": scenario_remote_ents, "remote_dragon": scenario_remote_dragon, "remote_dispense": scenario_remote_dispense, "remote_piston": scenario_remote_piston, "remote_fall": scenario_remote_fall, "remote_end": scenario_remote_end, "remote_mobs": scenario_remote_mobs, "remote_endcreative": scenario_remote_endcreative, "pause": scenario_pause, "lanscreen": scenario_lanscreen}
+             "ridequit": scenario_ridequit, "pvp": scenario_pvp, "pvpcrit": scenario_pvpcrit, "critcow": scenario_critcow, "remote_cart": scenario_remote_cart, "remote_high": scenario_remote_high, "remote_boat": scenario_remote_boat, "remote_ents": scenario_remote_ents, "remote_dragon": scenario_remote_dragon, "remote_dispense": scenario_remote_dispense, "remote_piston": scenario_remote_piston, "remote_fall": scenario_remote_fall, "remote_end": scenario_remote_end, "remote_mobs": scenario_remote_mobs, "remote_endcreative": scenario_remote_endcreative, "pause": scenario_pause, "lanscreen": scenario_lanscreen, "ragdoll_walk": scenario_ragdoll_walk}
 ORIGINAL_ONLY = set()
 INTEGRATED_ONLY = {"pause"}
 LAN_ONLY = {"lanscreen"}
