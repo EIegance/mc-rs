@@ -40,6 +40,14 @@ Env: `MC_GFX_HDR`, `MC_GFX_HDR_PAPER_WHITE`, `MC_GFX_HDR_MAX_NITS`.
 
 GPU cost: one full-screen pass (a texel load and ~40 ALU) per frame, only with HDR on.
 
+## Checks done (2026-11-25, alpha)
+
+- Unit tests: `render-vk/src/hdr.rs` (PQ points, sRGB EOTF, highlight curve and roll-off, hue, encodings, surface format choice, push block,
+  half floats / readback, metadata), `client/src/hdr.rs` (option parsing, file entries).
+- PC (RTX 4060 Ti, `tools/scripts/hdr_shots.py`, scene `shine_dark`): HDR off, offscreen vs window: 0 % of the pixels differ. HDR on: the log says
+  `[render-vk] HDR output: HDR10 (PQ) (A2B10G10R10_UNORM_PACK32), the frame is RGBA16F`; its screenshot (the 8-bit clamp of the frame) looks the
+  same, 7.5 % of the pixels differ by rounding (RGBA16F blending) and the lifted texels. Not seen on an HDR screen yet: the user's checklist below.
+
 ## Alpha limits (known)
 
 - Auto Max Brightness = 1000 nits (no DXGI peak query yet; set the slider to your display's peak).

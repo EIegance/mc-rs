@@ -627,7 +627,7 @@ fn the_unbuilt_shine_rows_are_in_no_list_but_still_parse() {
         assert!(s.accepts("on") && s.accepts("off"), "{key} no longer parses");
         assert!(!launcher_page_settings(PageId::Shine).any(|r| r.key == key) && !ui_page_settings(UiPage::Graphics).iter().any(|r| r.key == key), "{key}");
     }
-    assert!(page_settings(PageId::Shine).map(|s| s.key).eq(["shine_emissive", "shine_glow"]));
+    assert!(page_settings(PageId::Shine).map(|s| s.key).eq(["shine_emissive", "shine_glow", "hdr", "hdr_paper_white", "hdr_max_nits"]));
 }
 
 #[test]

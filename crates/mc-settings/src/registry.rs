@@ -1003,7 +1003,7 @@ pub static SETTINGS: &[Setting] = &[
     tog("hdr", Shine, "HDR", "off", Restart)
         .vk()
         .env(&["MC_GFX_HDR"])
-        .hint("The sun, lava, glowstone, torches and lightning shine brighter on an HDR display (turn HDR on in Windows); applies on restart.")
+        .hint("The sun, lava, glowstone and torches shine brighter on an HDR display (HDR on in Windows); applies on restart.")
         .at(U::Graphics, "Shine").cost(C::LowCost),
     slider("hdr_paper_white", Shine, "Paper White", 80, 400, 10, " nits", "200", Live)
         .vk()
