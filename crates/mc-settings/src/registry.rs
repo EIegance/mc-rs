@@ -155,6 +155,7 @@ const FOG_CULLS: &[(&str, &str)] = &[("off", "Off"), ("exact", "Exact"), ("on", 
 const RENDERERS: &[(&str, &str)] = &[("gl", "OpenGL"), ("vulkan", "Vulkan")];
 const SOLID_SPLITS: &[(&str, &str)] = &[("auto", "Auto"), ("on", "On"), ("off", "Off")];
 const TIERS: &[(&str, &str)] = &[("auto", "Auto"), ("baseline", "Baseline"), ("modern", "Modern")];
+const HDR_GAMMAS: &[(&str, &str)] = &[("2.2", "2.2"), ("srgb", "sRGB")];
 const CHUNK_AUDITS: &[(&str, &str)] = &[("off", "Off"), ("light", "Light"), ("full", "Full")];
 const PATHS: &[(&str, &str)] = &[("native", "Native"), ("emulated", "Emulated")];
 const FILL_ORDERS: &[(&str, &str)] = &[("vanilla", "Vanilla"), ("fast", "Fastest")];
@@ -1016,6 +1017,19 @@ pub static SETTINGS: &[Setting] = &[
         .needs("hdr")
         .env(&["MC_GFX_HDR_MAX_NITS"])
         .hint("How bright the sun and the lights get in HDR, best your display's peak brightness (Auto is 1000 nits).")
+        .at(U::Graphics, "Shine").cost(C::NoCost),
+    choice("hdr_gamma", Shine, "SDR Gamma", HDR_GAMMAS, "2.2", Live)
+        .vk()
+        .needs("hdr")
+        .env(&["MC_GFX_HDR_GAMMA"])
+        .hint("How the normal picture is turned into HDR: 2.2 is what an SDR monitor shows (deeper shadows), sRGB lifts the shadows.")
+        .at(U::Graphics, "Shine").cost(C::NoCost),
+    // (the HDR calibration screen: the max brightness test, a paper white reference and a shadow test; its sliders are the rows above)
+    Setting::new("hdr_calibrate", Shine, "Calibrate HDR...", Control::Editor("hdr_calibrate"), Fixed(""), Live)
+        .absent()
+        .vk()
+        .needs("hdr")
+        .hint("Three test screens to set Max Brightness, Paper White and the shadows for your display (HDR must be on).")
         .at(U::Graphics, "Shine").cost(C::NoCost),
     // ---- Quality of Life ----
     tog("ctrl_sprint", QualityOfLife, "Ctrl to Sprint", "off", Live)

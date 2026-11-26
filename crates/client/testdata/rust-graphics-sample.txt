@@ -112,6 +112,7 @@ shine_bloom=on
 hdr=on
 hdr_paper_white=250
 hdr_max_nits=1400
+hdr_gamma=srgb
 fog_mode=curve
 fog_start=0.2
 fog_curve=0:0.1,0.3:0.2,0.6:0.5,1:1

@@ -205,6 +205,7 @@ pub fn editor(name: &str) -> Box<dyn Screen> {
         "inv_sort" => Box::new(crate::inv_sort_screen::InvSortScreen::new()),
         "voice" => Box::new(crate::voice::screen::VoiceScreen::new()),
         "gpu_bench" => Box::new(crate::gpu_bench_screen::GpuBenchScreen::new()),
+        "hdr_calibrate" => Box::new(crate::hdr_screen::HdrCalibrationScreen::new()),
         "villagers" => Box::new(crate::villager_screen::VillagerScreen::new()),
         other => panic!("the editor {other:?} is not ported"),
     }

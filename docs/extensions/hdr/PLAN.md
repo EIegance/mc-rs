@@ -12,7 +12,23 @@ end portal are really bright; everything else looks like today. A Max Brightness
 | `hdr_paper_white` | slider "Paper White" 80-400 nits, step 10 | 200 | live |
 | `hdr_max_nits` | slider "Max Brightness" 400-4000 nits, step 100, low notch "Auto" (0) | Auto = the display's peak when known, else 1000 | live |
 
-Env: `MC_GFX_HDR`, `MC_GFX_HDR_PAPER_WHITE`, `MC_GFX_HDR_MAX_NITS`.
+| `hdr_gamma` | choice "SDR Gamma" 2.2 / sRGB (PT22-HDR) | 2.2 | live |
+| `hdr_calibrate` | editor row "Calibrate HDR..." (PT22-HDR) | - | opens the calibration screen |
+
+Env: `MC_GFX_HDR`, `MC_GFX_HDR_PAPER_WHITE`, `MC_GFX_HDR_MAX_NITS`, `MC_GFX_HDR_GAMMA`.
+
+## PT22-HDR checklist (0.7.22 note: washed out, no contrast; wanted a calibration screen)
+
+- [x] Base mapping reviewed: PQ, BT.709 -> 2020, scRGB scale, paper white in linear: correct. Cause of the flat look: the SDR range was decoded with the
+  piecewise sRGB curve (shadows 1.4-5x lighter than on a gamma 2.2 monitor); now `hdr_gamma` 2.2 by default, sRGB selectable. SDR range never rolled off.
+- [x] Unit tests: 2.2 / sRGB decode points, every 8-bit code at 80 / 200 / 400 nits equals paper white x (v/255)^2.2 through PQ and scRGB, primaries, push block.
+- [x] Calibration screen (`client/src/hdr_screen.rs`): 1 Max Brightness (disc vanishes at the clip point, drawn by the pass in absolute nits), 2 Paper White
+  (white panel + sample colours + ramp), 3 Shadows (near-black squares); SDR Gamma button on pages 2 and 3. See `docs/decisions/pending/pt22-hdr.md`.
+- [ ] On an HDR screen (user): calibration steps below.
+
+Calibration steps: Options > Graphics > Shine > HDR on, restart, then Calibrate HDR...: (1) raise Max Brightness until the disc disappears, back off until it
+just shows; (2) set Paper White so the white panel looks like paper in the room, compare the colours with the SDR game, try SDR Gamma 2.2 / sRGB;
+(3) with the right gamma the first dark squares are invisible and most others show; Done.
 
 ## Pipeline
 

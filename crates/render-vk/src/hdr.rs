@@ -70,17 +70,58 @@ pub const DEFAULT_PAPER_WHITE: f32 = 200.0;
 /// The roll-off starts at this share of the max brightness.
 pub const KNEE: f32 = 0.75;
 
-/// The two sliders, in nits.
+/// The two sliders, in nits, the SDR decode and the calibration screen's test pattern.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HdrParams {
     pub paper_white: f32,
     pub max_nits: f32,
+    /// `hdr_gamma`: the SDR picture is decoded with the pure 2.2 power (what an SDR monitor shows; true, the default) or the piecewise sRGB curve (false).
+    pub gamma22: bool,
+    /// The calibration screen's max-brightness pattern (see [`Calibration`]); `None` outside it.
+    pub calib: Option<Calibration>,
 }
 
 impl Default for HdrParams {
     fn default() -> Self {
-        HdrParams { paper_white: DEFAULT_PAPER_WHITE, max_nits: AUTO_MAX_NITS }
+        HdrParams { paper_white: DEFAULT_PAPER_WHITE, max_nits: AUTO_MAX_NITS, gamma22: true, calib: None }
     }
+}
+
+/// The calibration screen's max-brightness test (modelled on the clip-point test of the Windows "HDR Calibration" tool, written anew): a field far brighter
+/// than any display (`CALIB_FIELD_NITS`, which the display clips to its peak) with a disc at the test luminance `nits`. While the display can show `nits`
+/// the disc is darker than the field and stands out; at the display's clip point the disc and the field are the same and the disc disappears. The pass
+/// draws it over the frame inside `rect` (window pixels x0, y0, x1, y1, origin top left), bypassing paper white and the roll-off.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Calibration {
+    pub rect: [f32; 4],
+    pub nits: f32,
+}
+
+/// The luminance of the calibration field around the disc (PQ 1.0).
+pub const CALIB_FIELD_NITS: f32 = 10_000.0;
+/// The disc's radius as a share of the shorter side of the rect.
+pub const CALIB_DISC: f32 = 0.34;
+
+static CALIBRATION: std::sync::Mutex<Option<Calibration>> = std::sync::Mutex::new(None);
+
+/// The calibration screen sets the pattern it wants drawn (every frame it is open) and clears it when it closes.
+pub fn set_calibration(c: Option<Calibration>) {
+    *CALIBRATION.lock().unwrap_or_else(|e| e.into_inner()) = c;
+}
+
+/// The pattern the next frame draws.
+pub fn calibration() -> Option<Calibration> {
+    *CALIBRATION.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The luminance the pattern gives the pixel centre (`x`, `y`): `None` outside the rect (the frame shows), the field or the disc inside it.
+pub fn calibration_nits(c: &Calibration, x: f32, y: f32) -> Option<f32> {
+    let [x0, y0, x1, y1] = c.rect;
+    if x < x0 || x >= x1 || y < y0 || y >= y1 {
+        return None;
+    }
+    let (cx, cy, r) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5, CALIB_DISC * (x1 - x0).min(y1 - y0));
+    Some(if (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r { c.nits } else { CALIB_FIELD_NITS })
 }
 
 impl HdrParams {
@@ -88,7 +129,8 @@ impl HdrParams {
     pub fn sane(self) -> HdrParams {
         let pw = if self.paper_white.is_finite() { self.paper_white.clamp(10.0, 10_000.0) } else { DEFAULT_PAPER_WHITE };
         let mx = if self.max_nits.is_finite() && self.max_nits > 0.0 { self.max_nits.clamp(pw, 10_000.0) } else { AUTO_MAX_NITS.max(pw) };
-        HdrParams { paper_white: pw, max_nits: mx }
+        let calib = self.calib.filter(|c| c.nits.is_finite() && c.nits > 0.0 && c.rect.iter().all(|v| v.is_finite()));
+        HdrParams { paper_white: pw, max_nits: mx, gamma22: self.gamma22, calib }
     }
 }
 
@@ -98,6 +140,21 @@ pub fn srgb_eotf(c: f32) -> f32 {
         c / 12.92
     } else {
         ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// The pure power-2.2 decode: what an SDR monitor (gamma 2.2) shows for the encoded value, encoded 0..1 to linear 0..1. Darker shadows than
+/// [`srgb_eotf`] (code 32 of 255 comes out 1.4 times lighter with the sRGB curve, code 8 five times): the whole difference between a punchy and a washed-out look.
+pub fn gamma22_eotf(c: f32) -> f32 {
+    c.max(0.0).powf(2.2)
+}
+
+/// The decode of the frame's SDR range for the chosen curve.
+pub fn eotf(c: f32, gamma22: bool) -> f32 {
+    if gamma22 {
+        gamma22_eotf(c)
+    } else {
+        srgb_eotf(c)
     }
 }
 
@@ -130,13 +187,13 @@ pub fn to_nits(c: [f32; 3], p: HdrParams) -> [f32; 3] {
     let p = p.sane();
     let c = c.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 });
     let m = c[0].max(c[1]).max(c[2]);
-    let mut n = if m <= 1.0 {
-        c.map(|v| srgb_eotf(v) * p.paper_white)
-    } else {
-        let ratio = (p.max_nits / p.paper_white).max(1.0);
-        let boost = 1.0 + (m - 1.0) * (ratio - 1.0);
-        c.map(|v| srgb_eotf(v / m) * p.paper_white * boost)
-    };
+    if m <= 1.0 {
+        // (the SDR picture: never rolled off, paper white is at most the max brightness)
+        return c.map(|v| eotf(v, p.gamma22) * p.paper_white);
+    }
+    let ratio = (p.max_nits / p.paper_white).max(1.0);
+    let boost = 1.0 + (m - 1.0) * (ratio - 1.0);
+    let mut n = c.map(|v| eotf(v / m, p.gamma22) * p.paper_white * boost);
     let mx = n[0].max(n[1]).max(n[2]);
     if mx > KNEE * p.max_nits {
         let s = rolloff(mx, p.max_nits) / mx;
@@ -161,14 +218,24 @@ pub fn encode(c: [f32; 3], out: Output, p: HdrParams) -> [f32; 3] {
     }
 }
 
-/// The push-constant block of `hdr.wgsl`: mode, paper white, max nits, knee (16 bytes).
-pub fn push_bytes(out: Output, p: HdrParams) -> [u8; 16] {
+/// The size of the push-constant block of `hdr.wgsl`.
+pub const PUSH_SIZE: usize = 36;
+
+/// The push-constant block of `hdr.wgsl`: mode (bits 0-7 the output, bit 8 the 2.2 decode), paper white, max nits, knee, the calibration rect
+/// (x0, y0, x1, y1) and the disc's nits (0 = no calibration pattern): 36 bytes.
+pub fn push_bytes(out: Output, p: HdrParams) -> [u8; PUSH_SIZE] {
     let p = p.sane();
-    let mut b = [0u8; 16];
-    b[0..4].copy_from_slice(&out.code().to_le_bytes());
+    let mut b = [0u8; PUSH_SIZE];
+    b[0..4].copy_from_slice(&(out.code() | if p.gamma22 { 0x100 } else { 0 }).to_le_bytes());
     b[4..8].copy_from_slice(&p.paper_white.to_le_bytes());
     b[8..12].copy_from_slice(&p.max_nits.to_le_bytes());
     b[12..16].copy_from_slice(&KNEE.to_le_bytes());
+    if let Some(c) = p.calib {
+        for (i, v) in c.rect.iter().enumerate() {
+            b[16 + 4 * i..20 + 4 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        b[32..36].copy_from_slice(&c.nits.to_le_bytes());
+    }
     b
 }
 
@@ -261,7 +328,7 @@ impl HdrPass {
         me.set_layout = unsafe { d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None) }
             .ctx("vkCreateDescriptorSetLayout")?;
         let layouts = [me.set_layout];
-        let ranges = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::FRAGMENT).offset(0).size(16)];
+        let ranges = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::FRAGMENT).offset(0).size(PUSH_SIZE as u32)];
         me.layout = unsafe { d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&layouts).push_constant_ranges(&ranges), None) }
             .ctx("vkCreatePipelineLayout")?;
         let sizes = [vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(MAX_SLOTS as u32)];
@@ -427,19 +494,19 @@ mod tests {
 
     #[test]
     fn the_sdr_range_is_paper_white_times_the_eotf_and_white_is_paper_white() {
-        let p = HdrParams { paper_white: 200.0, max_nits: 1000.0 };
+        let p = HdrParams { paper_white: 200.0, max_nits: 1000.0, gamma22: false, calib: None };
         let w = to_nits([1.0, 1.0, 1.0], p);
         assert!(w.iter().all(|v| close(*v, 200.0, 1e-3)), "{w:?}");
         let g = to_nits([0.5, 0.25, 0.0], p);
         assert!(close(g[0], srgb_eotf(0.5) * 200.0, 1e-3) && close(g[1], srgb_eotf(0.25) * 200.0, 1e-3) && g[2] == 0.0, "{g:?}");
         // a paper white above the knee of a low max still never passes the max
-        let q = HdrParams { paper_white: 400.0, max_nits: 400.0 };
+        let q = HdrParams { paper_white: 400.0, max_nits: 400.0, gamma22: false, calib: None };
         assert!(to_nits([1.0; 3], q).iter().all(|v| *v <= 400.0));
     }
 
     #[test]
     fn highlights_rise_to_the_max_brightness_and_never_pass_it() {
-        let p = HdrParams { paper_white: 200.0, max_nits: 1000.0 };
+        let p = HdrParams { paper_white: 200.0, max_nits: 1000.0, gamma22: false, calib: None };
         let at = |m: f32| to_nits([m, m, m], p)[0];
         // continuous at 1, rising, close to the max at 2, never above it
         assert!(close(at(1.0), 200.0, 1e-3) && close(at(1.0001), 200.0, 0.5));
@@ -453,14 +520,14 @@ mod tests {
         assert!(at(2.0) > 850.0, "{}", at(2.0));
         assert!(at(100.0) <= 1000.0 && at(100.0) > 999.0);
         // the max slider moves the highlights only
-        let lo = HdrParams { paper_white: 200.0, max_nits: 400.0 };
+        let lo = HdrParams { paper_white: 200.0, max_nits: 400.0, gamma22: false, calib: None };
         assert!(to_nits([2.0; 3], lo)[0] < at(2.0));
         assert!(close(to_nits([0.7; 3], lo)[0], at(0.7), 1e-3));
     }
 
     #[test]
     fn a_highlight_keeps_its_hue() {
-        let p = HdrParams { paper_white: 200.0, max_nits: 1000.0 };
+        let p = HdrParams { paper_white: 200.0, max_nits: 1000.0, gamma22: false, calib: None };
         // lava-orange twice over: the channel ratios are those of the colour at its SDR brightness
         let n = to_nits([2.0, 0.8, 0.0], p);
         let base = to_nits([1.0, 0.4, 0.0], p);
@@ -471,17 +538,17 @@ mod tests {
 
     #[test]
     fn bad_values_do_not_poison_the_picture() {
-        let p = HdrParams { paper_white: f32::NAN, max_nits: 0.0 }.sane();
-        assert_eq!(p, HdrParams { paper_white: DEFAULT_PAPER_WHITE, max_nits: AUTO_MAX_NITS });
+        let p = HdrParams { paper_white: f32::NAN, max_nits: 0.0, gamma22: false, calib: None }.sane();
+        assert_eq!(p, HdrParams { paper_white: DEFAULT_PAPER_WHITE, max_nits: AUTO_MAX_NITS, gamma22: false, calib: None });
         let n = to_nits([f32::NAN, -1.0, f32::INFINITY], HdrParams::default());
         assert_eq!(n, [0.0, 0.0, 0.0]);
         // max below paper white: max = paper white
-        assert_eq!(HdrParams { paper_white: 300.0, max_nits: 100.0 }.sane().max_nits, 300.0);
+        assert_eq!(HdrParams { paper_white: 300.0, max_nits: 100.0, gamma22: false, calib: None }.sane().max_nits, 300.0);
     }
 
     #[test]
     fn the_encodings() {
-        let p = HdrParams::default();
+        let p = HdrParams { gamma22: false, ..HdrParams::default() };
         assert_eq!(encode([1.5, 0.5, -0.2], Output::Sdr, p), [1.0, 0.5, 0.0]);
         // scRGB: white = paper white / 80
         let s = encode([1.0; 3], Output::ScRgb, p);
@@ -514,11 +581,17 @@ mod tests {
     }
 
     #[test]
-    fn the_push_block_is_mode_paper_white_max_knee() {
-        let b = push_bytes(Output::Hdr10, HdrParams { paper_white: 250.0, max_nits: 1500.0 });
+    fn the_push_block_is_mode_paper_white_max_knee_and_the_pattern() {
+        let b = push_bytes(Output::Hdr10, HdrParams { paper_white: 250.0, max_nits: 1500.0, gamma22: false, calib: None });
         assert_eq!(u32::from_le_bytes(b[0..4].try_into().unwrap()), 1);
         let f = |i: usize| f32::from_le_bytes(b[i..i + 4].try_into().unwrap());
         assert_eq!([f(4), f(8), f(12)], [250.0, 1500.0, KNEE]);
+        assert_eq!([f(16), f(20), f(24), f(28), f(32)], [0.0; 5], "no pattern");
+        let g = push_bytes(Output::ScRgb, HdrParams { gamma22: true, calib: Some(Calibration { rect: [10.0, 20.0, 110.0, 220.0], nits: 600.0 }), ..HdrParams::default() });
+        assert_eq!(u32::from_le_bytes(g[0..4].try_into().unwrap()), 2 | 0x100);
+        let h = |i: usize| f32::from_le_bytes(g[i..i + 4].try_into().unwrap());
+        assert_eq!([h(16), h(20), h(24), h(28), h(32)], [10.0, 20.0, 110.0, 220.0, 600.0]);
+        assert_eq!(g.len(), PUSH_SIZE);
         assert_eq!(Output::Sdr.code(), 0);
         assert_eq!(Output::ScRgb.code(), 2);
     }
@@ -540,9 +613,85 @@ mod tests {
 
     #[test]
     fn the_metadata_names_the_container_and_the_sliders() {
-        let m = metadata(Output::Hdr10, HdrParams { paper_white: 200.0, max_nits: 1400.0 });
+        let m = metadata(Output::Hdr10, HdrParams { paper_white: 200.0, max_nits: 1400.0, gamma22: false, calib: None });
         assert_eq!((m.max_luminance, m.max_content_light_level, m.max_frame_average_light_level), (1400.0, 1400.0, 200.0));
         assert_eq!((m.display_primary_red.x, m.white_point.x), (0.708, 0.3127));
         assert_eq!(metadata(Output::ScRgb, HdrParams::default()).display_primary_red.x, 0.64);
+    }
+
+    #[test]
+    fn gamma22_is_the_pure_power_and_darker_in_the_shadows() {
+        assert_eq!(gamma22_eotf(0.0), 0.0);
+        assert!(close(gamma22_eotf(1.0), 1.0, 1e-6));
+        assert!(close(gamma22_eotf(0.5), 0.217_64, 1e-4), "{}", gamma22_eotf(0.5));
+        let r32 = srgb_eotf(32.0 / 255.0) / gamma22_eotf(32.0 / 255.0);
+        let r8 = srgb_eotf(8.0 / 255.0) / gamma22_eotf(8.0 / 255.0);
+        assert!(close(r32, 1.39, 0.1) && close(r8, 4.95, 0.3), "{r32} {r8}");
+        // mid grey is within 5 % either way
+        assert!(close(srgb_eotf(0.6) / gamma22_eotf(0.6), 1.0, 0.05));
+        assert_eq!(eotf(0.25, true), gamma22_eotf(0.25));
+        assert_eq!(eotf(0.25, false), srgb_eotf(0.25));
+        // through the whole mapping: 2.2 gives the dark texel fewer nits, white is still paper white
+        let (a, b) = (HdrParams { gamma22: true, ..HdrParams::default() }, HdrParams { gamma22: false, ..HdrParams::default() });
+        assert!(to_nits([0.1; 3], a)[0] < to_nits([0.1; 3], b)[0]);
+        assert!(close(to_nits([1.0; 3], a)[0], 200.0, 1e-3) && close(to_nits([1.0; 3], b)[0], 200.0, 1e-3));
+        assert!(HdrParams::default().gamma22);
+    }
+
+    #[test]
+    fn the_sdr_range_matches_an_sdr_monitor_at_the_chosen_paper_white() {
+        // the reference: a monitor with gamma 2.2 whose white is `pw` nits shows code v as pw x (v/255)^2.2; HDR10 must give the same nits for every code
+        for pw in [80.0f32, 200.0, 400.0] {
+            let p = HdrParams { paper_white: pw, max_nits: 1000.0, gamma22: true, calib: None };
+            for code in 0..=255u32 {
+                let v = code as f32 / 255.0;
+                let n = to_nits([v; 3], p)[0];
+                assert!(close(n, pw * (v as f64).powf(2.2) as f32, 1e-3 * pw), "pw {pw} code {code}");
+                // and the HDR10 signal of a grey is PQ of those nits on all three channels (709 -> 2020 keeps grey: no change of saturation)
+                let e = encode([v; 3], Output::Hdr10, p);
+                assert!(e.iter().all(|x| close(*x, pq_oetf(n), 2e-4)), "pw {pw} code {code} {e:?}");
+            }
+        }
+        // a colour keeps its chromaticity: 709 red lands on the BT.2020 coordinates of the matrix's first column
+        let p = HdrParams { gamma22: true, ..HdrParams::default() };
+        let red = encode([1.0, 0.0, 0.0], Output::Hdr10, p);
+        assert!(close(red[0], pq_oetf(0.627_404 * 200.0), 1e-4) && close(red[1], pq_oetf(0.069_097 * 200.0), 1e-4) && close(red[2], pq_oetf(0.016_392 * 200.0), 1e-4), "{red:?}");
+        // scRGB: linear 709, 1.0 = 80 nits
+        let sc = encode([1.0, 0.0, 0.0], Output::ScRgb, p);
+        assert!(close(sc[0], 2.5, 1e-4) && sc[1] == 0.0 && sc[2] == 0.0);
+    }
+
+    #[test]
+    fn the_sdr_range_is_never_rolled_off_even_with_paper_white_at_the_max() {
+        let p = HdrParams { paper_white: 400.0, max_nits: 400.0, gamma22: true, calib: None };
+        assert!(close(to_nits([1.0; 3], p)[0], 400.0, 1e-3));
+        assert!(close(to_nits([0.9; 3], p)[0], 400.0 * 0.9f32.powf(2.2), 1e-2));
+    }
+
+    #[test]
+    fn the_calibration_pattern_is_a_disc_at_the_test_level_in_a_bright_field() {
+        let c = Calibration { rect: [100.0, 50.0, 300.0, 250.0], nits: 700.0 };
+        assert_eq!(calibration_nits(&c, 99.5, 100.0), None);
+        assert_eq!(calibration_nits(&c, 150.0, 250.0), None);
+        assert_eq!(calibration_nits(&c, 150.0, 60.0), Some(CALIB_FIELD_NITS), "the corner is field");
+        assert_eq!(calibration_nits(&c, 200.0, 150.0), Some(700.0), "the centre is the disc");
+        // the disc's edge: radius 0.34 of the shorter side (200) = 68
+        assert_eq!(calibration_nits(&c, 200.0 + 67.0, 150.0), Some(700.0));
+        assert_eq!(calibration_nits(&c, 200.0 + 69.0, 150.0), Some(CALIB_FIELD_NITS));
+        // a display with peak P clips both: below P the disc stands out, from P on it is gone
+        let peak = 600.0f32;
+        let seen = |n: f32| n.min(peak);
+        assert!(seen(CALIB_FIELD_NITS) - seen(500.0) > 0.0);
+        assert_eq!(seen(CALIB_FIELD_NITS), seen(700.0));
+    }
+
+    #[test]
+    fn a_bad_calibration_is_dropped_by_sane() {
+        let bad = HdrParams { calib: Some(Calibration { rect: [0.0, 0.0, f32::NAN, 1.0], nits: 500.0 }), ..HdrParams::default() };
+        assert_eq!(bad.sane().calib, None);
+        let zero = HdrParams { calib: Some(Calibration { rect: [0.0, 0.0, 10.0, 10.0], nits: 0.0 }), ..HdrParams::default() };
+        assert_eq!(zero.sane().calib, None);
+        let ok = HdrParams { calib: Some(Calibration { rect: [0.0, 0.0, 10.0, 10.0], nits: 500.0 }), ..HdrParams::default() };
+        assert_eq!(ok.sane().calib, ok.calib);
     }
 }
