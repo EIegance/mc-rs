@@ -2501,8 +2501,8 @@ mod tests {
     fn a_chicken_walking_on_a_floor_stays_on_the_ground_and_keeps_its_wings_folded() {
         let mut report = Vec::new();
         for smooth in [false, true] {
-            // the server's y rounded to 1/32 lands on the floor, a step below it or above it
-            for dy in [0i8, -1, 1] {
+            // the server's y (exact on a floor, see `chicken_ground_tests` of mc-core) lands on the floor or a step above it (a step BELOW it, `dy` -1, is a box inside the floor: vanilla's physics lets it sink and flap, and the server never sends it)
+            for dy in [0i8, 1] {
                 let mut w = world();
                 w.remote_net_smooth = smooth;
                 floor(&mut w);
