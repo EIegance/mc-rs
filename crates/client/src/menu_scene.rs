@@ -151,6 +151,7 @@ pub fn build(ctx: &mut Ctx, spec: &MenuSpec) -> Box<dyn Screen> {
         "chat_options" => Box::new(o::ChatOptionsScreen::new()),
         "snooper" => Box::new(o::SnooperScreen::new()),
         "gpu_bench" => Box::new(crate::gpu_bench_screen::GpuBenchScreen::new()),
+        "hdr_calibrate" => Box::new(crate::hdr_screen::HdrCalibrationScreen::new()),
         "respacks" => Box::new(crate::resource_pack_screen::ResourcePacksScreen::new()),
         "credits" => Box::new(crate::credits::CreditsScreen::new()),
         "confirm" => Box::new(crate::screen::ConfirmScreen::new(

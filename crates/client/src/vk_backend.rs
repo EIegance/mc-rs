@@ -435,7 +435,7 @@ mod real {
     /// `hdr_paper_white` / `hdr_max_nits` (HDR) to the renderer's encoding pass and the swapchain's metadata.
     fn apply_hdr_params(r: &mut Renderer, o: crate::hdr::HdrOptions) {
         let (paper_white, max_nits) = o.nits();
-        r.set_hdr_params(render_vk::hdr::HdrParams { paper_white, max_nits });
+        r.set_hdr_params(render_vk::hdr::HdrParams { paper_white, max_nits, gamma22: o.gamma22, calib: None });
     }
 
     fn set_solid_split_of(t: &Arc<Terrain>, on: bool) {

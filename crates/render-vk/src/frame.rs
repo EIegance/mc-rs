@@ -912,7 +912,10 @@ impl Renderer {
         if self.hdr_pass.is_none() {
             self.hdr_pass = Some(crate::hdr::HdrPass::new(&d)?);
         }
-        let (extent, params, generation) = (self.extent, self.hdr_params, self.hdr_generation);
+        let (extent, mut params, generation) = (self.extent, self.hdr_params, self.hdr_generation);
+        // (the calibration screen's pattern, while it is open)
+        params.calib = crate::hdr::calibration();
+        let params = params.sane();
         let Some(pass) = self.hdr_pass.as_mut() else { return Ok(()) };
         let raw = d.raw();
         let ins = [

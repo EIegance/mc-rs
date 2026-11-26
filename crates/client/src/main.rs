@@ -139,6 +139,7 @@ mod hotkeys;
 mod chunk_fade;
 mod shine;
 mod hdr;
+mod hdr_screen;
 mod hud_cache;
 mod hud_fade;
 mod hud_scene;
