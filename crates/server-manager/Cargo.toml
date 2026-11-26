@@ -12,6 +12,8 @@ path = "src/main.rs"
 [dependencies]
 # the registry rows of the extension keys (no dependencies of its own)
 mc-settings = { version = "0.1.0", path = "../mc-settings" }
+# the non-UI server-folder logic (console, worlds, launch, profiles, props, lists, layout), shared with the Linux agent
+mc-host = { version = "0.1.0", path = "../mc-host" }
 # content packs (.mcsp): the Content tab; the pack code of the game (serde and zip only)
 mc-content = { version = "0.1.0", path = "../mc-content" }
 # SRV-UPDATE: checks a client update bundle before "Add client update..." copies it

@@ -12,19 +12,13 @@ mod art_data;
 mod build_host;
 mod builds;
 mod client_update;
-mod console;
 mod ext_groups;
 mod ext_pages;
 mod firewall;
-mod launch;
 #[cfg(test)]
 mod live_tests;
-mod layout;
-mod lists;
 mod log_view;
-mod profiles;
 mod prop_tree;
-mod props;
 mod single;
 mod ui_art;
 mod ui_builds;
@@ -33,8 +27,9 @@ mod ui_ext;
 mod ui_misc;
 mod ui_props;
 mod view;
-mod worlds;
 
+// the non-UI server-folder logic lives in mc-host; these imports keep every `crate::console::...` path
+use mc_host::{console, launch, layout, lists, profiles, props, worlds};
 use console::{Console, Level, ServerProcess};
 use eframe::egui::{self, Color32, RichText};
 use layout::Layout;
