@@ -2,7 +2,7 @@
 //!
 //! **Section table.** One 16-word entry per resident section (the GPU copy is kept by CPU-staged copies in the frame's upload command buffer, never
 //! written under a frame in flight): `[x, y, z, meta, solid_first, solid_count, water_first, water_count, f1, f2, f3, f4, f5, side, cards, 0]` with the origin in
-//! blocks (`i32`) and `meta` = level (bits 0..4) | solid arena (4..8) | water arena (8..12) | birth stamp (12..32). The quads of a layer live in the arenas
+//! blocks (`i32`) and `meta` = level (bits 0..4) | solid arena (4..8) | water arena (8..12) | stamp (12..30) | swap flags (30, 31). The quads of a layer live in the arenas
 //! of that layer; `first` is the index of the section's first quad in its arena. **LOD-G6:** the solid quads of a section are stored sorted by face (the mesher
 //! emits them that way; `upload` checks and sorts otherwise) and `f1..f5` are the offsets (from `solid_first`) where the faces 1..5 (+Y, -Z, +Z, -X, +X) start
 //! (face 0, -Y, starts at 0). **LK-6:** the plant cards (faces 6 and 7 of `mc_lod::mesh`, level 0) follow the six faces: `cards` (word 14) is where they
@@ -183,8 +183,46 @@ const _: () = assert!(CULL_UNIFORM_BYTES as u64 <= CULL_UNIFORM_STRIDE);
 pub const MARGIN: f32 = 0.25;
 /// Marks a slot the pass dropped.
 pub const NONE: u32 = u32::MAX;
-/// The birth stamp's bits and unit (seconds): 20 bits of 1/16 s, 18 hours.
-pub const BORN_BITS: u32 = 20;
+/// The stamp's bits in `meta` (12..30): the clock of the swap fade in ms, modulo 2^18 (a swap lasts under a second, so the difference of two stamps is exact).
+pub const BORN_BITS: u32 = 18;
+/// Swap crossfade (user 2026-11-25: dithering only where terrain already on screen changes): the section's entry is a GHOST, the old mesh of a key whose new mesh
+/// was just set. It stays drawn for `birth_ms` in the stand-in's role ([`ROLE_FADE`], the code of its age) and the new entry carries [`SWAP_NEW`]
+/// ([`ROLE_BIRTH`] with the same code): complementary pixel sets, so the old mesh crossfades into the new one. Bits 31 / 30 of `meta`, the stamp below them.
+pub const SWAP_GHOST: u32 = 1 << 31;
+pub const SWAP_NEW: u32 = 1 << 30;
+/// The meta word's flags, the stamp's mask.
+pub const SWAP_FLAGS: u32 = SWAP_GHOST | SWAP_NEW;
+pub const SWAP_STAMP_MASK: u32 = (1 << BORN_BITS) - 1;
+
+/// `meta` with the swap flag (`SWAP_GHOST` or `SWAP_NEW`) and the stamp (ms) of the swap set.
+pub const fn swap_mark(meta: u32, flag: u32, now_ms: u32) -> u32 {
+    (meta & !(SWAP_FLAGS | SWAP_STAMP_MASK << 12)) | flag | (now_ms & SWAP_STAMP_MASK) << 12
+}
+
+/// The birth code of a swap stamped in `meta` ([`birth_code`] of the age, modulo the stamp's range).
+pub const fn swap_code(meta: u32, fade_ms: u32, now_ms: u32) -> u32 {
+    let age = now_ms.wrapping_sub(meta >> 12) & SWAP_STAMP_MASK;
+    birth_code(fade_ms, age, 0)
+}
+
+/// The role of a section whose entry's `meta` carries a swap mark, from the role the walk gave its node (`base`; the ghost and the new entry have the same node):
+/// the ghost is the stand-in ([`ROLE_FADE`] with the swap's code, nothing once it has faded, never on the water layer), the new entry keeps the other pixels
+/// ([`ROLE_BIRTH`], its child code raised to the swap's). A node the walk draws as a fade candidate keeps its role and drops the ghost (no second partner).
+pub fn swap_role(base: Option<u32>, meta: u32, fade_ms: u32, now_ms: u32, water: bool) -> Option<u32> {
+    if meta & SWAP_FLAGS == 0 {
+        return base;
+    }
+    let code = if water { 0 } else { swap_code(meta, fade_ms, now_ms) };
+    let r = base?;
+    if meta & SWAP_GHOST != 0 {
+        return (code > 0 && r & ROLE_FADE == 0).then(|| pack_role(ROLE_FADE, 0, code));
+    }
+    if code == 0 || r & ROLE_FADE != 0 {
+        return Some(r);
+    }
+    let cc = ((r >> ROLE_CODE_C) & 15).max(code);
+    Some((r & !(15 << ROLE_CODE_C)) | ROLE_BIRTH | cc << ROLE_CODE_C)
+}
 
 /// One layer's part of an entry: the arena, the first quad, the quad count.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -197,7 +235,7 @@ pub struct Part {
 /// The entry of a section; `faces` are the offsets of the faces 1..5 inside the solid part and, last, where the plant cards start ([`face_layout`]).
 pub fn pack_entry(origin: [i64; 3], level: u8, solid: Part, water: Part, born: u32, faces: [u32; 6]) -> [u32; ENTRY_WORDS] {
     debug_assert!(level < 16 && solid.arena < 16 && water.arena < 16);
-    let meta = level as u32 | (solid.arena & 15) << 4 | (water.arena & 15) << 8 | (born & ((1 << BORN_BITS) - 1)) << 12;
+    let meta = level as u32 | (solid.arena & 15) << 4 | (water.arena & 15) << 8 | (born & SWAP_STAMP_MASK) << 12;
     let mut e = [0u32; ENTRY_WORDS];
     e[..8].copy_from_slice(&[origin[0] as i32 as u32, origin[1] as i32 as u32, origin[2] as i32 as u32, meta, solid.first, solid.count, water.first, water.count]);
     e[FACE_WORD..FACE_WORD + 5].copy_from_slice(&faces[..5]);
@@ -429,6 +467,10 @@ pub struct Selection {
     /// **Off** since the user's decision of 2026-11-25 ("never a gap"): a node with unready children draws its finest ready ancestor at any level, with the birth
     /// dither. On with `MC_LOD_HIDE_COARSE=1` (the A/B of the old look).
     pub hide_coarse: bool,
+    /// User 2026-11-25 (near stand-ins): within this many blocks of the camera (nearest point of the node, 0 = off everywhere) a node that is more than
+    /// [`NEAR_CAP_LEVELS`] levels coarser than its distance allows never stands in for children that are not ready: it draws nothing (the seal walls show a cliff, or the
+    /// quick land of the finer levels does), so no giant block sits beside the camera while the near ground loads. Used while [`Selection::hide_coarse`] is off.
+    pub near_cap_blocks: f32,
     /// LOD-FIX-D: the birth fade of a node group in ms (0 = off) and the clock (ms) the nodes' birth stamps ([`NodeSet::insert_at`]) are read against.
     pub birth_ms: u32,
     pub now_ms: u32,
@@ -461,7 +503,7 @@ impl Selection {
 
 impl Default for Selection {
     fn default() -> Selection {
-        Selection { enabled: false, quality_px: 2.0, focal_px: 771.0, top_level: 5, cover: None, max_distance: 1280.0, dither: true, band_start: DITHER_START, plan_factor: 1.0, too_coarse_focal_px: 0.0, hide_coarse: false, birth_ms: 0, now_ms: 0 }
+        Selection { enabled: false, quality_px: 2.0, focal_px: 771.0, top_level: 5, cover: None, max_distance: 1280.0, dither: true, band_start: DITHER_START, plan_factor: 1.0, too_coarse_focal_px: 0.0, hide_coarse: false, near_cap_blocks: 0.0, birth_ms: 0, now_ms: 0 }
     }
 }
 
@@ -469,6 +511,11 @@ impl Default for Selection {
 /// 2 x `REPLAN_BLOCKS` ago (the client replans every 16 blocks; one more for a late plan), so a node the player just walked into the switch distance of is still
 /// the plan's leaf. Mirrored by `COARSE_SLACK` in `lod_cull.wgsl`.
 pub const COARSE_SLACK: f32 = 32.0;
+/// Near stand-in cap ([`Selection::near_cap_blocks`]): how many levels coarser than the distance allows a stand-in may be (user 2026-11-25: "at most 1-2 levels"). Mirrored by
+/// `lod_cull.wgsl` `too_coarse`.
+pub const NEAR_CAP_LEVELS: u32 = 2;
+/// The default reach of the cap (blocks): about the first rings of the ring order.
+pub const NEAR_STANDIN_BLOCKS: f32 = 256.0;
 
 impl CullPass {
     pub fn to_bytes(&self) -> [u8; CULL_UNIFORM_BYTES] {
@@ -496,14 +543,16 @@ impl CullPass {
             put(v);
         }
         let r = self.max_distance.max(1.0);
-        for v in [r * r, r, self.card_range, 0.0] {
+        // (w: the reach of the near stand-in cap, 0 = the old rule's mode or none: `lod_cull.wgsl` `too_coarse`)
+        let near_cap = if self.select.hide_coarse { 0.0 } else { self.select.near_cap_blocks.max(0.0) };
+        for v in [r * r, r, self.card_range, near_cap] {
             put(v.to_bits());
         }
         let sel = &self.select;
         // (z: the thin dither's start, 0 = off; the water layer never dithers)
         let dither = if sel.dither && self.layer == 0 { sel.band_start } else { 0.0 };
         // (w: the quality / focal ratio the load-in `too_coarse` test judges with: the plan's zoom factor, not the frame's; negative: the rule is off, no node is hidden)
-        let hide = if sel.hide_coarse { sel.quality_px / sel.coarse_focal().max(1.0) } else { -1.0 };
+        let hide = if sel.hide_coarse || sel.near_cap_blocks > 0.0 { sel.quality_px / sel.coarse_focal().max(1.0) } else { -1.0 };
         for v in [sel.quality_px / sel.focal_px.max(1.0), sel.max_distance, dither, hide] {
             put(v.to_bits());
         }
@@ -792,10 +841,13 @@ impl CullPass {
     /// its nearest point) and itself level 3 or more (a voxel of 8 blocks or more: the levels 0 to 2 of the near range never stand in, whatever the quality).
     /// Mirrored by `lod_cull.wgsl` `too_coarse`; an accepted node, and level 0, is never hidden.
     pub fn too_coarse(&self, level: u32, nx: i32, nz: i32) -> bool {
-        // (user 2026-11-25, "never a gap": off unless `Selection::hide_coarse`; the rest of the walk then needs the children of a node to split it, so a node with
-        // unready children is drawn at any level)
-        if level == 0 || !self.select.hide_coarse {
+        if level == 0 {
             return false;
+        }
+        // (user 2026-11-25, "never a gap": the old rule is off unless `Selection::hide_coarse`; the rest of the walk then needs the children of a node to split it, so a
+        // node with unready children is drawn at any level, except within the near stand-in cap)
+        if !self.select.hide_coarse {
+            return self.near_capped(level, nx, nz);
         }
         // (the plan's own zoom factor and a slack for the plan's age: LOD cache fix H1 / M1; a node the frame accepts is accepted here too, the focal is smaller)
         let ratio = self.select.quality_px / self.select.coarse_focal().max(1.0);
@@ -809,6 +861,24 @@ impl CullPass {
             return true;
         }
         !fine(level - 1)
+    }
+
+    /// Near stand-in cap ([`Selection::near_cap_blocks`]): the node is within the cap's reach, is not fine enough for its distance, and is more than [`NEAR_CAP_LEVELS`]
+    /// levels above the finest level that would be (nodes of those levels, and any node beyond the reach, may stand in as before). Mirrored by `lod_cull.wgsl` `too_coarse`.
+    fn near_capped(&self, level: u32, nx: i32, nz: i32) -> bool {
+        let reach = self.select.near_cap_blocks;
+        if reach <= 0.0 || level <= NEAR_CAP_LEVELS {
+            return false;
+        }
+        let near = node_dist(level, nx, nz, self.cam_floor, self.walk_frac());
+        if near > reach {
+            return false;
+        }
+        let ratio = self.select.quality_px / self.select.coarse_focal().max(1.0);
+        let d = near + COARSE_SLACK;
+        let gap = self.cover_gap(level, nx, nz) + COARSE_SLACK;
+        let fine = |l: u32| (1u32 << l) as f32 <= ratio * d && gap > SEAM_L0 * (1u32 << (l - 1)) as f32;
+        !fine(level) && !fine(level - NEAR_CAP_LEVELS)
     }
 
     /// Whether the node of level `level` at (nx, nz) is the one drawn over its ground: ready, not refined, and every ancestor refined.
@@ -976,7 +1046,11 @@ pub fn reference_slot(e: &[u32; ENTRY_WORDS], p: &CullPass, nodes: &NodeSet) -> 
     if runs.is_empty() {
         return None;
     }
-    let role = if p.select.enabled { p.draw_role(nodes, level, o[0] >> (5 + level), o[2] >> (5 + level))? } else { 0 };
+    let role = if p.select.enabled {
+        swap_role(p.draw_role(nodes, level, o[0] >> (5 + level), o[2] >> (5 + level)), e[3], if p.layer == 0 { p.select.birth_ms } else { 0 }, p.select.now_ms, p.layer == 1)?
+    } else {
+        0
+    };
     let mut bin = ((d2.sqrt() / r * BINS as f32) as u32).min(BINS - 1);
     if p.layer == 1 {
         bin = BINS - 1 - bin;
@@ -2444,6 +2518,156 @@ mod tests {
             }
         }
         assert!(hidden > 50, "{hidden} hidden nodes");
+    }
+
+    /// A ghost (the old mesh) and the new mesh of the same top-level node, far from the camera so the node is kept.
+    fn swap_table(stamp: u32) -> (Vec<[u32; ENTRY_WORDS]>, NodeSet) {
+        let mut ghost = entry(0, 0, 0, 5, P(0, 0, 5), P(0, 0, 0));
+        ghost[3] = swap_mark(ghost[3], SWAP_GHOST, stamp);
+        let mut new = entry(0, 0, 0, 5, P(0, 5, 5), P(0, 0, 0));
+        new[3] = swap_mark(new[3], SWAP_NEW, stamp);
+        let mut set = NodeSet::default();
+        set.insert(5, 0, 0);
+        (vec![ghost, new], set)
+    }
+
+    fn swap_pass(now: u32) -> CullPass {
+        let mut p = walk_pass([5000.5, 5000.5], 2.0, 1e9, None);
+        p.slots = 2;
+        p.select.birth_ms = FADE;
+        p.select.now_ms = now;
+        p
+    }
+
+    #[test]
+    fn a_replaced_mesh_crossfades_with_its_ghost_and_only_the_new_one_remains_after_the_fade() {
+        let (table, set) = swap_table(10_000);
+        // a plain entry of the node (no swap mark): the node is kept and drawn in role 0
+        let plain = [entry(0, 0, 0, 5, P(0, 0, 5), P(0, 0, 0))];
+        assert_eq!(reference_slot(&plain[0], &swap_pass(10_000), &set).map(|k| k.role), Some(0), "the setup: the node is drawn");
+        for age in [0, 1, 100, 250, FADE - 1] {
+            let p = swap_pass(10_000 + age);
+            let code = birth_code(FADE, 10_000 + age, 10_000);
+            assert!(code > 0);
+            let r = reference(&table, &p, &set);
+            let g = reference_slot(&table[0], &p, &set).unwrap_or_else(|| panic!("the ghost is drawn at age {age}"));
+            let n = reference_slot(&table[1], &p, &set).unwrap_or_else(|| panic!("the new mesh is drawn at age {age}"));
+            assert_eq!(r.visible, 2);
+            // the ghost keeps the pixels below code / 15, the new mesh those at or above it: the same threshold, so they split every pixel
+            assert_eq!(g.role, pack_role(ROLE_FADE, 0, code), "age {age}");
+            assert_eq!(n.role, pack_role(ROLE_BIRTH, code, 0), "age {age}");
+            assert_eq!((g.role >> ROLE_CODE_F) & 15, (n.role >> ROLE_CODE_C) & 15);
+        }
+        let p = swap_pass(10_000 + FADE);
+        assert!(reference_slot(&table[0], &p, &set).is_none(), "the faded ghost is not drawn");
+        assert_eq!(reference_slot(&table[1], &p, &set).map(|k| k.role), Some(0), "the new mesh alone, in the plain role");
+        // the stamp wraps with the clock: the age is the difference modulo 2^18
+        let (t2, s2) = swap_table((1 << BORN_BITS) - 10);
+        let r = reference(&t2, &swap_pass(20), &s2);
+        assert_eq!(r.visible, 2, "30 ms after a stamp just below the wrap");
+    }
+
+    #[test]
+    fn the_swap_fade_is_off_without_the_birth_fade_on_the_water_layer_and_for_fade_candidates() {
+        let (table, set) = swap_table(10_000);
+        let mut off = swap_pass(10_001);
+        off.select.birth_ms = 0;
+        assert!(reference_slot(&table[0], &off, &set).is_none(), "no fade: the ghost is gone at once");
+        assert_eq!(reference_slot(&table[1], &off, &set).map(|k| k.role), Some(0), "the new mesh is plain");
+        // the water layer never fades: the ghost's water is not drawn, the new water is
+        let mut water = table.clone();
+        water[0][7] = 3;
+        water[1][7] = 3;
+        let mut w = swap_pass(10_001);
+        w.layer = 1;
+        assert!(reference_slot(&water[0], &w, &set).is_none());
+        assert_eq!(reference_slot(&water[1], &w, &set).map(|k| k.role), Some(0));
+        // a node the walk draws in a fade role has no second partner: the ghost goes, the new mesh keeps the walk's role
+        assert_eq!(swap_role(Some(ROLE_FADE | 3 << ROLE_CODE_F), table[0][3], FADE, 10_001, false), None);
+        assert_eq!(swap_role(Some(ROLE_FADE), table[1][3], FADE, 10_001, false), Some(ROLE_FADE));
+        // a node that is not drawn at all (not ready) draws neither
+        assert_eq!(swap_role(None, table[1][3], FADE, 10_001, false), None);
+        // the child code of a parent's crossfade is kept when it is the larger
+        let r = swap_role(Some(ROLE_CHILD | 14 << ROLE_CODE_C), table[1][3], FADE, 10_000 + FADE / 2, false).unwrap();
+        assert_eq!((r >> ROLE_CODE_C) & 15, 14);
+        assert!(r & ROLE_BIRTH != 0 && r & ROLE_CHILD != 0);
+    }
+
+    #[test]
+    fn the_swap_flags_leave_the_levels_and_arenas_of_the_meta_word_alone() {
+        let e = pack_entry([0; 3], 4, P(3, 0, 1), P(2, 0, 1), 0, [0; 6]);
+        let m = swap_mark(e[3], SWAP_GHOST, 123_456_789);
+        assert_eq!((m & 15, (m >> 4) & 15, (m >> 8) & 15), (4, 3, 2));
+        assert_eq!(m & SWAP_FLAGS, SWAP_GHOST);
+        assert_eq!(swap_code(m, FADE, 123_456_789), 15);
+        let n = swap_mark(m, SWAP_NEW, 5);
+        assert_eq!(n & SWAP_FLAGS, SWAP_NEW, "the flags are replaced, not added");
+        assert_eq!(n & !(SWAP_FLAGS | SWAP_STAMP_MASK << 12), e[3] & !(SWAP_STAMP_MASK << 12));
+    }
+
+    #[test]
+    fn near_the_camera_a_stand_in_is_at_most_two_levels_coarser_than_the_distance_wants() {
+        let nodes = all_nodes(0, 0, 5);
+        let mut on = walk_pass([5.5, 5.5], 2.0, 1e9, None);
+        on.select.near_cap_blocks = NEAR_STANDIN_BLOCKS;
+        let off = walk_pass([5.5, 5.5], 2.0, 1e9, None);
+        // beside the camera: levels 3 and up are hidden unless the distance wants them, levels 0..=2 and anything beyond the reach never
+        assert!(on.too_coarse(4, 0, 0) && on.too_coarse(3, 0, 0) && on.too_coarse(5, 0, 0));
+        assert!(!on.too_coarse(2, 0, 0) && !on.too_coarse(1, 0, 0) && !on.too_coarse(0, 0, 0));
+        assert!(!on.too_coarse(4, 1, 0), "507 blocks away: beyond the reach");
+        assert!(!off.too_coarse(4, 0, 0), "off by default: never a gap");
+        // the cap never hides a node the walk draws for its own size, and hides some
+        let mut hidden = 0;
+        for cam in [[5.5f32, 5.5], [60.25, 290.75], [500.5, 500.5]] {
+            let mut p = walk_pass(cam, 2.0, 1e9, None);
+            p.select.near_cap_blocks = NEAR_STANDIN_BLOCKS;
+            for &(l, x, z) in &nodes {
+                if p.too_coarse(l, x, z) {
+                    hidden += 1;
+                    assert!(!p.accepted(l, x, z), "node {l} {x} {z} is accepted: never hidden");
+                    assert!(l > NEAR_CAP_LEVELS);
+                    assert!(node_dist(l, x, z, p.cam_floor, p.walk_frac()) <= NEAR_STANDIN_BLOCKS);
+                    assert!(p.refines(&NodeSet::default(), l, x, z), "a hidden node splits without asking for its children");
+                }
+            }
+        }
+        assert!(hidden > 10, "{hidden} nodes hidden");
+        // cold start: only the top two levels are ready: the far quadrants stand in, the quadrant over the camera is a gap (no giant block beside the camera)
+        let mut set = NodeSet::default();
+        for &(l, x, z) in nodes.iter().filter(|n| n.0 >= 4) {
+            set.insert(l, x, z);
+        }
+        let k_on = kept(&on, &set, &nodes);
+        let k_off = kept(&off, &set, &nodes);
+        assert!(k_off.contains(&(4, 0, 0)), "without the cap the level-4 node stands in over the camera");
+        assert!(!k_on.contains(&(4, 0, 0)), "with it nothing is drawn beside the camera");
+        for far in [(4, 1, 0), (4, 0, 1), (4, 1, 1)] {
+            assert!(k_on.contains(&far), "{far:?} is beyond the reach and still stands in");
+        }
+        // once the level-2 nodes under the camera are ready they draw at once (the ones that are ready; the others draw nothing yet)
+        let mut set2 = set.clone();
+        for &(l, x, z) in nodes.iter().filter(|n| n.0 == 3 || n.0 == 2) {
+            set2.insert(l, x, z);
+        }
+        let k2 = kept(&on, &set2, &nodes);
+        assert!(k2.iter().any(|&(l, x, z)| l == 2 && x == 0 && z == 0), "level 2 over the camera is drawn: {k2:?}");
+        assert!(k2.iter().all(|&(l, x, z)| !on.too_coarse(l, x, z)));
+    }
+
+    #[test]
+    fn the_near_cap_reaches_the_shader_through_the_uniform_block() {
+        let mut p = walk_pass([5.5, 5.5], 2.0, 1e9, None);
+        p.select.near_cap_blocks = 256.0;
+        // (the range block is words 36..39: r * r, r, the card range, the cap's reach)
+        assert_eq!(word(&p, 39), 256.0);
+        assert!(word(&p, 43) > 0.0, "sel.w: the rule judges with the plan's ratio");
+        p.select.hide_coarse = true;
+        assert_eq!(word(&p, 39), 0.0, "the old rule's mode has no cap");
+        p.select.hide_coarse = false;
+        p.select.near_cap_blocks = 0.0;
+        assert!(word(&p, 43) < 0.0, "both off: the rule is off");
+        let src = include_str!("../../shaders/lod_cull.wgsl");
+        assert!(src.contains(&format!("const NEAR_CAP_LEVELS: u32 = {NEAR_CAP_LEVELS}u;")));
     }
 
     #[test]
