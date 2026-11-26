@@ -197,7 +197,7 @@ fn normalize_work(mut work: Vec<Work>, width: u32) -> Vec<Segment> {
         merged.push((s, k));
     }
     // 2. kinds against each other: the higher segment keeps an overlap
-    merged.sort_by(|(a, _), (b, _)| (b.top, b.bottom, b.state, b.sky).cmp(&(a.top, a.bottom, a.state, a.sky)));
+    merged.sort_by_key(|(s, _)| std::cmp::Reverse((s.top, s.bottom, s.state, s.sky)));
     let mut placed: Vec<Work> = Vec::with_capacity(merged.len());
     for (mut s, k) in merged {
         for (p, _) in &placed {
@@ -371,7 +371,7 @@ mod tests {
             let h = slope(x, z);
             if y < h / 4 {
                 (v(STONE), 255)
-            } else if y == h / 4 && h % 4 > 0 {
+            } else if y == h / 4 && !h.is_multiple_of(4) {
                 (v(STONE), [0, 64, 128, 191][h % 4])
             } else {
                 (AIR, 0)
@@ -463,7 +463,7 @@ mod tests {
                 let col = plane.column(x, z);
                 assert_eq!(col.len(), 1, "column {x},{z}");
                 assert_eq!((col[0].top, col[0].bottom), (want, 0), "column {x},{z}");
-                off_grid += (want % 8 != 0) as usize;
+                off_grid += (!want.is_multiple_of(8)) as usize;
             }
             // (the octants without a child have no segment)
             assert!(plane.column(16 + z, z).is_empty());
