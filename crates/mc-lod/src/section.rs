@@ -1,5 +1,6 @@
 //! A section: 32^3 voxels of one level, plus what the store, the client cache and the mesher need to know about it.
 
+use crate::colplane::{self, ColumnPlane};
 use crate::key::SectionKey;
 use crate::voxel::{self, ClassTable, Voxel};
 use crate::SECTION_VOLUME;
@@ -72,6 +73,9 @@ pub struct Section {
     /// `None` = derived from the voxel (opaque 255, anything else 0; level 0 always): a section whose every fill is the derived one holds no plane, so it stays small
     /// and its codec bytes carry no plane. See [`Section::fill_at`].
     fill: Option<Box<[u8]>>,
+    /// LOD F1: the column plane (levels >= [`colplane::COLUMN_MIN_LEVEL`] only; see `colplane.rs`): per 32 x 32 column up to 4 segments with exact heights, made by the mip.
+    /// `None` = derived from the voxels ([`colplane::plane_of`]). A voxel write drops it.
+    columns: Option<Box<ColumnPlane>>,
 }
 
 /// V2-4: the fill byte of a fully opaque voxel.
@@ -144,14 +148,14 @@ impl Section {
     /// An all-air section that holds no data ([`Section::is_no_data`]).
     pub fn empty(key: SectionKey, source: Source, stamp: u32) -> Section {
         let v = Voxels::Uniform(0);
-        Section { key, source, stamp, version: content_hash(&v), edges: 0, voxels: v, fill: None }
+        Section { key, source, stamp, version: content_hash(&v), edges: 0, voxels: v, fill: None, columns: None }
     }
 
     /// From a full voxel array (`SECTION_VOLUME` entries, [`voxel::index`] order). Normalises to uniform when possible and computes the
     /// version and edge mask.
     pub fn from_voxels(key: SectionKey, source: Source, stamp: u32, voxels: Vec<Voxel>, table: &ClassTable) -> Section {
         assert_eq!(voxels.len(), SECTION_VOLUME, "a section has {SECTION_VOLUME} voxels");
-        let mut s = Section { key, source, stamp, version: 0, edges: 0, voxels: Voxels::Dense(voxels.into_boxed_slice()), fill: None };
+        let mut s = Section { key, source, stamp, version: 0, edges: 0, voxels: Voxels::Dense(voxels.into_boxed_slice()), fill: None, columns: None };
         s.refresh(table);
         s
     }
@@ -160,19 +164,40 @@ impl Section {
     pub fn from_voxels_fill(key: SectionKey, source: Source, stamp: u32, voxels: Vec<Voxel>, fill: Vec<u8>, table: &ClassTable) -> Section {
         assert_eq!(voxels.len(), SECTION_VOLUME, "a section has {SECTION_VOLUME} voxels");
         assert_eq!(fill.len(), SECTION_VOLUME, "a fill plane has {SECTION_VOLUME} bytes");
-        let mut s = Section { key, source, stamp, version: 0, edges: 0, voxels: Voxels::Dense(voxels.into_boxed_slice()), fill: Some(fill.into_boxed_slice()) };
+        let mut s = Section { key, source, stamp, version: 0, edges: 0, voxels: Voxels::Dense(voxels.into_boxed_slice()), fill: Some(fill.into_boxed_slice()), columns: None };
         s.refresh(table);
         s
     }
 
     /// The same content under another key (a mip that keeps what its base held).
     pub(crate) fn from_parts_copy(key: SectionKey, from: &Section) -> Section {
-        Section { key, source: from.source, stamp: from.stamp, version: from.version, edges: from.edges, voxels: from.voxels.clone(), fill: from.fill.clone() }
+        Section { key, source: from.source, stamp: from.stamp, version: from.version, edges: from.edges, voxels: from.voxels.clone(), fill: from.fill.clone(), columns: from.columns.clone() }
     }
 
     /// Rebuilds from decoded parts without recomputing (codec only).
-    pub(crate) fn from_parts(key: SectionKey, meta: SectionMeta, voxels: Voxels, fill: Option<Box<[u8]>>) -> Section {
-        Section { key, source: meta.source, stamp: meta.stamp, version: meta.version, edges: meta.edges, voxels, fill }
+    pub(crate) fn from_parts(key: SectionKey, meta: SectionMeta, voxels: Voxels, fill: Option<Box<[u8]>>, columns: Option<Box<ColumnPlane>>) -> Section {
+        Section { key, source: meta.source, stamp: meta.stamp, version: meta.version, edges: meta.edges, voxels, fill, columns }
+    }
+
+    /// LOD F1: this section with the column plane `plane` (a mip's exact heights). A plane equal to the one derived from the voxels (and any at a level below
+    /// [`colplane::COLUMN_MIN_LEVEL`]) is not kept; the version follows the plane.
+    pub fn with_columns(mut self, plane: ColumnPlane, table: &ClassTable) -> Section {
+        self.columns = if self.key.level() < colplane::COLUMN_MIN_LEVEL || plane == colplane::derive(&self, table) { None } else { Some(Box::new(plane)) };
+        self.version = self.compute_version();
+        self
+    }
+
+    /// LOD F1: the stored column plane, `None` when it is the one derived from the voxels ([`colplane::plane_of`] gives either).
+    pub fn columns(&self) -> Option<&ColumnPlane> {
+        self.columns.as_deref()
+    }
+
+    fn compute_version(&self) -> u32 {
+        let v = version_of(&self.voxels, self.fill.as_deref());
+        match &self.columns {
+            None => v,
+            Some(c) => (v ^ c.content_hash()).wrapping_mul(0x0100_0193) ^ 0xC01_0000,
+        }
     }
 
     /// V2-4: this section with the fill plane `fill` (`SECTION_VOLUME` bytes, [`voxel::index`] order). A plane that is the derived one everywhere (or any plane at level 0)
@@ -252,6 +277,7 @@ impl Section {
     /// Writes one voxel. The version and edges are stale until [`Self::refresh`].
     pub fn set(&mut self, x: usize, y: usize, z: usize, v: Voxel) {
         let i = voxel::index(x, y, z);
+        self.columns = None;
         if let Voxels::Uniform(u) = self.voxels {
             if u == v {
                 return;
@@ -296,7 +322,7 @@ impl Section {
                 self.fill = None;
             }
         }
-        self.version = version_of(&self.voxels, self.fill.as_deref());
+        self.version = self.compute_version();
         self.edges = self.compute_edges(table);
     }
 
@@ -332,7 +358,7 @@ impl Section {
 
     /// Same key, voxels, source and stamp (the version is a function of the voxels).
     pub fn same_content(&self, o: &Section) -> bool {
-        self.key == o.key && self.source == o.source && self.stamp == o.stamp && self.to_dense() == o.to_dense() && self.fill == o.fill
+        self.key == o.key && self.source == o.source && self.stamp == o.stamp && self.to_dense() == o.to_dense() && self.fill == o.fill && self.columns == o.columns
     }
 
     /// All voxels as a vector (test and mesher convenience; allocates).

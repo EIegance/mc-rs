@@ -5,7 +5,8 @@
 //! byte 0      format version (1)
 //! byte 1      flags: bits 0-1 source, bit 2 payload is deflated (zlib), bit 3 payload is a zstd frame (ZSTD-WIRE; bits 2 and 3 never both), bit 4 (V2-4) the
 //!             payload ends with the fill plane: 32768 bytes, one per voxel, [`crate::voxel::index`] order (levels >= 1 only, and only a section whose fill is
-//!             not the derived one: [`crate::Section::fill`])
+//!             not the derived one: [`crate::Section::fill`]), bit 5 (format 8, LOD F1) the payload ends with the column plane: [`crate::colplane::ColumnPlane::encode_into`]'s
+//!             bytes and their length (u32 LE), after the fill plane when both are there (levels >= 3 whose plane is not the one derived from the voxels)
 //! bytes 2-5   stamp (u32 LE)
 //! bytes 6-9   version (u32 LE, the content hash)
 //! byte 10     edge mask
@@ -18,6 +19,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 
+use crate::colplane::{ColumnPlane, MAX_ENCODED};
 use crate::key::SectionKey;
 use crate::section::{Section, SectionMeta, Source, Voxels};
 use crate::voxel::Voxel;
@@ -29,14 +31,17 @@ use crate::SECTION_VOLUME;
 /// mtimes are nanoseconds;
 /// 5: seam fix: a coarse water voxel takes its sky light from the bottom layer of its water children, so the old mips are rebuilt;
 /// 6: V2-4: the fill plane (flag bit 4) and the mean-light mip, so every cache and server store of format 5 is rebuilt;
-/// 7: LOD-SNOWGRASS: the plant marks of levels 1 and 2 (a grass block's meta nibble, plant voxels: `mip.rs` rule 12))
-pub const FORMAT: u8 = 7;
+/// 7: LOD-SNOWGRASS: the plant marks of levels 1 and 2 (a grass block's meta nibble, plant voxels: `mip.rs` rule 12);
+/// 8: LOD F1: the column plane (flag bit 5) of the sections of level >= 3, so every cache and server store of format 7 is rebuilt)
+pub const FORMAT: u8 = 8;
 /// Bytes before the payload.
 pub const HEADER_LEN: usize = 11;
 const FLAG_DEFLATE: u8 = 4;
 const FLAG_ZSTD: u8 = 8;
 /// V2-4: the payload ends with the fill plane.
 const FLAG_FILL: u8 = 16;
+/// LOD F1: the payload ends with the column plane and its length.
+const FLAG_COLUMNS: u8 = 32;
 /// zstd level of the stored sections (written once, read many times).
 const ZSTD_LEVEL: i32 = 3;
 
@@ -50,7 +55,7 @@ pub fn set_zstd_write(on: bool) {
 /// Payloads shorter than this are not worth deflating.
 const DEFLATE_MIN: usize = 96;
 /// The largest payload a valid section can have (full 32768-entry palette + 15-bit indices), plus slack: bounds a corrupt deflate stream.
-const MAX_PAYLOAD: usize = 2 + SECTION_VOLUME * 4 + SECTION_VOLUME * 15 / 8 + 16 + SECTION_VOLUME;
+const MAX_PAYLOAD: usize = 2 + SECTION_VOLUME * 4 + SECTION_VOLUME * 15 / 8 + 16 + SECTION_VOLUME + MAX_ENCODED + 4;
 
 #[derive(Debug)]
 pub enum CodecError {
@@ -59,6 +64,7 @@ pub enum CodecError {
     BadSource(u8),
     BadPalette,
     BadLength,
+    BadColumns,
     Inflate(std::io::Error),
 }
 
@@ -70,6 +76,7 @@ impl std::fmt::Display for CodecError {
             CodecError::BadSource(b) => write!(f, "lod section: unknown source {b}"),
             CodecError::BadPalette => write!(f, "lod section: bad palette"),
             CodecError::BadLength => write!(f, "lod section: bad payload length"),
+            CodecError::BadColumns => write!(f, "lod section: bad column plane"),
             CodecError::Inflate(e) => write!(f, "lod section: inflate: {e}"),
         }
     }
@@ -138,6 +145,13 @@ pub fn encode_with(s: &Section, zstd: bool) -> Vec<u8> {
     if let Some(f) = s.fill() {
         payload.extend_from_slice(f);
         flags |= FLAG_FILL;
+    }
+    if let Some(c) = s.columns() {
+        let at = payload.len();
+        c.encode_into(&mut payload);
+        let len = (payload.len() - at) as u32;
+        payload.extend_from_slice(&len.to_le_bytes());
+        flags |= FLAG_COLUMNS;
     }
     if payload.len() >= DEFLATE_MIN {
         if zstd {
@@ -208,6 +222,21 @@ pub fn decode(key: SectionKey, bytes: &[u8]) -> Result<Section, CodecError> {
     } else {
         &bytes[HEADER_LEN..]
     };
+    // (LOD F1: the column plane, last)
+    let (payload, columns) = if bytes[1] & FLAG_COLUMNS != 0 {
+        if payload.len() < 4 {
+            return Err(CodecError::Truncated);
+        }
+        let (rest, l) = payload.split_at(payload.len() - 4);
+        let len = u32::from_le_bytes([l[0], l[1], l[2], l[3]]) as usize;
+        if rest.len() < len {
+            return Err(CodecError::Truncated);
+        }
+        let (a, c) = rest.split_at(rest.len() - len);
+        (a, Some(Box::new(ColumnPlane::decode(c).ok_or(CodecError::BadColumns)?)))
+    } else {
+        (payload, None)
+    };
     // (V2-4: the fill plane at the end)
     let (payload, fill) = if bytes[1] & FLAG_FILL != 0 {
         if payload.len() < 2 + SECTION_VOLUME {
@@ -235,7 +264,7 @@ pub fn decode(key: SectionKey, bytes: &[u8]) -> Result<Section, CodecError> {
         if payload.len() != pal_end {
             return Err(CodecError::BadLength);
         }
-        return Ok(Section::from_parts(key, meta, Voxels::Uniform(palette[0]), fill));
+        return Ok(Section::from_parts(key, meta, Voxels::Uniform(palette[0]), fill, columns));
     }
     let data = &payload[pal_end..];
     if data.len() != (SECTION_VOLUME * bits as usize).div_ceil(8) {
@@ -255,14 +284,14 @@ pub fn decode(key: SectionKey, bytes: &[u8]) -> Result<Section, CodecError> {
         have -= bits;
         out.push(*palette.get(i).ok_or(CodecError::BadPalette)?);
     }
-    Ok(Section::from_parts(key, meta, Voxels::Dense(out.into_boxed_slice()), fill))
+    Ok(Section::from_parts(key, meta, Voxels::Dense(out.into_boxed_slice()), fill, columns))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{table, v, STONE};
-    use crate::voxel::pack;
+    use crate::testutil::{table, v, GRASS, LEAVES, STONE};
+    use crate::voxel::{pack, Voxel};
 
     fn key() -> SectionKey {
         SectionKey::new(0, 1, 2, -1, 3)
@@ -497,6 +526,81 @@ mod tests {
         let mut f = vec![FORMAT, FLAG_FILL, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         f.extend_from_slice(&[1, 0, 0, 0, 0, 0]);
         assert!(matches!(decode(key(), &f), Err(CodecError::Truncated)));
+    }
+
+    /// LOD F1: a level-3 section with a column plane (and one with a fill plane too).
+    fn column_section(with_fill: bool) -> Section {
+        use crate::colplane::{ColumnPlane, Segment};
+        let t = table();
+        let k = SectionKey::new(0, 3, 1, 0, -2);
+        let s = if with_fill {
+            let mut fill = vec![255u8; SECTION_VOLUME];
+            fill[0] = 100;
+            let mut vox = vec![0 as Voxel; SECTION_VOLUME];
+            vox[0] = v(STONE);
+            Section::from_voxels_fill(k, Source::Mixed, 9, vox, fill, &t)
+        } else {
+            Section::from_voxels(k, Source::Seed, 9, vec![v(STONE); SECTION_VOLUME], &t)
+        };
+        let mut p = ColumnPlane::empty();
+        for z in 0..32 {
+            for x in 0..32 {
+                p.set_column(x, z, &[Segment { top: 100 + (x * 3 + z) as u16, bottom: 0, state: GRASS << 4, sky: 15 }]);
+            }
+        }
+        p.set_column(5, 5, &[Segment { top: 200, bottom: 190, state: LEAVES << 4, sky: 12 }, Segment { top: 150, bottom: 7, state: STONE << 4, sky: 15 }]);
+        let s = s.with_columns(p, &t);
+        assert!(s.columns().is_some());
+        s
+    }
+
+    #[test]
+    fn a_column_plane_round_trips_in_both_codecs_and_is_part_of_the_version() {
+        for with_fill in [false, true] {
+            let s = column_section(with_fill);
+            let t = table();
+            let plain = Section::from_voxels_fill(s.key, s.source, s.stamp, s.to_dense(), s.fill_dense(&t), &t);
+            assert_ne!(plain.version(), s.version(), "the plane is part of the version");
+            for z in [false, true] {
+                let b = encode_with(&s, z);
+                assert_eq!(b[0], FORMAT);
+                assert_ne!(b[1] & FLAG_COLUMNS, 0);
+                assert_eq!(b[1] & FLAG_FILL != 0, with_fill);
+                let d = decode(s.key, &b).unwrap();
+                assert!(d.same_content(&s), "fill {with_fill}, zstd {z}");
+                assert_eq!(d.columns(), s.columns());
+                assert_eq!(d.fill(), s.fill());
+                assert_eq!((d.version(), d.edges()), (s.version(), s.edges()));
+            }
+            // a section without a plane carries no flag
+            assert_eq!(encode_with(&plain, false)[1] & FLAG_COLUMNS, 0);
+        }
+    }
+
+    #[test]
+    fn a_truncated_or_forged_column_plane_is_an_error_not_a_panic() {
+        let s = column_section(false);
+        // (raw: the section is uniform, so the payload is the palette and then the plane; no deflate)
+        let mut raw = vec![FORMAT, FLAG_COLUMNS, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0];
+        let mut cols = Vec::new();
+        s.columns().unwrap().encode_into(&mut cols);
+        let good_len = cols.len();
+        raw.extend_from_slice(&cols);
+        raw.extend_from_slice(&(good_len as u32).to_le_bytes());
+        assert!(decode(s.key, &raw).is_ok());
+        // a length that points past the payload, one that cuts the plane, a payload too short for the length field
+        let n = raw.len();
+        let mut a = raw.clone();
+        a[n - 4..].copy_from_slice(&(good_len as u32 + 1000).to_le_bytes());
+        assert!(matches!(decode(s.key, &a), Err(CodecError::Truncated)));
+        let mut b = raw.clone();
+        b[n - 4..].copy_from_slice(&(good_len as u32 - 1).to_le_bytes());
+        assert!(decode(s.key, &b).is_err());
+        assert!(decode(s.key, &raw[..n - 1]).is_err());
+        let mut c = raw.clone();
+        c[HEADER_LEN + 6] = 9; // the first count: 9 segments
+        assert!(matches!(decode(s.key, &c), Err(CodecError::BadColumns)));
+        assert!(matches!(decode(s.key, &[FORMAT, FLAG_COLUMNS, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0]), Err(CodecError::Truncated)));
     }
 
     /// V2-4: the sections of every older format are refused (the store rebuilds them: mips of the old rule hold no fill plane and take the old light).
