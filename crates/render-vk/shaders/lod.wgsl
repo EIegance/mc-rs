@@ -887,6 +887,13 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
             let chk = f32((i32(c.x) + i32(c.y)) & 1);
             return vec4<f32>(select(vec3<f32>(0.3 + 0.4 * chk) * shade_of(in.face), vec3<f32>(1.0, 0.0, 0.0), (light >> 4u) == 0u), 1.0);
         }
+        if (dbg == 13u) {
+            // lod-water rig: the water tint of the column from the tint clipmap, flat (water tops; everything else grey)
+            if (kind == 3u && in.face == 1u) {
+                return vec4<f32>(clip_tint(world_block(in).xz, in.rel.xz, 3u, u32(round(log2(in.qd.z)))).rgb, 1.0);
+            }
+            return vec4<f32>(vec3<f32>(0.25), 1.0);
+        }
         if (dbg == 10u) {
             var cls = 0u;
             if (water_layer) {
