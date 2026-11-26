@@ -352,6 +352,16 @@ fn a_walking_body_carries_its_speed_and_falls_over() {
     };
     let (_, still, _) = run([0.0; 3]);
     let (fell, moved, b) = run([0.0, 0.0, 0.25]);
+    // the head ends ahead of the feet: it fell the way it walked, for any wobble of the slump (the seed)
+    for seed in 0..8u64 {
+        let mut env = floor_at(64);
+        let mut b = start([0.5, 64.0, 0.5], [0.0, 0.0, 0.25], seed, Some(stride()));
+        for _ in 0..60 {
+            b.tick(&mut env);
+        }
+        let z = |i: usize| (b.part_box(i)[2] + b.part_box(i)[5]) * 0.5;
+        assert!(z(HEAD) - (z(4) + z(5)) * 0.5 > 0.3, "seed {seed}: the head is not ahead of the feet: {} {}", z(HEAD), (z(4) + z(5)) * 0.5);
+    }
     assert!(moved > still + 0.3, "the walk carries on: moved {moved}, standing still {still}");
     assert!(fell > 0.4, "the body fell over: the torso is {fell} lower");
     for i in 0..6 {

@@ -37,6 +37,9 @@ pub const IMPACT_SPEED: f64 = 0.35;
 const MAX_SPEED: f32 = 80.0;
 /// The downward speed (blocks per tick) a torso must shed in one tick to count as a hard landing / a hard bounce (a fall of 3 blocks ends at 0.7).
 pub const HARD_LAND: f64 = 0.3;
+/// A collapse from a walk tips the torso forward by this many radians per second per block per second of the walk, at most `TIP_MAX`.
+const TIP_PER_SPEED: f32 = 0.5;
+const TIP_MAX: f32 = 2.0;
 /// A part that changes its speed by more than this (blocks per tick) against a block makes a sound (see [`Hit`]).
 const HIT_MIN: f64 = 0.12;
 /// Blocks: a block box this near a part's box is what it hit.
@@ -239,7 +242,14 @@ impl Body {
             // a slump: the torso turns a little, forward-ish, from the seed (no world Random)
             // (a body that starts in the pose it was drawn in has no slump to make up: the fall over comes from its speed and the floor)
             let slump = if s.pose.is_some() { 0.4 } else { 1.0 };
-            let spin = if p.parent.is_none() { Vector::new(unit(s.seed, 1) * 1.5, unit(s.seed, 2) * 0.8, unit(s.seed, 3) * 1.5) * slump } else { Vector::ZERO };
+            let mut spin = if p.parent.is_none() { Vector::new(unit(s.seed, 1) * 1.5, unit(s.seed, 2) * 0.8, unit(s.seed, 3) * 1.5) * slump } else { Vector::ZERO };
+            if p.parent.is_none() && s.pose.is_some() {
+                // (a walker whose feet stop on the floor tips over its feet, the head going the way the walk went: the slump is then a wobble on it)
+                let h = Vector::new(vel.x, 0.0, vel.z);
+                if h.length() > 0.4 {
+                    spin += Vector::Y.cross(h.normalize()) * (h.length() * TIP_PER_SPEED).min(TIP_MAX);
+                }
+            }
             let rb = RigidBodyBuilder::dynamic()
                 .pose(Pose::from_parts(pos, rot))
                 .linvel(vel)
