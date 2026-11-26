@@ -232,6 +232,9 @@ struct SeedLink {
     /// LOD-ORDER (user 2026-11-25, "quick land, then details"): the near nodes (level 0 and 1) the source made as the quick statistical land; their populated version
     /// is asked next, and replaces the quick land when it is there (only with a populating source).
     quick_done: std::collections::HashSet<(u8, i32, i32)>,
+    /// LOD-ORDER (`MC_LOD_LOG`): when the source started, and the seconds each ring was first all seeded (the fill line).
+    started: Instant,
+    ring_done: Vec<Option<f64>>,
 }
 
 /// SEEDGEN-LOD: the seed's work that runs off the frame thread: reading the save's seed and config, making the source (the generator is built there), and the sources that
@@ -621,7 +624,7 @@ impl LodClient {
                 match result {
                     Some(src) => {
                         eprintln!("[lod] terrain from the seed: {} worker threads", src.threads());
-                        self.seed = Some(SeedLink { src, setting, populate, made_from, age: 0, busy_since: None, quick_done: Default::default() });
+                        self.seed = Some(SeedLink { src, setting, populate, made_from, age: 0, busy_since: None, quick_done: Default::default(), started: Instant::now(), ring_done: Vec::new() });
                     }
                     None => {
                         eprintln!("[lod] terrain from the seed: this world's generator is not supported yet");
@@ -705,6 +708,22 @@ impl LodClient {
         // then cut to the cap: before, the first 1500 in the plan's pyramid order went first, the coarsest levels of the whole view before the near ring)
         let asks = if crate::lod_render::v22() { SEED_ASKS_V22 } else { SEED_ASKS };
         let c = self.center;
+        if std::env::var_os("MC_LOD_LOG").is_some() {
+            let fill = d.ring_fill();
+            s.ring_done.resize(fill.len(), None);
+            let t = s.started.elapsed().as_secs_f64();
+            for (k, &(have, total)) in fill.iter().enumerate() {
+                if s.ring_done[k].is_none() && have == total && total > 0 {
+                    s.ring_done[k] = Some(t);
+                    eprintln!("[lod-order] ring {k} seeded ({total} nodes) at {t:.1} s");
+                }
+            }
+            if s.age.is_multiple_of(160) {
+                let st = d.stats();
+                let line: Vec<String> = fill.iter().map(|(h, n)| format!("{h}/{n}")).collect();
+                eprintln!("[lod-order] t {t:.0} s: rings {} | fallback leaves {} (in view {}) | resident {}", line.join(" "), st.fallback_leaves, st.fallback_view, st.resident);
+            }
+        }
         let items = d.seed_asks(c, asks, two_phase.then_some(&s.quick_done));
         let nodes: Vec<(u8, i32, i32)> = items.iter().map(|i| i.0).collect();
         if nodes.is_empty() {

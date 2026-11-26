@@ -398,6 +398,11 @@ mod real {
             self.view.seed_asks(center, max, quick_done)
         }
 
+        /// LOD-ORDER: per ring (the base first), the nodes seeded and the nodes of the ring (`MC_LOD_LOG`'s fill line).
+        pub fn ring_fill(&self) -> Vec<(usize, usize)> {
+            self.view.ring_fill()
+        }
+
         /// V2-2: the player is under the ground.
         pub fn underground(&self) -> bool {
             self.view.underground()
