@@ -62,7 +62,7 @@ fn the_sample_file_sets_every_key_off_its_default() {
     assert_eq!(o.dynamic_lights_strength, 65);
     assert_eq!(o.chunk_fade, crate::chunk_fade::FadeOptions { on: true, time_cs: 150 });
     assert_eq!(o.shine, crate::shine::ShineOptions { emissive: true, glow: 60, tint: true, bloom: true });
-    assert_eq!(o.hdr, crate::hdr::HdrOptions { on: true, paper_white: 250, max_nits: 1400 });
+    assert_eq!(o.hdr, crate::hdr::HdrOptions { on: true, paper_white: 250, max_nits: 1400, gamma22: false });
     assert_eq!((o.fog.mode, o.fog.start), (crate::fog_options::FogMode::Curve, crate::fog_options::FogStart::P02));
     assert_eq!(o.fog.curve.to_string(), "0:0.1,0.3:0.2,0.6:0.5,1:1");
     assert_eq!((o.mip.levels, o.mip.anisotropic, o.mip.effective_anisotropy()), (3, 8, 8));
