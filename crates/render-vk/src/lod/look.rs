@@ -684,11 +684,11 @@ mod tests {
 
     #[test]
     fn the_plants_band_starts_at_the_real_chunks_edge_and_ends_160_blocks_beyond_it() {
-        // the camera in the middle of a 16-chunk cover (radius 128): the band is 192 .. 224 blocks from the camera
+        // the camera in the middle of a 16-chunk cover (radius 128): the band is 256 .. 288 blocks from the camera
         let cover = Some([-128, -128, 128, 128]);
         assert_eq!(band(cover, 0.0, 0.0), (128.0 + BAND_FULL, 128.0 + BAND_END));
         // off-centre: the mean of the four sides is still the radius of a square cover
-        assert_eq!(band(cover, 40.0, -30.0), (192.0, 224.0));
+        assert_eq!(band(cover, 40.0, -30.0), (256.0, 288.0));
         // no cover: the band is measured from the camera itself
         assert_eq!(band(None, 5.0, 5.0), (BAND_FULL, BAND_END));
         // a camera outside its cover (a stale plan) never gives a negative radius
