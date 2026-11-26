@@ -389,7 +389,7 @@ impl Body {
     /// (swim) all the same.
     pub fn afloat(&self) -> bool {
         let (v, w) = self.torso_motion();
-        self.in_liquid.iter().any(|l| *l == Liquid::Water) && v < FLOAT_GET_UP_SPEED && w < FLOAT_GET_UP_SPIN
+        self.in_liquid.contains(&Liquid::Water) && v < FLOAT_GET_UP_SPEED && w < FLOAT_GET_UP_SPIN
     }
 
     /// Some part (any of them, not only the carriers of [`Self::supported`]) touches the top of a block.

@@ -320,12 +320,12 @@ fn a_body_starts_in_the_pose_it_was_drawn_in() {
     let rest = start([0.5, 64.0, 0.5], [0.0; 3], 7, None);
     let posed = start([0.5, 64.0, 0.5], [0.0; 3], 7, Some(stride()));
     let want = [0.4, 0.0, 0.6, 0.6, 0.7, 0.7];
-    for i in 0..6 {
+    for (i, want) in want.into_iter().enumerate() {
         let (p0, q0) = rest.frame(i);
         let (p1, q1) = posed.frame(i);
         assert!((0..3).all(|k| (p0[k] - p1[k]).abs() < 1e-5), "part {i}: the pivot is the model's");
         let turn = turn_between(q0, q1);
-        assert!((turn - want[i]).abs() < 0.02, "part {i} turned {turn}, wanted {}", want[i]);
+        assert!((turn - want).abs() < 0.02, "part {i} turned {turn}, wanted {want}");
     }
     // the same frames as the client draws (`Root::world_frame`): the model's order Rz * Ry * Rx
     let (_, q) = posed_frame(&PLAYER[2], 0.0, [0.3, -0.2, 0.1]);
