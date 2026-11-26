@@ -418,10 +418,13 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Graphics, "Sky and Clouds").cost(C::NoCost),
     // FADE-IN (Vulkan only): the LOD birth fade (user 2026-11-25, verbatim: "the dithering should be exclusively for LOD terrian not native terrain"):
     // the switch never touches real chunks; it replaces `lod_fade` (the one-time migration turns either old key on into on)
+    // (user 2026-11-25, verbatim: "i dont even want dithering for chunks loading in, not even lod chunks, dithering is only for trasitioning existing chunks into different
+    // levels of detail": nothing fades in any more; the level swaps follow the Level Blend slider. The switch has no job left: hidden everywhere, the file key still parses)
     tog("chunk_fade_in", Details, "Fade In", "on", Live)
         .vk()
+        .shown(Shown::FileOnly)
         .env(&["MC_GFX_CHUNK_FADE_IN"])
-        .hint("Distant terrain fades in instead of popping in; nearby chunks always appear at once.")
+        .hint("Unused: nothing fades in; the level swaps of the distant terrain follow Level Blend.")
         .at(U::Graphics, "Details").cost(C::LowCost),
     // (no longer used since 2026-11-25: it timed the real-chunk fade; the file key still parses)
     choice("chunk_fade_time", Details, "Fade Time", CHUNK_FADE_TIMES, "0.6", Live)

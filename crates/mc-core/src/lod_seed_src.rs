@@ -65,7 +65,8 @@ pub struct SeedStats {
 }
 
 struct Queue {
-    list: VecDeque<Node>,
+    /// The nodes to make, most important first; the flag: made as the quick statistical near land (see [`SeedSource::want_modes`]).
+    list: VecDeque<(Node, bool)>,
     in_flight: HashSet<Node>,
 }
 
@@ -160,9 +161,18 @@ impl SeedSource {
     /// The nodes the view wants now, most important first: they replace the queue (a node that is not listed is dropped, the player has moved on); a node
     /// being made is not queued again. Returns at once.
     pub fn want(&self, nodes: &[Node]) {
+        let items: Vec<(Node, bool)> = nodes.iter().map(|&n| (n, false)).collect();
+        self.want_modes(&items);
+    }
+
+    /// [`SeedSource::want`] with a mode per node (LOD-ORDER, user 2026-11-25 "quick land, then details"): `true` makes a level-0 or level-1 node of a populating
+    /// source as the quick statistical near land (the `lod_seed_populate` off making, its own stamp; skipped when the populated version is cached), `false` as
+    /// the source's own making (populated). Levels 2 and up have one making: the flag does nothing there, and a source that does not populate always makes
+    /// the quick land.
+    pub fn want_modes(&self, nodes: &[(Node, bool)]) {
         let mut q = lock(&self.shared.q);
         let busy = std::mem::take(&mut q.in_flight);
-        q.list = nodes.iter().copied().filter(|n| !busy.contains(n)).collect();
+        q.list = nodes.iter().copied().filter(|(n, _)| !busy.contains(n)).collect();
         q.in_flight = busy;
         let any = !q.list.is_empty();
         drop(q);
@@ -174,7 +184,7 @@ impl SeedSource {
     /// Whether the node is waiting or being made.
     pub fn is_known(&self, n: Node) -> bool {
         let q = lock(&self.shared.q);
-        q.in_flight.contains(&n) || q.list.contains(&n)
+        q.in_flight.contains(&n) || q.list.iter().any(|(m, _)| *m == n)
     }
 
     /// Nothing is made while paused (the queue is kept).
@@ -260,20 +270,20 @@ fn lower_priority() {
 /// A level-1 node was made from its four level-0 children (the full chunks, the dearest part of the near rings): the ones the view still waits for are taken out
 /// of the queue and put now, as the worker would put them (the same coverage rule), instead of making each chunk a second time. A child that is not queued
 /// (not wanted, or being made by another worker) is left alone: nothing is stored that the view did not ask for.
-fn put_children(sh: &Shared, kids: Vec<(i32, i32, std::collections::BTreeMap<i32, mc_lod::Section>)>) {
-    put_listed(sh, 0, kids);
+fn put_children(sh: &Shared, kids: Vec<(i32, i32, std::collections::BTreeMap<i32, mc_lod::Section>)>, quick: bool) {
+    put_listed(sh, 0, kids, quick);
 }
 
 /// The nodes of `level` made along with the asked one (a level-1 node's children; V2-7: the other nodes of a populated region) that the queue lists: taken out of
 /// the queue and put; the others are dropped (the region cache answers them cheaply while it keeps them).
-fn put_listed(sh: &Shared, level: u8, kids: Vec<(i32, i32, std::collections::BTreeMap<i32, mc_lod::Section>)>) {
+fn put_listed(sh: &Shared, level: u8, kids: Vec<(i32, i32, std::collections::BTreeMap<i32, mc_lod::Section>)>, quick: bool) {
     if kids.is_empty() {
         return;
     }
     let queued: Vec<bool> = {
         let mut q = lock(&sh.q);
         kids.iter()
-            .map(|&(kx, kz, _)| match q.list.iter().position(|n| *n == (level, kx, kz)) {
+            .map(|&(kx, kz, _)| match q.list.iter().position(|n| *n == ((level, kx, kz), quick)) {
                 Some(p) => {
                     q.list.remove(p);
                     true
@@ -286,7 +296,7 @@ fn put_listed(sh: &Shared, level: u8, kids: Vec<(i32, i32, std::collections::BTr
         if !queued {
             continue;
         }
-        let stamp = sh.level_stamp(level);
+        let stamp = sh.level_stamp_for(level, quick);
         match sh.sink.coverage(level, kx, kz, stamp) {
             Coverage::Full => {
                 sh.sink.put_node(level, kx, kz, stamp, std::collections::BTreeMap::new(), false);
@@ -301,9 +311,9 @@ fn put_listed(sh: &Shared, level: u8, kids: Vec<(i32, i32, std::collections::BTr
 }
 
 impl Shared {
-    /// The stamp of the sections of `level` ([`crate::lod_seed::level_stamp`]).
-    fn level_stamp(&self, level: u8) -> u32 {
-        crate::lod_seed::level_stamp(self.stamp, level, self.populate)
+    /// The stamp of the sections of `level` made as the quick near land (`quick`) or as the source's own making ([`crate::lod_seed::level_stamp`]).
+    fn level_stamp_for(&self, level: u8, quick: bool) -> u32 {
+        crate::lod_seed::level_stamp(self.stamp, level, self.populate && !quick)
     }
 }
 
@@ -327,9 +337,9 @@ fn worker(sh: Arc<Shared>, idx: usize) {
                 }
                 let pause_left = lock(&sh.pause_until).and_then(|t| t.checked_duration_since(Instant::now()));
                 if !sh.paused.load(Ordering::Relaxed) && pause_left.is_none() && idx < sh.limit.load(Ordering::Relaxed) {
-                    if let Some(n) = q.list.pop_front() {
+                    if let Some((n, quick)) = q.list.pop_front() {
                         q.in_flight.insert(n);
-                        break n;
+                        break (n, quick);
                     }
                 }
                 let wait = pause_left.unwrap_or(Duration::from_millis(250)).min(Duration::from_millis(250));
@@ -338,9 +348,22 @@ fn worker(sh: Arc<Shared>, idx: usize) {
         };
         let now = sh.running.fetch_add(1, Ordering::AcqRel) + 1;
         sh.peak.fetch_max(now, Ordering::AcqRel);
+        let (node, quick) = node;
         let (level, x, z) = node;
-        let stamp = sh.level_stamp(level);
-        match sh.sink.coverage(level, x, z, stamp) {
+        // (a source that does not populate makes the quick land whatever the mode)
+        let quick = quick && sh.populate && level <= 1;
+        if sh.populate && level <= 1 {
+            sampler.set_near_quick(quick);
+        }
+        // (the quick land never replaces the populated version a cache holds: it counts as made, under the populated stamp, so the answer removes nothing)
+        let populated_stamp = sh.level_stamp_for(level, false);
+        let (stamp, cover) = if quick && sh.sink.coverage(level, x, z, populated_stamp) == Coverage::Full {
+            (populated_stamp, Coverage::Full)
+        } else {
+            let stamp = sh.level_stamp_for(level, quick);
+            (stamp, sh.sink.coverage(level, x, z, stamp))
+        };
+        match cover {
             Coverage::Full => {
                 sh.sink.put_node(level, x, z, stamp, std::collections::BTreeMap::new(), false);
                 sh.skipped.fetch_add(1, Ordering::Relaxed);
@@ -360,10 +383,10 @@ fn worker(sh: Arc<Shared>, idx: usize) {
                 sh.level_ns[level as usize & 7].fetch_add(ns, Ordering::Relaxed);
                 sh.sink.put_node(level, x, z, stamp, sections, c == Coverage::Missing);
                 sh.made.fetch_add(1, Ordering::Relaxed);
-                put_children(&sh, kids);
+                put_children(&sh, kids, quick);
                 // (V2-7: a populated region is made whole; its other listed nodes go in now)
                 for (lv, nodes) in sampler.take_extras() {
-                    put_listed(&sh, lv, nodes);
+                    put_listed(&sh, lv, nodes, false);
                 }
             }
         }

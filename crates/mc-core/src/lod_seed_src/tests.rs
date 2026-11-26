@@ -312,3 +312,33 @@ fn a_level_one_node_puts_the_level_zero_children_the_view_waits_for() {
     wait_idle(&src);
     assert!(ing.store().meta(SectionKey::new(0, 0, 10, 0, 10)).is_none());
 }
+
+/// LOD-ORDER (user 2026-11-25, "quick land, then details"): one populating source makes a near node first as the quick statistical land (its own stamp), then the
+/// populated version replaces it; the quick land never replaces a cached populated node; the far levels have one making.
+#[test]
+fn a_populating_source_makes_the_quick_near_land_first_and_the_populated_version_after() {
+    let (_d, ing) = ingest();
+    let i = info(5);
+    let stamp = i.stamp();
+    let quick_stamp = stamp ^ crate::lod_seed::NEAR_STATS_STAMP;
+    let src = SeedSource::start_with(i, ing.seed_sink(), 1, Duration::ZERO, true).unwrap();
+    assert!(src.populates());
+    let stamp_of = |l: u8, x: i32, z: i32| ing.store().meta(SectionKey::new(0, l, x, 0, z)).map(|m| m.stamp);
+    src.want_modes(&[((0, 0, 0), true), ((1, 0, 0), true), ((2, 0, 0), true)]);
+    wait_idle(&src);
+    assert_eq!((stamp_of(0, 0, 0), stamp_of(1, 0, 0)), (Some(quick_stamp), Some(quick_stamp)), "the near nodes are the quick land");
+    assert_eq!(stamp_of(2, 0, 0), Some(stamp), "level 2 has one making");
+    assert_eq!(src.stats().made, 3);
+    // the populated pass replaces the quick land
+    src.want_modes(&[((0, 0, 0), false), ((1, 0, 0), false)]);
+    wait_idle(&src);
+    assert_eq!((stamp_of(0, 0, 0), stamp_of(1, 0, 0)), (Some(stamp), Some(stamp)), "the populated version replaced it");
+    // a quick ask over a populated node is answered without making anything or going back
+    let made = src.stats().made;
+    ing.take_remote_done();
+    src.want_modes(&[((0, 0, 0), true), ((1, 0, 0), true)]);
+    wait_idle(&src);
+    assert_eq!(src.stats().made, made, "nothing was made");
+    assert_eq!((stamp_of(0, 0, 0), stamp_of(1, 0, 0)), (Some(stamp), Some(stamp)), "the cache keeps the populated version");
+    assert_eq!(ing.take_remote_done().len(), 2, "both are answered");
+}
