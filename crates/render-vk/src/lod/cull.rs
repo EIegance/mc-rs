@@ -115,6 +115,10 @@ pub const ROLE_MASK: u32 = (1 << ROLE_BITS) - 1;
 pub const BIRTH_STEPS: u32 = 15;
 /// LOD-FIX-D: how long a node group takes to fade in (ms), unless `MC_LOD_BIRTH=<ms>` says otherwise (0 = off).
 pub const BIRTH_MS: u32 = 400;
+/// User 2026-11-25 ("dithering is only for transitioning existing chunks into different levels of detail, not for when they render in the first time"): a node group
+/// crossfades over its stand-in only when the stand-in was ready (drawn) at least this long (ms) before the group's youngest child arrived. A stand-in and its
+/// children that become ready together (a cold fill) appear at once; a node drawn for the first time never fades in.
+pub const SWAP_MIN_MS: u32 = 300;
 
 /// The role word of [`ROLE_CHILD`] / [`ROLE_FADE`] / [`ROLE_BIRTH`] bits and the two birth codes.
 pub const fn pack_role(bits: u32, code_c: u32, code_f: u32) -> u32 {
@@ -421,6 +425,10 @@ pub struct Selection {
     pub plan_factor: f32,
     /// The focal length the `too_coarse` test runs with (0 = `focal_px`). Set by [`Selection::zoomed`] to the base plan's focal (LOD-FIX-C / P19-8).
     pub too_coarse_focal_px: f32,
+    /// The 2026-11-19 load-in rule ([`CullPass::too_coarse`]): a node too coarse for its distance is hidden instead of standing in for children that are not ready.
+    /// **Off** since the user's decision of 2026-11-25 ("never a gap"): a node with unready children draws its finest ready ancestor at any level, with the birth
+    /// dither. On with `MC_LOD_HIDE_COARSE=1` (the A/B of the old look).
+    pub hide_coarse: bool,
     /// LOD-FIX-D: the birth fade of a node group in ms (0 = off) and the clock (ms) the nodes' birth stamps ([`NodeSet::insert_at`]) are read against.
     pub birth_ms: u32,
     pub now_ms: u32,
@@ -453,7 +461,7 @@ impl Selection {
 
 impl Default for Selection {
     fn default() -> Selection {
-        Selection { enabled: false, quality_px: 2.0, focal_px: 771.0, top_level: 5, cover: None, max_distance: 1280.0, dither: true, band_start: DITHER_START, plan_factor: 1.0, too_coarse_focal_px: 0.0, birth_ms: 0, now_ms: 0 }
+        Selection { enabled: false, quality_px: 2.0, focal_px: 771.0, top_level: 5, cover: None, max_distance: 1280.0, dither: true, band_start: DITHER_START, plan_factor: 1.0, too_coarse_focal_px: 0.0, hide_coarse: false, birth_ms: 0, now_ms: 0 }
     }
 }
 
@@ -494,8 +502,9 @@ impl CullPass {
         let sel = &self.select;
         // (z: the thin dither's start, 0 = off; the water layer never dithers)
         let dither = if sel.dither && self.layer == 0 { sel.band_start } else { 0.0 };
-        // (w: the quality / focal ratio the load-in `too_coarse` test judges with: the plan's zoom factor, not the frame's)
-        for v in [sel.quality_px / sel.focal_px.max(1.0), sel.max_distance, dither, sel.quality_px / sel.coarse_focal().max(1.0)] {
+        // (w: the quality / focal ratio the load-in `too_coarse` test judges with: the plan's zoom factor, not the frame's; negative: the rule is off, no node is hidden)
+        let hide = if sel.hide_coarse { sel.quality_px / sel.coarse_focal().max(1.0) } else { -1.0 };
+        for v in [sel.quality_px / sel.focal_px.max(1.0), sel.max_distance, dither, hide] {
             put(v.to_bits());
         }
         for v in [u32::from(sel.enabled), sel.top_level, u32::from(sel.cover.is_some()), u32::from(self.face_cull)] {
@@ -783,7 +792,9 @@ impl CullPass {
     /// its nearest point) and itself level 3 or more (a voxel of 8 blocks or more: the levels 0 to 2 of the near range never stand in, whatever the quality).
     /// Mirrored by `lod_cull.wgsl` `too_coarse`; an accepted node, and level 0, is never hidden.
     pub fn too_coarse(&self, level: u32, nx: i32, nz: i32) -> bool {
-        if level == 0 {
+        // (user 2026-11-25, "never a gap": off unless `Selection::hide_coarse`; the rest of the walk then needs the children of a node to split it, so a node with
+        // unready children is drawn at any level)
+        if level == 0 || !self.select.hide_coarse {
             return false;
         }
         // (the plan's own zoom factor and a slack for the plan's age: LOD cache fix H1 / M1; a node the frame accepts is accepted here too, the focal is smaller)
@@ -837,7 +848,11 @@ impl CullPass {
             return 0;
         }
         let youngest = (0..4).filter_map(|c| nodes.born(level - 1, nx * 2 + (c & 1), nz * 2 + (c >> 1))).max();
-        youngest.map_or(0, |b| birth_code(self.select.birth_ms, self.select.now_ms, b))
+        // (only a swap of an area that was drawn already: the stand-in is the node itself)
+        match (youngest, nodes.born(level, nx, nz)) {
+            (Some(b), Some(own)) if b >= own.saturating_add(SWAP_MIN_MS) => birth_code(self.select.birth_ms, self.select.now_ms, b),
+            _ => 0,
+        }
     }
 
     /// V2 thin dither: the node is drawn in the fade role: ready, refined (its children are drawn), every ancestor refined, and in its children's band, or its
@@ -875,18 +890,13 @@ impl CullPass {
         if role & ROLE_FADE != 0 {
             code_f = self.children_code(nodes, level, nx, nz);
         }
-        // (the parent stands in while the group of the node and its siblings fades in: the node takes the group's code; with no stand-in (the parent is not ready, hides as
-        // too coarse, lacks a sibling of the group, or there is none: the top level) the node fades in from the background by its own age)
+        // (the parent stands in while the group of the node and its siblings crossfades in: the node takes the group's code. With no stand-in (the parent is not ready,
+        // lacks a sibling of the group, or there is none: the top level), or a stand-in that was drawn for less than SWAP_MIN_MS, the node appears at once: since the
+        // user's decision of 2026-11-25 a node drawn for the first time never fades in, so there is no ROLE_BIRTH any more)
         let mut code_c = 0;
         if level < self.select.top_level && self.fades_node(nodes, level + 1, nx >> 1, nz >> 1) {
             role |= ROLE_CHILD;
             code_c = self.children_code(nodes, level + 1, nx >> 1, nz >> 1);
-        } else if self.select.birth_ms > 0 && self.layer == 0 && role & ROLE_FADE == 0 {
-            // (a stand-in never fades in itself: it covers what its descendants drew before, so it starts whole)
-            code_c = nodes.born(level, nx, nz).map_or(0, |b| birth_code(self.select.birth_ms, self.select.now_ms, b));
-            if code_c > 0 {
-                role |= ROLE_BIRTH;
-            }
         }
         Some(pack_role(role, code_c, code_f))
     }
@@ -1347,7 +1357,10 @@ mod tests {
     #[test]
     fn an_unready_child_keeps_the_parent_and_there_is_never_a_hole_or_an_overlap() {
         let nodes = all_nodes(0, 0, 5);
-        let p = walk_pass([300.5, 400.5], 2.0, 4000.0, None);
+        // (user 2026-11-25, "never a gap": the stand-in at any level is the rule; `hide` is the 2026-11-19 rule, kept for the A/B)
+        for hide in [false, true] {
+        let mut p = walk_pass([300.5, 400.5], 2.0, 4000.0, None);
+        p.select.hide_coarse = hide;
         // every third level-0..2 node is not ready (the ancestors up the chain are): whatever is missing, the parent draws
         for modulus in [2usize, 3, 7] {
             let mut set = NodeSet::default();
@@ -1370,7 +1383,8 @@ mod tests {
             for z in (0..1024).step_by(29) {
                 for x in (0..1024).step_by(31) {
                     let covered = k.iter().any(|&(l, nx, nz)| (x >> (5 + l)) == nx && (z >> (5 + l)) == nz);
-                    assert!(covered || p.too_coarse(3, x >> 8, z >> 8) || p.too_coarse(2, x >> 7, z >> 7) || p.too_coarse(1, x >> 6, z >> 6), "hole at ({x}, {z}) with 1 in {modulus} unready");
+                    assert!(covered || p.too_coarse(3, x >> 8, z >> 8) || p.too_coarse(2, x >> 7, z >> 7) || p.too_coarse(1, x >> 6, z >> 6), "hole at ({x}, {z}) with 1 in {modulus} unready (hide {hide})");
+                    assert!(covered || hide, "hole at ({x}, {z}) with 1 in {modulus} unready: a stand-in draws at any level");
                 }
             }
             // and what is kept is never too coarse
@@ -1378,13 +1392,15 @@ mod tests {
         }
         // nothing ready: nothing drawn
         assert!(kept(&p, &NodeSet::default(), &nodes).is_empty());
+        }
     }
 
     #[test]
     fn a_stand_in_draws_only_where_it_is_the_right_size_for_its_ground() {
         // user rule 2026-11-19: nearby LODs are invisible until they are resolved to more detail than the big blocks. Quality 8 px: a voxel of level L is fine from
         // 96 * 2^L blocks, the camera in the corner of the top node
-        let p = walk_pass([5.5, 5.5], 8.0, 4000.0, None);
+        let mut p = walk_pass([5.5, 5.5], 8.0, 4000.0, None);
+        p.select.hide_coarse = true;
         // only levels 5..2 ready (the join: the coarse pyramid is in, the fine nodes are not)
         let nodes = all_nodes(0, 0, 3);
         let mut set = NodeSet::default();
@@ -1421,8 +1437,89 @@ mod tests {
         assert!(k3.contains(&(3, 2, 2)), "one level too coarse stands in: {k3:?}");
         assert!(!k3.contains(&(3, 0, 1)), "{k3:?}");
         // the seam: level 2 touching the cover is hidden whatever the distance, level 1 touching the cover is not accepted either
-        let q = walk_pass([5000.5, 5000.5], 8.0, 20000.0, Some([0, 0, 512, 512]));
+        let mut q = walk_pass([5000.5, 5000.5], 8.0, 20000.0, Some([0, 0, 512, 512]));
+        q.select.hide_coarse = true;
         assert!(q.too_coarse(2, 4, 0) && q.too_coarse(1, 8, 0) && !q.too_coarse(1, 9, 0));
+    }
+
+    #[test]
+    fn a_node_with_unready_children_stands_in_at_any_level_over_the_camera() {
+        // user 2026-11-25, "never a gap" (replaces the 2026-11-19 rule "nearby LODs invisible until detailed"): the same case as above, the pyramid down to level 2
+        // ready and the fine nodes not, quality 8: before, nothing was drawn over the camera (levels 0..2 never stand in, level 3 only one level coarse)
+        let p = walk_pass([5.5, 5.5], 8.0, 4000.0, None);
+        assert!(!p.accepted(1, 0, 0), "level 1 is the node the distance asks for");
+        let nodes = all_nodes(0, 0, 3);
+        let mut set = NodeSet::default();
+        for &(l, x, z) in &nodes {
+            set.insert(l, x, z);
+        }
+        let k = kept(&p, &set, &nodes);
+        assert!(!p.too_coarse(2, 0, 0) && !p.too_coarse(3, 0, 1), "nothing is hidden by the old rule");
+        let over = |x: i32, z: i32| k.iter().filter(|&&(l, nx, nz)| (x >> (5 + l)) == nx && (z >> (5 + l)) == nz).count();
+        assert!(k.iter().any(|&(l, nx, nz)| l == 2 && nx == 0 && nz == 0), "the finest ready ancestor draws over the camera: {k:?}");
+        // every ground point of the tile is drawn once
+        for z in (0..1024).step_by(23) {
+            for x in (0..1024).step_by(29) {
+                assert_eq!(over(x, z), 1, "({x}, {z})");
+            }
+        }
+        // the level-1 nodes ready over the camera (level 0 missing) draw: level 1 is what the distance asks for
+        let mut near = NodeSet::default();
+        for &(l, x, z) in &all_nodes(0, 0, 4) {
+            if l >= 1 {
+                near.insert(l, x, z);
+            }
+        }
+        let k1 = kept(&p, &near, &all_nodes(0, 0, 4));
+        assert!(k1.iter().any(|&(l, nx, nz)| l == 1 && nx == 0 && nz == 0), "a level 1 stand-in over the camera: {k1:?}");
+        // a stand-in that has fine children ready only in part does not split: one of four children is not enough
+        let mut part = NodeSet::default();
+        for &(l, x, z) in &all_nodes(0, 0, 2) {
+            part.insert(l, x, z);
+        }
+        part.insert(2, 4, 4);
+        assert!(!p.refines(&part, 3, 2, 2));
+        // the uniform: the rule is off (a negative lane, `lod_cull.wgsl` reads it); on, it is the quality ratio
+        assert!(word(&p, 43) < 0.0);
+        let mut on = p.clone();
+        on.select.hide_coarse = true;
+        assert!((word(&on, 43) - 8.0 / 771.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn with_the_coarse_base_ready_every_ground_point_is_drawn_once_whatever_else_is_missing() {
+        // user 2026-11-25, "never a gap": a simulated partial cache: levels 4 and 5 (the load order's base) are all ready, below them a pseudo-random 40 % of the
+        // nodes of every level. Whatever the camera, every sampled ground point has exactly one drawn node, at some level; with the old hide rule there were holes
+        let nodes = all_nodes(0, 0, 5);
+        let mut holes_with_the_old_rule = 0;
+        for seed in 0..6u32 {
+            for cam in [[5.5f32, 5.5], [300.5, 400.5], [900.5, 100.5]] {
+                let mut set = NodeSet::default();
+                for &(l, x, z) in &nodes {
+                    let h = (x as u32).wrapping_mul(73_856_093) ^ (z as u32).wrapping_mul(19_349_663) ^ l.wrapping_mul(83_492_791) ^ seed.wrapping_mul(2_654_435_761);
+                    if l >= 4 || (h >> 7) % 5 < 2 {
+                        set.insert(l, x, z);
+                    }
+                }
+                for hide in [false, true] {
+                    let mut p = walk_pass(cam, 2.0, 4000.0, None);
+                    p.select.hide_coarse = hide;
+                    let k = kept(&p, &set, &nodes);
+                    for z in (0..1024).step_by(19) {
+                        for x in (0..1024).step_by(23) {
+                            let over = k.iter().filter(|&&(l, nx, nz)| (x >> (5 + l)) == nx && (z >> (5 + l)) == nz).count();
+                            assert!(over <= 1, "overlap at ({x}, {z})");
+                            if hide {
+                                holes_with_the_old_rule += usize::from(over == 0);
+                            } else {
+                                assert_eq!(over, 1, "gap at ({x}, {z}), seed {seed}, camera {cam:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(holes_with_the_old_rule > 0, "the old rule did leave holes in this cache (the test is meaningful)");
     }
 
     fn word(p: &CullPass, i: usize) -> f32 {
@@ -1434,6 +1531,7 @@ mod tests {
         // LOD cache fix H1 (LOD-FIX-C: whatever the plan's zoom factor): zoom 4 on the frame. A level-2 leaf of the base plan (accepted from 1542 blocks) is not
         // accepted by the frame's focal, but it is the plan's leaf: it must stay drawn, not hide for the whole zoom.
         let mut p = walk_pass([5.5, 5.5], 2.0, 8000.0, None);
+        p.select.hide_coarse = true;
         let nodes = all_nodes(1, 0, 3);
         let mut set = NodeSet::default();
         for &(l, x, z) in &nodes {
@@ -1568,7 +1666,8 @@ mod tests {
     fn a_node_just_inside_its_switch_distance_stays_drawn_until_the_replan() {
         // LOD cache fix M1: the level-1 switch at quality 2 / focal 771 is 771 blocks. A leaf at 762 blocks (the player walked 9 blocks since the plan) is still
         // the plan's leaf; one 130 blocks inside the switch is not (the replan would have refined it long ago)
-        let p = walk_pass([5.5, 5.5], 2.0, 4000.0, None);
+        let mut p = walk_pass([5.5, 5.5], 2.0, 4000.0, None);
+        p.select.hide_coarse = true;
         assert!(!p.accepted(1, 12, 0), "768 - 5.5: inside the switch");
         assert!(!p.too_coarse(1, 12, 0), "within the slack");
         assert!(p.too_coarse(1, 10, 0), "634 blocks: refined by any recent plan");
@@ -1580,7 +1679,8 @@ mod tests {
     fn a_ready_near_leaf_draws_at_once_without_its_siblings_or_the_rest_of_the_tile() {
         // load-in: the chain of one level-0 node is ready (the node and its ancestors), none of its siblings: it draws. Before, every ancestor waited for all four
         // children, so the first near ground appeared only when the whole 1024-block tile was in, and the cut-away of the real chunks showed through the hole
-        let p = walk_pass([5.5, 5.5], 2.0, 4000.0, None);
+        let mut p = walk_pass([5.5, 5.5], 2.0, 4000.0, None);
+        p.select.hide_coarse = true;
         let all = all_nodes(0, 0, 5);
         let mut set = NodeSet::default();
         for lv in 0..=5u32 {
@@ -1589,7 +1689,8 @@ mod tests {
         let k = kept(&p, &set, &all);
         assert_eq!(k, vec![(0, 0, 0)], "only the ready leaf draws, nothing stands in over its neighbours");
         // a stand-in that is allowed (level 3, one level coarse) still waits for its children
-        let q = walk_pass([5.5, 5.5], 8.0, 4000.0, None);
+        let mut q = walk_pass([5.5, 5.5], 8.0, 4000.0, None);
+        q.select.hide_coarse = true;
         let mut coarse = NodeSet::default();
         for &(l, x, z) in &all_nodes(0, 0, 2) {
             coarse.insert(l, x, z);
@@ -2190,7 +2291,9 @@ mod tests {
     }
 
     #[test]
-    fn a_node_with_nothing_to_stand_in_for_it_fades_in_from_the_background_by_its_own_age() {
+    fn a_node_drawn_for_the_first_time_appears_at_once_whatever_its_age() {
+        // user 2026-11-25: "dithering is only for transitioning existing chunks into different levels of detail, not for when they render in the first time": a node with
+        // no stand-in under it (the missing parent here) has no dither state at all, however young it is
         let (p0, nodes, (pl, px, pz), kids) = standing_in();
         // the stand-in is not there at all (a plan that never made it ready): the children appear on their own
         let t0 = 5_000;
@@ -2198,22 +2301,50 @@ mod tests {
         let without: Vec<(u32, i32, i32)> = nodes.iter().copied().filter(|&n| n != (pl, px, pz)).collect();
         for age in (0..=FADE + 20).step_by(10) {
             let mut p = p0.clone();
+            // (the 2026-11-19 hide rule: with it a missing parent does not hold its children back; the new default draws the grandparent instead, a stand-in, never a gap)
+            p.select.hide_coarse = true;
             p.select.now_ms = t0 + age;
             let set = set_born(&without, |l, x, z| if kids.contains(&(l, x, z)) { t0 } else { 0 });
             assert_eq!(p.draw_role(&set, pl, px, pz), None, "the missing stand-in is not drawn");
             let code = birth_code(FADE, t0 + age, t0);
+            let _ = code;
             for &(l, x, z) in &kids {
                 let r = p.draw_role(&set, l, x, z).expect("a child draws");
-                assert_eq!(r & 7, if age < FADE { ROLE_BIRTH } else { 0 }, "age {age}");
-                assert_eq!((r >> ROLE_CODE_C) & 15, code);
+                assert_eq!(r, 0, "age {age}: no dither state, the node is there whole");
             }
             let (cx, cz) = inside(kids[0]);
             let share = birth_total(&p, &set, cx, cz);
-            assert!((share - (1.0 - code as f32 / 15.0)).abs() < 1e-5, "age {age}: share {share}");
+            assert!((share - 1.0).abs() < 1e-5, "age {age}: share {share}");
             assert!(share >= last, "it only grows");
             last = share;
         }
         assert_eq!(last, 1.0);
+    }
+
+    #[test]
+    fn a_cold_fill_shows_no_dithered_nodes_and_a_swap_over_a_stand_in_that_was_just_drawn_does_not_either() {
+        // user 2026-11-25: every node of the pyramid becomes ready in the same moment (a cold horizon fill): whatever the camera, every drawn node is whole
+        let nodes = all_nodes(0, 0, 5);
+        let set = set_born(&nodes, |_, _, _| 9_999);
+        for cam in [[60.25f32, 290.75], [500.5, 500.5], [10.0, 1000.0], [333.3, 77.7]] {
+            let p = birth_pass(cam, 4.0, 10_000);
+            let mut drawn = 0;
+            for &(l, x, z) in &nodes {
+                if let Some(r) = p.draw_role(&set, l, x, z) {
+                    drawn += 1;
+                    assert_eq!(r, 0, "node {l} {x} {z} is dithered in a cold fill");
+                }
+            }
+            assert!(drawn > 0);
+        }
+        // a stand-in that has been drawn for less than SWAP_MIN_MS is not crossfaded either; one that has been there long is
+        let (p0, nodes, (pl, px, pz), kids) = standing_in();
+        let mut p = p0;
+        p.select.now_ms = 10_000;
+        let young_parent = set_born(&nodes, |l, x, z| if kids.contains(&(l, x, z)) { 9_999 } else if (l, x, z) == (pl, px, pz) { 9_999 - (SWAP_MIN_MS - 1) } else { 0 });
+        assert_eq!(p.children_code(&young_parent, pl, px, pz), 0, "the stand-in was there for {} ms", SWAP_MIN_MS - 1);
+        let old_parent = set_born(&nodes, |l, x, z| if kids.contains(&(l, x, z)) { 9_999 } else if (l, x, z) == (pl, px, pz) { 9_999 - SWAP_MIN_MS } else { 0 });
+        assert!(p.children_code(&old_parent, pl, px, pz) > 0, "a swap of an area that was drawn crossfades");
     }
 
     #[test]
@@ -2223,14 +2354,11 @@ mod tests {
         let without: Vec<(u32, i32, i32)> = nodes.iter().copied().filter(|&n| n != (pl, px, pz)).collect();
         let set = set_born(&without, |l, x, z| if (l, x, z) == young { 9_900 } else { 0 });
         let mut p = p0;
+        p.select.hide_coarse = true;
         p.select.now_ms = 10_000;
         for &k in &kids {
             let r = p.draw_role(&set, k.0, k.1, k.2).expect("a child draws");
-            if k == young {
-                assert_eq!(r & 7, ROLE_BIRTH, "the newcomer fades in by itself");
-            } else {
-                assert_eq!(r, 0, "the old sibling keeps all its pixels: {r:#x}");
-            }
+            assert_eq!(r, 0, "{k:?}: nobody dithers (the newcomer appears at once, the old sibling keeps all its pixels): {r:#x}");
         }
     }
 
@@ -2274,12 +2402,13 @@ mod tests {
 
     #[test]
     fn the_birth_fade_is_off_without_a_length_and_on_the_water_layer_and_the_block_carries_the_length_and_the_clock() {
-        let (p0, nodes, ..) = standing_in();
-        let set = set_born(&nodes, |_, _, _| 9_999);
+        let (p0, nodes, _, kids) = standing_in();
+        // (the stand-in has been there long, its four children are just born: the swap crossfades)
+        let set = set_born(&nodes, |l, x, z| if kids.contains(&(l, x, z)) { 9_999 } else { 0 });
         let mut p = p0.clone();
         p.select.now_ms = 10_000;
         let coded = |p: &CullPass| nodes.iter().filter(|&&(l, x, z)| p.draw_role(&set, l, x, z).is_some_and(|r| r >> ROLE_CODE_C != 0 || r & ROLE_BIRTH != 0)).count();
-        assert!(coded(&p) > 0, "with every node just born the codes are set");
+        assert!(coded(&p) > 0, "the swap of a stand-in to its new children has codes");
         let mut off = p.clone();
         off.select.birth_ms = 0;
         assert_eq!(coded(&off), 0, "no length: the old walk");
@@ -2305,6 +2434,7 @@ mod tests {
         for cam in [[5.5f32, 5.5], [60.25, 290.75], [500.5, 500.5]] {
             let mut p = birth_pass(cam, 2.0, 10_000);
             p.select.cover = None;
+            p.select.hide_coarse = true;
             for &(l, x, z) in &nodes {
                 if p.too_coarse(l, x, z) {
                     hidden += 1;

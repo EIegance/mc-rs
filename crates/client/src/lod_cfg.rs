@@ -109,7 +109,7 @@ impl Params {
             seed_threads: word("lod_seed_threads").parse().unwrap_or(0),
             seed_populate: on("lod_seed_populate"),
             plants: on("lod") && on("lod_plants"),
-            fade_in: on("lod") && on("chunk_fade_in"),
+            fade_in: on("lod"),
             haze: on("lod") && on("lod_haze"),
             fade_band: if on("lod") { word("lod_fade_band").parse().unwrap_or(10) } else { 0 },
         }
@@ -270,8 +270,9 @@ mod tests {
         assert!(mc_settings::setting("lod_fade").is_none());
         assert_eq!(mc_settings::setting("chunk_fade_in").unwrap().default_value(true, false), Some("on"));
         assert!(p.fade_in || !p.enabled);
+        // (user 2026-11-25: nothing fades in; the key is hidden and ignored: the level swaps follow Level Blend)
         let off = Params::from_words(&|k| (k == "chunk_fade_in").then(|| "off".to_string()));
-        assert!(!off.fade_in && off.plants == p.plants);
+        assert!(off.fade_in == p.fade_in && off.plants == p.plants);
         let no_lod = Params::from_words(&|k| (k == "lod").then(|| "off".to_string()));
         assert!(!no_lod.fade_in);
         // LOD-HAZE (user 2026-11-24): off by default, follows `lod`

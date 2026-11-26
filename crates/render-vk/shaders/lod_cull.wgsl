@@ -93,6 +93,13 @@ const ROLE_FADE: u32 = 2u;
 // LOD-FIX-D: a newcomer with no stand-in (cull.rs ROLE_BIRTH), the places of the two birth codes in the role word and the slot's span of vertex indices
 const ROLE_BIRTH: u32 = 4u;
 const ROLE_CODE_C: u32 = 3u;
+// user 2026-11-25: a group crossfades over its stand-in only when the stand-in was ready SWAP_MIN_MS before the group's youngest child (cull.rs SWAP_MIN_MS): a node drawn
+// for the first time never fades in (no ROLE_BIRTH is emitted any more)
+const SWAP_MIN_MS: u32 = 300u;
+
+fn swap_old_enough(parent_born: u32, group_born: u32) -> bool {
+    return group_born >= parent_born + SWAP_MIN_MS;
+}
 const ROLE_CODE_F: u32 = 7u;
 const SLOT_VERTICES: u32 = 16384u;
 
@@ -212,7 +219,8 @@ fn fade_band(level: u32, nx: i32, nz: i32) -> bool {
 const COARSE_SLACK: f32 = 32.0;
 
 fn too_coarse(level: u32, nx: i32, nz: i32) -> bool {
-    if (level == 0u) {
+    // (user 2026-11-25, "never a gap": u.sel.w < 0 = the rule is off, a node with unready children stands in at any level; cull.rs `Selection::hide_coarse`)
+    if (level == 0u || u.sel.w < 0.0) {
         return false;
     }
     let d = node_dist(level, nx, nz) + COARSE_SLACK;
@@ -519,7 +527,7 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         // LOD-FIX-D: the birth codes: the share of the pixels the node's children (code_f) and the node itself (code_c, a newcomer) are still to take over
         let birth = u.misc.y == 0u && birth_ms() > 0u;
         var code_f = 0u;
-        if (birth && st == 2u && g_kids_any && !too_coarse(lv, nx, nz)) {
+        if (birth && st == 2u && g_kids_any && !too_coarse(lv, nx, nz) && swap_old_enough(g_own_born, g_kids_born)) {
             code_f = birth_code(g_kids_born);
         }
         if (st == 2u && ((dither && fade_band(lv, nx, nz)) || code_f > 0u)) {
@@ -533,18 +541,18 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         // as too coarse, lacks a sibling of the group, or there is none: the top level) the node fades in from the background by its own age)
         var code_c = 0u;
         var code_g = 0u;
-        if (birth && lv < u.selu.y && g_sib_any && !too_coarse(lv + 1u, nx >> 1u, nz >> 1u)) {
+        var par_has = false;
+        var par_born = 0u;
+        if (lv < u.selu.y) {
+            par_has = node_has(lv + 1u, nx >> 1u, nz >> 1u);
+            par_born = probe_born;
+        }
+        if (birth && par_has && g_sib_any && !too_coarse(lv + 1u, nx >> 1u, nz >> 1u) && swap_old_enough(par_born, g_sib_born)) {
             code_g = birth_code(g_sib_born);
         }
-        if (lv < u.selu.y && g_sib_all && (code_g > 0u || (dither && fade_band(lv + 1u, nx >> 1u, nz >> 1u))) && node_has(lv + 1u, nx >> 1u, nz >> 1u)) {
+        if (lv < u.selu.y && g_sib_all && (code_g > 0u || (dither && fade_band(lv + 1u, nx >> 1u, nz >> 1u))) && par_has) {
             role |= ROLE_CHILD;
             code_c = code_g;
-        } else if (birth && (role & ROLE_FADE) == 0u) {
-            // (a stand-in never fades in itself: it covers what its descendants drew before, so it starts whole)
-            code_c = birth_code(g_own_born);
-            if (code_c > 0u) {
-                role |= ROLE_BIRTH;
-            }
         }
         role |= (code_c << ROLE_CODE_C) | (code_f << ROLE_CODE_F);
     }

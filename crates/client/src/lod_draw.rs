@@ -144,6 +144,8 @@ mod real {
             band_start: lod::cull::DITHER_START,
             plan_factor: p.zoom_factor as f32,
             too_coarse_focal_px: 0.0,
+            // (user 2026-11-25, "never a gap": a node with unready children stands in at any level; `MC_LOD_HIDE_COARSE=1` brings back the 2026-11-19 rule for an A/B)
+            hide_coarse: std::env::var("MC_LOD_HIDE_COARSE").ok().as_deref() == Some("1"),
             // (LOD-FIX-D: a node group that has just become ready fades in; `MC_LOD_BIRTH=0` switches it off, `MC_LOD_BIRTH=<ms>` sets the length)
             birth_ms: birth_fade_ms(),
             now_ms: 0,
@@ -403,6 +405,16 @@ mod real {
         /// V2-2: the seed source's queue in the order the horizon gives.
         pub fn order_seed_asks(&self, nodes: &mut [(u8, i32, i32)], center: (i32, i32)) {
             self.view.order_seed_asks(nodes, center);
+        }
+
+        /// LOD-ORDER: what the seed source makes next, ring by ring (see `LodView::seed_asks`), each with the "quick land" flag.
+        pub fn seed_asks(&self, center: (i32, i32), max: usize, quick_done: Option<&std::collections::HashSet<(u8, i32, i32)>>) -> Vec<((u8, i32, i32), bool)> {
+            self.view.seed_asks(center, max, quick_done)
+        }
+
+        /// LOD-ORDER: per ring (the base first), the nodes seeded and the nodes of the ring (`MC_LOD_LOG`'s fill line).
+        pub fn ring_fill(&self) -> Vec<(usize, usize)> {
+            self.view.ring_fill()
         }
 
         /// V2-2: the player is under the ground.
