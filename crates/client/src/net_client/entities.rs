@@ -2533,6 +2533,38 @@ mod tests {
         assert!(report.is_empty(), "{report:#?}");
     }
 
+    /// PT22-B1 (single player): a chicken standing still is refreshed by the position packet the tracker sends every 60 ticks (a move of 0), with or without
+    /// the exact position of `MCRS|Prec`: it stays on the ground.
+    #[test]
+    fn a_resting_chicken_stays_on_the_ground_when_the_60_tick_position_packet_arrives() {
+        let mut report = Vec::new();
+        for (smooth, prec) in [(false, false), (true, false), (true, true)] {
+            let mut w = world();
+            w.remote_net_smooth = smooth;
+            floor(&mut w);
+            let mut e = Entities::new();
+            assert!(e.add_mob(5, 93, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
+            let mut air = Vec::new();
+            for t in 0..300 {
+                if t % 60 == 59 {
+                    e.moved(&mut w, 5, (0, 0, 0), None);
+                    if prec {
+                        e.precise(5, (0, 0, 0));
+                    }
+                }
+                e.tick(&mut w);
+                let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+                if t > 5 && !m.base.on_ground {
+                    air.push(format!("t{t} y={:?} vy={:?}", m.base.y, m.base.velocity_y));
+                }
+            }
+            if !air.is_empty() {
+                report.push(format!("smooth {smooth} prec {prec}: airborne {} ticks, first {:?}", air.len(), &air[..air.len().min(3)]));
+            }
+        }
+        assert!(report.is_empty(), "{report:#?}");
+    }
+
     /// `SquidEntity.mobTick` on a client: in water the tentacles move, the body turns with the velocity the server told it.
     #[test]
     fn a_squid_swims_on_the_client() {
