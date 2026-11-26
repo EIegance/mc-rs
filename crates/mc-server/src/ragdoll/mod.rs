@@ -185,8 +185,7 @@ impl Net {
             return;
         }
         let Some(m) = data.and_then(ch::decode_up) else {
-            let floats: Vec<f32> = data.map_or_else(Vec::new, |d| d.get(2..).unwrap_or(&[]).chunks_exact(4).map(|c| f32::from_be_bytes([c[0], c[1], c[2], c[3]])).collect());
-            eprintln!("[ragdoll] a message of {} bytes from player {} is not understood: {floats:?}", data.map_or(0, <[u8]>::len), self.players[idx].network_id);
+            eprintln!("[ragdoll] a message of {} bytes from player {} is not understood", data.map_or(0, <[u8]>::len), self.players[idx].network_id);
             return;
         };
         let nid = self.players[idx].network_id;

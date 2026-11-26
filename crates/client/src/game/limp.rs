@@ -56,7 +56,6 @@ impl Game {
             let limp = self.own_streamed().is_some_and(|s| s.is_limp());
             let st = self.limp_status(ctx);
             let seed = if limp { None } else { self.collapse_seed() };
-            eprintln!("[ragdoll] key: server body, limp {limp}, seed {}", seed.is_some());
             let blocked = self.is_dead() || self.sleeping() || st.is_none_or(|st| st.spectator || st.riding);
             if let Some(r) = self.remote.as_mut() {
                 if limp {
@@ -130,7 +129,8 @@ impl Game {
         let poses = ragdoll::poses_of(&h);
         Some(mc_net::ragdoll_channel::Seed {
             yaw: b.living.body_yaw,
-            vel: [(b.base.x - b.base.prev_x) as f32, (b.base.y - b.base.prev_y) as f32, (b.base.z - b.base.prev_z) as f32],
+            // (the move of the last tick: the game's own `prev` / `pos` of the body, `base.prev_x` is not kept on the client)
+            vel: [(self.pos.0 - self.prev.0) as f32, (self.pos.1 - self.prev.1) as f32, (self.pos.2 - self.prev.2) as f32],
             angles: std::array::from_fn(|i| poses[ragdoll::pose::MODEL_INDEX[i]].rot),
         })
     }
