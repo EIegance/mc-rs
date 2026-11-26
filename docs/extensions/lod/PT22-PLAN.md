@@ -92,3 +92,12 @@ gets no switch either (it replaces the far voxels; user decision below). The mes
 4. **Bright far ground** (deserts, snow): (a) no darkening; only the thin white canopy tops keep their anti-flicker rule (b) keep a light dim on far snow.
 5. **Water texture**: (a) the 16 x 16 water texture tiled and animated at every distance, blending to its mean colour far away (b) tiled but still (cheaper,
    the far water does not move).
+
+## PT22 round (user 2026-11-26, PT22-PLAN.md section 4)
+| Question | Answer |
+|---|---|
+| Near ground while new land loads | Already answered 11-25: "never a gap" (coarse land, then detail) - not re-asked |
+| Far terrain look | DH-style columns from 8-block detail (level >= 3) outward; voxels below (F1-F4) |
+| Transitions between far column levels | Hard swap like DH (no crossfade between column levels) |
+| Bright far ground (deserts, snow) | No darkening; only thin white canopy tops keep the anti-flicker rule |
+| Far water texture | 16x16 water tiled at every distance but STILL (not animated) far away |
