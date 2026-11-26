@@ -130,13 +130,16 @@ mod real {
         })
     }
 
-    /// The reach of the near stand-in cap in blocks: unset = `cull::NEAR_STANDIN_BLOCKS`; `MC_LOD_NEAR_CAP=0` is off (the A/B), a number sets the reach.
+    /// The reach of the near stand-in cap in blocks. PT22 (L3, user "never a gap"): off by default (the cap drew nothing over a near node whose children were not ready,
+    /// a hole of sky at the real/LOD border while new land loads); `MC_LOD_NEAR_CAP=<blocks>` brings it back for the A/B (`cull::NEAR_STANDIN_BLOCKS` is the old reach).
     fn near_cap_blocks() -> f32 {
         static V: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-        *V.get_or_init(|| match std::env::var("MC_LOD_NEAR_CAP") {
-            Ok(v) => v.trim().parse::<f32>().unwrap_or(lod::cull::NEAR_STANDIN_BLOCKS).clamp(0.0, 4096.0),
-            Err(_) => lod::cull::NEAR_STANDIN_BLOCKS,
-        })
+        *V.get_or_init(|| near_cap_from(std::env::var("MC_LOD_NEAR_CAP").ok().as_deref()))
+    }
+
+    /// [`near_cap_blocks`] from the variable's value: unset or `0` is off, a number is the reach, anything else the old reach.
+    pub fn near_cap_from(v: Option<&str>) -> f32 {
+        v.map_or(0.0, |v| v.trim().parse::<f32>().unwrap_or(lod::cull::NEAR_STANDIN_BLOCKS).clamp(0.0, 4096.0))
     }
 
     pub fn selection_of(p: &PlanInfo) -> lod::cull::Selection {
@@ -155,7 +158,7 @@ mod real {
             too_coarse_focal_px: 0.0,
             // (user 2026-11-25, "never a gap": a node with unready children stands in at any level; `MC_LOD_HIDE_COARSE=1` brings back the 2026-11-19 rule for an A/B)
             hide_coarse: std::env::var("MC_LOD_HIDE_COARSE").ok().as_deref() == Some("1"),
-            // (user 2026-11-25: near the camera a stand-in is at most a couple of levels coarser than the distance wants; `MC_LOD_NEAR_CAP=0` switches it off, `=<blocks>` sets its reach)
+            // (2026-11-25 cap, off by default since PT22: `MC_LOD_NEAR_CAP=<blocks>` sets its reach for an A/B)
             near_cap_blocks: near_cap_blocks(),
             // (LOD-FIX-D: a node group that has just become ready fades in; `MC_LOD_BIRTH=0` switches it off, `MC_LOD_BIRTH=<ms>` sets the length)
             birth_ms: birth_fade_ms(),
@@ -752,6 +755,15 @@ mod real {
             assert!(band_wanted(Some("1"), Some("1.4")));
             assert!(!band_wanted(Some("0"), None));
             assert!(!band_wanted(None, Some(" 0 ")));
+        }
+
+        /// PT22 (L3): the near stand-in cap is off unless `MC_LOD_NEAR_CAP` names a reach; the default selection has none.
+        #[test]
+        fn the_near_cap_is_off_by_default() {
+            assert_eq!(near_cap_from(None), 0.0);
+            assert_eq!(near_cap_from(Some("0")), 0.0);
+            assert_eq!(near_cap_from(Some(" 192 ")), 192.0);
+            assert_eq!(near_cap_from(Some("on")), lod::cull::NEAR_STANDIN_BLOCKS);
         }
 
         #[test]
