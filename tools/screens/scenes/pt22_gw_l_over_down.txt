@@ -1,0 +1,16 @@
+# PT22-B2 (tools/scripts/pt22_glass_water_shots.py): a Rust-only scene of the synthetic world ptwg2 (things under water 1..6 deep, seen from above)
+world=ptwg2
+rustonly=1
+seed=1
+x=30.5
+y=22.62
+z=17.5
+yaw=0
+pitch=85
+time=6000
+weather=clear
+wait=120
+width=1280
+height=720
+opt.clouds=false
+opt.viewDistance=1
