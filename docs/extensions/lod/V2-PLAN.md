@@ -178,3 +178,21 @@ The user answered: "(1) duplicates: keep one each - drop potion_particles and fa
 For this plan: `lod_fade` ("Terrain Fade-In") is gone; the one Fade In switch is `chunk_fade_in` (Video > Details, "Fade In", default on) and the LOD walk reads it too (`lod_cfg`: `fade_in` follows `lod` and `chunk_fade_in`). `settings_migration` 2 folds an old file: on when either old key was on, `chunk_fade_in=off` only when both were off. `lod_plants` stays default on.
 
 **Correction, user 2026-11-25 (verbatim, LOD-FADE-ONLY):** "the dithering should be exclusively for LOD terrian not native terrain, cause it seems like random chunk updates make the game redeitehr and load in random chuncks that typically would just insta refresh with no visisasble change". So the "Fade In" switch (`chunk_fade_in`, default on) drives ONLY the LOD birth fade; real (native) chunks never dither or fade (not on a remesh, not on first load; they appear at once like vanilla). The real-chunk fade path is cut from the switch (`apply_fade` always hands the native terrain 0 s); `chunk_fade_time` is unused (FileOnly, still parsed). An old `chunk_fade_in` value keeps parsing and now only means the LOD fade.
+
+## User decisions 2026-11-25 (LOD load order and stand-in; diagnosis `U:/mcwt/reports/lod-0721-diag.md`)
+
+**These replace the 2026-11-19 rule "nearby LODs invisible until they are resolved to more detail than the big blocks" (LOOK-PLAN.md answer 6).**
+
+- **Stand-in = "Yes, never a gap".** A node with unready children draws its finest ready ancestor at any level, with the existing birth dither, until the children are ready.
+  Built: `CullPass::too_coarse` / `lod_cull.wgsl too_coarse` are off (`Selection::hide_coarse` false; `MC_LOD_HIDE_COARSE=1` brings the old rule back for an A/B).
+- **Near detail = "Quick land, then details".** Each near ring is first drawn from the quick statistical land (the existing `lod_seed_populate=off` making), then the
+  populated version (trees, structures) replaces it with the fade when ready; no ring waits for population. Built: one populating seed source makes level 0 and 1 nodes in
+  two passes (`SeedSource::want_modes`), the populated pass sorts `POPULATE_LAG` (2) rings further out.
+- **Load order.** Ring priority key `(ring, in_view_first, level_finest_first, distance)` for seed asks, mesh jobs and uploads; one cheap coarse base (level >= 4) first;
+  a ring starts when the previous is >= 95 % ready (local seed only; a server round trip is not gated); the horizon class and "behind" only reorder inside a ring;
+  the asks are no longer capped in pyramid order (the whole plan is ordered, then cut). Code: `client/src/lod_order.rs`, `LodView::seed_asks`, `prio_of`.
+- **No fade-in, dither only for level swaps (user 2026-11-25, verbatim):** "btw i dont even want dithering for chunks loading in, not even lod chunks, dithering is only for trasitioning existing chunks into different levels of detail, not for when they render in the first time, othewise its very distractiong on the horizon".
+  Built: no node fades in on its first draw (no `ROLE_BIRTH` is emitted, a stand-in included); a group of children crossfades over its stand-in only when the stand-in was drawn
+  at least `SWAP_MIN_MS` (300 ms) before the group's youngest child (so a cold fill, where parent and children arrive together, shows no dither); the distance crossfade
+  (Level Blend) is unchanged and the swap fade follows the Level Blend slider (0 = hard switch). `chunk_fade_in` ("Fade In") has no job left: `Shown::FileOnly`, still parsed, ignored.
+  Open: quick land -> populated version of the same node is an instant mesh swap (a crossfade needs both versions drawn at once: LOD-ATOMIC's keep-old-until-new is the base).

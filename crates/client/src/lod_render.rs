@@ -23,6 +23,7 @@ use mc_lod::mesh::{light_plane, mesh_section_cut, mesh_section_cut_plane, mesh_s
 use mc_lod::select::{column_y_range, pyramid, Layers, Node, SelectParams};
 use mc_lod::zoom::{select_planned, ZoomSel};
 use crate::lod_horizon::{HorizonCtl, HorizonStats};
+use crate::lod_order::{Rings, POPULATE_LAG};
 use mc_lod::horizon::Vis;
 use mc_lod::hash::{FxMap, FxSet};
 use mc_lod::{JobPool, RegionId, SectionKey};
@@ -406,6 +407,8 @@ pub struct LodView {
     prof: [u64; 4],
     /// Where the camera was when the mesh queue was last built from scratch, and the epoch it was built in.
     queue_cam: Option<(f64, f64)>,
+    /// LOD-ORDER: the rings of the applied plan's nodes (the key of the seed asks, the mesh jobs and the uploads).
+    rings: Rings,
     /// L5: the view cone the next plan refines ([`LodView::set_zoom`]), the one of the applied plan, and the applied plan's extra leaves.
     zoom: Option<ZoomSel>,
     plan_zoom: Option<ZoomSel>,
@@ -486,6 +489,7 @@ impl LodView {
             horizon_seed_gen: None,
             prof: [0; 4],
             queue_cam: None,
+            rings: Rings::default(),
             zoom: None,
             plan_zoom: None,
             cone: FxSet::default(),
@@ -528,21 +532,75 @@ impl LodView {
         self.horizon.underground()
     }
 
-    /// V2-2: the seed source's queue order: the pinned base first (coarse levels first, then the nearest), then what the horizon says is seen, about to be
-    /// seen, and last the hidden land; within a class the coarser level, then what is in front of the eye, then the nearest. `center`: the player's chunk.
+    /// V2-2 / LOD-ORDER: the seed source's queue order: `(ring, in view first, ancestors before leaves, the finest leaf first, distance)`. The ring is the plan's
+    /// ([`Rings`]: the coarse base, then rings outward from the camera); inside a ring the horizon class (seen, about to be seen, hidden), the zoom cone and "behind the eye"
+    /// reorder, then the chain ancestors the walk needs (coarsest first: they stand in while the leaves load), then the leaves finest level first, then the nearest.
+    /// `center`: the player's chunk.
     pub fn order_seed_asks(&self, nodes: &mut [(u8, i32, i32)], center: (i32, i32)) {
-        let c = center;
+        nodes.sort_by_cached_key(|&n| self.seed_key(n, false, center));
+    }
+
+    /// The sort key of a seed ask (see [`LodView::order_seed_asks`]); `populated`: the populated pass of a near node that was made as the quick land first, which
+    /// sorts [`POPULATE_LAG`] rings further out (no ring waits for it).
+    fn seed_key(&self, (level, x, z): (u8, i32, i32), populated: bool, c: (i32, i32)) -> (u16, Vis, bool, bool, (u8, i16), i64) {
+        let node = Node { level, x, z };
+        let (cx, cz) = ((((x as i64) * 32 + 16) << level) >> 4, (((z as i64) * 32 + 16) << level) >> 4);
+        let (dx, dz) = (cx - i64::from(c.0), cz - i64::from(c.1));
         let on = v22();
-        let key = |&(level, x, z): &(u8, i32, i32)| {
-            let (cx, cz) = ((((x as i64) * 32 + 16) << level) >> 4, (((z as i64) * 32 + 16) << level) >> 4);
-            let (dx, dz) = (cx - i64::from(c.0), cz - i64::from(c.1));
-            let class = if on { self.horizon.class(Node { level, x, z }) } else { Vis::Seen };
-            let behind = on && self.behind(((cx << 4) as f64, (cz << 4) as f64));
-            // (L5: the zoomed view cone's nodes first within a class; no cone, no change)
-            let off_cone = !self.cone.contains(&Node { level, x, z });
-            (class, off_cone, std::cmp::Reverse(level), behind, dx * dx + dz * dz)
+        let class = if on { self.horizon.class(node) } else { Vis::Seen };
+        let behind = on && self.behind(((cx << 4) as f64, (cz << 4) as f64));
+        // (L5: the zoomed view cone's nodes first within a class; no cone, no change)
+        let off_cone = !self.cone.contains(&node);
+        let ring = if on { self.rings.ring_of(node) + if populated { POPULATE_LAG } else { 0 } } else { 0 };
+        let lvl = if !on {
+            (0, -i16::from(level))
+        } else if self.leaves.contains(&node) {
+            (1, i16::from(level))
+        } else {
+            (0, -i16::from(level))
         };
-        nodes.sort_by_cached_key(key);
+        (ring, class, off_cone, behind, lvl, dx * dx + dz * dz)
+    }
+
+    /// LOD-ORDER: what the seed source is told to make, in order: the unanswered nodes of the plan (and the ones the server said changed), ordered
+    /// ([`LodView::order_seed_asks`]), without the rings that are not released yet (a ring starts when the one before is 95 % seeded; when that leaves nothing the next ring
+    /// is released: nothing stalls on a node that cannot be made), at most `max`. `quick_done`: the near nodes (level 0 and 1) that were made as the quick land already
+    /// (`None`: the source makes one version of them): each ask carries `true` when the quick land is what is to be made. The populated pass of a quick-done node
+    /// sorts [`POPULATE_LAG`] rings out.
+    pub fn seed_asks(&self, center: (i32, i32), max: usize, quick_done: Option<&HashSet<(u8, i32, i32)>>) -> Vec<((u8, i32, i32), bool)> {
+        let mut keyed: Vec<_> = self
+            .asks(&|_| false, usize::MAX)
+            .into_iter()
+            .map(|(n, _)| {
+                let t = (n.level, n.x, n.z);
+                let quick = quick_done.is_some_and(|q| n.level <= 1 && !q.contains(&t));
+                let populated = quick_done.is_some() && n.level <= 1 && !quick;
+                (self.seed_key(t, populated, center), t, quick)
+            })
+            .collect();
+        keyed.sort_by_key(|k| k.0);
+        if v22() && !keyed.is_empty() {
+            let released = self.rings.released(|n| self.ready_nodes.contains(&n) || (self.answered.contains(&n) && !self.stale_nodes.contains(&n)));
+            let ring_of = |t: (u8, i32, i32)| self.rings.ring_of(Node { level: t.0, x: t.1, z: t.2 });
+            let nearest = keyed.iter().map(|k| ring_of(k.1)).min().unwrap_or(0);
+            let limit = released.max(nearest);
+            keyed.retain(|k| ring_of(k.1) <= limit);
+        }
+        keyed.truncate(max);
+        keyed.into_iter().map(|k| (k.1, k.2)).collect()
+    }
+
+    /// LOD-ORDER: per ring (the base first), the nodes seeded (ready, or answered and not stale) and the nodes of the ring (the bench's fill times, the tests).
+    pub fn ring_fill(&self) -> Vec<(usize, usize)> {
+        let mut out = vec![(0usize, 0usize); self.rings.count()];
+        for (n, _) in &self.wanted {
+            let k = self.rings.ring_of(*n) as usize;
+            out[k].1 += 1;
+            if self.ready_nodes.contains(n) || (self.answered.contains(n) && !self.stale_nodes.contains(n)) {
+                out[k].0 += 1;
+            }
+        }
+        out
     }
 
     /// Whether a block position is clearly behind the look direction (over 100 degrees away from it).
@@ -788,6 +846,7 @@ impl LodView {
         self.dirty = true;
         self.horizon.reset();
         self.queue_cam = None;
+        self.rings = Rings::default();
         self.plan_zoom = None;
         self.cone.clear();
     }
@@ -830,6 +889,10 @@ impl LodView {
                 Vis::Near => 1 << 20,
                 Vis::Hidden => 1 << 40,
             };
+            // (LOD-ORDER: the ring above all of it: the horizon class and "behind" only reorder inside a ring)
+            if !cone {
+                prio += u64::from(self.rings.ring_of(node)) << 44;
+            }
         }
         // (LOD-KEEP-DETAIL: a new section under a node that is ready only refines a picture that is drawn already: the nodes that draw nothing yet go first)
         if keep_detail() && self.ready_nodes.contains(&node) && !self.layers.contains(key) {
@@ -1255,6 +1318,11 @@ impl LodView {
         if !same_leaves {
             self.leaves = r.leaves.iter().copied().collect();
             self.plan_leaves = r.leaves.clone();
+        }
+        // (LOD-ORDER: the rings of the plan, round the camera it was made for)
+        if !same_nodes || !same_leaves || self.rings.count() == 0 {
+            let nodes: Vec<Node> = self.wanted.iter().map(|(n, _)| *n).collect();
+            self.rings = Rings::compute(&nodes, &self.plan_leaves, cam);
         }
         // (M2: an evicted node that has sections in the plan again is as any other; one that left the plan is forgotten: it is asked for when it comes back)
         if !self.evicted_nodes.is_empty() {
@@ -3030,7 +3098,9 @@ mod tests {
         let classes: Vec<i32> = rec.uploads.iter().filter(|k| k.level() == 0).map(rank).collect();
         assert!(classes.contains(&0) && classes.contains(&1) && classes.contains(&2), "{classes:?}");
         // (the first jobs start the moment they are submitted, before the rest of the plan is in the queue and before the one-worker limit applies: they may be out of order)
-        assert!(classes[8..].windows(2).all(|w| w[0] <= w[1]), "seen, then near, then hidden: {classes:?}");
+        // (LOD-ORDER: the ring first, the horizon class only inside a ring: rings never go back, and inside one ring seen, then near, then hidden)
+        let ringed: Vec<(u16, i32)> = rec.uploads.iter().filter(|k| k.level() == 0).map(|k| (view.rings.ring_of(Node::of_key(*k)), rank(k))).collect();
+        assert!(ringed[8..].windows(2).all(|w| w[0].0 < w[1].0 || (w[0].0 == w[1].0 && w[0].1 <= w[1].1)), "ring by ring, in a ring seen, then near, then hidden: {ringed:?}");
         let all: HashSet<SectionKey> = (-4..=4).flat_map(|z| (-4..=4).map(move |x| SectionKey::new(0, 0, x, 0, z))).collect();
         assert!(all.iter().all(|k| rec.live.contains(k)), "every section of every class is resident in the end");
         assert!(rec.removes.is_empty(), "nothing was dropped");
@@ -3070,6 +3140,110 @@ mod tests {
         assert_eq!(nodes[0], (0, 0, 3));
         assert_eq!(nodes[1], (0, 0, 8));
         assert!(nodes[2..].contains(&(0, 0, -5)) && nodes[2..].contains(&(0, 0, -6)));
+    }
+
+    /// A gated view (a cache the seed fills) with the plan of an empty cache applied: every node is unanswered.
+    fn unanswered_view(max: f64) -> (tempfile::TempDir, LodIngest, LodView) {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        let mut view = LodView::new(ing.store_handle());
+        view.set_gated(true);
+        let mut rec = Rec::default();
+        let p = params(max, None);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, _| v.stats().wanted_nodes > 0 && !v.plan_in_flight);
+        (dir, ing, view)
+    }
+
+    /// LOD-ORDER (user 2026-11-25): the seed asks go ring by ring, the coarse base first; a ring is asked only once the one before is 95 % seeded. A simulated fill
+    /// (the workers answer 7 asks at a time): no ask of ring r + 1 comes before ring r is 95 % seeded, and every node is asked in the end.
+    #[test]
+    fn the_seed_asks_go_ring_by_ring_and_no_ring_starts_before_the_one_before_is_95_percent_ready() {
+        let (_d, _ing, mut view) = unanswered_view(1280.0);
+        assert!(view.rings.count() > 3, "{} rings", view.rings.count());
+        let first = view.seed_asks((0, 0), usize::MAX, None);
+        assert!(!first.is_empty() && first.iter().all(|(n, _)| n.0 >= crate::lod_order::BASE_LEVEL), "only the base is asked first: {:?}", &first[..first.len().min(8)]);
+        let total = view.asks(&|_| false, usize::MAX).len();
+        let mut answered = 0;
+        let mut steps = 0;
+        loop {
+            let asks = view.seed_asks((0, 0), 7, None);
+            if asks.is_empty() {
+                break;
+            }
+            let fill = view.ring_fill();
+            let mut last_ring = 0;
+            for (n, quick) in &asks {
+                assert!(!quick, "no quick flags without a populating source");
+                let r = view.rings.ring_of(Node { level: n.0, x: n.1, z: n.2 }) as usize;
+                if r > 0 {
+                    let (have, nodes) = fill[r - 1];
+                    assert!(have * 100 >= nodes * 95, "ring {r} asked with ring {} at {have} of {nodes}", r - 1);
+                }
+                assert!(r >= last_ring, "the asks go outward: ring {r} after {last_ring}");
+                last_ring = r;
+            }
+            for (n, _) in asks {
+                view.node_landed(Node { level: n.0, x: n.1, z: n.2 });
+                answered += 1;
+            }
+            steps += 1;
+            assert!(steps < 100_000);
+        }
+        assert_eq!(answered, total, "every node is asked once");
+        assert!(view.ring_fill().iter().all(|&(have, nodes)| have == nodes), "every ring is seeded");
+    }
+
+    /// LOD-ORDER (user 2026-11-25, "quick land, then details"): with a populating source the near nodes are asked as the quick land first; once a node's quick land is in,
+    /// its populated version is asked, sorted [`POPULATE_LAG`] rings out, so no ring waits for population.
+    #[test]
+    fn a_near_node_is_asked_as_the_quick_land_first_and_its_populated_version_after() {
+        let (_d, _ing, mut view) = unanswered_view(1280.0);
+        let mut quick_done: HashSet<(u8, i32, i32)> = HashSet::new();
+        // fill until a near node is asked
+        let near = loop {
+            let asks = view.seed_asks((0, 0), 7, Some(&quick_done));
+            assert!(!asks.is_empty(), "stuck");
+            assert!(asks.iter().all(|&(n, quick)| quick == (n.0 <= 1)), "level 0 and 1 are the quick land, the rest has one making: {asks:?}");
+            if let Some(&(n, _)) = asks.iter().find(|a| a.0 .0 <= 1) {
+                break n;
+            }
+            for (n, _) in asks {
+                view.node_landed(Node { level: n.0, x: n.1, z: n.2 });
+            }
+        };
+        // its quick land lands: the populated version is asked next (the node stays answered, stale: what is drawn stays)
+        let node = Node { level: near.0, x: near.1, z: near.2 };
+        view.node_landed(node);
+        view.node_stale(node);
+        quick_done.insert(near);
+        let asks = view.seed_asks((0, 0), usize::MAX, Some(&quick_done));
+        let at = asks.iter().position(|a| a.0 == near).expect("the populated pass is asked");
+        assert!(!asks[at].1, "the populated version, not the quick land");
+        let ring = view.rings.ring_of(node);
+        for (i, &(n, quick)) in asks.iter().enumerate() {
+            let r = view.rings.ring_of(Node { level: n.0, x: n.1, z: n.2 });
+            if quick && r < ring + crate::lod_order::POPULATE_LAG {
+                assert!(i < at, "a quick ask of ring {r} comes before the populated pass of ring {ring}");
+            }
+        }
+        // ... and it is still answered for the readiness of the rings (the next ring does not wait for it)
+        assert!(view.ring_fill()[ring as usize].0 > 0);
+    }
+
+    /// LOD-ORDER: the mesh queue's priority puts the ring above the horizon class: a hidden node of a near ring goes before a seen node of a far ring.
+    #[test]
+    fn the_mesh_priority_puts_the_ring_above_the_horizon_class_and_the_distance_inside_it() {
+        let (_d, _ing, mut view) = unanswered_view(1280.0);
+        let mut leaves: Vec<Node> = view.plan_leaves.iter().copied().filter(|n| n.level < crate::lod_order::BASE_LEVEL).collect();
+        leaves.sort_by(|a, b| a.distance(0.0, 0.0).total_cmp(&b.distance(0.0, 0.0)));
+        let (near, far) = (leaves[0], *leaves.last().unwrap());
+        assert!(view.rings.ring_of(near) < view.rings.ring_of(far));
+        view.horizon.inject(&[(near, Vis::Hidden)], false);
+        let key = |n: Node| SectionKey::new(0, n.level, n.x, 0, n.z);
+        assert!(view.prio_of(key(near), (0.0, 0.0)) < view.prio_of(key(far), (0.0, 0.0)), "a hidden near-ring node before a seen far-ring one");
+        // the base before every ring
+        let base = view.wanted.iter().map(|(n, _)| *n).find(|n| n.level >= crate::lod_order::BASE_LEVEL).expect("a base node");
+        assert!(view.prio_of(key(base), (0.0, 0.0)) < view.prio_of(key(near), (0.0, 0.0)));
     }
 
     #[test]
@@ -3153,12 +3327,19 @@ mod tests {
         let center = (0i32, 0i32);
         let mut next = start;
         let mut lines: Vec<String> = Vec::new();
+        // (LOD-ORDER: the near nodes made as the quick land; the ring a ring's fill time is reported for: seconds until each ring's nodes are all answered)
+        let mut quick_done: HashSet<(u8, i32, i32)> = HashSet::new();
+        let two_phase = src.populates() && v22();
+        let mut ring_t: Vec<Option<f64>> = Vec::new();
         loop {
             let t = Instant::now();
             view.set_look(eye, 0.0);
             for (dim, level, x, z) in ing.take_remote_done() {
                 if dim == 0 {
                     view.node_landed(Node { level, x, z });
+                    if two_phase && level <= 1 && quick_done.insert((level, x, z)) {
+                        view.node_stale(Node { level, x, z });
+                    }
                 }
             }
             rec.per_call = 0;
@@ -3169,9 +3350,16 @@ mod tests {
             let seed_t = Instant::now();
             if ticks % if v22() { 8 } else { 4 } == 0 {
                 let asks = if v22() { 1500 } else { 256 };
-                let mut nodes: Vec<(u8, i32, i32)> = view.asks(&|_| false, asks).into_iter().map(|(n, _)| (n.level, n.x, n.z)).collect();
-                view.order_seed_asks(&mut nodes, center);
-                src.want(&nodes);
+                let items = view.seed_asks(center, asks, two_phase.then_some(&quick_done));
+                src.want_modes(&items);
+                // (the seconds each ring was first all seeded)
+                let counts = view.ring_fill();
+                ring_t.resize(counts.len(), None);
+                for (k, &(seeded, total)) in counts.iter().enumerate() {
+                    if ring_t[k].is_none() && seeded == total {
+                        ring_t[k] = Some(start.elapsed().as_secs_f64());
+                    }
+                }
                 src.set_limit(if view.underground() { 1 } else { src.threads() });
             }
             seed_part_ns += seed_t.elapsed().as_nanos();
@@ -3206,7 +3394,8 @@ mod tests {
         let st = src.stats();
         let up_per_s = s.uploads as f64 / start.elapsed().as_secs_f64();
         panic!(
-            "[lodrefine-result] v22={} chunks={} eye_y={:.0} threads(seed)={} mesh_workers={}: sharp_all={:?} s, sharp_view={:?} s | frame thread {} us a tick (worst {} us) over {} ticks | mesh workers {} ms, seed gen {} ms ({} nodes), horizon {} ms in {} sweeps, tiles {} | nodes seen/near/hidden {}/{}/{} | {} resident, {:.0} uploads/s | frame thread ms in apply_plan {} / horizon {} / uploads {} / ready {} | seed part of the tick {} ms\n{}",
+            "[lodrefine-result] ring_fill_s={:?} v22={} chunks={} eye_y={:.0} threads(seed)={} mesh_workers={}: sharp_all={:?} s, sharp_view={:?} s | frame thread {} us a tick (worst {} us) over {} ticks | mesh workers {} ms, seed gen {} ms ({} nodes), horizon {} ms in {} sweeps, tiles {} | nodes seen/near/hidden {}/{}/{} | {} resident, {:.0} uploads/s | frame thread ms in apply_plan {} / horizon {} / uploads {} / ready {} | seed part of the tick {} ms\n{}",
+            ring_t.iter().map(|t| t.map(|t| (t * 10.0).round() / 10.0)).collect::<Vec<_>>(),
             v22(),
             chunks,
             eye_y,
