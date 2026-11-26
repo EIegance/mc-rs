@@ -276,6 +276,7 @@ struct PlanResult {
 
 struct MeshResult {
     key: SectionKey,
+    /// PT22 KEEP: the checksum of the mesh itself ([]): the same mesh is not sent to the renderer twice, whatever made it again.
     version: u32,
     /// None: the section is gone from the store.
     mesh: Option<SectionMesh>,
@@ -1887,20 +1888,22 @@ fn mesh_job_full(store: &StoreHandle, cache: &SectionCache, disk: Option<&MeshCa
     let plane_merge = plane && key.level() <= SMOOTH_LIGHT_MAX_LEVEL && PLANE_MERGE.load(std::sync::atomic::Ordering::Relaxed) && !crate::cp3_switch::off("lightplane") && !crate::cp3_switch::off("planemerge");
     // (V2-5: the light plane of the smoothed levels, for the renderer's per-vertex smooth light; the section must draw solid faces; `MC_CP3_OFF=lightplane` is the A/B switch)
     let want_light = plane && key.level() <= SMOOTH_LIGHT_MAX_LEVEL && !crate::cp3_switch::off("lightplane");
-    // (the mesh depends on the neighbours' faces too: its version is the section's and the six neighbours' together, 0 for an absent one)
-    let mut version = section.version();
+    // (the mesh depends on the neighbours' faces too: what it is made from is the section's and the six neighbours' content together, 0 for an absent one: the disk
+    // cache's key. The result's `version` is the mesh's own checksum below, so a neighbour that changed somewhere the mesh does not read gives the same version
+    // and is not sent to the renderer again)
+    let mut made_from = section.version();
     for o in &owned {
-        version = (version ^ o.as_ref().map_or(0, |n| n.version())).wrapping_mul(0x0100_0193).rotate_left(7);
+        made_from = (made_from ^ o.as_ref().map_or(0, |n| n.version())).wrapping_mul(0x0100_0193).rotate_left(7);
     }
-    // (the merge key is part of what the mesh is: a section meshed again after the option changed is a new version, never "the same content")
+    // (the merge key is part of what the mesh is: a section meshed again after the option changed is a new key, never "the same content")
     if plane_merge {
-        version ^= 0x5b5b_2d25;
+        made_from ^= 0x5b5b_2d25;
     }
     // (PT22 KEEP: what else decides the mesh, for the disk cache: the options above; the section's content and the neighbours' are in the version)
     let flags = u8::from(want_light) | u8::from(plane_merge) << 1 | u8::from(morph) << 2;
     if let Some(d) = disk {
-        if let Some(mesh) = d.get(key, version, flags) {
-            return MeshResult { key, version, mesh: Some(mesh), thread, ns: t0.elapsed().as_nanos() as u64, seq: 0 };
+        if let Some(mesh) = d.get(key, made_from, flags) {
+            return MeshResult { key, version: crate::lod_mesh_cache::mesh_sum(&mesh), mesh: Some(mesh), thread, ns: t0.elapsed().as_nanos() as u64, seq: 0 };
         }
     }
     let mut mesh = if morph {
@@ -1928,9 +1931,9 @@ fn mesh_job_full(store: &StoreHandle, cache: &SectionCache, disk: Option<&MeshCa
         }
     }
     if let Some(d) = disk {
-        d.put(key, version, flags, &mesh);
+        d.put(key, made_from, flags, &mesh);
     }
-    MeshResult { key, version, mesh: Some(mesh), thread, ns: t0.elapsed().as_nanos() as u64, seq: 0 }
+    MeshResult { key, version: crate::lod_mesh_cache::mesh_sum(&mesh), mesh: Some(mesh), thread, ns: t0.elapsed().as_nanos() as u64, seq: 0 }
 }
 
 #[cfg(test)]
@@ -4001,6 +4004,7 @@ mod tests {
         let warm = mesh_job_full(&h, &SectionCache::default(), Some(&disk), key, true);
         assert_eq!(disk.stats().hits, 1, "the second job read it");
         assert_eq!(warm.version, cold.version);
+        assert_eq!(warm.version, crate::lod_mesh_cache::mesh_sum(cold.mesh.as_ref().unwrap()));
         assert_eq!(warm.mesh, cold.mesh, "the same quads, occupancy and light");
         assert!(!cold.mesh.as_ref().unwrap().solid.is_empty());
         // (the same section made without the disk cache is the same mesh: what is read is what the mesher makes)

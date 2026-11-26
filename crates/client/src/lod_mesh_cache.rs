@@ -35,6 +35,43 @@ pub const PACK_MAX: u64 = 16 << 20;
 const MAGIC: u32 = 0x4D53_4831;
 const HEADER: usize = 28;
 
+/// A checksum of everything in a mesh that reaches the renderer (quads, skirts, surface, occupancy, light plane): two meshes with the same sum are not sent twice.
+pub fn mesh_sum(m: &SectionMesh) -> u32 {
+    const P: u64 = 0x0000_0100_0000_01B3;
+    let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+    let mut put = |w: u64| h = (h ^ w).wrapping_mul(P);
+    put(m.solid.len() as u64 | (m.water.len() as u64) << 32);
+    put(u64::from(m.skirts[0]) | u64::from(m.skirts[1]) << 16 | u64::from(m.skirts[2]) << 32 | u64::from(m.skirts[3]) << 48);
+    for q in m.solid.iter().chain(&m.water) {
+        put(u64::from(q[0]) << 32 | u64::from(q[1]));
+    }
+    if let Some(s) = &m.surface {
+        put(1);
+        for c in s.biome.chunks_exact(8) {
+            put(u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]));
+        }
+        for w in s.mask {
+            put(u64::from(w));
+        }
+    }
+    if let Some(o) = &m.occupancy {
+        put(2);
+        for w in o.iter() {
+            put(u64::from(*w));
+        }
+    }
+    if let Some(l) = &m.light {
+        put(3);
+        for c in l.chunks_exact(8) {
+            put(u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]));
+        }
+        for b in l.chunks_exact(8).remainder() {
+            put(u64::from(*b));
+        }
+    }
+    (h ^ (h >> 32)) as u32
+}
+
 /// Whether the cache is on (`MC_LOD_MESH_CACHE=0` is off).
 pub fn enabled() -> bool {
     use std::sync::OnceLock;
@@ -508,6 +545,28 @@ mod tests {
         assert_eq!(c.get(key(2), 1, 0), Some(SectionMesh::default()));
         let s = c.stats();
         assert_eq!((s.hits, s.puts, s.entries), (2, 2, 2));
+    }
+
+    #[test]
+    fn the_mesh_sum_follows_every_part_of_a_mesh() {
+        let a = full_mesh();
+        assert_eq!(mesh_sum(&a), mesh_sum(&a.clone()));
+        let mut b = a.clone();
+        b.solid[3][1] ^= 1;
+        assert_ne!(mesh_sum(&a), mesh_sum(&b), "a quad");
+        let mut b = a.clone();
+        b.light.as_mut().unwrap()[LIGHT_CELLS - 1] = 0;
+        assert_ne!(mesh_sum(&a), mesh_sum(&b), "the last light cell");
+        let mut b = a.clone();
+        b.occupancy = None;
+        assert_ne!(mesh_sum(&a), mesh_sum(&b), "the occupancy");
+        let mut b = a.clone();
+        b.skirts[2] += 1;
+        assert_ne!(mesh_sum(&a), mesh_sum(&b), "a skirt count");
+        let mut b = a.clone();
+        b.surface.as_mut().unwrap().biome[1023] = 9;
+        assert_ne!(mesh_sum(&a), mesh_sum(&b), "the biome map");
+        assert_ne!(mesh_sum(&SectionMesh::default()), mesh_sum(&a));
     }
 
     #[test]
