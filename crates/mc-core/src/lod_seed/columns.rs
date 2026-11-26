@@ -161,14 +161,14 @@ mod tests {
 
     #[test]
     fn a_canopy_stands_over_the_ground_or_the_water_as_leaves() {
-        let leaf = Some(Leaf { bottom: 71, top: 92, state: (forest::LEAVES as u16) << 4 | 2 << 2 | 1 });
+        let leaf = Leaf { bottom: 71, top: 92, state: (forest::LEAVES as u16) << 4 | 2 << 2 | 1 };
         let mut leaves = none();
-        leaves[5] = leaf;
+        leaves[5] = Some(leaf);
         let mut c = cols(FarCol::new(70, 70, 63, 4, GRASS, DIRT, false));
         let p = row_plane(4, 0, &c, &leaves);
         let col = p.column(5, 0);
         assert_eq!(col.len(), 2);
-        assert_eq!((col[0].bottom, col[0].top, col[0].state), (71, 92, leaf.unwrap().state));
+        assert_eq!((col[0].bottom, col[0].top, col[0].state), (71, 92, leaf.state));
         assert_eq!((col[1].bottom, col[1].top), (0, 71));
         assert_eq!(p.column(6, 0).len(), 1);
         // (a canopy that leans over a sea stands over the water, not in it: from the surface up)
@@ -179,12 +179,8 @@ mod tests {
         assert_eq!((col[0].bottom, col[0].top), (71, 92));
         // (one that hangs inside the ground is gone)
         let mut inside = none();
-        inside[5] = Some(Leaf { bottom: 60, top: 64, state: leaf.unwrap().state });
+        inside[5] = Some(Leaf { bottom: 60, top: 64, state: leaf.state });
         assert_eq!(row_plane(4, 0, &cols(FarCol::new(70, 70, 63, 4, GRASS, DIRT, false)), &inside).column(5, 0).len(), 1);
-    }
-
-    fn kind_of(state: u16) -> Option<colplane::Kind> {
-        colplane::kind_of(state, class_table())
     }
 
     #[test]
