@@ -5,6 +5,7 @@
 //! - [`key`]: [`SectionKey`] (dimension, level, x, y, z packed in a `u64`) and [`RegionId`] (the store's file granularity).
 //! - [`section`]: [`Section`], 32^3 voxels at one level, with its source, stamp, content version and opaque-edge mask.
 //! - [`codec`]: palette + bit-packed indices (+ deflate), the format of the store and (later) the wire.
+//! - [`colplane`] (LOD F1): the column plane of a section of level >= 3: per column up to 4 segments with exact heights (DH-style columns for the far levels).
 //! - [`mip`]: level L+1 from the eight children of level L (the "visible from outside" rule), and the incremental pyramid update.
 //! - [`store`]: one append-log file per 32x32-chunk region with an in-memory index, an LRU byte budget, compaction.
 //! - [`mesh`] (L3): a section and its neighbours to packed 8-byte quads (greedy, per face direction).
@@ -14,6 +15,7 @@
 //! - [`pool`]: a small nearest-first worker pool; the frame thread only submits and polls, it never waits.
 
 pub mod codec;
+pub mod colplane;
 pub mod column;
 pub mod hash;
 pub mod horizon;

@@ -31,6 +31,9 @@
 //!     2 dandelion, 3 poppy: the most frequent code of the group's eight children, ties to the lower code); a group of nothing but air and plants is the plant's own
 //!     state. A parent of level 2 reads the marks of its children the same way; from level 3 up they are dropped (grass is plain grass again).
 //!
+//! 13. (LOD F1) From level 3 up a section also gets the **column plane** ([`crate::colplane`]): per column the exact top heights of the children (the highest top wins),
+//!     not quantised to the level's voxel size; level 3 reads the level-2 children's fill planes.
+//!
 //! A group with nothing but air/plants is air (state 0) but keeps its biome and light (at levels 1 and 2: the plant, when it holds one).
 
 use std::collections::BTreeSet;
@@ -339,7 +342,13 @@ pub fn downsample_over(parent: SectionKey, kids: &[Option<&Section>; 8], table: 
             source = Source::combine(Some(source), Some(b.source)).unwrap_or(Source::Mixed);
         }
     }
-    Section::from_voxels_fill(parent, source, stamp, out, fill, table)
+    let sec = Section::from_voxels_fill(parent, source, stamp, out, fill, table);
+    // (LOD F1: from level 3 the exact heights of the children, as the column plane)
+    if parent.level() >= crate::colplane::COLUMN_MIN_LEVEL {
+        let plane = crate::colplane::mip(parent, kids, table, base);
+        return sec.with_columns(plane, table);
+    }
+    sec
 }
 
 /// The snow layer block.
