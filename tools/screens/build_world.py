@@ -2083,6 +2083,23 @@ def world_fxfield():
 
 WORLDS["fxfield"] = (world_fxfield, (32, 4, 4))
 
+def world_ptwg():
+    """PT22-B2 (tools/scripts/pt22_glass_water_shots.py): a pool 4 blocks deep (x 6..30, z 2..22, water y 4..7) with glass (x 8..13), stone bricks (x 15..20), a checker of
+    glass and stone bricks (x 22..27) laid on its floor (y 4), and a wall of glass with a wall of stone bricks standing in the water (z 14 / 16, x 8..20, y 4..6)."""
+    w = World()
+    w.fill(6, 4, 2, 30, 7, 22, 9)
+    w.fill(8, 4, 4, 13, 4, 12, 20, 0)
+    w.fill(15, 4, 4, 20, 4, 12, 98, 0)
+    for x in range(22, 28):
+        for z in range(4, 13):
+            w.set(x, 4, z, 20 if (x + z) % 2 else 98, 0)
+    w.fill(8, 4, 14, 13, 6, 14, 20, 0)
+    w.fill(15, 4, 16, 20, 6, 16, 98, 0)
+    w.set(28, 4, 28, 1)
+    return w
+
+
+WORLDS["ptwg"] = (world_ptwg, (16, 4, 8))
 
 def main():
     name, dest = sys.argv[1], sys.argv[2]
@@ -2109,4 +2126,3 @@ WORLDS["voxplaces"] = (world_voxplaces, (16, 4, 4))
 
 if __name__ == "__main__":
     main()
-
