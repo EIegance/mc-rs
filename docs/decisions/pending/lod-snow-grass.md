@@ -4,9 +4,9 @@
 - Cause found with the jungle RD 32 far-snow camera: the far canopy tops of cold biomes are drawn as a flat clean white (`SNOW_CAP`) next to dark green sides. At a grazing
   view a tier top is under one pixel thick, so it lands as a 1 px white dash that flips from frame to frame. Not texture mips (the tiles already have them), not z-fighting.
 - Fix (shader only, no extra pass, a few ALU in the fragment): the top's thickness on the screen `thick` = voxel size x sin(view elevation) / (blocks a pixel spans square to the face).
-  Under 0.3 px a cap keeps 15 % of its white and the sides of the voxel take the rest (the region keeps its mean); from 1.3 px up nothing changes. Any other thin bright top
-  (snow layers, snow, sand) is dimmed by up to 40 %. Mirrors and tests in `render-vk/src/lod/look.rs` (`snow_thin`, `thin_top_dim`).
-- Decision: the constants are tuned on one camera; the user may want them stronger (SNOW_THIN1 2.0) or off (SNOW_THIN_KEEP 1). Real-chunk snow is untouched.
+  Under 0.4 px a cap keeps 15 % of its white and the sides of the voxel take the rest (the region keeps its mean); from 2 px up nothing changes. Any other thin bright top
+  (snow layers, snow, sand) is dimmed by up to 60 %. Mirrors and tests in `render-vk/src/lod/look.rs` (`snow_thin`, `thin_top_dim`).
+- Decision: the constants are tuned on one camera; the user may want them stronger (SNOW_THIN1 3.0) or off (SNOW_THIN_KEEP 1). Real-chunk snow is untouched.
 
 ## Tall grass
 - Finding: the level-0 cards already exist, but only where the LOD data holds plants: a ring of about 35 blocks past the real chunks in the RD 6 plains shot (debug view 13 draws the cards

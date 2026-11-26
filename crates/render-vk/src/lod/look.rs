@@ -50,12 +50,12 @@ pub const CARD_FLATTEN: f32 = 0.7;
 /// LOD-SNOWGRASS (user 2026-11-25, far snow shimmers): a far snow top that is thinner than [`SNOW_THIN0`] pixels on the screen (a tier of a canopy seen at a grazing angle) keeps only
 /// [`SNOW_THIN_KEEP`] of its white and the sides around it carry the rest (at most [`SNOW_THIN_SIDE`]); from [`SNOW_THIN1`] pixels up the top is the flat white as before. The
 /// shader's `snow_thin` and its `thick` (the voxel's size times the sine of the view elevation, over the blocks a pixel spans square to the face).
-pub const SNOW_THIN0: f32 = 0.3;
-pub const SNOW_THIN1: f32 = 1.3;
+pub const SNOW_THIN0: f32 = 0.4;
+pub const SNOW_THIN1: f32 = 2.0;
 pub const SNOW_THIN_KEEP: f32 = 0.15;
 pub const SNOW_THIN_SIDE: f32 = 0.6;
 /// A thin top of any other bright block (snow layers, snow, sand) is dimmed by up to this factor, by how far its luminance lies over [`SNOW_BRIGHT0`] .. [`SNOW_BRIGHT1`].
-pub const SNOW_THIN_DIM: f32 = 0.6;
+pub const SNOW_THIN_DIM: f32 = 0.4;
 pub const SNOW_BRIGHT0: f32 = 0.65;
 pub const SNOW_BRIGHT1: f32 = 0.9;
 
@@ -720,11 +720,11 @@ mod tests {
     #[test]
     fn a_thin_far_snow_top_gives_its_white_to_the_sides_and_a_thick_one_keeps_it() {
         // thick tops are untouched: the flat white and no extra on the sides
-        for thick in [1.3f32, 2.0, 10.0, 500.0] {
+        for thick in [2.0f32, 3.0, 10.0, 500.0] {
             assert_eq!(snow_thin_weights(thick), (1.0, 0.0), "{thick}");
         }
         // a sub-pixel top keeps little, the sides take over (more of it the thicker the top), the weights are continuous and monotone
-        let (keep, side) = snow_thin_weights(0.3);
+        let (keep, side) = snow_thin_weights(SNOW_THIN0);
         assert!((keep - SNOW_THIN_KEEP).abs() < 1e-6 && side > 0.3 && side <= SNOW_THIN_SIDE);
         assert_eq!(snow_thin_weights(0.0), (SNOW_THIN_KEEP, 0.0), "no top at all: no white to hand over");
         let mut prev = snow_thin_weights(0.0).0;
@@ -735,11 +735,11 @@ mod tests {
         }
         // the shader writes the same constants and the same smoothstep
         let s = shader();
-        assert!(s.contains("const SNOW_THIN0: f32 = 0.3;") && s.contains("const SNOW_THIN1: f32 = 1.3;"));
+        assert!(s.contains("const SNOW_THIN0: f32 = 0.4;") && s.contains("const SNOW_THIN1: f32 = 2.0;"));
         assert!(s.contains("const SNOW_THIN_KEEP: f32 = 0.15;") && s.contains("const SNOW_THIN_SIDE: f32 = 0.6;"));
         assert!(s.contains("return smoothstep(SNOW_THIN0, SNOW_THIN1, thick);"));
         // a thin bright top (snow, sand) is dimmed, a dark one (grass) or a thick one is not
-        assert!(s.contains("const SNOW_THIN_DIM: f32 = 0.6;") && s.contains("const SNOW_BRIGHT0: f32 = 0.65;") && s.contains("const SNOW_BRIGHT1: f32 = 0.9;"));
+        assert!(s.contains("const SNOW_THIN_DIM: f32 = 0.4;") && s.contains("const SNOW_BRIGHT0: f32 = 0.65;") && s.contains("const SNOW_BRIGHT1: f32 = 0.9;"));
         assert!((thin_top_dim(0.1, 0.95) - SNOW_THIN_DIM).abs() < 1e-6);
         assert_eq!((thin_top_dim(0.1, 0.4), thin_top_dim(2.0, 0.95)), (1.0, 1.0));
     }

@@ -125,12 +125,12 @@ const SNOW_CAP_NEAR: f32 = 0.4;
 const SNOW_PX_NEAR: f32 = 0.08;
 // LOD-SNOWGRASS (user 2026-11-25, far snow shimmers): a snow top thinner than SNOW_THIN0 pixels on the screen (a tier seen at a grazing angle) has lost its white to the
 // sides around it (the pixel's coverage); from SNOW_THIN1 pixels up it is the flat white as before. `snow_thin` in look.rs is the CPU mirror.
-const SNOW_THIN0: f32 = 0.3;
-const SNOW_THIN1: f32 = 1.3;
+const SNOW_THIN0: f32 = 0.4;
+const SNOW_THIN1: f32 = 2.0;
 const SNOW_THIN_KEEP: f32 = 0.15;
 const SNOW_THIN_SIDE: f32 = 0.6;
 // ... and a thin top of any other bright block (snow layers, snow blocks, sand) is dimmed by up to SNOW_THIN_DIM, by how far its luminance lies over SNOW_BRIGHT0 .. SNOW_BRIGHT1
-const SNOW_THIN_DIM: f32 = 0.6;
+const SNOW_THIN_DIM: f32 = 0.4;
 const SNOW_BRIGHT0: f32 = 0.65;
 const SNOW_BRIGHT1: f32 = 0.9;
 const SNOW_PX_FAR: f32 = 0.2;
