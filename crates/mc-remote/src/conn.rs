@@ -288,21 +288,19 @@ impl Core {
 
 // ---- threads ----
 
-fn read_full(tcp: &mut TcpStream, buf: &mut [u8], last_activity: &mut Instant, dead_after: Duration) -> Result<()> {
+/// Fills `buf`. The connection is dead once `dead_after` has passed since the last frame that decrypted (`last_frame`), not
+/// since the last byte: stray bytes that never complete an authentic frame (a trickle, or a replayed IK first message whose
+/// sender cannot encrypt) must not hold the connection and its slot.
+fn read_full(tcp: &mut TcpStream, buf: &mut [u8], last_frame: Instant, dead_after: Duration) -> Result<()> {
     let mut got = 0;
     while got < buf.len() {
+        if last_frame.elapsed() > dead_after {
+            return Err(Error::Timeout);
+        }
         match tcp.read(&mut buf[got..]) {
             Ok(0) => return Err(Error::Closed),
-            Ok(n) => {
-                got += n;
-                *last_activity = Instant::now();
-            }
-            Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
-                if last_activity.elapsed() > dead_after {
-                    return Err(Error::Timeout);
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Ok(n) => got += n,
+            Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
             Err(e) => return Err(Error::Io(e)),
         }
     }
@@ -310,14 +308,15 @@ fn read_full(tcp: &mut TcpStream, buf: &mut [u8], last_activity: &mut Instant, d
 }
 
 fn reader_loop(core: Arc<Core>, mut tcp: TcpStream, mut opener: crate::wire::Opener, handler: Option<Arc<dyn Handler>>) {
-    let mut last_activity = Instant::now();
+    let mut last_frame = Instant::now();
     let mut last_id = 0u32;
     let result: Result<()> = (|| loop {
         let mut l = [0u8; 2];
-        read_full(&mut tcp, &mut l, &mut last_activity, core.opts.dead_after)?;
+        read_full(&mut tcp, &mut l, last_frame, core.opts.dead_after)?;
         let mut ct = vec![0u8; u16::from_be_bytes(l) as usize];
-        read_full(&mut tcp, &mut ct, &mut last_activity, core.opts.dead_after)?;
+        read_full(&mut tcp, &mut ct, last_frame, core.opts.dead_after)?;
         let frame = opener.open(&ct)?;
+        last_frame = Instant::now();
         core.dispatch(frame, &handler, &mut last_id)?;
         if core.is_closed() {
             return Err(Error::Closed);
@@ -361,19 +360,21 @@ fn writer_loop(core: Arc<Core>, mut tcp: TcpStream, mut sealer: Sealer, authoriz
                 if last_sent.elapsed() >= core.opts.ping_interval {
                     core.push_ctl(Frame::empty(kind::PING, 0));
                 }
-                let pair_waiting = core.mode == Mode::Pair && !core.authorized.load(Acquire);
-                if pair_waiting && core.started.elapsed() > core.opts.pair_finish_timeout {
+            }
+        }
+        // Checked on every turn, not only when the queue is empty: a peer that keeps the writer busy (a PING flood, a long
+        // download, an event stream) must not keep an unpaired key's session or an unfinished pairing connection alive.
+        let pair_waiting = core.mode == Mode::Pair && !core.authorized.load(Acquire);
+        if pair_waiting && core.started.elapsed() > core.opts.pair_finish_timeout {
+            core.close();
+            return;
+        }
+        if !pair_waiting && last_check.elapsed() >= core.opts.recheck_interval {
+            last_check = Instant::now();
+            if let Some(a) = &authorizer {
+                if !a(&core.peer) {
                     core.close();
                     return;
-                }
-                if !pair_waiting && last_check.elapsed() >= core.opts.recheck_interval {
-                    last_check = Instant::now();
-                    if let Some(a) = &authorizer {
-                        if !a(&core.peer) {
-                            core.close();
-                            return;
-                        }
-                    }
                 }
             }
         }

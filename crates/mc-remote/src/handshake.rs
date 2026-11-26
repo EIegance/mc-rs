@@ -98,14 +98,42 @@ impl Drop for Permit {
 
 // ---- helpers ----
 
-fn arm(s: &TcpStream, deadline: Instant) -> Result<()> {
-    let left = deadline.saturating_duration_since(Instant::now());
-    if left.is_zero() {
-        return Err(Error::Timeout);
+/// Socket I/O that fails once `deadline` has passed, however the peer paces its bytes. A socket timeout alone applies to
+/// each `read` call, so a peer that trickles one byte at a time would hold a handshake (and its connection slot, and a pair
+/// code it fetched) forever; this re-arms the timeout with the time that is left before every call.
+struct Timed<'a> {
+    s: &'a TcpStream,
+    deadline: Instant,
+}
+
+impl Timed<'_> {
+    fn left(&self) -> io::Result<Duration> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "handshake deadline passed"));
+        }
+        Ok(left)
     }
-    s.set_read_timeout(Some(left))?;
-    s.set_write_timeout(Some(left))?;
-    Ok(())
+}
+
+impl Read for Timed<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.s.set_read_timeout(Some(self.left()?))?;
+        let mut s = self.s;
+        s.read(buf)
+    }
+}
+
+impl Write for Timed<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.s.set_write_timeout(Some(self.left()?))?;
+        let mut s = self.s;
+        s.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Client side: an agent that closes during the handshake is a refusal, not an I/O fault.
@@ -116,13 +144,13 @@ fn hs<T>(r: io::Result<T>) -> Result<T> {
     })
 }
 
-fn hs_write(h: &mut snow::HandshakeState, s: &mut TcpStream) -> Result<()> {
+fn hs_write<W: Write>(h: &mut snow::HandshakeState, s: &mut W) -> Result<()> {
     let mut buf = vec![0u8; MAX_NOISE_MSG];
     let n = h.write_message(&[], &mut buf)?;
     hs(wire::write_msg(s, &buf[..n]))
 }
 
-fn hs_read(h: &mut snow::HandshakeState, s: &mut TcpStream) -> Result<()> {
+fn hs_read<R: Read>(h: &mut snow::HandshakeState, s: &mut R) -> Result<()> {
     let m = hs(wire::read_msg(s))?;
     let mut buf = vec![0u8; MAX_NOISE_MSG];
     h.read_message(&m, &mut buf)?;
@@ -152,26 +180,24 @@ pub(crate) fn client_handshake(addr: SocketAddr, mode: ClientMode<'_>, key: &Key
         ClientMode::Pair { code } => Some(normalise_code(code).ok_or_else(|| Error::Protocol("invalid pair code".into()))?),
         ClientMode::Session { .. } => None,
     };
-    let mut s = TcpStream::connect_timeout(&addr, timeout)?;
+    let s = TcpStream::connect_timeout(&addr, timeout)?;
     let _ = s.set_nodelay(true);
+    let mut io = Timed { s: &s, deadline };
     let (pmode, nmode) = match mode {
         ClientMode::Pair { .. } => (MODE_PAIR, Mode::Pair),
         ClientMode::Session { .. } => (MODE_SESSION, Mode::Session),
     };
     let prelude = Prelude { mode: pmode, min: MIN_VERSION, max: MAX_VERSION }.to_bytes();
-    arm(&s, deadline)?;
-    hs(s.write_all(&prelude))?;
+    hs(io.write_all(&prelude))?;
     let mut answer = [0u8; 6];
-    arm(&s, deadline)?;
-    hs(s.read_exact(&mut answer))?;
+    hs(io.read_exact(&mut answer))?;
     if answer[..4] != MAGIC {
         return Err(Error::Protocol("bad magic in the agent's answer".into()));
     }
     let chosen = u16::from_be_bytes([answer[4], answer[5]]);
     if chosen == 0 {
         let mut r = [0u8; 4];
-        arm(&s, deadline)?;
-        hs(s.read_exact(&mut r))?;
+        hs(io.read_exact(&mut r))?;
         return Err(Error::Version { min: u16::from_be_bytes([r[0], r[1]]), max: u16::from_be_bytes([r[2], r[3]]) });
     }
     let pro = wire::prologue(&prelude, &answer);
@@ -180,36 +206,29 @@ pub(crate) fn client_handshake(addr: SocketAddr, mode: ClientMode<'_>, key: &Key
         ClientMode::Pair { .. } => {
             let norm = norm_code.unwrap_or_default();
             let (sp, msg) = Spake2::<Ed25519Group>::start_a(&Password::new(norm.as_bytes()), &Identity::new(ID_MANAGER), &Identity::new(ID_AGENT));
-            arm(&s, deadline)?;
-            hs(wire::write_msg(&mut s, &msg))?;
-            let theirs = hs(wire::read_msg(&mut s))?;
+            hs(wire::write_msg(&mut io, &msg))?;
+            let theirs = hs(wire::read_msg(&mut io))?;
             let k = spake_key(sp.finish(&theirs))?;
             let params = NOISE_XX_PSK3.parse().map_err(|e: snow::Error| Error::Crypto(e.to_string()))?;
             let mut h = snow::Builder::new(params).local_private_key(key.secret()).psk(3, &k).prologue(&pro).build_initiator()?;
-            arm(&s, deadline)?;
-            hs_write(&mut h, &mut s)?;
-            arm(&s, deadline)?;
-            hs_read(&mut h, &mut s)?;
+            hs_write(&mut h, &mut io)?;
+            hs_read(&mut h, &mut io)?;
             let peer = key32(h.get_remote_static())?;
-            arm(&s, deadline)?;
-            hs_write(&mut h, &mut s)?;
+            hs_write(&mut h, &mut io)?;
             (h, peer)
         }
         ClientMode::Session { agent_pub } => {
             let params = NOISE_IK.parse().map_err(|e: snow::Error| Error::Crypto(e.to_string()))?;
             let mut h = snow::Builder::new(params).local_private_key(key.secret()).remote_public_key(agent_pub).prologue(&pro).build_initiator()?;
-            arm(&s, deadline)?;
-            hs_write(&mut h, &mut s)?;
-            arm(&s, deadline)?;
-            hs_read(&mut h, &mut s)?;
+            hs_write(&mut h, &mut io)?;
+            hs_read(&mut h, &mut io)?;
             (h, *agent_pub)
         }
     };
     let (sealer, mut opener) = wire::split(hstate.into_stateless_transport_mode()?);
     // The agent's first transport frame is a PONG: proof that it accepted us (a wrong pair code only shows at its last
     // handshake message, which we cannot check ourselves).
-    arm(&s, deadline)?;
-    let ct = hs(wire::read_msg(&mut s))?;
+    let ct = hs(wire::read_msg(&mut io))?;
     let f = opener.open(&ct)?;
     if f.kind != kind::PONG {
         return Err(Error::Protocol("the agent's first frame is not the ready PONG".into()));
@@ -283,19 +302,19 @@ impl Acceptor {
         true
     }
 
-    fn handshake(&self, mut s: TcpStream) -> Result<Established> {
+    fn handshake(&self, s: TcpStream) -> Result<Established> {
         let deadline = Instant::now() + self.opts.handshake_timeout;
         let _ = s.set_nodelay(true);
-        arm(&s, deadline)?;
+        let mut io = Timed { s: &s, deadline };
         let mut pre = [0u8; 9];
-        s.read_exact(&mut pre)?;
+        io.read_exact(&mut pre)?;
         let p = Prelude::from_bytes(&pre)?;
         let Some(chosen) = wire::choose_version(p.min, p.max) else {
             let mut m = [0u8; 10];
             m[..4].copy_from_slice(&MAGIC);
             m[6..8].copy_from_slice(&MIN_VERSION.to_be_bytes());
             m[8..10].copy_from_slice(&MAX_VERSION.to_be_bytes());
-            let _ = s.write_all(&m);
+            let _ = io.write_all(&m);
             return Err(Error::Version { min: MIN_VERSION, max: MAX_VERSION });
         };
         // Pairing gates run before the agent says anything and before any crypto.
@@ -311,24 +330,20 @@ impl Acceptor {
         let mut answer = [0u8; 6];
         answer[..4].copy_from_slice(&MAGIC);
         answer[4..].copy_from_slice(&chosen.to_be_bytes());
-        arm(&s, deadline)?;
-        s.write_all(&answer)?;
+        io.write_all(&answer)?;
         let pro = wire::prologue(&pre, &answer);
 
         let (hstate, peer, mode) = if let Some(code) = code {
-            let theirs = wire::read_msg(&mut s)?;
+            let theirs = wire::read_msg(&mut io)?;
             let (sp, msg) = Spake2::<Ed25519Group>::start_b(&Password::new(code.as_bytes()), &Identity::new(ID_MANAGER), &Identity::new(ID_AGENT));
-            wire::write_msg(&mut s, &msg)?;
+            wire::write_msg(&mut io, &msg)?;
             let k = spake_key(sp.finish(&theirs))?;
             let params = NOISE_XX_PSK3.parse().map_err(|e: snow::Error| Error::Crypto(e.to_string()))?;
             let mut h = snow::Builder::new(params).local_private_key(self.key.secret()).psk(3, &k).prologue(&pro).build_responder()?;
-            arm(&s, deadline)?;
-            hs_read(&mut h, &mut s)?;
-            arm(&s, deadline)?;
-            hs_write(&mut h, &mut s)?;
-            arm(&s, deadline)?;
+            hs_read(&mut h, &mut io)?;
+            hs_write(&mut h, &mut io)?;
             // The proof of the code: with a wrong code this message does not authenticate.
-            let m3 = wire::read_msg(&mut s)?;
+            let m3 = wire::read_msg(&mut io)?;
             let mut buf = vec![0u8; MAX_NOISE_MSG];
             if h.read_message(&m3, &mut buf).is_err() {
                 self.policy.pair_failed();
@@ -339,14 +354,12 @@ impl Acceptor {
         } else {
             let params = NOISE_IK.parse().map_err(|e: snow::Error| Error::Crypto(e.to_string()))?;
             let mut h = snow::Builder::new(params).local_private_key(self.key.secret()).prologue(&pro).build_responder()?;
-            arm(&s, deadline)?;
-            hs_read(&mut h, &mut s)?;
+            hs_read(&mut h, &mut io)?;
             let peer = key32(h.get_remote_static())?;
             if !self.policy.is_paired(&peer) {
                 return Err(Error::Rejected);
             }
-            arm(&s, deadline)?;
-            hs_write(&mut h, &mut s)?;
+            hs_write(&mut h, &mut io)?;
             (h, peer, Mode::Session)
         };
         let (sealer, opener) = wire::split(hstate.into_stateless_transport_mode()?);
