@@ -42,7 +42,7 @@
 /// Table slots: the most sections resident at once (a section beyond is not uploaded).
 pub const MAX_SECTIONS: usize = 32768;
 /// Words of a table entry.
-pub const ENTRY_WORDS: usize = 16;
+pub const ENTRY_WORDS: usize = 17;
 pub const ENTRY_BYTES: usize = ENTRY_WORDS * 4;
 /// Distance bins of the ordering inside an arena (64 over the range: a bin is `range / 64` blocks, 20 at 80 chunks).
 pub const BINS: u32 = 64;
@@ -149,8 +149,12 @@ pub const MAX_COMMANDS: usize = MAX_SECTIONS * CMDS_PER_SECTION;
 pub const FACE_WORD: usize = 8;
 /// LK-5: the table word of the section's side-data offset (words into the side buffer, binding 9 of `lod.wgsl`), [`NO_SIDE`] when it has none.
 pub const SIDE_WORD: usize = 13;
-/// V2-1: the table word of the skirt counts: the quads of the solid part that are skirts, 8 bits per side (-Z, +Z, -X, +X), stored after the faces and the cards (LK-7 (c)).
+/// V2-1: the table words of the skirt counts: the quads of the solid part that are skirts, 16 bits per side (LOD-SEAL: a full-depth side can hold more than 255 quads),
+/// -Z and +Z in [`SKIRT_WORD`], -X and +X in [`SKIRT_WORD2`]; stored after the faces and the cards (LK-7 (c)).
 pub const SKIRT_WORD: usize = 15;
+pub const SKIRT_WORD2: usize = 16;
+/// The most skirt quads a side counts (16 bits).
+pub const SKIRT_SIDE_MAX: u32 = 65535;
 /// LK-6: the table word where the plant cards start inside the solid part (= where the faces end when there are none); they end where the skirts begin.
 pub const CARD_WORD: usize = 14;
 /// LK-6: bit of the run mask of [`face_runs`] that asks for the plant cards.
@@ -198,15 +202,17 @@ pub fn pack_entry(origin: [i64; 3], level: u8, solid: Part, water: Part, born: u
     e
 }
 
-/// V2-1: `e` with the skirt counts of the solid part's tail (per side -Z, +Z, -X, +X, at most 255 each) in [`SKIRT_WORD`].
+/// V2-1: `e` with the skirt counts of the solid part's tail (per side -Z, +Z, -X, +X, at most [`SKIRT_SIDE_MAX`] each) in [`SKIRT_WORD`] and [`SKIRT_WORD2`].
 pub fn with_skirts(mut e: [u32; ENTRY_WORDS], skirts: [u32; 4]) -> [u32; ENTRY_WORDS] {
-    e[SKIRT_WORD] = skirts.iter().enumerate().fold(0, |w, (i, &c)| w | c.min(255) << (8 * i));
+    let c = skirts.map(|c| c.min(SKIRT_SIDE_MAX));
+    e[SKIRT_WORD] = c[0] | c[1] << 16;
+    e[SKIRT_WORD2] = c[2] | c[3] << 16;
     e
 }
 
 /// The skirt counts of an entry (see [`with_skirts`]).
 pub fn skirts_of(e: &[u32; ENTRY_WORDS]) -> [u32; 4] {
-    std::array::from_fn(|i| (e[SKIRT_WORD] >> (8 * i)) & 255)
+    std::array::from_fn(|i| (e[SKIRT_WORD + i / 2] >> (16 * (i % 2))) & SKIRT_SIDE_MAX)
 }
 
 /// V2-1: a quad is a skirt (`mc_lod::mesh::is_skirt`: the biome byte of word 1).
@@ -220,8 +226,8 @@ pub fn quad_face(q: [u32; 2]) -> usize {
 }
 
 /// Faces of a section's solid quads sorted (a stable sort when they are not already), the offsets where the faces 1..5 start, then where the plant cards (the faces 6
-/// and 7) start, and (V2-1) the counts of the skirts (the quads marked `FLAG_SKIRT`, sorted by side -Z, +Z, -X, +X after the faces and cards; at most 255 a side, the
-/// rest are dropped).
+/// and 7) start, and (V2-1) the counts of the skirts (the quads marked `FLAG_SKIRT`, sorted by side -Z, +Z, -X, +X after the faces and cards; at most [`SKIRT_SIDE_MAX`] a side, the
+/// rest are dropped: a 32 x 32 border has no more).
 pub fn face_layout(quads: &[[u32; 2]]) -> (std::borrow::Cow<'_, [[u32; 2]]>, [u32; 6], [u32; 4]) {
     let n_skirt = quads.iter().filter(|&&q| quad_is_skirt(q)).count();
     let (main, tail) = quads.split_at(quads.len() - n_skirt);
@@ -230,7 +236,7 @@ pub fn face_layout(quads: &[[u32; 2]]) -> (std::borrow::Cow<'_, [[u32; 2]]>, [u3
     for q in tail.iter().filter(|&&q| matches!(quad_face(q), 2..=5)) {
         counts[quad_face(*q) - 2] += 1;
     }
-    let ordered = !main.iter().any(|&q| quad_is_skirt(q)) && sorted(main) && sorted(tail) && tail.iter().all(|&q| matches!(quad_face(q), 2..=5)) && counts.iter().all(|&c| c <= 255);
+    let ordered = !main.iter().any(|&q| quad_is_skirt(q)) && sorted(main) && sorted(tail) && tail.iter().all(|&q| matches!(quad_face(q), 2..=5)) && counts.iter().all(|&c| c <= SKIRT_SIDE_MAX);
     let quads: std::borrow::Cow<'_, [[u32; 2]]> = if ordered {
         std::borrow::Cow::Borrowed(quads)
     } else {
@@ -242,7 +248,7 @@ pub fn face_layout(quads: &[[u32; 2]]) -> (std::borrow::Cow<'_, [[u32; 2]]>, [u3
         let mut kept = Vec::with_capacity(tail.len());
         for q in tail {
             let side = quad_face(q) - 2;
-            if counts[side] < 255 {
+            if counts[side] < SKIRT_SIDE_MAX {
                 counts[side] += 1;
                 kept.push(q);
             }
@@ -1723,14 +1729,15 @@ mod tests {
         assert_eq!((s2, sk2), (starts, sk));
         assert!(out[..3].iter().all(|&x| !quad_is_skirt(x)) && out[3..].iter().all(|&x| quad_is_skirt(x)));
         assert_eq!(out[3..].iter().map(|x| x[1] & 0xFF_FFFF).collect::<Vec<_>>(), vec![4, 3, 5]);
-        // more than 255 on a side: the rest are dropped
-        let many: Vec<[u32; 2]> = (0..300).map(|i| skirt(3, i)).collect();
+        // LOD-SEAL: more than 255 on a side are kept (a full-depth side has up to 1024)
+        let many: Vec<[u32; 2]> = (0..1024).map(|i| skirt(3, i)).collect();
         let (out, _, sk3) = face_layout(&many);
-        assert_eq!((sk3, out.len()), ([0, 255, 0, 0], 255));
-        // the entry holds the counts in 8 bits a side
-        let e = with_skirts(pack_entry([0; 3], 0, Part::default(), Part::default(), 0, [0; 6]), [2, 0, 7, 255]);
-        assert_eq!(skirts_of(&e), [2, 0, 7, 255]);
-        assert_eq!(skirts_of(&with_skirts(e, [300, 0, 0, 0])), [255, 0, 0, 0]);
+        assert_eq!((sk3, out.len()), ([0, 1024, 0, 0], 1024));
+        // the entry holds the counts in 16 bits a side, two sides a word
+        let e = with_skirts(pack_entry([0; 3], 0, Part::default(), Part::default(), 0, [0; 6]), [2, 1024, 7, 255]);
+        assert_eq!(skirts_of(&e), [2, 1024, 7, 255]);
+        assert_eq!((e[SKIRT_WORD], e[SKIRT_WORD2]), (2 | 1024 << 16, 7 | 255 << 16));
+        assert_eq!(skirts_of(&with_skirts(e, [70000, 0, 0, 0])), [65535, 0, 0, 0]);
     }
 
     #[test]

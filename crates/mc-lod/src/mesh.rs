@@ -53,8 +53,8 @@ pub const CUT_MAX_LEVEL: u8 = 4;
 /// level. Marked by the biome byte of word 1 ([`SKIRT_BIOME`]; word 0 has no free bit left: bit 29 is the cut wall). The shader draws it without ambient occlusion
 /// (its front is the neighbour's solid voxel) and without the cut wall's test.
 pub const SKIRT_BIOME: u8 = 0xF8;
-/// V2-1: the most skirt quads one side of a section keeps (8 bits in the renderer's table; the rest are dropped).
-pub const SKIRT_MAX: usize = 255;
+/// V2-1: the most skirt quads one side of a section can have (a 32 x 32 border, every cell its own quad; LOD-SEAL: 16 bits a side in the renderer's table).
+pub const SKIRT_MAX: usize = SECTION_DIM * SECTION_DIM;
 /// True for a skirt quad (see [`SKIRT_BIOME`]: a marker byte of 0xF8 and up, the low three bits the drop of its top edge; not a surface quad, whose byte holds its two edges).
 pub fn is_skirt(q: &Quad) -> bool {
     q[1] >> 24 >= SKIRT_BIOME as u32 && q[0] & crate::surf::FLAG_SURF == 0
@@ -817,6 +817,22 @@ fn morph_walls(s: &Section, n: &Neighbors<'_>, table: &ClassTable, rises: &crate
     }
 }
 
+/// LOD-SEAL: the seal walls (every border wall of a solid voxel next to a solid voxel, not only the exposed top two) are on; `MC_LOD_SEAL=0` turns them off for an A/B.
+pub fn seal_enabled() -> bool {
+    #[cfg(test)]
+    if let Some(v) = SEAL_TEST.with(std::cell::Cell::get) {
+        return v;
+    }
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("MC_LOD_SEAL").as_deref() != Ok("0"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The tests' override of [`seal_enabled`] (a test thread only).
+    static SEAL_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 /// V2-1: the level skirts. A solid voxel on a horizontal border of the section whose neighbour across the border is solid too has no face (the wall is
 /// inside the ground). When the neighbour is drawn at another level (a finer one whose ground lies below the coarse voxel's rounded-up top, or a coarser one
 /// whose ground is higher) that wall is what closes the slit between the two grounds. So the mesher keeps, per side, the hidden wall of every voxel that is
@@ -824,6 +840,7 @@ fn morph_walls(s: &Section, n: &Neighbors<'_>, table: &ClassTable, rises: &crate
 /// where the neighbouring node is not drawn at this level. A side whose neighbour section is absent has its walls already (open sky).
 fn skirts(s: &Section, n: &Neighbors<'_>, table: &ClassTable, surf: bool, out: &mut SectionMesh) {
     const LAST: usize = SECTION_DIM - 1;
+    let seal = seal_enabled();
     let mut cells = [0u64; SECTION_DIM * SECTION_DIM];
     for (side, face) in [FACE_NORTH, FACE_SOUTH, FACE_WEST, FACE_EAST].into_iter().enumerate() {
         let Some(nb) = n.sides[face as usize] else { continue };
@@ -859,13 +876,16 @@ fn skirts(s: &Section, n: &Neighbors<'_>, table: &ClassTable, surf: bool, out: &
                 // (what lies beyond the section is unknown for the neighbour: closed; the owner's section above that is not there is open sky)
                 let open_own = |x: Option<Voxel>| x.is_none_or(|x| table.class(x) != Class::Opaque);
                 let open_nb = |x: Option<Voxel>| x.is_some_and(|x| table.class(x) != Class::Opaque);
-                if !(open_own(own_up(1)) || open_own(own_up(2)) || open_nb(nb_up(1)) || open_nb(nb_up(2))) {
+                // (LOD-SEAL: a voxel below the exposed two is kept as well, sealed: the wall closes the side down to the lowest solid voxel, so a node that is not
+                // drawn shows its neighbours' walls and never their cut-open insides. Its light is the open sky, its biome byte the plain marker: the walls merge)
+                let exposed = open_own(own_up(1)) || open_own(own_up(2)) || open_nb(nb_up(1)) || open_nb(nb_up(2));
+                if !exposed && !seal {
                     continue;
                 }
                 let light = [nb_up(1), nb_up(2), own_up(1), own_up(2)].into_iter().flatten().find(|&x| table.class(x) != Class::Opaque).map_or(OPEN_LIGHT, voxel::light);
                 let st = voxel::state(a);
                 // (V2-4: a lowered top's skirt stops at the ground)
-                let marker = if surf { crate::surf::skirt_byte(crate::surf::top16(s, n, table, p[0] as i32, p[1] as i32, p[2] as i32)) } else { SKIRT_BIOME };
+                let marker = if surf && exposed { crate::surf::skirt_byte(crate::surf::top16(s, n, table, p[0] as i32, p[1] as i32, p[2] as i32)) } else { SKIRT_BIOME };
                 cells[v * SECTION_DIM + u] = 1 << 32 | (marker as u64) << 24 | (light as u64) << 16 | st as u64;
                 any = true;
             }
@@ -1932,6 +1952,14 @@ mod tests {
         assert_eq!(decoded(&m.solid).into_iter().find(|q| q.5 == FACE_EAST), Some((31, 0, 0, 32, 9, FACE_EAST)), "h runs along y for a side face");
     }
 
+    /// Runs `f` with the LOD-SEAL walls on or off (this thread only).
+    fn sealed<R>(on: bool, f: impl FnOnce() -> R) -> R {
+        SEAL_TEST.with(|c| c.set(Some(on)));
+        let r = f();
+        SEAL_TEST.with(|c| c.set(None));
+        r
+    }
+
     fn ground(top: usize) -> Section {
         section(move |_, y, _| if y <= top { v(STONE) } else { 0 })
     }
@@ -2032,6 +2060,10 @@ mod tests {
 
     #[test]
     fn a_skirt_keeps_the_hidden_wall_of_the_exposed_top_two_voxels_per_side() {
+        sealed(false, exposed_two_skirts);
+    }
+
+    fn exposed_two_skirts() {
         let (a, b, c, d) = (ground(8), ground(8), ground(8), ground(8));
         // (north, south, west, east neighbours: faces 2, 3, 4, 5; none above or below)
         let nb = Neighbors { sides: [None, None, Some(&a), Some(&b), Some(&c), Some(&d)] };
@@ -2054,6 +2086,10 @@ mod tests {
 
     #[test]
     fn a_side_without_a_neighbour_section_has_no_skirt_and_a_step_has_its_wall_skirted_at_the_neighbours_top() {
+        sealed(false, step_skirt);
+    }
+
+    fn step_skirt() {
         let low = ground(4);
         let nb = Neighbors { sides: [None, None, None, None, None, Some(&low)] };
         let m = mesh_section(&ground(8), &nb, &table(), &|_, _| false);
@@ -2069,26 +2105,30 @@ mod tests {
         let lit = |sky: u8, blk: u8| move |_: usize, y: usize, _: usize| if y <= 8 { v(STONE) } else { voxel::with_light(0, sky, blk) };
         let nbr = section(lit(3, 5));
         let nb = Neighbors { sides: [None, None, None, None, None, Some(&nbr)] };
-        let m = mesh_section(&section(lit(15, 0)), &nb, &table(), &|_, _| false);
+        let m = sealed(false, || mesh_section(&section(lit(15, 0)), &nb, &table(), &|_, _| false));
         assert_eq!(m.skirts[3], 1);
         assert_eq!(unpack_quad(*m.solid.last().unwrap()).7, 0x35);
     }
 
     #[test]
-    fn a_skirt_side_keeps_at_most_255_quads() {
-        // a comb: columns alternate between two states, so no merge along the border and 16 + 16 = 32 quads would be per row; the cap is what counts
-        let comb = |x: usize, y: usize, z: usize| if y <= 8 { v(if (x + z + y).is_multiple_of(2) { STONE } else { GRASS }) } else { 0 };
+    fn a_skirt_side_can_hold_more_than_255_quads() {
+        // a checkerboard of two states over a full-height wall: no merge at all along the border, every one of the 1024 cells is its own quad (LOD-SEAL lifted the 255 cap)
+        let comb = |x: usize, y: usize, z: usize| v(if (x + z + y).is_multiple_of(2) { STONE } else { GRASS });
         let a = section(comb);
         let nb = Neighbors { sides: [None, None, None, None, None, Some(&a)] };
-        let m = mesh_section(&section(comb), &nb, &table(), &|_, _| false);
-        assert!(m.skirts[3] as usize <= SKIRT_MAX && m.skirts[3] > 0);
+        let m = sealed(true, || mesh_section(&section(comb), &nb, &table(), &|_, _| false));
+        assert_eq!(m.skirts[3] as usize, SKIRT_MAX, "every border cell of the +X side is one");
+        let capped = sealed(false, || mesh_section(&section(comb), &nb, &table(), &|_, _| false));
+        assert!(capped.skirts[3] <= 64, "without the seal: the two exposed rows only (the top of the section is open: no section above)");
     }
 
     #[test]
     fn a_stone_section_enclosed_by_stone_has_no_faces() {
         let c = section(|_, _, _| v(STONE));
         let sides = [Some(&c); 6];
-        assert!(mesh_section(&c, &Neighbors { sides }, &table(), &|_, _| false).is_empty());
+        assert!(sealed(false, || mesh_section(&c, &Neighbors { sides }, &table(), &|_, _| false)).is_empty());
+        let m = sealed(true, || mesh_section(&c, &Neighbors { sides }, &table(), &|_, _| false));
+        assert_eq!((m.solid.len(), m.skirts), (4, [1; 4]), "LOD-SEAL: only the four seal walls, one quad a side (none up or down: no skirt there)");
         assert_eq!(mesh_section(&c, &Neighbors::default(), &table(), &|_, _| false).solid.len(), 6);
     }
 
@@ -2287,5 +2327,123 @@ mod tests {
             }
         }
         assert!(skipped > 200 && checked == skipped, "the test checks something: {checked}");
+    }
+
+    /// The test terrain: hills, grass over three dirt over stone with sparse coal, and caves; (x, y, z) are world voxels.
+    fn terrain(x: i64, y: i64, z: i64) -> Voxel {
+        const DIRT: u16 = 3;
+        const COAL: u16 = 16;
+        let h = 64.0 + 12.0 * (x as f64 * 0.045).sin() + 9.0 * (z as f64 * 0.06 + 1.0).sin() + 5.0 * ((x + z) as f64 * 0.11).sin();
+        let top = h as i64;
+        if y > top {
+            return 0;
+        }
+        let cave = (x as f64 * 0.09).sin() * (y as f64 * 0.13).sin() * (z as f64 * 0.08 + 2.0).sin();
+        if y < top - 3 && cave > 0.55 {
+            return 0;
+        }
+        let hash = (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663) ^ z.wrapping_mul(83_492_791)).rem_euclid(1000);
+        v(if y == top { GRASS } else if y >= top - 3 { DIRT } else if hash < 15 { COAL } else { STONE })
+    }
+
+    fn terrain_table() -> ClassTable {
+        let mut t = table();
+        t.set(3, Class::Opaque, false);
+        t.set(16, Class::Opaque, false);
+        t
+    }
+
+    /// The sections (sx, sy, sz) of a `3 x ny x 3` block of the terrain, `sy` from 0; index `(sz * ny + sy) * 3 + sx`.
+    fn terrain_grid(ny: i32) -> Vec<Section> {
+        let t = terrain_table();
+        let mut out = Vec::new();
+        for sz in 0..3 {
+            for sy in 0..ny {
+                for sx in 0..3 {
+                    let mut vox = vec![0u32; crate::SECTION_VOLUME];
+                    for y in 0..32 {
+                        for z in 0..32 {
+                            for x in 0..32 {
+                                vox[voxel::index(x, y, z)] = terrain(sx as i64 * 32 + x as i64, sy as i64 * 32 + y as i64, sz as i64 * 32 + z as i64);
+                            }
+                        }
+                    }
+                    out.push(Section::from_voxels(SectionKey::new(0, 0, sx, sy, sz), Source::Real, 1, vox, &t));
+                }
+            }
+        }
+        out
+    }
+
+    fn grid_at(grid: &[Section], ny: i32, x: i32, y: i32, z: i32) -> Option<&Section> {
+        (y >= 0 && y < ny).then(|| &grid[((z * ny + y) * 3 + x) as usize])
+    }
+
+    /// The section (1, sy, 1) of the grid meshed with its six neighbours.
+    fn centre_mesh(grid: &[Section], ny: i32, sy: i32) -> SectionMesh {
+        let at = |x: i32, y: i32, z: i32| grid_at(grid, ny, x, y, z);
+        let n = Neighbors { sides: [at(1, sy - 1, 1), at(1, sy + 1, 1), at(1, sy, 0), at(1, sy, 2), at(0, sy, 1), at(2, sy, 1)] };
+        mesh_section_cut(at(1, sy, 1).unwrap(), &n, &terrain_table(), &|_, _| false)
+    }
+
+    #[test]
+    fn the_seal_closes_every_border_wall_down_to_the_lowest_solid_voxel() {
+        // a node next to an undrawn neighbour shows its sides: every border voxel that is solid with a solid voxel across the border has a wall quad (the faces beside air
+        // are the ordinary ones), so no cave or sky shows through the side
+        let ny = 4;
+        let grid = terrain_grid(ny);
+        let t = terrain_table();
+        let mut solid_cells = 0;
+        for sy in 0..ny {
+            let m = sealed(true, || centre_mesh(&grid, ny, sy));
+            let s = grid_at(&grid, ny, 1, sy, 1).unwrap();
+            let east = grid_at(&grid, ny, 2, sy, 1).unwrap();
+            let main = m.solid.len() - m.skirts.iter().map(|&c| c as usize).sum::<usize>();
+            // (the +X side: face 5, the last of the skirt runs)
+            let first = main + m.skirts[..3].iter().map(|&c| c as usize).sum::<usize>();
+            let mut covered = [[0u8; 32]; 32];
+            for &q in &m.solid[first..first + m.skirts[3] as usize] {
+                let (_, y, z, w, h, f, ..) = unpack_quad(q);
+                assert_eq!(f, FACE_EAST);
+                assert!(is_skirt(&q));
+                for yy in y..y + h {
+                    for zz in z..z + w {
+                        covered[yy as usize][zz as usize] += 1;
+                    }
+                }
+            }
+            for (y, row) in covered.iter().enumerate() {
+                for (z, &c) in row.iter().enumerate() {
+                    let both = t.class(s.get(31, y, z)) == Class::Opaque && t.class(east.get(0, y, z)) == Class::Opaque;
+                    assert_eq!(c, u8::from(both), "section {sy}: border cell y {y} z {z}");
+                    solid_cells += both as usize;
+                }
+            }
+        }
+        assert!(solid_cells > 1500, "the terrain has a real wall to check: {solid_cells}");
+    }
+
+    #[test]
+    fn what_the_seal_costs_on_hilly_terrain_with_caves() {
+        let ny = 5;
+        let grid = terrain_grid(ny);
+        let (mut on, mut off, mut on_sections, mut off_sections, mut worst) = (0usize, 0usize, 0, 0, 0u16);
+        let mut table = String::from("sy | quads off | quads on | seal quads per side\n");
+        for sy in 0..ny {
+            let a = sealed(false, || centre_mesh(&grid, ny, sy));
+            let b = sealed(true, || centre_mesh(&grid, ny, sy));
+            table += &format!("{sy:>2} | {:>9} | {:>8} | {:?}\n", a.solid.len(), b.solid.len(), b.skirts);
+            on += b.solid.len();
+            off += a.solid.len();
+            on_sections += usize::from(!b.is_empty());
+            off_sections += usize::from(!a.is_empty());
+            worst = worst.max(*b.skirts.iter().max().unwrap());
+            assert!(b.solid.len() >= a.solid.len(), "the seal only adds");
+        }
+        table += &format!("sections with quads: off {off_sections}, on {on_sections}; quads off {off}, on {on}; worst side {worst}\n");
+        assert!(on > off && on_sections >= off_sections, "the seal adds quads\n{table}");
+        assert!(worst < 200, "a side of this terrain fits in 255, the old count\n{table}");
+        // (`LODSEAL_PRINT=1` makes this test fail with the table: a job's summary shows failures only)
+        assert!(std::env::var_os("LODSEAL_PRINT").is_none(), "{table}");
     }
 }

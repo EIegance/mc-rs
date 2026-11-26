@@ -1631,10 +1631,19 @@ impl Inner {
             self.remove(key);
             return true;
         }
+        // (LOD-G6: the solid quads sorted by face, the offsets of the faces; the mesher emits them in that order already)
+        let (solid, faces, skirts) = cull::face_layout(solid);
+        // (LOD-SEAL: a buried section holds nothing but its seal walls; it is the first to go when the table is nearly full, so the sections with real faces keep their slots,
+        // and it never takes a light plane or AO side data: a skirt carries its own light and is drawn without occlusion)
+        let seal_only = water.is_empty() && !solid.is_empty() && solid.len() == skirts.iter().sum::<u32>() as usize;
+        if seal_only && (self.next_slot as usize - self.free_slots.len()) >= MAX_SECTIONS / 8 * 7 {
+            self.remove(key);
+            return true;
+        }
         // (LOD-SIDEBUF: a mesh that comes with a light plane was made with the plane's merge key (its quads do not carry the light of the faces they cover): without the
         // plane it would draw with a wrong light. So the plane is taken first; no slot: nothing changes, the key is reported and the caller meshes it with the light in the key)
         let mut pre_side = None;
-        if let (false, Some(o), Some(l)) = (solid.is_empty(), occupancy, light) {
+        if let (false, false, Some(o), Some(l)) = (solid.is_empty(), seal_only, occupancy, light) {
             let first = if self.side_alloc.plane_free() { self.side_alloc.alloc_plane() } else { None };
             match first {
                 Some(first) if self.write_side(first, o, Some(l)) => pre_side = Some((first, SIDE_LIGHT_SECTION_WORDS)),
@@ -1648,8 +1657,6 @@ impl Inner {
                 }
             }
         }
-        // (LOD-G6: the solid quads sorted by face, the offsets of the faces; the mesher emits them in that order already)
-        let (solid, faces, skirts) = cull::face_layout(solid);
         // (LOD-ATOMIC: the section this replaces stays drawn until the new entry is set)
         let mut old = self.take_replaced(key);
         let slot = match self.free_slots.pop() {
@@ -1710,7 +1717,7 @@ impl Inner {
             }
         }
         let born = (self.start.elapsed().as_secs_f64() * 16.0) as u32;
-        let side = pre_side.or_else(|| if solid.is_empty() { None } else { occupancy.and_then(|o| self.alloc_side(key, o, level)) });
+        let side = pre_side.or_else(|| if solid.is_empty() || seal_only { None } else { occupancy.and_then(|o| self.alloc_side(key, o, level)) });
         let mut entry = cull::with_skirts(cull::pack_entry(origin, level, sp, wp, born, faces), skirts);
         if let Some((first, _)) = side {
             entry[cull::SIDE_WORD] = first;
