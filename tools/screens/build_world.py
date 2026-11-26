@@ -2083,6 +2083,49 @@ def world_fxfield():
 
 WORLDS["fxfield"] = (world_fxfield, (32, 4, 4))
 
+def world_ptwg():
+    """PT22-B2 (tools/scripts/pt22_glass_water_shots.py): a pool 4 blocks deep (x 6..30, z 2..22, water y 4..7) with glass (x 8..13), stone bricks (x 15..20), a checker of
+    glass and stone bricks (x 22..27) laid on its floor (y 4), and a wall of glass with a wall of stone bricks standing in the water (z 14 / 16, x 8..20, y 4..6)."""
+    w = World()
+    w.fill(6, 4, 2, 30, 7, 22, 9)
+    w.fill(8, 4, 4, 13, 4, 12, 20, 0)
+    w.fill(15, 4, 4, 20, 4, 12, 98, 0)
+    for x in range(22, 28):
+        for z in range(4, 13):
+            w.set(x, 4, z, 20 if (x + z) % 2 else 98, 0)
+    w.fill(8, 4, 14, 13, 6, 14, 20, 0)
+    w.fill(15, 4, 16, 20, 6, 16, 98, 0)
+    # the camera stands on stone pillars (the scene's player falls otherwise): a (16, 8) top 13, b (16, z 0) top 12, c (33, 8) top 12, d (20, z 0) top 8, e (14, 13) top 8
+    for x, top, z in ((16, 12, 8), (16, 11, 0), (33, 11, 8), (20, 7, 0), (14, 7, 13)):
+        w.fill(x, 4, z, x, top, z, 1, 0)
+    w.set(28, 4, 28, 1)
+    return w
+
+
+WORLDS["ptwg"] = (world_ptwg, (16, 4, 8))
+
+
+def world_ptwg2():
+    """PT22-B2: six strips of water 1..6 blocks deep over the same row of things laid on the floor (y 4): glass, stained glass (white, blue, red), a glass pane, a stained
+    pane and stone bricks, each 3 x 3 blocks (x 8 + 4 i, strip d at z 2 + 5 (d - 1)); stone pillars for the cameras (x 30 / 56, z -4 and 17 / 1)."""
+    w = World()
+    row = [(20, 0), (201, 0), (201, 11), (201, 14), (102, 0), (202, 3), (98, 0)]
+    for d in range(1, 7):
+        z0 = 2 + 5 * (d - 1)
+        w.fill(6, 4, z0 - 1, 40, 4 + d, z0 + 3, 9)
+        for i, (bid, meta) in enumerate(row):
+            w.fill(8 + 4 * i, 4, z0, 10 + 4 * i, 4, z0 + 2, bid, meta)
+    w.fill(30, 4, -4, 30, 21, -4, 1, 0)
+    w.fill(30, 4, 17, 30, 21, 17, 1, 0)
+    w.fill(56, 4, 1, 56, 14, 1, 1, 0)
+    w.fill(24, 4, -4, 24, 7, -4, 1, 0)
+    w.fill(20, 4, -4, 20, 8, -4, 1, 0)
+    w.set(70, 4, 70, 1)
+    return w
+
+
+WORLDS["ptwg2"] = (world_ptwg2, (30, 4, -4))
+
 
 def main():
     name, dest = sys.argv[1], sys.argv[2]
@@ -2109,4 +2152,3 @@ WORLDS["voxplaces"] = (world_voxplaces, (16, 4, 4))
 
 if __name__ == "__main__":
     main()
-

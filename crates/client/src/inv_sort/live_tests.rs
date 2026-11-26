@@ -11,7 +11,7 @@ use mc_core::menu::MenuKind;
 use mc_core::world::World;
 use mc_server::integrated::{IntegratedConfig, IntegratedServer, MemoryPipe};
 
-fn host_config(dir: &std::path::Path) -> mc_server::host::HostConfig {
+pub(crate) fn host_config(dir: &std::path::Path) -> mc_server::host::HostConfig {
     mc_server::host::HostConfig {
         clock_seed: Some(4242),
         dir: dir.join("world"),
