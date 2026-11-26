@@ -499,7 +499,7 @@ fn bytes_of(quads: &[[u32; 2]]) -> Vec<u8> {
 }
 
 /// LK-0 (a debug aid, not a setting): `MC_LOD_DEBUG=n` draws the distant terrain as a debug view (`lod.wgsl`: 1 level colour, 2 light only, 3 face id, 4 quad
-/// edges, 5 AO, 6 distance, 8 water tops only, 9 water sides only, 11 faces without sky light, 10 class and distance band for the metrics). Unset: 0, the normal picture.
+/// edges, 5 AO, 6 distance, 8 water tops only, 9 water sides only, 11 faces without sky light, 12 chunk grid, 13 the water tint clipmap colour of water tops, 10 class and distance band for the metrics). Unset: 0, the normal picture.
 pub fn debug_view() -> u32 {
     debug_cell().load(std::sync::atomic::Ordering::Relaxed)
 }
