@@ -1232,6 +1232,18 @@ impl Emu {
         self.push_or_run(f);
     }
 
+    /// HDR (`crate::hdr`): the draws from this point of the GL stream are a light source (`on`: the sun, lightning, the end portal) and go above paper
+    /// white, or not (`GlState::hdr_emissive`). The client calls it only while the frame is the RGBA16F HDR frame.
+    pub fn hdr_emissive(&self, on: bool) {
+        self.in_stream(move |inner| {
+            if inner.st.hdr_emissive != on {
+                // (what is batched so far was drawn before the switch)
+                inner.flush_batches();
+                inner.st.hdr_emissive = on;
+            }
+        });
+    }
+
     /// [`Emu::in_stream`] of a command that reads `payload` (copied into the queue when threaded).
     pub fn in_stream_with(&self, payload: &[u8], f: impl FnOnce(&mut Inner, &[u8]) + Send + 'static) {
         self.stream_taint();

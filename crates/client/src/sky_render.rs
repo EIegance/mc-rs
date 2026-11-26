@@ -253,12 +253,15 @@ impl SkyRenderer {
         let mut var35 = 30.0f32;
         if show_sun_moon {
             ctx.bind("textures/environment/sun.png");
+            // HDR: the sun is a light source (nothing without the HDR frame)
+            crate::hdr::emissive(true);
             t.begin();
             t.vertex_uv(-var35 as f64, 100.0, -var35 as f64, 0.0, 0.0);
             t.vertex_uv(var35 as f64, 100.0, -var35 as f64, 1.0, 0.0);
             t.vertex_uv(var35 as f64, 100.0, var35 as f64, 1.0, 1.0);
             t.vertex_uv(-var35 as f64, 100.0, var35 as f64, 0.0, 1.0);
             t.end();
+            crate::hdr::emissive(false);
             var35 = 20.0;
             ctx.bind("textures/environment/moon_phases.png");
             let var39 = env.moon_phase();

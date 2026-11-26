@@ -170,6 +170,9 @@ pub struct RendererOptions {
     pub gpu_timer: bool,
     /// The present mode request (windowed only).
     pub want: PresentWant,
+    /// HDR (`crate::hdr`, the `hdr` option; windowed only): when the window surface lists an HDR colour space at start-up, the frame is drawn into an
+    /// RGBA16F image per slot and encoded into an HDR swapchain. False: the frames are those of before (the swapchain image is the frame).
+    pub hdr: bool,
 }
 
 /// What a [`FrameClient`] records into: the frame's command buffers and targets. Valid from `begin_frame` until the client's `end_frame`.
@@ -236,6 +239,8 @@ struct Slot {
     fence: vk::Fence,
     acquire: vk::Semaphore,
     depth: Target,
+    /// HDR: the slot's RGBA16F frame (null unless `Renderer::hdr_frame`).
+    hdr_color: Target,
     /// Timestamps were written by the last submission of this slot and not read yet.
     query_pending: bool,
 }
@@ -248,6 +253,9 @@ struct Swapchain {
     finished: Vec<vk::Semaphore>,
     mode: vk::PresentModeKHR,
     transfer_src: bool,
+    /// The images' format and what they take (`Output::Sdr` for every swapchain of a renderer without HDR).
+    format: vk::Format,
+    output: crate::hdr::Output,
 }
 
 struct Readback {
@@ -307,6 +315,15 @@ pub struct Renderer {
     /// HIRES-SHOT: the size of the one-off offscreen frame in progress ([`Renderer::begin_hires`]): the frame draws into `offscreen` instead of the
     /// swapchain and is not presented.
     hires: Option<(u32, u32)>,
+    /// HDR was asked for ([`RendererOptions::hdr`], windowed only).
+    hdr_want: bool,
+    /// HDR: the frame is the slot's RGBA16F image and [`crate::hdr::HdrPass`] writes the swapchain image (decided by the first swapchain, kept for
+    /// the renderer's life: the client's pipelines are made for the frame's format).
+    hdr_frame: bool,
+    hdr_params: crate::hdr::HdrParams,
+    hdr_pass: Option<crate::hdr::HdrPass>,
+    /// Bumped whenever the slots' HDR frames are made again (the pass' descriptor sets name their views).
+    hdr_generation: u64,
 }
 
 impl Renderer {
@@ -393,6 +410,11 @@ impl Renderer {
             idle_pending: None,
             fake_surface_lost_at: std::env::var("MC_VK_FAKE_SURFACE_LOST").ok().and_then(|v| v.parse().ok()),
             hires: None,
+            hdr_want: options.hdr && surface != vk::SurfaceKHR::null(),
+            hdr_frame: false,
+            hdr_params: crate::hdr::HdrParams::default(),
+            hdr_pass: None,
+            hdr_generation: 0,
         }
     }
 
@@ -498,6 +520,7 @@ impl Renderer {
                 fence: vk::Fence::null(),
                 acquire: vk::Semaphore::null(),
                 depth: Target::null(),
+                hdr_color: Target::null(),
                 query_pending: false,
             });
             let slot = self.slots.last_mut().expect("just pushed");
@@ -664,6 +687,7 @@ impl Renderer {
 
     fn rebuild_depth(&mut self) -> Result<(), VkError> {
         let d = self.device.clone();
+        let hdr = self.hdr_frame && self.hires.is_none();
         for slot in &mut self.slots {
             d.destroy_target(&mut slot.depth);
             slot.depth = d.create_target(
@@ -673,7 +697,21 @@ impl Renderer {
                 vk::ImageAspectFlags::DEPTH,
                 "depth",
             )?;
+            d.destroy_target(&mut slot.hdr_color);
+            if hdr {
+                slot.hdr_color = d.create_target(
+                    self.extent,
+                    crate::hdr::FRAME_FORMAT,
+                    vk::ImageUsageFlags::COLOR_ATTACHMENT
+                        | vk::ImageUsageFlags::SAMPLED
+                        | vk::ImageUsageFlags::TRANSFER_SRC
+                        | vk::ImageUsageFlags::TRANSFER_DST,
+                    vk::ImageAspectFlags::COLOR,
+                    "hdr frame",
+                )?;
+            }
         }
+        self.hdr_generation += 1;
         Ok(())
     }
 
@@ -720,8 +758,27 @@ impl Renderer {
         }
         let formats = unsafe { surface_fn.get_physical_device_surface_formats(pd, self.surface) }
             .ctx("vkGetPhysicalDeviceSurfaceFormatsKHR")?;
-        let format = present::choose_surface_format(&formats)
-            .ok_or_else(|| VkError::Unsupported("the window surface has no B8G8R8A8 / R8G8B8A8 UNORM format".into()))?;
+        // HDR: the first swapchain decides whether the frame is the RGBA16F image (kept for the renderer's life); a later one takes the HDR format
+        // while the surface lists it, else the SDR format (Windows HDR switched off, the window on an SDR screen: the pass writes the SDR picture)
+        let hdr_format = if self.hdr_want { crate::hdr::choose_hdr_surface_format(&formats) } else { None };
+        if self.hdr_want && self.stats.swapchains == 0 {
+            self.hdr_frame = hdr_format.is_some();
+            match hdr_format {
+                Some((f, out)) => eprintln!("[render-vk] HDR output: {} ({:?}), the frame is RGBA16F", out.name(), f.format),
+                None => eprintln!("[render-vk] HDR is on but the window surface lists no HDR colour space (an SDR display, or HDR off in Windows): SDR output"),
+            }
+        }
+        let (format, output) = match hdr_format.filter(|_| self.hdr_frame) {
+            Some(f) => f,
+            None => (
+                present::choose_surface_format(&formats)
+                    .ok_or_else(|| VkError::Unsupported("the window surface has no B8G8R8A8 / R8G8B8A8 UNORM format".into()))?,
+                crate::hdr::Output::Sdr,
+            ),
+        };
+        if self.hdr_frame && self.stats.swapchains > 0 && self.swapchain.as_ref().is_some_and(|s| s.output != output) {
+            eprintln!("[render-vk] HDR output is now {}", output.name());
+        }
         let modes = unsafe { surface_fn.get_physical_device_surface_present_modes(pd, self.surface) }
             .ctx("vkGetPhysicalDeviceSurfacePresentModesKHR")?;
         let mode = present::choose_present_mode(self.want, &modes);
@@ -760,7 +817,7 @@ impl Renderer {
                 return Err(e);
             }
         };
-        let mut sc = Swapchain { handle, images, views: Vec::new(), finished: Vec::new(), mode, transfer_src };
+        let mut sc = Swapchain { handle, images, views: Vec::new(), finished: Vec::new(), mode, transfer_src, format: format.format, output };
         for &image in &sc.images {
             let view = unsafe {
                 d.raw().create_image_view(
@@ -796,10 +853,97 @@ impl Renderer {
         }
         self.swapchain = Some(sc);
         self.extent = extent;
-        self.format = format.format;
+        self.format = if self.hdr_frame { crate::hdr::FRAME_FORMAT } else { format.format };
         self.stats.swapchains += 1;
         self.rebuild_depth()?;
+        self.set_hdr_metadata();
         self.dirty = false;
+        Ok(())
+    }
+
+    /// HDR: the swapchain's metadata (`VK_EXT_hdr_metadata`, when the driver has it) for the sliders now. Nothing for an SDR swapchain.
+    fn set_hdr_metadata(&self) {
+        let (Some(sc), Some(f)) = (self.swapchain.as_ref(), self.device.hdr_metadata()) else { return };
+        if sc.output == crate::hdr::Output::Sdr {
+            return;
+        }
+        let m = [crate::hdr::metadata(sc.output, self.hdr_params)];
+        // SAFETY: the swapchain is alive; the call takes effect at the next present
+        unsafe { f.set_hdr_metadata(&[sc.handle], &m) };
+    }
+
+    /// HDR: the Paper White and Max Brightness sliders (nits), live: the next frame's pass and the swapchain's metadata use them.
+    pub fn set_hdr_params(&mut self, params: crate::hdr::HdrParams) {
+        let params = params.sane();
+        if params != self.hdr_params {
+            self.hdr_params = params;
+            self.set_hdr_metadata();
+        }
+    }
+
+    /// HDR: what the swapchain takes now; `None` while the frame is not the HDR frame (HDR off, or no HDR surface at start-up).
+    pub fn hdr_output(&self) -> Option<crate::hdr::Output> {
+        if !self.hdr_frame {
+            return None;
+        }
+        Some(self.swapchain.as_ref().map_or(crate::hdr::Output::Sdr, |s| s.output))
+    }
+
+    /// HDR: records the end of a presented frame drawn into the slot's RGBA16F image: the image to `SHADER_READ_ONLY`, the swapchain image
+    /// `image` to an attachment, the encoding pass, the swapchain image to `PRESENT_SRC`.
+    fn record_hdr_present(&mut self, cmd: vk::CommandBuffer, image: usize) -> Result<(), VkError> {
+        let d = self.device.clone();
+        let slot = self.cur;
+        let (src_image, src_view) = (self.slots[slot].hdr_color.image, self.slots[slot].hdr_color.view);
+        let Some(sc) = self.swapchain.as_ref() else { return Ok(()) };
+        let (dst_image, dst_view, dst_format, output) = (sc.images[image], sc.views[image], sc.format, sc.output);
+        let range = vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1);
+        let barrier = |img: vk::Image, old: vk::ImageLayout, new: vk::ImageLayout, src: vk::AccessFlags, dst: vk::AccessFlags| {
+            vk::ImageMemoryBarrier::default()
+                .old_layout(old)
+                .new_layout(new)
+                .src_access_mask(src)
+                .dst_access_mask(dst)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(img)
+                .subresource_range(range)
+        };
+        if self.hdr_pass.is_none() {
+            self.hdr_pass = Some(crate::hdr::HdrPass::new(&d)?);
+        }
+        let (extent, params, generation) = (self.extent, self.hdr_params, self.hdr_generation);
+        let Some(pass) = self.hdr_pass.as_mut() else { return Ok(()) };
+        let raw = d.raw();
+        let ins = [
+            barrier(
+                src_image,
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                vk::AccessFlags::SHADER_READ,
+            ),
+            // (the source stage matches the acquire semaphore's wait stage)
+            barrier(dst_image, vk::ImageLayout::UNDEFINED, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::AccessFlags::empty(), vk::AccessFlags::COLOR_ATTACHMENT_WRITE),
+        ];
+        // SAFETY: `cmd` is recording outside a rendering scope; the images are alive until the frame is done
+        unsafe {
+            raw.cmd_pipeline_barrier(
+                cmd,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                vk::PipelineStageFlags::FRAGMENT_SHADER | vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &ins,
+            );
+        }
+        pass.record(cmd, slot, src_view, generation, dst_view, dst_format, extent, output, params)?;
+        let out = [barrier(dst_image, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR, vk::AccessFlags::COLOR_ATTACHMENT_WRITE, vk::AccessFlags::empty())];
+        // SAFETY: as above
+        unsafe {
+            raw.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT, vk::PipelineStageFlags::BOTTOM_OF_PIPE, vk::DependencyFlags::empty(), &[], &[], &out);
+        }
         Ok(())
     }
 
@@ -1117,6 +1261,10 @@ impl Renderer {
     }
 
     fn color(&self, image: usize) -> (vk::Image, vk::ImageView) {
+        if self.hdr_frame && self.hires.is_none() {
+            let t = &self.slots[self.cur].hdr_color;
+            return (t.image, t.view);
+        }
         match &self.swapchain {
             Some(sc) if self.hires.is_none() => (sc.images[image], sc.views[image]),
             _ => (self.offscreen.image, self.offscreen.view),
@@ -1134,6 +1282,7 @@ impl Renderer {
         };
         let (color_image, color_view) = self.color(image);
         let windowed = self.presenting();
+        let hdr_present = self.hdr_frame && self.hires.is_none() && self.swapchain.is_some();
         let extent = self.extent;
         let full = vk::Rect2D { offset: vk::Offset2D { x: 0, y: 0 }, extent };
         let timestamps = self.query_pool != vk::QueryPool::null() && !readback;
@@ -1267,6 +1416,8 @@ impl Renderer {
                     &[to_host],
                     &[],
                 );
+            } else if windowed && hdr_present {
+                self.record_hdr_present(cmd, image)?;
             } else if windowed {
                 let to_present = vk::ImageMemoryBarrier::default()
                     .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
@@ -1432,6 +1583,7 @@ impl Renderer {
         };
         let (color_image, _) = self.color(image);
         let windowed = self.presenting();
+        let hdr_present = self.hdr_frame && self.hires.is_none() && self.swapchain.is_some();
         let extent = self.extent;
         let timestamps = self.query_pool != vk::QueryPool::null() && !readback;
         let color_range =
@@ -1482,6 +1634,8 @@ impl Renderer {
                     &[to_host],
                     &[],
                 );
+            } else if windowed && hdr_present {
+                self.record_hdr_present(cmd, image)?;
             } else if windowed {
                 let to_present = vk::ImageMemoryBarrier::default()
                     .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
@@ -1540,7 +1694,7 @@ impl Renderer {
     }
 
     fn ensure_readback(&mut self) -> Result<(), VkError> {
-        let size = u64::from(self.extent.width) * u64::from(self.extent.height) * 4;
+        let size = u64::from(self.extent.width) * u64::from(self.extent.height) * self.frame_bytes_per_pixel();
         if self.readback.buffer != vk::Buffer::null() && self.readback.size == size {
             return Ok(());
         }
@@ -1581,9 +1735,18 @@ impl Renderer {
     /// The frame so far, read back (a screenshot): RGBA, row 0 at the top. Needs a frame in progress (between `begin_frame` and
     /// `end_frame`). The frame continues afterwards; `end_frame` presents it as usual. A window whose surface cannot be copied from
     /// (no `TRANSFER_SRC` usage) is `Err(Missing)`.
+    /// Bytes a pixel of the frame holds (8 for the HDR frame's RGBA16F).
+    fn frame_bytes_per_pixel(&self) -> u64 {
+        if self.format == crate::hdr::FRAME_FORMAT {
+            8
+        } else {
+            4
+        }
+    }
+
     pub fn read_frame(&mut self) -> Result<Frame, VkError> {
         let State::Acquired { image, .. } = self.state else { return Err(VkError::Missing("a frame in progress to read")) };
-        if self.hires.is_none() && self.swapchain.as_ref().is_some_and(|s| !s.transfer_src) {
+        if self.hires.is_none() && !self.hdr_frame && self.swapchain.as_ref().is_some_and(|s| !s.transfer_src) {
             return Err(VkError::Missing("copies from the window's swapchain images"));
         }
         if self.client.is_some() {
@@ -1598,7 +1761,7 @@ impl Renderer {
             let range = vk::MappedMemoryRange::default().memory(unsafe { alloc.memory() }).offset(off).size(vk::WHOLE_SIZE);
             unsafe { self.device.raw().invalidate_mapped_memory_ranges(&[range]) }.ctx("vkInvalidateMappedMemoryRanges")?;
         }
-        let len = (self.extent.width * self.extent.height * 4) as usize;
+        let len = (u64::from(self.extent.width) * u64::from(self.extent.height) * self.frame_bytes_per_pixel()) as usize;
         let mut rgba = alloc
             .mapped_slice()
             .ok_or_else(|| VkError::Alloc("the readback buffer is not mapped".into()))?
@@ -1607,6 +1770,9 @@ impl Renderer {
             .to_vec();
         if self.format == vk::Format::B8G8R8A8_UNORM {
             present::bgra_to_rgba(&mut rgba);
+        } else if self.format == crate::hdr::FRAME_FORMAT {
+            // (HDR: the SDR look of the frame, as an 8-bit target would hold it)
+            rgba = crate::hdr::rgba16f_to_rgba8(&rgba);
         }
         if self.client.is_some() {
             self.record_start(image, true)?;
@@ -1642,8 +1808,10 @@ impl Drop for Renderer {
             unsafe { sc_fn.destroy_swapchain(sc.handle, None) };
         }
         d.destroy_target(&mut self.offscreen);
+        self.hdr_pass = None;
         for slot in &mut self.slots {
             d.destroy_target(&mut slot.depth);
+            d.destroy_target(&mut slot.hdr_color);
             unsafe {
                 if slot.acquire != vk::Semaphore::null() {
                     d.raw().destroy_semaphore(slot.acquire, None);

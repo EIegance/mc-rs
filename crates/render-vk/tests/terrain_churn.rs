@@ -27,7 +27,7 @@ fn setup() -> Option<(Renderer, Arc<Terrain>)> {
             std::env::set_var("VK_LAYER_ENABLES", "VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT");
         }
     });
-    let options = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync };
+    let options = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync, hdr: false };
     let mut r = match Renderer::new_offscreen(W, H, &options) {
         Ok(r) => r,
         Err(e @ (VkError::Load(_) | VkError::NoDevice | VkError::ValidationUnavailable(_) | VkError::Unsupported(_))) => {

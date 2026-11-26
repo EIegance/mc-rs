@@ -55,7 +55,7 @@ const WHITE: [u8; 4] = [255, 255, 255, 255];
 
 impl Rig {
     fn new(w: u32, h: u32, thread: bool) -> Option<Rig> {
-        let opts = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync };
+        let opts = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync, hdr: false };
         let r = match Renderer::new_offscreen(w, h, &opts) {
             Ok(r) => r,
             Err(e @ (VkError::Load(_) | VkError::NoDevice | VkError::ValidationUnavailable(_) | VkError::Unsupported(_))) => {

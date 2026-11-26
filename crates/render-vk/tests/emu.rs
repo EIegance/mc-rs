@@ -70,7 +70,7 @@ impl Rig {
     }
 
     fn with(w: u32, h: u32, options: EmuOptions) -> Option<Rig> {
-        let opts = RendererOptions { validation: std::env::var_os("MC_VK_NO_VALIDATION").is_none(), gpu_timer: false, want: PresentWant::Vsync };
+        let opts = RendererOptions { validation: std::env::var_os("MC_VK_NO_VALIDATION").is_none(), gpu_timer: false, want: PresentWant::Vsync, hdr: false };
         let r = match Renderer::new_offscreen(w, h, &opts) {
             Ok(r) => r,
             Err(e @ (VkError::Load(_) | VkError::NoDevice | VkError::ValidationUnavailable(_) | VkError::Unsupported(_))) => {

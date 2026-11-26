@@ -3998,6 +3998,8 @@ pub fn render_lightning_bolt(bolt: &mc_core::entity::LightningBolt, v: &View) {
         gl::Enable(gl::BLEND);
         gl::BlendFunc(gl::SRC_ALPHA, gl::ONE);
     }
+    // HDR: the bolt is a light source (nothing without the HDR frame)
+    crate::hdr::emissive(true);
     let mut var11 = [0.0f64; 8];
     let mut var12 = [0.0f64; 8];
     let mut var13 = 0.0f64;
@@ -4070,6 +4072,7 @@ pub fn render_lightning_bolt(bolt: &mc_core::entity::LightningBolt, v: &View) {
             }
         }
     }
+    crate::hdr::emissive(false);
     unsafe {
         gl::Disable(gl::BLEND);
         gl::Enable(gl::LIGHTING);

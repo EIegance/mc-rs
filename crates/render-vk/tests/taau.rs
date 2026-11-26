@@ -57,7 +57,7 @@ fn rot_y(deg: f32) -> [f32; 16] {
 impl Rig {
     fn new() -> Option<Rig> {
         // (MC_TEST_NO_VALIDATION=1: a machine without the layer, to look at the numbers; the VM runs with it)
-        let opts = RendererOptions { validation: std::env::var_os("MC_TEST_NO_VALIDATION").is_none(), gpu_timer: false, want: PresentWant::Vsync };
+        let opts = RendererOptions { validation: std::env::var_os("MC_TEST_NO_VALIDATION").is_none(), gpu_timer: false, want: PresentWant::Vsync, hdr: false };
         let mut r = match Renderer::new_offscreen(W, H, &opts) {
             Ok(r) => r,
             Err(e @ (VkError::Load(_) | VkError::NoDevice | VkError::ValidationUnavailable(_) | VkError::Unsupported(_))) => {

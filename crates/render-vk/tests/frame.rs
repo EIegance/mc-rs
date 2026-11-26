@@ -15,7 +15,7 @@ fn vulkan_required() -> bool {
 }
 
 fn options(validation: bool) -> RendererOptions {
-    RendererOptions { validation, gpu_timer: true, want: PresentWant::Vsync }
+    RendererOptions { validation, gpu_timer: true, want: PresentWant::Vsync, hdr: false }
 }
 
 /// `Some(renderer)`, or `None` (skip) on a machine without a usable Vulkan; fails when Vulkan is required but unusable.
@@ -79,7 +79,7 @@ fn the_clear_colour_reaches_the_readback_and_frames_repeat() {
 
 #[test]
 fn no_timestamps_are_written_unless_the_timer_is_asked_for() {
-    let opts = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync };
+    let opts = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync, hdr: false };
     let mut r = match Renderer::new_offscreen(16, 16, &opts) {
         Ok(r) => r,
         Err(e @ (VkError::Load(_) | VkError::NoDevice | VkError::ValidationUnavailable(_) | VkError::Unsupported(_))) => {

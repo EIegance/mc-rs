@@ -95,6 +95,11 @@ pub fn smaa_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/smaa.spv")))
 }
 
+/// The HDR output pass (`hdr.wgsl`, `crate::hdr`): entry points `vs_main` and `fs_main`.
+pub fn hdr_spirv() -> Vec<u32> {
+    words(include_bytes!(concat!(env!("OUT_DIR"), "/hdr.spv")))
+}
+
 /// The FXAA post pass (F2): entry points `vs_main` and `fs_main` (`fxaa.wgsl`).
 pub fn fxaa_spirv() -> Vec<u32> {
     words(include_bytes!(concat!(env!("OUT_DIR"), "/fxaa.spv")))

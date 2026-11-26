@@ -191,7 +191,7 @@ fn main() {
         "ab" => vec![false, true],
         other => panic!("--palette off|on|ab, not {other}"),
     };
-    let options = RendererOptions { validation, gpu_timer: true, want: PresentWant::Vsync };
+    let options = RendererOptions { validation, gpu_timer: true, want: PresentWant::Vsync, hdr: false };
     let mut r = Renderer::new_offscreen(size.0, size.1, &options).expect("renderer");
     let terrain = Arc::new(Terrain::new(r.device().clone()).expect("terrain"));
     r.set_world_pass(terrain.clone());

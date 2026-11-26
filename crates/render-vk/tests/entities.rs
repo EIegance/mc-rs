@@ -44,7 +44,7 @@ struct Rig {
 impl Rig {
     /// A rig whose emulator runs the baseline tier or (where the device has descriptor indexing) the modern one.
     fn new(mode: Mode, w: u32, h: u32) -> Option<Rig> {
-        let opts = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync };
+        let opts = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync, hdr: false };
         let r = match Renderer::new_offscreen(w, h, &opts) {
             Ok(r) => r,
             Err(e @ (VkError::Load(_) | VkError::NoDevice | VkError::ValidationUnavailable(_) | VkError::Unsupported(_))) => {

@@ -375,7 +375,8 @@ fn the_variables_are_never_written_back() {
 fn the_live_next_world_and_restart_lists_are_the_registrys() {
     let (live, next, restart) = (keys_applying(Apply::Live), keys_applying(Apply::NextWorld), keys_applying(Apply::Restart));
     assert!(restart.contains(&"renderer") && restart.contains(&"vk_tier") && restart.contains(&"perf_layer") && restart.contains(&"gl_no_error_context"));
-    assert_eq!(restart.len(), 4, "{restart:?}");
+    assert!(restart.contains(&"hdr"));
+    assert_eq!(restart.len(), 5, "{restart:?}");
     assert!(next.contains(&"fill_order") && next.contains(&"simulation_distance") && next.contains(&"stats_per_world"));
     assert!(live.contains(&"sky") && live.contains(&"ctrl_sprint") && live.contains(&"render_scale"));
     // every client key is in exactly one list

@@ -41,6 +41,8 @@ pub struct Device {
     /// pipeline per blend function); `None` when the device lacks any of the three.
     eds3_ext: Option<ash::ext::extended_dynamic_state3::Device>,
     swapchain: Option<ash::khr::swapchain::Device>,
+    /// HDR (`crate::hdr`): `VK_EXT_hdr_metadata`, enabled on a device made with a surface when the driver lists it.
+    hdr_metadata: Option<ash::ext::hdr_metadata::Device>,
     queue: vk::Queue,
     family: u32,
     /// `None` only while dropping (the allocator must go before the device).
@@ -306,6 +308,11 @@ impl Device {
             }
             extensions.push(ash::khr::swapchain::NAME.as_ptr());
         }
+        // (HDR: the metadata of an HDR swapchain; optional, nothing else changes with it)
+        let use_hdr_metadata = surface.is_some() && has_ext(ash::ext::hdr_metadata::NAME);
+        if use_hdr_metadata {
+            extensions.push(ash::ext::hdr_metadata::NAME.as_ptr());
+        }
 
         let priorities = [1.0f32];
         let queue_info = [vk::DeviceQueueCreateInfo::default().queue_family_index(family).queue_priorities(&priorities)];
@@ -379,6 +386,7 @@ impl Device {
             eds1_ext: use_eds1_ext.then(|| ash::ext::extended_dynamic_state::Device::new(instance.raw(), &raw)),
             eds3_ext: use_eds3.then(|| ash::ext::extended_dynamic_state3::Device::new(instance.raw(), &raw)),
             swapchain: surface.is_some().then(|| ash::khr::swapchain::Device::new(instance.raw(), &raw)),
+            hdr_metadata: use_hdr_metadata.then(|| ash::ext::hdr_metadata::Device::new(instance.raw(), &raw)),
             instance,
             raw,
             queue,
@@ -464,6 +472,11 @@ impl Device {
     /// The queue family in use supports compute work.
     pub fn family_compute(&self) -> bool {
         self.family_compute
+    }
+
+    /// `VK_EXT_hdr_metadata` (HDR; only on a device made with a surface whose driver lists it).
+    pub fn hdr_metadata(&self) -> Option<&ash::ext::hdr_metadata::Device> {
+        self.hdr_metadata.as_ref()
     }
 
     /// The swapchain functions (only on a device made with a surface).

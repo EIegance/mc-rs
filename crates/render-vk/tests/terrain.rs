@@ -18,7 +18,7 @@ fn vulkan_required() -> bool {
 
 /// The renderer (validation on) with the terrain installed, or None on a machine without Vulkan.
 fn setup() -> Option<(Renderer, Arc<Terrain>)> {
-    let options = RendererOptions { validation: std::env::var_os("MC_TEST_NOVAL").is_none(), gpu_timer: false, want: PresentWant::Vsync };
+    let options = RendererOptions { validation: std::env::var_os("MC_TEST_NOVAL").is_none(), gpu_timer: false, want: PresentWant::Vsync, hdr: false };
     let mut r = match Renderer::new_offscreen(W, H, &options) {
         Ok(r) => r,
         Err(e @ (VkError::Load(_) | VkError::NoDevice | VkError::ValidationUnavailable(_) | VkError::Unsupported(_))) => {
@@ -442,7 +442,7 @@ fn an_arena_grows_and_keeps_what_it_held() {
 
 #[test]
 fn nothing_is_drawn_without_an_atlas_and_nothing_breaks() {
-    let options = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync };
+    let options = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync, hdr: false };
     let Ok(mut r) = Renderer::new_offscreen(W, H, &options) else { return };
     let t = Arc::new(Terrain::new(r.device().clone()).expect("terrain"));
     r.set_world_pass(t.clone());
