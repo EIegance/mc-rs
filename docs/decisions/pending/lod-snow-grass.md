@@ -16,7 +16,12 @@
   draws them as 1.2 x 1 block tufts (`CARD_COARSE_W/H`). Faces merge as before (`face_state` strips the mark). The existing band (full 64, hashed fade to 96 blocks past the real edge)
   and the level crossfade apply to them unchanged: no birth fade for grass.
 - Format: `codec::FORMAT` 7 (stores of 6 are rebuilt), LOD channel `VERSION` 8, `mc_update::COMPAT` 55.
-- NOT verified visually: with the rig's data the near LOD beyond the first ring is level 0 without plants (seed / unimported land), so the coarse cards could not be shown in a
-  screenshot (a forced level-1 run stayed unbuilt). Unit tests cover the mip rule and the mesher. Open: seed land beyond the first ring still has no plants at level 0
-  (`lod_seed.rs plant_grass` covers the near sections only?), the next step for "tall grass in nearby LODs" is to check which levels the user's near ring really uses.
-- Debug view 13 (`MC_LOD_DEBUG=13`): the plant cards in magenta.
+- User 2026-11-25: "in near lods its probably cheap enough just to render the whole tall grass" (V2-PLAN.md). The level-0 cards already are vanilla's two crossed quads with the plant texture, tint and
+  jitter, so the change is the reach: the plants' band is 128 / 160 blocks past the real edge (was 64 / 96). Levels 1 and 2 keep the tufts (one per marked voxel) where a plant is under a few pixels.
+- Verified (rig: plains, `lod_ring=on;lod_ring_chunks=2` so the LOD draws the area whose data the client has; `MC_LL2_EXTRA`): old band vs 160 band shots, and a forced level 1 / 2 run
+  (`MC_LOD_DEBUG_LEVEL=1` / `2`, a DEBUG run: 2 / 4 block voxels next to the camera, which is why its terrace edges look off the block grid: it is not what play shows) show the tufts.
+  Finding that cost a day: in the plain rig the land beyond the real chunks has no plant data at all (world80's far chunks), so there only the ring over the loaded chunks shows cards; the
+  level of the near LOD is 0 up to a few hundred blocks (the seam staircase is not the level rule), levels 1 and 2 matter only for quality Fast or a very long real radius.
+- Cost (GPU ms, whole frame, MC_GPU_TIMER, fast PC, 2 runs each, the ring rig = worst case: the LOD draws every plant of RD 16 / 32): RD 16 2.18, 2.62 -> 2.70, 2.65 (+0.28 ms, +12 %); RD 32
+  2.18, 2.32 -> 2.48, 2.38 (+0.18 ms, +8 %). Cards are two 1 x 1 alpha-tested quads a plant, culled by distance per section. Off-ring (normal play) the extra band is 64 blocks of LOD only.
+- Debug view 13 and `MC_LOD_LOG` (lists the sections with card quads) are the tools for the next step: plants for land without data (seed populate) are not part of this slice.
