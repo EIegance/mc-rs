@@ -966,6 +966,8 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     let has_ov = kind == 6u && ov_layer > 0;
     var alpha_ref = frame.misc.y;
     var leaf_hashed = false;
+    // (PT22-SHADE: the coverage an opaque open leaf stands for, the share of its pixels the holes would have left; its snow cap is scaled by it)
+    var open_cov = 1.0;
     var leaf_a = 1.0;
     if (edge_texels > 0.5) {
         let layer = i32(tile.x);
@@ -1031,6 +1033,9 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
             let fq = f32((in.word1 >> 2u) & 3u);
             // (an open leaf of levels 0 .. 2 starts from the tile's mean colour: its filtered texels still hold the holes' black at these rates, which would only speckle)
             let lc = select(col, avg, open_leaf);
+            if (open_leaf) {
+                open_cov = lc.a;
+            }
             col = vec4<f32>(lc.rgb * mix(mix(frame.cam.w, 1.0, FAR_LEAF_HOLE_EASE), 1.0, lc.a) * (1.0 - FAR_LEAF_FILL_DARK * fq), 1.0);
         } else if (foliage) {
             // the layers of leaves this face stands for: the quad's depth in voxels of `sc` blocks, thinned by the fill quartile of a coarse voxel
@@ -1132,7 +1137,7 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
             let lum = dot(col.rgb, vec3<f32>(0.3, 0.59, 0.11));
             if (in.face == 1u) {
                 let white = SNOW_COLOR * mix(0.8 + 0.5 * lum, 1.0, ramp);
-                let cap = mix(SNOW_CAP_NEAR, SNOW_CAP, ramp) * cold * mix(SNOW_THIN_KEEP, 1.0, thin);
+                let cap = mix(SNOW_CAP_NEAR, SNOW_CAP, ramp) * cold * mix(SNOW_THIN_KEEP, 1.0, thin) * open_cov;
                 col = vec4<f32>(mix(col.rgb, white, cap), col.a);
                 snow_amt = cap;
                 // (a thin white cap beside dark leaves is a dash that flips from frame to frame: it gives up part of its brightness)
