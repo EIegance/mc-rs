@@ -1029,7 +1029,9 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
         if (opaque_leaf) {
             // far leaves (user 2026-11-18): opaque, the filtered colour shaded by what the holes show (frame.cam.w) and by the voxel's fill quartile; no hashed holes
             let fq = f32((in.word1 >> 2u) & 3u);
-            col = vec4<f32>(col.rgb * mix(mix(frame.cam.w, 1.0, FAR_LEAF_HOLE_EASE), 1.0, col.a) * (1.0 - FAR_LEAF_FILL_DARK * fq), 1.0);
+            // (an open leaf of levels 0 .. 2 starts from the tile's mean colour: its filtered texels still hold the holes' black at these rates, which would only speckle)
+            let lc = select(col, avg, open_leaf);
+            col = vec4<f32>(lc.rgb * mix(mix(frame.cam.w, 1.0, FAR_LEAF_HOLE_EASE), 1.0, lc.a) * (1.0 - FAR_LEAF_FILL_DARK * fq), 1.0);
         } else if (foliage) {
             // the layers of leaves this face stands for: the quad's depth in voxels of `sc` blocks, thinned by the fill quartile of a coarse voxel
             let sc = in.qd.z;
