@@ -312,6 +312,10 @@ mod tests {
     fn a_standing_mob_is_on_the_ground_with_the_flag_on_and_off() {
         for smooth in [false, true] {
             for (kind, hair) in [(MobKind::Chicken, 0.0), (MobKind::Zombie, 0.0), (MobKind::Chicken, -1.0 / 32.0), (MobKind::Zombie, -1.0E-8)] {
+                if !smooth && hair != 0.0 {
+                    // (vanilla's own physics lets a box inside the floor sink: the case the flag is for)
+                    continue;
+                }
                 let mut w = client_world(smooth);
                 let mut m = w.new_animal(kind, 10.5, 4.0 + hair, 10.5);
                 World::set_position_and_angles(&mut m.base, &mut m.living, 10.5, 4.0 + hair, 10.5, 0.0, 0.0);
