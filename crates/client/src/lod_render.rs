@@ -329,8 +329,15 @@ pub struct ViewStats {
     /// PT22 KEEP: meshes read from the disk cache / made (a miss or another version), and the sections held back a moment until the data next to them landed (gauge and total).
     pub disk_hits: u64,
     pub disk_misses: u64,
+    /// (of the misses: a record of the section was there for another version or option set)
+    pub disk_stale: u64,
     pub deferred: usize,
     pub deferred_total: u64,
+    /// Finished mesh jobs that changed nothing, by why: the content equals the resident mesh's, the section left the plan meanwhile, a later request / result of the
+    /// section replaced it (PT22 KEEP: where the jobs without an upload go).
+    pub res_same: u64,
+    pub res_dropped: u64,
+    pub res_replaced: u64,
 }
 
 /// SESSION-AUDIT 1115: owns a `T` whose drop waits for worker threads (a [`LodView`]'s pools join after their running job, a tint worker after its cycle):
@@ -777,7 +784,7 @@ impl LodView {
         let fallback_leaves = self.leaves.iter().filter(|n| !self.ready_nodes.contains(n)).count();
         let fallback_view = self.leaves.iter().filter(|n| !self.ready_nodes.contains(n) && self.horizon.class(**n) != Vis::Hidden).count();
         let dk = self.mesh_disk.as_ref().map(|d| d.stats()).unwrap_or_default();
-        ViewStats { resident: self.layers.len(), queued: self.queued.len(), wanted_nodes: self.wanted.len(), waiting_nodes: waiting, waiting_view, horizon: self.horizon.stats(), prof: self.prof, zoomed_nodes: self.cone.len(), fallback_leaves, fallback_view, retained: self.retained.len(), deferred: self.deferred.len(), disk_hits: dk.hits, disk_misses: dk.misses + dk.stale, ..self.stats }
+        ViewStats { resident: self.layers.len(), queued: self.queued.len(), wanted_nodes: self.wanted.len(), waiting_nodes: waiting, waiting_view, horizon: self.horizon.stats(), prof: self.prof, zoomed_nodes: self.cone.len(), fallback_leaves, fallback_view, retained: self.retained.len(), deferred: self.deferred.len(), disk_hits: dk.hits, disk_misses: dk.misses + dk.stale, disk_stale: dk.stale, ..self.stats }
     }
 
     /// The resident sections (what `stats().resident` says, without walking the plan).
@@ -1105,16 +1112,20 @@ impl LodView {
             }
             // (a result of an earlier job than the latest request of its section: a job of before a cancel that ran on; never replaces what a later job made)
             if self.mesh_seq.get(&r.key).is_some_and(|&latest| r.seq != 0 && r.seq < latest) {
+                self.stats.res_dropped += 1;
                 continue;
             }
             if !(self.wanted_set.contains(&Node::of_key(r.key)) || self.layers.contains(r.key)) {
                 self.mesh_seq.remove(&r.key);
                 self.queued.remove(&r.key);
                 self.redo.remove(&r.key);
+                self.stats.res_dropped += 1;
                 continue;
             }
             // (a result of a section that waits already is replaced: the later one was made from the later data. Versions are content hashes, no order)
-            self.pending_meshes.insert(r.key, r);
+            if self.pending_meshes.insert(r.key, r).is_some() {
+                self.stats.res_replaced += 1;
+            }
         }
         if self.mesh_seq.len() > 2 * (self.layers.len() + self.queued.len()) + 1024 {
             let (layers, queued) = (&self.layers, &self.queued);
@@ -1280,6 +1291,7 @@ impl LodView {
             self.request(r.key, cam);
         }
         if !relevant {
+            self.stats.res_dropped += 1;
             return (0, 0);
         }
         let (mut taken, mut bytes) = (0, 0);
@@ -1288,6 +1300,7 @@ impl LodView {
                 self.stale.remove(&r.key);
                 if self.layers.contains(r.key) && self.versions.get(&r.key) == Some(&r.version) {
                     self.touched.insert(Node::of_key(r.key));
+                    self.stats.res_same += 1;
                     return (0, 0); // (the same content: nothing to send, and nothing spent of the byte budget: M7)
                 }
                 bytes += m.quads() * 8;

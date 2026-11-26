@@ -722,7 +722,7 @@ impl LodClient {
                 let st = d.stats();
                 let line: Vec<String> = fill.iter().map(|(h, n)| format!("{h}/{n}")).collect();
                 eprintln!(
-                    "[lod-order] t {t:.0} s: rings {} | fallback leaves {} (in view {}) | resident {} | mesh jobs {} uploads {} disk hits {} misses {} deferred {}",
+                    "[lod-order] t {t:.0} s: rings {} | fallback leaves {} (in view {}) | resident {} | mesh jobs {} uploads {} disk hits {} misses {} (stale {}) deferred {} | results same {} dropped {} replaced {}",
                     line.join(" "),
                     st.fallback_leaves,
                     st.fallback_view,
@@ -731,7 +731,11 @@ impl LodClient {
                     st.uploads,
                     st.disk_hits,
                     st.disk_misses,
-                    st.deferred_total
+                    st.disk_stale,
+                    st.deferred_total,
+                    st.res_same,
+                    st.res_dropped,
+                    st.res_replaced
                 );
             }
         }

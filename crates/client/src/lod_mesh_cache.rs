@@ -4,7 +4,7 @@
 //! making it again (the store still reads the section and its neighbours: the version needs them).
 //!
 //! **Format.** Append-only pack files `pack-<n>.msh` of at most [`PACK_MAX`] bytes: a record is a 28-byte header (magic, key, version, flags, mesher version,
-//! payload length, payload checksum) and the payload (quads, skirt counts, surface, run-length coded occupancy and light plane). The index (key -> newest record)
+//! compressed payload length, payload checksum) and the payload (a zstd frame of: quads, skirt counts, surface, run-length coded occupancy and light plane). The index (key -> newest record)
 //! is built at open by reading the headers only; a later record of a key replaces an earlier one. A torn tail ends the scan of its pack. **Budget**: when the
 //! packs are over it, the oldest pack file goes (its keys leave the index). The budget is a share of `lod_cache_mb` (the store gets the rest,
 //! `LodStore::reserve`). A hit never trusts the index alone: the payload checksum is checked, a bad record is a miss.
@@ -23,6 +23,11 @@ use mc_lod::SectionKey;
 
 /// Bump with every change of the mesher (`mc_lod::mesh`), of the quad layout or of what `lod_render::mesh_job` puts into a mesh: older records are then ignored.
 pub const MESHER_VERSION: u8 = 1;
+
+/// zstd level of the payloads (written by the mesh workers: the fast level; quads, the light plane and the occupancy shrink to a third or less).
+const ZSTD_LEVEL: i32 = 1;
+/// The most an uncompressed payload can be (a section's quads cap plus its side data): a bigger frame is corrupt.
+const MAX_RAW: usize = 64 << 20;
 
 /// A pack file is closed at this size.
 pub const PACK_MAX: u64 = 16 << 20;
@@ -206,7 +211,7 @@ impl MeshCache {
             if fx(&buf) != e.sum {
                 return None;
             }
-            decode(&buf)
+            decode(&zstd::bulk::decompress(&buf, MAX_RAW).ok()?)
         })();
         match mesh {
             Some(m) => {
@@ -225,7 +230,10 @@ impl MeshCache {
         if self.budget == 0 {
             return;
         }
-        let payload = encode(mesh);
+        let payload = match zstd::bulk::compress(&encode(mesh), ZSTD_LEVEL) {
+            Ok(p) => p,
+            Err(_) => return,
+        };
         let sum = fx(&payload);
         let mut rec = Vec::with_capacity(HEADER + payload.len());
         rec.extend_from_slice(&MAGIC.to_le_bytes());
@@ -456,6 +464,19 @@ mod tests {
         m
     }
 
+    /// Quads zstd cannot shrink (a xorshift stream), for the budget test.
+    fn noise(n: u32) -> SectionMesh {
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut m = SectionMesh::default();
+        for _ in 0..n {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            m.solid.push([x as u32, (x >> 32) as u32]);
+        }
+        m
+    }
+
     fn full_mesh() -> SectionMesh {
         let mut m = mesh(40);
         let mut s = Box::new(Surface { biome: [0; 1024], mask: [0; 32] });
@@ -544,7 +565,7 @@ mod tests {
     fn the_budget_deletes_the_oldest_packs_and_their_keys() {
         let d = tempfile::tempdir().unwrap();
         // (a pack closes at PACK_MAX: fill three packs with big meshes under a budget of two)
-        let big = mesh(200_000); // 1.6 MB of quads
+        let big = noise(200_000); // 1.6 MB of quads, incompressible
         let c = MeshCache::open_sync(d.path(), 2 * PACK_MAX);
         for i in 0..30 {
             c.put(key(i), 1, 0, &big);
