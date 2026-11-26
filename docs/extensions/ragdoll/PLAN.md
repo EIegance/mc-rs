@@ -200,3 +200,10 @@ set the entity position, queued get-up check, pose to trackers. Ends: death, dim
   no Random draw). Rigs: zombie, pigman and skeleton use the player rig (their model is the biped); every other mob is one box of its
   entity size, and the whole model turns with it. Item drops at the death as vanilla, the experience at the 20th death tick as vanilla; the
   corpse then rests (asleep + 3 s, at most 30 s) and goes with vanilla's puffs.
+
+### 9.5 PT22-RAG (0.7.22 playtest fixes; details in `docs/decisions/pending/pt22-rag.md`)
+- The collapse starts from the live pose: `MCRS|Ragdoll` collapse may carry the model yaw, the speed and the six part angles (90 bytes; the short form
+  still works); humanoid mob corpses start in their walk cycle. A hard stop of the fall (any part first) deals `ceil(fall - 3)` at once, and a hard
+  stop after little height deals the fall its speed equals. Floating slowly in water allows the get-up; the water is calmer (buoyancy by the
+  submerged share, the drawn surface). The shoulders keep arm-torso contacts. The stand spot is never a hair inside the floor and searches up, aside.
+  A little more weight (gravity 34, masses x1.25, less bounce); quiet block step sounds on impacts (rate limited).
