@@ -1,0 +1,965 @@
+//! The connection: one reader thread (decrypt, dispatch), one writer thread (priority queue: control frames first, DATA
+//! round-robin between streams), per-stream credit flow control, and the three ways to use it:
+//!
+//! * client: [`Conn::request`] (a [`Pending`] the UI polls), [`Conn::open`] (a raw [`Stream`], e.g. `console.subscribe`),
+//!   [`Conn::upload`] / [`Conn::download`] (a [`Transfer`] with progress and cancel);
+//! * agent: a [`Handler`] gets a [`Request`] per REQ on its own thread and answers on the request's [`Stream`].
+//!
+//! Stream rules (both sides): the stream is opened by a REQ (client-chosen odd id). A RES with `"more": true` is a header and
+//! leaves the stream open (`fs.write`'s `{resume_from}`); a RES without it, an END from the server, or a CANCEL closes it. DATA
+//! and END of one stream travel in order through the stream's own queue.
+
+use crate::error::{Error, Result};
+use crate::handshake::{self, ClientMode, Established, Mode, Permit};
+use crate::keys::{hex, Keypair};
+use crate::options::Options;
+use crate::wire::{kind, Frame, Sealer, INITIAL_CREDIT, MAX_DATA};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::ops::Bound;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// Receiver grants credit back once this much was consumed.
+const GRANT_BATCH: u64 = 64 * 1024;
+const WRITER_TICK: Duration = Duration::from_millis(200);
+const READ_TICK: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
+    Client,
+    Server,
+}
+
+/// What a stream receives.
+#[derive(Debug)]
+pub enum Inbound {
+    /// `more` = a header RES: the stream stays open.
+    Res { value: Value, more: bool },
+    Event(Value),
+    Data(Vec<u8>),
+    End(Value),
+    Cancel,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+struct Credit {
+    avail: Mutex<u64>,
+    cv: Condvar,
+}
+
+struct StreamEntry {
+    tx: Sender<Inbound>,
+    credit: Arc<Credit>,
+    inflight: Arc<AtomicU64>,
+    cancelled: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct OutQ {
+    ctl: VecDeque<Frame>,
+    data: BTreeMap<u32, VecDeque<Frame>>,
+    last: u32,
+}
+
+impl OutQ {
+    fn pop(&mut self) -> Option<Frame> {
+        if let Some(f) = self.ctl.pop_front() {
+            return Some(f);
+        }
+        let key = self.data.range((Bound::Excluded(self.last), Bound::Unbounded)).next().map(|(k, _)| *k).or_else(|| self.data.keys().next().copied())?;
+        let q = self.data.get_mut(&key)?;
+        let f = q.pop_front();
+        if q.is_empty() {
+            self.data.remove(&key);
+        }
+        self.last = key;
+        f
+    }
+}
+
+type Authorizer = Arc<dyn Fn(&[u8; 32]) -> bool + Send + Sync>;
+
+pub(crate) struct Core {
+    role: Role,
+    mode: Mode,
+    peer: [u8; 32],
+    peer_addr: Option<SocketAddr>,
+    opts: Options,
+    closed: AtomicBool,
+    tcp: TcpStream,
+    out: Mutex<OutQ>,
+    out_cv: Condvar,
+    streams: Mutex<HashMap<u32, StreamEntry>>,
+    next_id: AtomicU32,
+    events: Mutex<Option<Sender<Value>>>,
+    authorized: AtomicBool,
+    started: Instant,
+    _permit: Option<Permit>,
+}
+
+impl Core {
+    fn is_closed(&self) -> bool {
+        self.closed.load(Acquire)
+    }
+
+    fn push_ctl(&self, f: Frame) {
+        if self.is_closed() {
+            return;
+        }
+        lock(&self.out).ctl.push_back(f);
+        self.out_cv.notify_one();
+    }
+
+    fn push_data(&self, f: Frame) {
+        if self.is_closed() {
+            return;
+        }
+        lock(&self.out).data.entry(f.stream).or_default().push_back(f);
+        self.out_cv.notify_one();
+    }
+
+    fn close(&self) {
+        if self.closed.swap(true, AcqRel) {
+            return;
+        }
+        let _ = self.tcp.shutdown(std::net::Shutdown::Both);
+        self.out_cv.notify_all();
+        let entries: Vec<StreamEntry> = lock(&self.streams).drain().map(|(_, e)| e).collect();
+        for e in &entries {
+            e.credit.cv.notify_all();
+        }
+        drop(entries); // dropping the senders wakes every blocked receiver with "closed"
+        *lock(&self.events) = None;
+    }
+
+    fn register(self: &Arc<Self>, id: u32, pair_finish: bool) -> Stream {
+        let (tx, rx) = mpsc::channel();
+        let credit = Arc::new(Credit { avail: Mutex::new(INITIAL_CREDIT), cv: Condvar::new() });
+        let inflight = Arc::new(AtomicU64::new(0));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        lock(&self.streams).insert(id, StreamEntry { tx, credit: credit.clone(), inflight: inflight.clone(), cancelled: cancelled.clone() });
+        Stream { core: self.clone(), id, rx, credit, inflight, cancelled, finished: AtomicBool::new(false), grant: AtomicU64::new(0), pair_finish }
+    }
+
+    fn open_client_stream(self: &Arc<Self>, op: &str, args: Value) -> Result<Stream> {
+        if self.is_closed() {
+            return Err(Error::Closed);
+        }
+        let id = self.next_id.fetch_add(2, SeqCst);
+        let frame = Frame::json(kind::REQ, id, &json!({ "op": op, "args": args }))?;
+        let st = self.register(id, false);
+        self.push_ctl(frame);
+        Ok(st)
+    }
+
+    fn remove_stream(&self, id: u32) {
+        lock(&self.streams).remove(&id);
+    }
+
+    /// One decrypted frame. An `Err` closes the connection.
+    fn dispatch(self: &Arc<Self>, f: Frame, handler: &Option<Arc<dyn Handler>>, last_id: &mut u32) -> Result<()> {
+        match f.kind {
+            kind::PING => {
+                self.push_ctl(Frame::empty(kind::PONG, 0));
+                Ok(())
+            }
+            kind::PONG => Ok(()),
+            kind::REQ => {
+                if self.role != Role::Server {
+                    return Err(Error::Protocol("REQ sent to a client".into()));
+                }
+                self.handle_req(f, handler, last_id)
+            }
+            kind::RES | kind::EVENT | kind::DATA | kind::END | kind::CANCEL | kind::CREDIT => self.route(f),
+            k => Err(Error::Protocol(format!("unknown frame kind {k}"))),
+        }
+    }
+
+    fn handle_req(self: &Arc<Self>, f: Frame, handler: &Option<Arc<dyn Handler>>, last_id: &mut u32) -> Result<()> {
+        let id = f.stream;
+        if id % 2 == 0 || id <= *last_id {
+            return Err(Error::Protocol("stream ids must be odd and increasing".into()));
+        }
+        *last_id = id;
+        let v = f.parse_json()?;
+        let Some(op) = v.get("op").and_then(Value::as_str).map(str::to_owned) else {
+            return Err(Error::Protocol("REQ without op".into()));
+        };
+        let args = v.get("args").cloned().unwrap_or(Value::Null);
+        let refuse = |code: &str, msg: &str| {
+            if let Ok(f) = Frame::json(kind::RES, id, &json!({ "ok": false, "code": code, "msg": msg })) {
+                self.push_ctl(f);
+            }
+        };
+        let authorized = self.mode == Mode::Session || self.authorized.load(Acquire);
+        let pair_finish = op == "pair.finish" && !authorized;
+        if !authorized && !pair_finish {
+            refuse("denied", "pair first");
+            return Ok(());
+        }
+        if lock(&self.streams).len() >= self.opts.max_streams {
+            refuse("busy", "too many open streams");
+            return Ok(());
+        }
+        let Some(handler) = handler.clone() else {
+            refuse("unsupported", "no handler");
+            return Ok(());
+        };
+        let stream = self.register(id, pair_finish);
+        let req = Request { op, args, stream, conn: ConnHandle(self.clone()) };
+        let spawned = std::thread::Builder::new().name("mc-remote-op".into()).spawn(move || handler.handle(req));
+        if spawned.is_err() {
+            // `req` went down with the closure: its Stream's Drop sent the CANCEL.
+        }
+        Ok(())
+    }
+
+    fn route(self: &Arc<Self>, f: Frame) -> Result<()> {
+        if f.stream == 0 {
+            if f.kind == kind::EVENT && self.role == Role::Client {
+                let v = f.parse_json()?;
+                if let Some(tx) = lock(&self.events).as_ref() {
+                    let _ = tx.send(v);
+                }
+            }
+            return Ok(());
+        }
+        let (tx, credit, inflight, cancelled) = {
+            let m = lock(&self.streams);
+            match m.get(&f.stream) {
+                Some(e) => (e.tx.clone(), e.credit.clone(), e.inflight.clone(), e.cancelled.clone()),
+                None => return Ok(()), // closed locally: late frames are dropped
+            }
+        };
+        let client = self.role == Role::Client;
+        match f.kind {
+            kind::CREDIT => {
+                let b: [u8; 4] = f.payload.as_slice().try_into().map_err(|_| Error::Protocol("bad CREDIT".into()))?;
+                let mut a = lock(&credit.avail);
+                *a = a.saturating_add(u32::from_be_bytes(b) as u64);
+                credit.cv.notify_all();
+            }
+            kind::DATA => {
+                let n = f.payload.len() as u64;
+                if inflight.fetch_add(n, AcqRel) + n > INITIAL_CREDIT + MAX_DATA as u64 {
+                    return Err(Error::Protocol("DATA beyond the granted credit".into()));
+                }
+                let _ = tx.send(Inbound::Data(f.payload));
+            }
+            kind::RES => {
+                let value = f.parse_json()?;
+                let more = value.get("more").and_then(Value::as_bool) == Some(true);
+                let _ = tx.send(Inbound::Res { value, more });
+                if client && !more {
+                    self.remove_stream(f.stream);
+                }
+            }
+            kind::EVENT => {
+                let _ = tx.send(Inbound::Event(f.parse_json()?));
+            }
+            kind::END => {
+                let _ = tx.send(Inbound::End(f.parse_json()?));
+                if client {
+                    self.remove_stream(f.stream);
+                }
+            }
+            _ => {
+                // CANCEL
+                cancelled.store(true, Release);
+                credit.cv.notify_all();
+                let _ = tx.send(Inbound::Cancel);
+                if client {
+                    self.remove_stream(f.stream);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+// ---- threads ----
+
+fn read_full(tcp: &mut TcpStream, buf: &mut [u8], last_activity: &mut Instant, dead_after: Duration) -> Result<()> {
+    let mut got = 0;
+    while got < buf.len() {
+        match tcp.read(&mut buf[got..]) {
+            Ok(0) => return Err(Error::Closed),
+            Ok(n) => {
+                got += n;
+                *last_activity = Instant::now();
+            }
+            Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
+                if last_activity.elapsed() > dead_after {
+                    return Err(Error::Timeout);
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(Error::Io(e)),
+        }
+    }
+    Ok(())
+}
+
+fn reader_loop(core: Arc<Core>, mut tcp: TcpStream, mut opener: crate::wire::Opener, handler: Option<Arc<dyn Handler>>) {
+    let mut last_activity = Instant::now();
+    let mut last_id = 0u32;
+    let result: Result<()> = (|| loop {
+        let mut l = [0u8; 2];
+        read_full(&mut tcp, &mut l, &mut last_activity, core.opts.dead_after)?;
+        let mut ct = vec![0u8; u16::from_be_bytes(l) as usize];
+        read_full(&mut tcp, &mut ct, &mut last_activity, core.opts.dead_after)?;
+        let frame = opener.open(&ct)?;
+        core.dispatch(frame, &handler, &mut last_id)?;
+        if core.is_closed() {
+            return Err(Error::Closed);
+        }
+    })();
+    let _ = result;
+    core.close();
+    if let Some(h) = &handler {
+        h.disconnected(&ConnHandle(core.clone()));
+    }
+}
+
+fn writer_loop(core: Arc<Core>, mut tcp: TcpStream, mut sealer: Sealer, authorizer: Option<Authorizer>) {
+    let mut last_sent = Instant::now();
+    let mut last_check = Instant::now();
+    loop {
+        let next = {
+            let mut q = lock(&core.out);
+            if core.is_closed() {
+                return;
+            }
+            match q.pop() {
+                Some(f) => Some(f),
+                None => {
+                    let (g, _) = core.out_cv.wait_timeout(q, WRITER_TICK).unwrap_or_else(|e| e.into_inner());
+                    drop(g);
+                    None
+                }
+            }
+        };
+        match next {
+            Some(f) => {
+                let ok = sealer.seal(&f).ok().is_some_and(|bytes| tcp.write_all(&bytes).is_ok());
+                if !ok {
+                    core.close();
+                    return;
+                }
+                last_sent = Instant::now();
+            }
+            None => {
+                if last_sent.elapsed() >= core.opts.ping_interval {
+                    core.push_ctl(Frame::empty(kind::PING, 0));
+                }
+                let pair_waiting = core.mode == Mode::Pair && !core.authorized.load(Acquire);
+                if pair_waiting && core.started.elapsed() > core.opts.pair_finish_timeout {
+                    core.close();
+                    return;
+                }
+                if !pair_waiting && last_check.elapsed() >= core.opts.recheck_interval {
+                    last_check = Instant::now();
+                    if let Some(a) = &authorizer {
+                        if !a(&core.peer) {
+                            core.close();
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Starts the two threads of an established connection.
+pub(crate) fn start(est: Established, role: Role, handler: Option<Arc<dyn Handler>>, authorizer: Option<Authorizer>, permit: Option<Permit>, opts: Options) -> Result<(ConnHandle, Receiver<Value>)> {
+    let Established { stream, sealer, opener, peer, mode, .. } = est;
+    let peer_addr = stream.peer_addr().ok();
+    stream.set_read_timeout(Some(READ_TICK))?;
+    stream.set_write_timeout(Some(opts.dead_after))?;
+    let _ = stream.set_nodelay(true);
+    let (etx, erx) = mpsc::channel();
+    let core = Arc::new(Core {
+        role,
+        mode,
+        peer,
+        peer_addr,
+        opts,
+        closed: AtomicBool::new(false),
+        tcp: stream.try_clone()?,
+        out: Mutex::new(OutQ::default()),
+        out_cv: Condvar::new(),
+        streams: Mutex::new(HashMap::new()),
+        next_id: AtomicU32::new(1),
+        events: Mutex::new(Some(etx)),
+        authorized: AtomicBool::new(mode == Mode::Session),
+        started: Instant::now(),
+        _permit: permit,
+    });
+    let handle = ConnHandle(core.clone());
+    if role == Role::Server {
+        core.push_ctl(Frame::empty(kind::PONG, 0)); // the "ready" frame the client's handshake waits for
+        if let Some(h) = &handler {
+            h.connected(&handle);
+        }
+    }
+    let rtcp = stream.try_clone()?;
+    let (c1, h1) = (core.clone(), handler);
+    std::thread::Builder::new().name("mc-remote-read".into()).spawn(move || reader_loop(c1, rtcp, opener, h1))?;
+    let c2 = core;
+    std::thread::Builder::new().name("mc-remote-write".into()).spawn(move || writer_loop(c2, stream, sealer, authorizer))?;
+    Ok((handle, erx))
+}
+
+// ---- public: handler side ----
+
+/// A cloneable, thread-safe reference to a live connection.
+#[derive(Clone)]
+pub struct ConnHandle(Arc<Core>);
+
+impl ConnHandle {
+    /// The other side's static key (the paired PC's key on the agent, the agent's key on the Manager).
+    pub fn peer_key(&self) -> &[u8; 32] {
+        &self.0.peer
+    }
+
+    pub fn peer_addr(&self) -> Option<SocketAddr> {
+        self.0.peer_addr
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.0.mode
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.0.is_closed()
+    }
+
+    pub fn close(&self) {
+        self.0.close();
+    }
+
+    /// A connection-wide EVENT (stream 0): status changes, for example.
+    pub fn event(&self, v: &Value) -> Result<()> {
+        if self.0.is_closed() {
+            return Err(Error::Closed);
+        }
+        self.0.push_ctl(Frame::json(kind::EVENT, 0, v)?);
+        Ok(())
+    }
+
+    pub fn same_conn(&self, other: &ConnHandle) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// One REQ, handed to the agent's handler on its own thread. Answer on `stream`; a request dropped without an answer is
+/// cancelled for the client.
+pub struct Request {
+    pub op: String,
+    pub args: Value,
+    pub stream: Stream,
+    pub conn: ConnHandle,
+}
+
+impl Request {
+    pub fn ok(self, v: Value) -> Result<()> {
+        self.stream.res_ok(v)
+    }
+
+    pub fn err(self, code: &str, msg: &str) -> Result<()> {
+        self.stream.res_err(code, msg)
+    }
+}
+
+/// The agent side of a connection. `handle` runs on a fresh thread per request (at most `Options::max_streams` at once).
+pub trait Handler: Send + Sync + 'static {
+    fn handle(&self, req: Request);
+    /// A session is ready (before any request).
+    fn connected(&self, _conn: &ConnHandle) {}
+    /// The connection closed, for whatever reason.
+    fn disconnected(&self, _conn: &ConnHandle) {}
+}
+
+impl<F: Fn(Request) + Send + Sync + 'static> Handler for F {
+    fn handle(&self, req: Request) {
+        self(req)
+    }
+}
+
+// ---- public: the stream ----
+
+/// One multiplexed stream. Send from one thread while another receives only through separate `Stream`-free atomics
+/// (`is_cancelled`); the handle itself is `Send`, not `Sync`.
+pub struct Stream {
+    core: Arc<Core>,
+    id: u32,
+    rx: Receiver<Inbound>,
+    credit: Arc<Credit>,
+    inflight: Arc<AtomicU64>,
+    cancelled: Arc<AtomicBool>,
+    finished: AtomicBool,
+    grant: AtomicU64,
+    pair_finish: bool,
+}
+
+fn merge_ok(v: Value, more: bool) -> Value {
+    let mut o = match v {
+        Value::Object(o) => o,
+        Value::Null => serde_json::Map::new(),
+        other => {
+            let mut m = serde_json::Map::new();
+            m.insert("value".into(), other);
+            m
+        }
+    };
+    o.insert("ok".into(), Value::Bool(true));
+    if more {
+        o.insert("more".into(), Value::Bool(true));
+    }
+    Value::Object(o)
+}
+
+impl Stream {
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Acquire) || self.core.is_closed()
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.core.is_closed() {
+            return Err(Error::Closed);
+        }
+        if self.cancelled.load(Acquire) {
+            return Err(Error::Cancelled);
+        }
+        Ok(())
+    }
+
+    fn send_json(&self, k: u8, v: &Value, fin: bool) -> Result<()> {
+        self.check()?;
+        let f = Frame::json(k, self.id, v)?;
+        if k == kind::END {
+            self.core.push_data(f);
+        } else {
+            self.core.push_ctl(f);
+        }
+        if fin {
+            self.finished.store(true, Release);
+        }
+        Ok(())
+    }
+
+    /// Final success answer: `{"ok": true, ...value}`.
+    pub fn res_ok(&self, v: Value) -> Result<()> {
+        let r = self.send_json(kind::RES, &merge_ok(v, false), true);
+        if r.is_ok() && self.pair_finish {
+            self.core.authorized.store(true, Release);
+        }
+        r
+    }
+
+    /// A header answer (`{"ok": true, "more": true, ...}`): the stream stays open for DATA.
+    pub fn res_more(&self, v: Value) -> Result<()> {
+        self.send_json(kind::RES, &merge_ok(v, true), false)
+    }
+
+    pub fn res_err(&self, code: &str, msg: &str) -> Result<()> {
+        self.send_json(kind::RES, &json!({ "ok": false, "code": code, "msg": msg }), true)
+    }
+
+    pub fn event(&self, v: &Value) -> Result<()> {
+        self.send_json(kind::EVENT, v, false)
+    }
+
+    /// Sends DATA, in frames of at most 65 000 bytes, waiting for the peer's credit. Wakes with an error when the stream is
+    /// cancelled or the connection closes.
+    pub fn data(&self, mut bytes: &[u8]) -> Result<()> {
+        while !bytes.is_empty() {
+            let want = bytes.len().min(MAX_DATA);
+            let got = self.take_credit(want as u64)? as usize;
+            self.core.push_data(Frame::new(kind::DATA, self.id, bytes[..got].to_vec()));
+            bytes = &bytes[got..];
+        }
+        Ok(())
+    }
+
+    fn take_credit(&self, want: u64) -> Result<u64> {
+        let mut a = lock(&self.credit.avail);
+        loop {
+            self.check()?;
+            if *a > 0 {
+                let take = (*a).min(want);
+                *a -= take;
+                return Ok(take);
+            }
+            a = self.credit.cv.wait_timeout(a, Duration::from_millis(250)).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+
+    /// The sender is finished with DATA (`{"sha256", "size"}` and the like). From the server this also closes the stream.
+    pub fn end(&self, trailer: &Value) -> Result<()> {
+        self.send_json(kind::END, trailer, self.core.role == Role::Server)
+    }
+
+    pub fn cancel(&self) {
+        if !self.core.is_closed() {
+            self.core.push_ctl(Frame::empty(kind::CANCEL, self.id));
+        }
+        self.finished.store(true, Release);
+        self.cancelled.store(true, Release);
+        self.credit.cv.notify_all();
+        self.core.remove_stream(self.id);
+    }
+
+    fn observe(&self, m: &Inbound) {
+        match m {
+            Inbound::Data(d) => {
+                let n = d.len() as u64;
+                self.inflight.fetch_sub(n.min(self.inflight.load(Acquire)), AcqRel);
+                if self.grant.fetch_add(n, AcqRel) + n >= GRANT_BATCH {
+                    let g = self.grant.swap(0, AcqRel);
+                    if g > 0 {
+                        self.core.push_ctl(Frame::new(kind::CREDIT, self.id, (g as u32).to_be_bytes().to_vec()));
+                    }
+                }
+            }
+            Inbound::Cancel => self.finished.store(true, Release),
+            Inbound::Res { more: false, .. } | Inbound::End(_) if self.core.role == Role::Client => self.finished.store(true, Release),
+            _ => {}
+        }
+    }
+
+    /// Blocks until something arrives; `Err(Closed)` when the connection is gone.
+    pub fn recv(&self) -> Result<Inbound> {
+        match self.rx.recv() {
+            Ok(m) => {
+                self.observe(&m);
+                Ok(m)
+            }
+            Err(_) => Err(Error::Closed),
+        }
+    }
+
+    pub fn recv_timeout(&self, d: Duration) -> Result<Option<Inbound>> {
+        match self.rx.recv_timeout(d) {
+            Ok(m) => {
+                self.observe(&m);
+                Ok(Some(m))
+            }
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err(Error::Closed),
+        }
+    }
+
+    pub fn try_recv(&self) -> Result<Option<Inbound>> {
+        match self.rx.try_recv() {
+            Ok(m) => {
+                self.observe(&m);
+                Ok(Some(m))
+            }
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => Err(Error::Closed),
+        }
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.core.remove_stream(self.id);
+        if !self.finished.load(Acquire) && !self.cancelled.load(Acquire) && !self.core.is_closed() {
+            self.core.push_ctl(Frame::empty(kind::CANCEL, self.id));
+        }
+    }
+}
+
+fn res_to_result(v: Value) -> Result<Value> {
+    if v.get("ok").and_then(Value::as_bool) == Some(false) {
+        return Err(Error::Remote {
+            code: v.get("code").and_then(Value::as_str).unwrap_or("io").to_owned(),
+            msg: v.get("msg").and_then(Value::as_str).unwrap_or("").to_owned(),
+        });
+    }
+    Ok(v)
+}
+
+// ---- public: the client ----
+
+/// The Manager's side of a connection to one agent.
+pub struct Conn {
+    handle: ConnHandle,
+    events: Receiver<Value>,
+}
+
+impl Conn {
+    /// Pairs with the agent using the code it printed. Returns the connection (a pairing connection: send `pair.finish` next)
+    /// and the agent's static key, which the caller stores with the host entry. A wrong code, no active code, the burn limit
+    /// and the rate limit all show as `Error::Rejected`.
+    pub fn pair(addr: SocketAddr, code: &str, key: &Keypair) -> Result<(Conn, [u8; 32])> {
+        Conn::pair_with(addr, code, key, &Options::default())
+    }
+
+    pub fn pair_with(addr: SocketAddr, code: &str, key: &Keypair, opts: &Options) -> Result<(Conn, [u8; 32])> {
+        let est = handshake::client_handshake(addr, ClientMode::Pair { code }, key, opts.handshake_timeout)?;
+        let agent = est.peer;
+        Ok((Conn::from_established(est, opts)?, agent))
+    }
+
+    /// A session with an already paired agent (`agent_pub` from the host entry). `Error::Rejected` = this PC is not (or no
+    /// longer) paired, or the agent's key changed.
+    pub fn connect(addr: SocketAddr, key: &Keypair, agent_pub: &[u8; 32]) -> Result<Conn> {
+        Conn::connect_with(addr, key, agent_pub, &Options::default())
+    }
+
+    pub fn connect_with(addr: SocketAddr, key: &Keypair, agent_pub: &[u8; 32], opts: &Options) -> Result<Conn> {
+        let est = handshake::client_handshake(addr, ClientMode::Session { agent_pub }, key, opts.handshake_timeout)?;
+        Conn::from_established(est, opts)
+    }
+
+    fn from_established(est: Established, opts: &Options) -> Result<Conn> {
+        let (handle, events) = start(est, Role::Client, None, None, None, opts.clone())?;
+        Ok(Conn { handle, events })
+    }
+
+    pub fn handle(&self) -> ConnHandle {
+        self.handle.clone()
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.handle.is_closed()
+    }
+
+    pub fn close(&self) {
+        self.handle.close();
+    }
+
+    /// Connection-wide EVENTs (stream 0). The channel disconnects when the connection closes.
+    pub fn events(&self) -> &Receiver<Value> {
+        &self.events
+    }
+
+    /// A raw stream for ops with several answers (`console.subscribe`) and the building block of the rest.
+    pub fn open(&self, op: &str, args: Value) -> Result<Stream> {
+        self.handle.0.open_client_stream(op, args)
+    }
+
+    /// A plain request; poll the [`Pending`] each frame.
+    pub fn request(&self, op: &str, args: Value) -> Pending {
+        match self.open(op, args) {
+            Ok(s) => Pending { stream: Some(s), failed: None },
+            Err(e) => Pending { stream: None, failed: Some(e) },
+        }
+    }
+
+    /// Downloads into `sink` (`fs.read`, `fs.zip`, `backup` files): the agent answers with DATA then END, or a failing RES.
+    /// The result is the END trailer.
+    pub fn download(&self, op: &str, args: Value, sink: impl Write + Send + 'static) -> Transfer {
+        let st = self.open(op, args);
+        Transfer::spawn(move |progress, cancel| {
+            let st = st?;
+            let mut sink = sink;
+            loop {
+                if cancel.load(Acquire) {
+                    st.cancel();
+                    return Err(Error::Cancelled);
+                }
+                match st.recv_timeout(Duration::from_millis(100))? {
+                    None => {}
+                    Some(Inbound::Data(d)) => {
+                        sink.write_all(&d)?;
+                        progress.fetch_add(d.len() as u64, AcqRel);
+                    }
+                    Some(Inbound::End(v)) => {
+                        sink.flush()?;
+                        return Ok(v);
+                    }
+                    Some(Inbound::Res { value, more: false }) => return res_to_result(value),
+                    Some(Inbound::Res { .. }) | Some(Inbound::Event(_)) => {}
+                    Some(Inbound::Cancel) => return Err(Error::Cancelled),
+                }
+            }
+        })
+    }
+
+    /// Uploads `size` bytes of `src` (`fs.write`, `update.upload`, `fs.text_put`): REQ, the agent's header RES
+    /// (`{"resume_from": n}`, default 0), DATA from there, END `{"sha256", "size"}` (sha256 of the whole content, so the
+    /// skipped prefix is read once for the hash), then the agent's final RES, which is the result.
+    pub fn upload(&self, op: &str, args: Value, src: impl Read + Send + 'static, size: u64) -> Transfer {
+        let st = self.open(op, args);
+        Transfer::spawn(move |progress, cancel| {
+            let st = st?;
+            let mut src = src;
+            let header = loop {
+                match st.recv_timeout(Duration::from_millis(100))? {
+                    None if cancel.load(Acquire) => {
+                        st.cancel();
+                        return Err(Error::Cancelled);
+                    }
+                    None | Some(Inbound::Event(_)) => {}
+                    Some(Inbound::Res { value, more }) => {
+                        let v = res_to_result(value)?;
+                        if !more {
+                            return Ok(v);
+                        }
+                        break v;
+                    }
+                    Some(_) => return Err(Error::Cancelled),
+                }
+            };
+            let resume = header.get("resume_from").and_then(Value::as_u64).unwrap_or(0).min(size);
+            let mut hasher = Sha256::new();
+            let mut buf = vec![0u8; MAX_DATA];
+            let mut skipped = 0u64;
+            while skipped < resume {
+                let want = buf.len().min((resume - skipped) as usize);
+                src.read_exact(&mut buf[..want])?;
+                hasher.update(&buf[..want]);
+                skipped += want as u64;
+            }
+            progress.store(resume, Release);
+            let mut sent = resume;
+            while sent < size {
+                if cancel.load(Acquire) {
+                    st.cancel();
+                    return Err(Error::Cancelled);
+                }
+                let want = buf.len().min((size - sent) as usize);
+                src.read_exact(&mut buf[..want])?;
+                hasher.update(&buf[..want]);
+                st.data(&buf[..want])?;
+                sent += want as u64;
+                progress.store(sent, Release);
+            }
+            st.end(&json!({ "sha256": hex(&hasher.finalize()), "size": size }))?;
+            loop {
+                if cancel.load(Acquire) {
+                    st.cancel();
+                    return Err(Error::Cancelled);
+                }
+                match st.recv_timeout(Duration::from_millis(100))? {
+                    Some(Inbound::Res { value, more: false }) => return res_to_result(value),
+                    Some(Inbound::Cancel) => return Err(Error::Cancelled),
+                    _ => {}
+                }
+            }
+        })
+    }
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        self.handle.close();
+    }
+}
+
+/// The answer of a [`Conn::request`], polled without blocking.
+pub struct Pending {
+    stream: Option<Stream>,
+    failed: Option<Error>,
+}
+
+impl Pending {
+    /// `None` while the answer is outstanding (and again after it was taken).
+    pub fn try_get(&mut self) -> Option<Result<Value>> {
+        if let Some(e) = self.failed.take() {
+            return Some(Err(e));
+        }
+        let st = self.stream.as_ref()?;
+        let r = loop {
+            match st.try_recv() {
+                Ok(None) => return None,
+                Ok(Some(Inbound::Res { value, more: false })) => break res_to_result(value),
+                Ok(Some(Inbound::Cancel)) => break Err(Error::Cancelled),
+                Ok(Some(_)) => {}
+                Err(e) => break Err(e),
+            }
+        };
+        self.stream = None;
+        Some(r)
+    }
+
+    pub fn wait(mut self, timeout: Duration) -> Result<Value> {
+        if let Some(e) = self.failed.take() {
+            return Err(e);
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            let st = self.stream.as_ref().ok_or(Error::Closed)?;
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(Error::Timeout);
+            }
+            match st.recv_timeout(left)? {
+                None => return Err(Error::Timeout),
+                Some(Inbound::Res { value, more: false }) => return res_to_result(value),
+                Some(Inbound::Cancel) => return Err(Error::Cancelled),
+                Some(_) => {}
+            }
+        }
+    }
+}
+
+/// A running upload or download.
+pub struct Transfer {
+    progress: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
+    rx: Receiver<Result<Value>>,
+    done: Option<Result<Value>>,
+}
+
+impl Transfer {
+    fn spawn(job: impl FnOnce(&AtomicU64, &AtomicBool) -> Result<Value> + Send + 'static) -> Transfer {
+        let progress = Arc::new(AtomicU64::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let (p, c) = (progress.clone(), cancel.clone());
+        let spawned = std::thread::Builder::new().name("mc-remote-transfer".into()).spawn(move || {
+            let _ = tx.send(job(&p, &c));
+        });
+        let mut t = Transfer { progress, cancel, rx, done: None };
+        if let Err(e) = spawned {
+            t.done = Some(Err(Error::Io(e)));
+        }
+        t
+    }
+
+    /// Bytes moved so far (for an upload that resumed: including the part the agent already had).
+    pub fn bytes(&self) -> u64 {
+        self.progress.load(Acquire)
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.store(true, Release);
+    }
+
+    /// `Some(result)` once, when the transfer ended.
+    pub fn poll(&mut self) -> Option<Result<Value>> {
+        if let Some(d) = self.done.take() {
+            return Some(d);
+        }
+        match self.rx.try_recv() {
+            Ok(r) => Some(r),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(Error::Closed)),
+        }
+    }
+
+    pub fn wait(mut self) -> Result<Value> {
+        if let Some(d) = self.done.take() {
+            return d;
+        }
+        self.rx.recv().unwrap_or(Err(Error::Closed))
+    }
+}

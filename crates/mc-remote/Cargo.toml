@@ -1,0 +1,18 @@
+[package]
+name = "mc-remote"
+description = "RM-1: the secure wire protocol of the remote Linux manager: SPAKE2 pairing, Noise sessions, multiplexed streams with flow control, safe relative paths. No game dependencies (shared by mc-agent and the Server Manager)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+snow = "=0.9.6"
+spake2 = "=0.4.0"
+sha2 = "=0.10.9"
+getrandom = "=0.2.17"
+zeroize = "=1.9.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+
+[dev-dependencies]
+tempfile = "3.27.0"
