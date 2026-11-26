@@ -289,3 +289,16 @@ fn a_fast_entry_into_water_is_no_impact() {
         assert_eq!(o.impact, 0.0);
     }
 }
+
+#[test]
+fn diag_water_entry() {
+    let mut env = Fake { solid: Box::new(|_, y, _| y < 40), water: Box::new(|_, y, _| (50..64).contains(&y)), extra: Vec::new() };
+    let mut b = player([0.5, 90.0, 0.5], [0.3, 0.0, 0.0]);
+    for t in 0..80 {
+        let o = b.tick(&mut env);
+        let tt = b.torso();
+        let (v, w) = b.torso_motion();
+        eprintln!("DIAG t={t} y={:.2} dy={:.2} v={:.3} w={:.3} settled={} water={} sup={}", tt[1], o.dy, v, w, o.settled, o.in_water, o.supported);
+    }
+    panic!("diag");
+}
