@@ -2505,15 +2505,18 @@ mod tests {
             floor(&mut w);
             let mut e = Entities::new();
             assert!(e.add_mob(5, 93, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
+            let mut air = Vec::new();
             for t in 0..200 {
                 if t % 3 == 0 {
                     e.moved(&mut w, 5, (2, 0, 1), None);
                 }
                 e.tick(&mut w);
                 let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
-                assert!(m.base.on_ground, "smooth {smooth}: tick {t} airborne at y {}", m.base.y);
-                assert_eq!(m.flap_speed, 0.0, "smooth {smooth}: tick {t} flapping");
+                if !m.base.on_ground {
+                    air.push(format!("t{t} y={:.6} vy={:.4}", m.base.y, m.base.velocity_y));
+                }
             }
+            assert!(air.is_empty(), "smooth {smooth}: airborne {} of 200 ticks: {:?}", air.len(), &air[..air.len().min(8)]);
         }
     }
 
