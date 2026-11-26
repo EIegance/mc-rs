@@ -1833,6 +1833,8 @@ mod tests {
         /// The batches the view handed over (LOD-ATOMIC) and the keys the renderer is to refuse for want of a plane slot (LOD-SIDEBUF).
         batches: Vec<Vec<SectionKey>>,
         to_no_plane: Vec<SectionKey>,
+        /// The last mesh handed over per key: its ordinary faces (solid quads less the skirts) and its water quads.
+        faces: std::collections::HashMap<SectionKey, (usize, usize)>,
     }
 
     impl LodTarget for Rec {
@@ -1848,7 +1850,9 @@ mod tests {
         fn take_no_plane(&mut self) -> Vec<SectionKey> {
             std::mem::take(&mut self.to_no_plane)
         }
-        fn upload(&mut self, key: SectionKey, _mesh: Arc<SectionMesh>) {
+        fn upload(&mut self, key: SectionKey, mesh: Arc<SectionMesh>) {
+            let skirts: usize = mesh.skirts.iter().map(|&n| n as usize).sum();
+            self.faces.insert(key, (mesh.solid.len() - skirts, mesh.water.len()));
             self.uploads.push(key);
             self.live.insert(key);
             self.per_call += 1;
@@ -2100,7 +2104,7 @@ mod tests {
     }
 
     #[test]
-    fn a_section_that_hides_inside_its_neighbours_has_no_quads_and_is_still_resident() {
+    fn a_section_that_hides_inside_its_neighbours_has_no_faces_and_is_still_resident() {
         let dir = tempfile::tempdir().unwrap();
         let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
         // a stone column three high: the middle one is enclosed above and below, but the sides are open air, so give it neighbours
@@ -2122,7 +2126,9 @@ mod tests {
         });
         let centre = SectionKey::new(0, 0, 0, 1, 0);
         assert!(view.is_resident(centre));
-        assert!(!rec.uploads.contains(&centre), "an enclosed section draws nothing");
+        // (LOD-SEAL: an enclosed section keeps its hidden border walls as skirts, drawn only where a neighbouring node is not drawn at this level; it has no face of its own)
+        let faces = rec.faces.get(&centre).copied().unwrap_or((0, 0));
+        assert_eq!(faces, (0, 0), "an enclosed section has no faces besides its seal walls");
     }
 
     /// LOD load-in: the mesh queue puts an ancestor where its ground is, not before every leaf of the plan: the near leaves are not held back by the far chains.
