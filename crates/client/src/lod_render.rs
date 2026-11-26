@@ -23,6 +23,7 @@ use mc_lod::mesh::{light_plane, mesh_section_cut, mesh_section_cut_plane, mesh_s
 use mc_lod::select::{column_y_range, pyramid, Layers, Node, SelectParams};
 use mc_lod::zoom::{select_planned, ZoomSel};
 use crate::lod_horizon::{HorizonCtl, HorizonStats};
+use crate::lod_mesh_cache::MeshCache;
 use crate::lod_order::{Rings, POPULATE_LAG};
 use mc_lod::horizon::Vis;
 use mc_lod::hash::{FxMap, FxSet};
@@ -110,6 +111,13 @@ pub fn loadin_order() -> bool {
     *ON.get_or_init(|| std::env::var("MC_LOD_LOADIN").ok().as_deref() != Some("0"))
 }
 
+/// PT22 L4: a section is not meshed before the data of the nodes next to it landed (see [`LodView::neighbours_pending`]); `MC_LOD_DEFER=0` for A/B.
+pub fn defer_on() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MC_LOD_DEFER").ok().as_deref() != Some("0"))
+}
+
 /// The horizon field (T7) is on with `MC_LOD_HORIZON=1`; V2-2's budgets and orders do not need it (see the decision note).
 pub fn horizon_on() -> bool {
     use std::sync::OnceLock;
@@ -121,8 +129,9 @@ pub fn horizon_on() -> bool {
 /// 0 = off: a section that leaves the plan is removed at once, the rules of before); the sections are at most 12288 of the renderer's 32768 table slots.
 pub fn retain_limits() -> (usize, usize) {
     use std::sync::OnceLock;
-    static MB: OnceLock<usize> = OnceLock::new();
-    let mb = *MB.get_or_init(|| std::env::var("MC_LOD_RETAIN_MB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(64));
+    static MB: OnceLock<Option<usize>> = OnceLock::new();
+    let env = *MB.get_or_init(|| std::env::var("MC_LOD_RETAIN_MB").ok().and_then(|v| v.parse::<usize>().ok()));
+    let mb = env.unwrap_or_else(|| retain_tier_mb(RETAIN_TIER.load(std::sync::atomic::Ordering::Relaxed)));
     if mb == 0 || !keep_detail() {
         (0, 0)
     } else {
@@ -130,6 +139,24 @@ pub fn retain_limits() -> (usize, usize) {
     }
 }
 const RETAIN_MAX_SECTIONS: usize = 12288;
+
+/// PT22 L4: the retain budget by GPU tier (MB): an integrated GPU (shares its memory with the CPU) 64 as before, a discrete GPU 256, one with a resizable BAR (a big
+/// device-local window, the Ultra tier) 512. The renderer drops what it has no room for (`take_failed`: the held sections go first), so a bigger share costs nothing
+/// where memory is short. `MC_LOD_RETAIN_MB` overrides.
+pub const fn retain_tier_mb(tier: u8) -> usize {
+    match tier {
+        1 => 256,
+        2 => 512,
+        _ => 64,
+    }
+}
+static RETAIN_TIER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The GPU tier the retain budget follows: 0 integrated or unknown, 1 discrete, 2 discrete with a large device-local window (`lod_draw` sets it when the pass starts).
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+pub fn set_retain_tier(tier: u8) {
+    RETAIN_TIER.store(tier.min(2), std::sync::atomic::Ordering::Relaxed);
+}
 
 /// A section the plan let go of but the renderer still holds (V2-3): its quads, and its rank (newest plan first; inside a plan the nearest first).
 #[derive(Clone, Copy, Debug)]
@@ -299,6 +326,11 @@ pub struct ViewStats {
     pub retained: usize,
     pub revived: u64,
     pub retain_dropped: u64,
+    /// PT22 KEEP: meshes read from the disk cache / made (a miss or another version), and the sections held back a moment until the data next to them landed (gauge and total).
+    pub disk_hits: u64,
+    pub disk_misses: u64,
+    pub deferred: usize,
+    pub deferred_total: u64,
 }
 
 /// SESSION-AUDIT 1115: owns a `T` whose drop waits for worker threads (a [`LodView`]'s pools join after their running job, a tint worker after its cycle):
@@ -435,7 +467,17 @@ pub struct LodView {
     groups: FxMap<u64, BatchGroup>,
     group_of: FxMap<SectionKey, u64>,
     group_clock: u64,
+    /// PT22 KEEP: the mesh disk cache (`MC_LOD_MESH_CACHE=0`: none).
+    mesh_disk: Option<Arc<MeshCache>>,
+    /// PT22 KEEP: wanted sections whose mesh waits until the nodes next to them have landed their data (when they were first held back); see [`LodView::neighbours_pending`].
+    deferred: FxMap<SectionKey, Instant>,
+    defer_check: Option<Instant>,
 }
+
+/// PT22 KEEP: a section waits at most this long for the neighbouring nodes' data (a node the server never answers must not hold it for good).
+const DEFER_MAX: Duration = Duration::from_millis(2500);
+/// How often the held-back sections are looked at again.
+const DEFER_EVERY: Duration = Duration::from_millis(200);
 
 /// LOD-ATOMIC: sections that are meshed because of one change and must reach the renderer in one step.
 struct BatchGroup {
@@ -448,6 +490,7 @@ const GROUP_MAX_HOLD: Duration = Duration::from_secs(10);
 
 impl LodView {
     pub fn new(store: StoreHandle) -> LodView {
+        let store_for_disk = store.clone();
         LodView {
             store,
             plans: JobPool::new("lod-plan", 1),
@@ -509,6 +552,9 @@ impl LodView {
             groups: FxMap::default(),
             group_of: FxMap::default(),
             group_clock: 0,
+            mesh_disk: open_mesh_disk(&store_for_disk),
+            deferred: FxMap::default(),
+            defer_check: None,
         }
     }
 
@@ -730,7 +776,8 @@ impl LodView {
         let waiting_view = self.wanted.iter().filter(|(n, keys)| waits(keys) && self.horizon.class(*n) != Vis::Hidden).count();
         let fallback_leaves = self.leaves.iter().filter(|n| !self.ready_nodes.contains(n)).count();
         let fallback_view = self.leaves.iter().filter(|n| !self.ready_nodes.contains(n) && self.horizon.class(**n) != Vis::Hidden).count();
-        ViewStats { resident: self.layers.len(), queued: self.queued.len(), wanted_nodes: self.wanted.len(), waiting_nodes: waiting, waiting_view, horizon: self.horizon.stats(), prof: self.prof, zoomed_nodes: self.cone.len(), fallback_leaves, fallback_view, retained: self.retained.len(), ..self.stats }
+        let dk = self.mesh_disk.as_ref().map(|d| d.stats()).unwrap_or_default();
+        ViewStats { resident: self.layers.len(), queued: self.queued.len(), wanted_nodes: self.wanted.len(), waiting_nodes: waiting, waiting_view, horizon: self.horizon.stats(), prof: self.prof, zoomed_nodes: self.cone.len(), fallback_leaves, fallback_view, retained: self.retained.len(), deferred: self.deferred.len(), disk_hits: dk.hits, disk_misses: dk.misses + dk.stale, ..self.stats }
     }
 
     /// The resident sections (what `stats().resident` says, without walking the plan).
@@ -924,11 +971,11 @@ impl LodView {
         }
         let prio = self.prio_of(key, cam);
         self.stats.mesh_jobs += 1;
-        let (store, cache) = (self.store.clone(), self.sections.clone());
+        let (store, cache, disk) = (self.store.clone(), self.sections.clone(), self.mesh_disk.clone());
         self.seq_clock += 1;
         let seq = self.seq_clock;
         self.mesh_seq.insert(key, seq);
-        self.meshes.submit_tagged(prio, key.raw(), move || MeshResult { seq, ..mesh_job(&store, &cache, key) });
+        self.meshes.submit_tagged(prio, key.raw(), move || MeshResult { seq, ..mesh_job_full(&store, &cache, disk.as_deref(), key, plane_wanted(key)) });
     }
 
     /// LOD-KEEP-DETAIL: puts the queued mesh jobs in order for the camera's new place without dropping them (only the jobs of sections that are neither in the plan
@@ -1042,6 +1089,7 @@ impl LodView {
                 self.prof[0] += t.elapsed().as_nanos() as u64;
             }
         }
+        self.release_deferred(now, cam);
         // 3b. V2-2: the horizon (what the eye sees), and the worker budget while underground
         if v22() {
             let t = Instant::now();
@@ -1416,9 +1464,53 @@ impl LodView {
                 self.layers.add(k);
                 self.touched.insert(Node::of_key(k));
                 self.stats.revived += 1;
+                self.deferred.remove(&k);
                 continue;
             }
+            // (PT22 KEEP: a section whose neighbouring node has no data yet waits for it: meshed now it would be meshed again the moment the neighbour lands)
+            if !self.queued.contains(&k) && self.neighbours_pending(k) {
+                if !self.deferred.contains_key(&k) {
+                    self.stats.deferred_total += 1;
+                    self.deferred.insert(k, Instant::now());
+                }
+                continue;
+            }
+            self.deferred.remove(&k);
             self.request(k, cam);
+        }
+    }
+
+    /// PT22 KEEP: whether a horizontal neighbour node (same level) of `k`'s node is in the plan, has no section in the store and has not been answered: its data is still
+    /// to come, and `k`'s walls toward it would be drawn against "open" until it lands. Only a server- or seed-fed (gated) cache knows what is still to come.
+    fn neighbours_pending(&self, k: SectionKey) -> bool {
+        if !self.gated || !defer_on() {
+            return false;
+        }
+        let n = Node::of_key(k);
+        [(-1, 0), (1, 0), (0, -1), (0, 1)].into_iter().any(|(dx, dz)| {
+            let m = Node { level: n.level, x: n.x + dx, z: n.z + dz };
+            self.node_index.get(&m).is_some_and(|&i| self.wanted[i].1.is_empty()) && !self.answered.contains(&m)
+        })
+    }
+
+    /// PT22 KEEP: asks for the held-back sections whose neighbours are in now, or that waited [`DEFER_MAX`]; drops the ones that left the plan or are resident.
+    fn release_deferred(&mut self, now: Instant, cam: (f64, f64)) {
+        if self.deferred.is_empty() {
+            return;
+        }
+        if self.defer_check.is_some_and(|t| now.duration_since(t) < DEFER_EVERY) {
+            return;
+        }
+        self.defer_check = Some(now);
+        let keys: Vec<(SectionKey, Instant)> = self.deferred.iter().map(|(k, t)| (*k, *t)).collect();
+        for (k, since) in keys {
+            let wanted = self.wanted_set.contains(&Node::of_key(k)) && !self.layers.contains(k) && !self.queued.contains(&k);
+            if !wanted {
+                self.deferred.remove(&k);
+            } else if now.duration_since(since) >= DEFER_MAX || !self.neighbours_pending(k) {
+                self.deferred.remove(&k);
+                self.request(k, cam);
+            }
         }
     }
 
@@ -1738,6 +1830,22 @@ fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshR
 /// [`mesh_job`] with the plane decision made by the caller (`plane`: the section gets a light plane and, with Smooth Lighting on, the plane's merge key; false: no plane,
 /// the light of every face is part of the merge key, so a quad carries the light of every face it covers).
 fn mesh_job_with(store: &StoreHandle, cache: &SectionCache, key: SectionKey, plane: bool) -> MeshResult {
+    mesh_job_full(store, cache, None, key, plane)
+}
+
+/// PT22 KEEP: the mesh disk cache of a store's folder: `<folder>/meshes/`, a share of the store's budget (the store keeps the rest); `None` with `MC_LOD_MESH_CACHE=0`.
+fn open_mesh_disk(store: &StoreHandle) -> Option<Arc<MeshCache>> {
+    if !crate::lod_mesh_cache::enabled() {
+        return None;
+    }
+    let total = store.budget();
+    let share = if total == 0 { 256 << 20 } else { crate::lod_mesh_cache::share_of(total) };
+    store.reserve(if total == 0 { 0 } else { share });
+    Some(MeshCache::open(&store.root().join("meshes"), share))
+}
+
+/// [`mesh_job_with`] that reads the mesh from the disk cache when one was made for this section's and its neighbours' content and these options, and keeps the ones it makes.
+fn mesh_job_full(store: &StoreHandle, cache: &SectionCache, disk: Option<&MeshCache>, key: SectionKey, plane: bool) -> MeshResult {
     let t0 = Instant::now();
     let thread = std::thread::current().name().unwrap_or("?").to_string();
     let Some(section) = cache.get(store, key) else {
@@ -1759,9 +1867,28 @@ fn mesh_job_with(store: &StoreHandle, cache: &SectionCache, key: SectionKey, pla
     // (V2 level morph, `MC_LOD_MORPH=1` only since V2-4 put the coarse tops at the mean ground: the column tops carry their rise toward the parent level's top; the
     // renderer reads the same variable)
     static MORPH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let morph = *MORPH.get_or_init(|| std::env::var("MC_LOD_MORPH").is_ok_and(|v| v == "1")) && morphs_toward_mip(key.level(), section.source);
     // (V2-5b: the plane's merge key only while Smooth Lighting is on: the shader lights from the plane then; off, it takes the quad's baked light per face, as before)
     let plane_merge = plane && key.level() <= SMOOTH_LIGHT_MAX_LEVEL && PLANE_MERGE.load(std::sync::atomic::Ordering::Relaxed) && !crate::cp3_switch::off("lightplane") && !crate::cp3_switch::off("planemerge");
-    let mut mesh = if *MORPH.get_or_init(|| std::env::var("MC_LOD_MORPH").is_ok_and(|v| v == "1")) && morphs_toward_mip(key.level(), section.source) {
+    // (V2-5: the light plane of the smoothed levels, for the renderer's per-vertex smooth light; the section must draw solid faces; `MC_CP3_OFF=lightplane` is the A/B switch)
+    let want_light = plane && key.level() <= SMOOTH_LIGHT_MAX_LEVEL && !crate::cp3_switch::off("lightplane");
+    // (the mesh depends on the neighbours' faces too: its version is the section's and the six neighbours' together, 0 for an absent one)
+    let mut version = section.version();
+    for o in &owned {
+        version = (version ^ o.as_ref().map_or(0, |n| n.version())).wrapping_mul(0x0100_0193).rotate_left(7);
+    }
+    // (the merge key is part of what the mesh is: a section meshed again after the option changed is a new version, never "the same content")
+    if plane_merge {
+        version ^= 0x5b5b_2d25;
+    }
+    // (PT22 KEEP: what else decides the mesh, for the disk cache: the options above; the section's content and the neighbours' are in the version)
+    let flags = u8::from(want_light) | u8::from(plane_merge) << 1 | u8::from(morph) << 2;
+    if let Some(d) = disk {
+        if let Some(mesh) = d.get(key, version, flags) {
+            return MeshResult { key, version, mesh: Some(mesh), thread, ns: t0.elapsed().as_nanos() as u64, seq: 0 };
+        }
+    }
+    let mut mesh = if morph {
         mesh_section_morph(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face))
     } else if !plane_merge {
         mesh_section_cut(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face))
@@ -1773,8 +1900,7 @@ fn mesh_job_with(store: &StoreHandle, cache: &SectionCache, key: SectionKey, pla
     if key.level() <= AO_MAX_LEVEL && !mesh.solid.is_empty() {
         mesh.occupancy = occupancy(&section, &nb, mc_core::lod_vox::class_table());
     }
-    // (V2-5: the light plane of the smoothed levels, for the renderer's per-vertex smooth light; the section must draw solid faces; `MC_CP3_OFF=lightplane` is the A/B switch)
-    if plane && key.level() <= SMOOTH_LIGHT_MAX_LEVEL && !mesh.solid.is_empty() && !crate::cp3_switch::off("lightplane") {
+    if want_light && !mesh.solid.is_empty() {
         mesh.light = light_plane(&section, &nb, mc_core::lod_vox::class_table());
     }
     // (LOD-SNOWGRASS diagnostics, `MC_LOD_LOG`: the sections of levels 0 to 2 that carry card quads, with their origin (blocks) and level; at most 400 lines)
@@ -1786,14 +1912,8 @@ fn mesh_job_with(store: &StoreHandle, cache: &SectionCache, key: SectionKey, pla
             eprintln!("[lod-cards] level {} origin x {} z {} y {} source {:?}: {} card quads", key.level(), o[0], o[2], o[1], section.source, cards);
         }
     }
-    // (the mesh depends on the neighbours' faces too: its version is the section's and the six neighbours' together, 0 for an absent one)
-    let mut version = section.version();
-    for o in &owned {
-        version = (version ^ o.as_ref().map_or(0, |n| n.version())).wrapping_mul(0x0100_0193).rotate_left(7);
-    }
-    // (the merge key is part of what the mesh is: a section meshed again after the option changed is a new version, never "the same content")
-    if plane_merge {
-        version ^= 0x5b5b_2d25;
+    if let Some(d) = disk {
+        d.put(key, version, flags, &mesh);
     }
     MeshResult { key, version, mesh: Some(mesh), thread, ns: t0.elapsed().as_nanos() as u64, seq: 0 }
 }
@@ -3848,5 +3968,126 @@ mod tests {
         assert!(view.requeue_pending, "the numbers changed");
         // (that update started the plan for the new numbers: the flag is taken when it is applied)
         drive(&mut view, &mut rec, (0.0, 0.0), &p2, &[], |v, _| !v.requeue_pending && v.stats().plans > plans_before);
+    }
+
+    /// PT22 KEEP: a revisit reads the mesh from the disk cache: the same quads, side data and version as the mesher makes; a changed neighbour is another version and is
+    /// meshed again; a different option set is not served from the cache.
+    #[test]
+    fn a_mesh_disk_hit_gives_the_same_mesh_and_a_changed_neighbour_or_option_is_a_miss() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        let key = SectionKey::new(0, 0, 0, 0, 0);
+        ing.store().put(&ground(key, 8)).unwrap();
+        let h = ing.store_handle();
+        let disk = MeshCache::open_sync(&dir.path().join("meshes-test"), 1 << 28);
+        let cold = mesh_job_full(&h, &SectionCache::default(), Some(&disk), key, true);
+        let s = disk.stats();
+        assert_eq!((s.hits, s.puts), (0, 1), "the first job made the mesh and kept it");
+        let warm = mesh_job_full(&h, &SectionCache::default(), Some(&disk), key, true);
+        assert_eq!(disk.stats().hits, 1, "the second job read it");
+        assert_eq!(warm.version, cold.version);
+        assert_eq!(warm.mesh, cold.mesh, "the same quads, occupancy and light");
+        assert!(!cold.mesh.as_ref().unwrap().solid.is_empty());
+        // (the same section made without the disk cache is the same mesh: what is read is what the mesher makes)
+        assert_eq!(mesh_job_full(&h, &SectionCache::default(), None, key, true).mesh, cold.mesh);
+        // (another option set: no plane, so another merge key and no light plane: not served from the plane's record)
+        let flat = mesh_job_full(&h, &SectionCache::default(), Some(&disk), key, false);
+        assert_eq!(disk.stats().hits, 1);
+        assert_ne!(flat.mesh, cold.mesh);
+        // (a neighbour appears: the version changes, the old record is stale and the section is meshed again, now against the neighbour)
+        ing.store().put(&ground(SectionKey::new(0, 0, 1, 0, 0), 4)).unwrap();
+        let changed = mesh_job_full(&h, &SectionCache::default(), Some(&disk), key, false);
+        assert_ne!(changed.version, flat.version);
+        assert_eq!(disk.stats().hits, 1, "no stale hit");
+        assert!(disk.stats().stale >= 1);
+        assert_ne!(changed.mesh, flat.mesh, "the wall toward the lower neighbour changed");
+        // (a section that is not stored: no mesh, nothing kept)
+        let puts = disk.stats().puts;
+        assert!(mesh_job_full(&h, &SectionCache::default(), Some(&disk), SectionKey::new(0, 0, 40, 0, 40), true).mesh.is_none());
+        assert_eq!(disk.stats().puts, puts);
+    }
+
+    /// PT22 KEEP: a view reads its section meshes from the disk cache of its folder after a restart: no mesher run, the same uploads.
+    #[test]
+    fn a_new_view_on_the_same_folder_uploads_from_the_mesh_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, -1, 1, -1, 1, 8);
+        let p = params(150.0, None);
+        let mut first_faces = None;
+        for round in 0..2 {
+            let mut view = LodView::new(ing.store_handle());
+            let mut rec = Rec::default();
+            settle(&mut view, &mut rec, (0.0, 0.0), &p);
+            let st = view.stats();
+            assert!(st.uploads > 0 && st.mesh_jobs > 0);
+            if round == 0 {
+                assert_eq!(st.disk_hits, 0, "a cold cache");
+                first_faces = Some(rec.faces.clone());
+            } else {
+                assert_eq!(st.disk_hits as usize, st.mesh_jobs as usize - st.disk_misses as usize);
+                assert!(st.disk_hits >= st.uploads, "every upload came from the cache ({} hits, {} uploads, {} misses)", st.disk_hits, st.uploads, st.disk_misses);
+                assert_eq!(Some(&rec.faces), first_faces.as_ref(), "the same sections with the same faces");
+            }
+        }
+    }
+
+    /// PT22 KEEP: a section whose neighbouring node has no data yet (a gated cache, the node not answered) waits; it is meshed when the neighbour's answer is in, or after
+    /// the longest wait. The node that is answered and empty does not hold anything.
+    #[test]
+    fn a_section_waits_for_the_unanswered_nodes_next_to_it_and_is_meshed_when_they_land_or_after_the_wait() {
+        for by_wait in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+            let mut view = LodView::new(ing.store_handle());
+            view.set_gated(true);
+            let mut rec = Rec::default();
+            let p = params(150.0, None);
+            drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, _| v.stats().wanted_nodes > 0 && !v.plan_in_flight);
+            let nodes = view.plan_nodes();
+            let origin = Node { level: 0, x: 0, z: 0 };
+            let key = SectionKey::new(0, 0, 0, 0, 0);
+            put_ground(&ing, 0, 0, 0, 0, 0, 8);
+            view.node_landed(origin);
+            drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |v, _| v.stats().deferred > 0);
+            std::thread::sleep(Duration::from_millis(300));
+            view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
+            assert_eq!(view.stats().mesh_jobs, 0, "held back: its neighbours are not answered");
+            assert!(!rec.live.contains(&key));
+            assert_eq!(view.stats().deferred_total, 1);
+            if by_wait {
+                let long_ago = Instant::now().checked_sub(DEFER_MAX * 2).expect("an instant in the past");
+                for t in view.deferred.values_mut() {
+                    *t = long_ago;
+                }
+                view.defer_check = None;
+            } else {
+                for n in &nodes {
+                    view.node_landed(*n);
+                }
+            }
+            drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |_, r| r.live.contains(&key));
+            assert_eq!(view.stats().deferred, 0);
+            assert!(view.stats().mesh_jobs >= 1);
+        }
+    }
+
+    /// PT22 KEEP: an ungated cache (a saved world imported at once) holds nothing back.
+    #[test]
+    fn an_ungated_view_holds_no_section_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, 0, 0, 0, 0, 8);
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(150.0, None);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |_, r| r.live.contains(&SectionKey::new(0, 0, 0, 0, 0)));
+        assert_eq!(view.stats().deferred_total, 0);
+    }
+
+    #[test]
+    fn the_retain_budget_follows_the_gpu_tier() {
+        assert_eq!((retain_tier_mb(0), retain_tier_mb(1), retain_tier_mb(2)), (64, 256, 512));
+        assert_eq!(retain_tier_mb(9), 64, "unknown tiers get the smallest budget");
     }
 }

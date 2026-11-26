@@ -391,6 +391,20 @@ mod real {
     /// per-pass GPU timestamps follow it (IGPU-VULKAN-AUDIT I-1, I-3).
     static INTEGRATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+    /// PT22 KEEP: the device is a discrete GPU with a resizable BAR (a device-local window over 256 MiB): the LOD retain budget's top tier.
+    static LARGE_VRAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// The LOD retain tier of the device: 0 integrated, 1 discrete, 2 discrete with a resizable BAR (`lod_render::retain_tier_mb`).
+    pub fn lod_retain_tier() -> u8 {
+        if integrated_gpu() {
+            0
+        } else if LARGE_VRAM.load(std::sync::atomic::Ordering::Relaxed) {
+            2
+        } else {
+            1
+        }
+    }
+
     /// Whether the device counts as an integrated GPU.
     pub fn integrated_gpu() -> bool {
         INTEGRATED.load(std::sync::atomic::Ordering::Relaxed)
@@ -706,6 +720,7 @@ mod real {
             }).unwrap_or(renderer.device().instance().caps().integrated),
             std::sync::atomic::Ordering::Relaxed,
         );
+        LARGE_VRAM.store(renderer.device().instance().caps().rebar, std::sync::atomic::Ordering::Relaxed);
         // IGPU-VULKAN-AUDIT I-3: every timestamp stalls an integrated GPU's command streamer; there the per-pass marks are written one frame in 16
         // (the frame pair stays; `MC_GPU_TIMER`, the gate's variable, keeps every mark)
         // (`MC_GPU_SAMPLE=<n>` picks the period whatever the device is: bench A/Bs on a discrete card; 0 and 1 write every frame)

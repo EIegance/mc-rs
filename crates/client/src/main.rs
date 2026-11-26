@@ -50,6 +50,7 @@ mod lod_horizon;
 #[cfg(feature = "vulkan")]
 mod lod_order;
 #[cfg(feature = "vulkan")]
+mod lod_mesh_cache;
 mod lod_render;
 mod lod_ring;
 #[cfg(all(test, feature = "vulkan"))]
