@@ -625,13 +625,18 @@ mod tests {
             }
         }
         assert!(checked >= 5, "{checked} mips checked");
-        // hand check on L1: the 2x2x2 group over the glass block at (3,33,3) holds stone below it? y 32..33 is floor (top 30..36), so the plants are
-        // dropped and the group keeps the opaque block; the torch and the plant never appear above L0
-        let l1 = st.get(SectionKey::new(0, 1, 0, 0, 0)).unwrap().unwrap();
+        // hand check: the torch never appears above L0; LOD-SNOWGRASS: the tall grass may stay as its plant mark at levels 1 and 2 (a plant voxel of the tall grass state), and is
+        // gone from level 3 up
         let t = class_table();
-        for v in l1.to_dense() {
-            assert_ne!(t.class(v), Class::Plant, "plants are dropped from level 1 up");
+        for level in [1u8, 2] {
+            for v in st.get(SectionKey::new(0, level, 0, 0, 0)).unwrap().unwrap().to_dense() {
+                if t.class(v) == Class::Plant {
+                    assert_eq!(voxel::state(v), 31 << 4 | 1, "level {level}: only the tall grass mark is a plant above L0");
+                }
+            }
         }
+        let l3 = st.get(SectionKey::new(0, 3, 0, 0, 0)).unwrap().unwrap();
+        assert!(l3.to_dense().iter().all(|&v| t.class(v) != Class::Plant), "no plants from level 3 up");
     }
 
     #[test]
