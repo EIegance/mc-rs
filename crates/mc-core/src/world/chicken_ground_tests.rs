@@ -10,13 +10,13 @@ fn a_chicken_walking_on_a_floor_has_exactly_the_height_of_the_floor_on_every_gro
     let mut w = World::new(false);
     w.difficulty = 2;
     w.do_mob_spawning = false;
-    for cx in -3..=3 {
-        for cz in -3..=3 {
+    for cx in -8..=8 {
+        for cz in -8..=8 {
             w.insert_chunk(Chunk::empty(cx, cz));
         }
     }
-    for x in -40..40 {
-        for z in -40..40 {
+    for x in -30..30 {
+        for z in -30..30 {
             w.set_block_with_metadata(x, 63, z, 2, 0, 2);
         }
     }
