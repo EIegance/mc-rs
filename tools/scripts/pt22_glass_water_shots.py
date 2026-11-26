@@ -4,6 +4,7 @@ variants (default = clear_glass_water on, translucent_sort on; `vanilla` = both 
     python -I tools/scripts/pt22_glass_water_shots.py --exe EXE --out DIR [--variants default,vanilla] [--scenes a_down,...]
 """
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -14,7 +15,7 @@ import screens  # noqa: E402
 import vk_mip_shots  # noqa: E402
 
 # the look options run at their defaults here (screens.py forces them off for its vanilla comparisons); a variant sets them itself
-for _k in [k for k in screens.VANILLA_LOOK_ENV if k.startswith("MC_GFX_")]:
+for _k in [k for k in screens.VANILLA_LOOK_ENV if k.startswith("MC_GFX_") or k == "MC_OPT_BACKPORTS"]:
     del screens.VANILLA_LOOK_ENV[_k]
 
 VARIANTS = {
@@ -22,8 +23,12 @@ VARIANTS = {
     "vanilla": {"CLEAR_GLASS_WATER": "off", "TRANSLUCENT_SORT": "off"},
     "clearoff": {"CLEAR_GLASS_WATER": "off"},
     "sortoff": {"TRANSLUCENT_SORT": "off"},
+    "lod": {},
 }
-ALL = ["a_down", "b_pitch50", "c_side", "d_graze", "e_low_down", "f_in_glass", "g_in_brick", "h_in_wall", "i_in_down", "j_in_checker"]
+# the backport blocks (stained glass and panes) and, for `lod`, the distant terrain are set outside the MC_GFX_ options
+EXTRA_ENV = {"MC_OPT_BACKPORTS": "on", "MC_OPT_BP_STAINED_GLASS": "on"}
+VARIANT_ENV = {"lod": {"MC_OPT_LOD": "on"}}
+ALL = ["a_down", "b_pitch50", "c_side", "d_graze", "e_low_down", "f_in_glass", "g_in_brick", "h_in_wall", "i_in_down", "j_in_checker", "k_far_down", "l_over_down", "m_night", "n_side", "o_dusk_steep"]
 
 
 def ensure_world(scene):
@@ -32,7 +37,8 @@ def ensure_world(scene):
         return
     shutil.rmtree(gold, ignore_errors=True)
     gold.mkdir(parents=True)
-    subprocess.run([sys.executable, "-I", str(screens.SRC / "build_world.py"), "ptwg", str(gold / "world")], check=True)
+    world = "ptwg2" if scene.startswith(("pt22_gw_k", "pt22_gw_l", "pt22_gw_m", "pt22_gw_n", "pt22_gw_o")) else "ptwg"
+    subprocess.run([sys.executable, "-I", str(screens.SRC / "build_world.py"), world, str(gold / "world")], check=True)
     (gold / "chunks.txt").write_text("".join(f"{cx} {cz}\n" for cx in range(-2, 5) for cz in range(-2, 5)), encoding="utf-8")
 
 
@@ -49,6 +55,10 @@ def main():
         scene = "pt22_gw_" + n
         ensure_world(scene)
         for v in a.variants.split(","):
+            for k in ("MC_OPT_LOD",):
+                os.environ.pop(k, None)
+            os.environ.update(EXTRA_ENV)
+            os.environ.update(VARIANT_ENV.get(v, {}))
             png, _ = vk_mip_shots.render(scene, a.exe, "vulkan", VARIANTS[v], False)
             dst = out / f"{n}_{v}.png"
             shutil.copyfile(png, dst)

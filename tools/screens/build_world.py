@@ -2104,6 +2104,27 @@ def world_ptwg():
 
 WORLDS["ptwg"] = (world_ptwg, (16, 4, 8))
 
+
+def world_ptwg2():
+    """PT22-B2: six strips of water 1..6 blocks deep over the same row of things laid on the floor (y 4): glass, stained glass (white, blue, red), a glass pane, a stained
+    pane and stone bricks, each 3 x 3 blocks (x 8 + 4 i, strip d at z 2 + 5 (d - 1)); stone pillars for the cameras (x 30 / 56, z -4 and 17 / 1)."""
+    w = World()
+    row = [(20, 0), (201, 0), (201, 11), (201, 14), (102, 0), (202, 3), (98, 0)]
+    for d in range(1, 7):
+        z0 = 2 + 5 * (d - 1)
+        w.fill(6, 4, z0 - 1, 40, 4 + d, z0 + 3, 9)
+        for i, (bid, meta) in enumerate(row):
+            w.fill(8 + 4 * i, 4, z0, 10 + 4 * i, 4, z0 + 2, bid, meta)
+    w.fill(30, 4, -4, 30, 21, -4, 1, 0)
+    w.fill(30, 4, 17, 30, 21, 17, 1, 0)
+    w.fill(56, 4, 1, 56, 14, 1, 1, 0)
+    w.set(70, 4, 70, 1)
+    return w
+
+
+WORLDS["ptwg2"] = (world_ptwg2, (30, 4, -4))
+
+
 def main():
     name, dest = sys.argv[1], sys.argv[2]
     fn, spawn = WORLDS[name]

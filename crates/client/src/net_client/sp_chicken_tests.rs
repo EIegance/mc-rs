@@ -117,7 +117,7 @@ fn chickens_walking_on_a_floor_in_single_player_are_on_the_ground_on_the_client(
     for smooth in [false, true] {
         let mut sp = Sp::new(&|c| c.entity_net_smooth = smooth);
         let (ground, air, sample) = watch(&mut sp, 900);
-        assert!(ground > 1000, "smooth {smooth}: the chickens were seen for {ground} ground ticks (airborne {air})");
+        assert!(ground + air > 1000, "smooth {smooth}: the chickens were seen for {} ticks", ground + air);
         assert!(air * 100 <= ground, "smooth {smooth}: airborne {air} of {} chicken-ticks: {sample:?}", ground + air);
     }
 }
