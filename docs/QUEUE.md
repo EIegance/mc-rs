@@ -7,6 +7,15 @@ Open rows only (a row <= ~250 chars; details live in the plan / decision file). 
 are moved verbatim to `docs/history/queue-YYYY-MM.md` by `python -I tools/scripts/queue_archive.py` (run it after each land
 batch); find an old id with `grep -n ID docs/history/queue-*.md`. Edit this file with `Read offset/limit` around the grep'd row.
 
+## PLAYTEST 0.7.22 (user 2026-11-26, docs/playtest/NOTES-0.7.22.md) + REMOTE MANAGER (docs/extensions/remote-manager/PLAN.md)
+| ID | Task | Size | Agent | Status |
+|---|---|---|---|---|
+| RM-0..RM-7 | Remote Linux manager (user: "needed badly"): mc-host lib, mc-remote crate, mc-agent, Linux build, Manager hosts / Files / worlds+backups+updates; alpha + checklist | XL | builder | RM-0, RM-1 running |
+| PT22-LOD | LOD look (L1-L10): border gaps + flicker/rebuild first, tall grass, dark far shading, grass tint, shimmer/moire, leaves, water tiling, blocky far; DH/Voxy-style far terrain study | L | architect -> builders | diagnosis running |
+| PT22-RAG | Ragdoll R1-R7: start from current pose + momentum, arm clipping, exit stuck in block, damage per impact, water flop + exit, high fall into water desync, weight + impact sounds | M | builder | running |
+| PT22-BUGS | B1 chickens always flap; B2 glass under water misses the water effect at some angles | S | builder | running |
+| PT22-HDR | HDR: SDR base mapping washed out; calibration screen | M | builder | todo |
+
 ## TOP OF QUEUE (2026-11-24 ~02:00 UTC 11-25; order: bugs > perf > LOD > features; open rows only, details in the plan / decision files)
 State: main eb035abeb (COMPAT 52, VERSION 0.7.22). 0.7.21 shipped (d59f3e12, docs/playtest/PLAYTEST-0.7.21.md). VMs: ovh (32 vCPU, default big), civo, oracle + akamai (overflow).
 | ID | Task | Size | Agent | Status |
