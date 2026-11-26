@@ -184,7 +184,10 @@ impl Net {
         if !self.ragdoll_physics {
             return;
         }
-        let Some(m) = data.and_then(ch::decode_up) else { return };
+        let Some(m) = data.and_then(ch::decode_up) else {
+            eprintln!("[ragdoll] a message of {} bytes from player {} is not understood", data.map_or(0, <[u8]>::len), self.players[idx].network_id);
+            return;
+        };
         let nid = self.players[idx].network_id;
         let now = self.ticks;
         let rate = self.ragdoll_rate.entry(nid).or_insert((now, 0));

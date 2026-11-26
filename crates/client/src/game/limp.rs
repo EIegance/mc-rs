@@ -112,7 +112,8 @@ impl Game {
             walk: b.living.walk_animation_progress,
             speed: b.living.walk_animation_speed.min(1.0),
             bob: b.base.ticks as f32,
-            yaw: b.living.head_yaw - b.living.body_yaw,
+            // (the drawn head turn is the difference wrapped to a half turn: the raw one may be any number of turns)
+            yaw: (b.living.head_yaw - b.living.body_yaw + 180.0).rem_euclid(360.0) - 180.0,
             pitch: b.living.pitch,
             attack: 0.0,
             item_right: i32::from(held),
