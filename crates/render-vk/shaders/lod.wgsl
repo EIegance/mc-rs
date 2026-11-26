@@ -476,7 +476,7 @@ fn lm_color(light: u32) -> vec3<f32> {
     return vec3<f32>(f32((px >> 16u) & 255u), f32((px >> 8u) & 255u), f32(px & 255u)) / 255.0;
 }
 
-// LK-0 debug views (`MC_LOD_DEBUG=n`, see tools/scripts/lod_look_shots.py): 1 level colour, 2 light only, 3 face id, 4 quad edges, 5 ambient occlusion (the raw
+// LK-0 debug views (`MC_LOD_DEBUG=n`, see tools/scripts/lod_look_shots.py): 13 the plant cards in magenta, 1 level colour, 2 light only, 3 face id, 4 quad edges, 5 ambient occlusion (the raw
 // factor, whatever the option says), 6 distance (blocks x 64 in red / green), 8 water tops only, 9 water sides only (both draw the normal colours), 11 the face id of faces without sky light (the rest grey), 12 the chunk grid with such faces red, 10 class and distance band
 // of the metrics (magenta-blue with the class and band in green).
 fn level_color(l: u32) -> vec3<f32> {
@@ -877,6 +877,10 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
         }
         if (dbg == 9u && water_layer && in.face == 1u) {
             discard;
+        }
+        if (dbg == 13u && in.card != 0u) {
+            // the plant cards in magenta, the rest as it is (LOD-SNOWGRASS)
+            return vec4<f32>(1.0, 0.0, 1.0, 1.0);
         }
         if (dbg == 1u) {
             return vec4<f32>(level_color(u32(round(log2(in.qd.z)))) * shade_of(in.face), 1.0);
