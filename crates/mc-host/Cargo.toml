@@ -1,0 +1,18 @@
+[package]
+name = "mc-host"
+description = "The non-UI server-folder logic shared by the Server Manager and the Linux agent: console parsing and the server process, worlds, launch, profiles, server.properties, lists, layout."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# the registry rows of the extension keys (server.properties editor, log time stamps)
+mc-settings = { version = "0.1.0", path = "../mc-settings" }
+# the suite's data dir (layout)
+mc-update = { path = "../mc-update" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
