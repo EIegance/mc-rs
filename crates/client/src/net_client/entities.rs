@@ -2494,6 +2494,29 @@ mod tests {
         assert!(m.flap_progress > 100.0, "the flapping ran: {}", m.flap_progress);
     }
 
+    /// PT22-B1: a chicken walking on a floor (the server sends a relative move every few ticks, the packets carry no `onGround`) is on the
+    /// ground on the client's own physics on every tick, so its wings stay folded (`flap_speed` 0): `EntityChicken.onLivingUpdate` flaps
+    /// them only while `!onGround`.
+    #[test]
+    fn a_chicken_walking_on_a_floor_stays_on_the_ground_and_keeps_its_wings_folded() {
+        for smooth in [false, true] {
+            let mut w = world();
+            w.remote_net_smooth = smooth;
+            floor(&mut w);
+            let mut e = Entities::new();
+            assert!(e.add_mob(5, 93, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
+            for t in 0..200 {
+                if t % 3 == 0 {
+                    e.moved(&mut w, 5, (2, 0, 1), None);
+                }
+                e.tick(&mut w);
+                let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+                assert!(m.base.on_ground, "smooth {smooth}: tick {t} airborne at y {}", m.base.y);
+                assert_eq!(m.flap_speed, 0.0, "smooth {smooth}: tick {t} flapping");
+            }
+        }
+    }
+
     /// `SquidEntity.mobTick` on a client: in water the tentacles move, the body turns with the velocity the server told it.
     #[test]
     fn a_squid_swims_on_the_client() {
