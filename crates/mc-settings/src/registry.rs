@@ -1015,7 +1015,7 @@ pub static SETTINGS: &[Setting] = &[
         .vk()
         .needs("hdr")
         .env(&["MC_GFX_HDR_MAX_NITS"])
-        .hint("How bright the sun and the lights get in HDR; set it to your display's peak brightness. Auto is 1000 nits.")
+        .hint("How bright the sun and the lights get in HDR, best your display's peak brightness (Auto is 1000 nits).")
         .at(U::Graphics, "Shine").cost(C::NoCost),
     // ---- Quality of Life ----
     tog("ctrl_sprint", QualityOfLife, "Ctrl to Sprint", "off", Live)
