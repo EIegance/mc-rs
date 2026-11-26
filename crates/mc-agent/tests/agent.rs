@@ -284,7 +284,7 @@ fn a_stop_is_killed_only_after_the_silence_timeout() {
         wait_status(&c, name, "stopped");
     }
     let lines = |name: &str| -> Vec<String> {
-        let mut sub = c.open("console.subscribe", json!({"server": name, "since_seq": 0})).unwrap();
+        let sub = c.open("console.subscribe", json!({"server": name, "since_seq": 0})).unwrap();
         let mut v = Vec::new();
         let end = Instant::now() + Duration::from_millis(500);
         while Instant::now() < end {
