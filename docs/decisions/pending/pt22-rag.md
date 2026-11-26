@@ -22,4 +22,13 @@ Setting: unchanged (`ragdoll-physics`, Mobs > Ragdolls, default ON). Off = the R
 - **R7 weight / sounds**: gravity 32 -> 34, masses x1.25, angular damping 0.6 -> 0.8, restitution 0.05 -> 0.02. Impact sounds: the step sound of
   the block a part changed speed against (> 0.12 blocks/tick), volume `block volume * (0.1 + 0.35 * speed)` capped at 0.45, pitch x0.8, at most
   one per 4 ticks per body, for players and corpses; heard by the owner as well.
-- **R6 water entry**: see the report (cause and fix).
+- **R6 water entry**: not reproduced. A body dropped 26 blocks into a pool, in the physics alone (`diag`: it falls 1.8 blocks/tick, slows in
+  the water over 9 blocks, then rises) and in a real `Server` with a real pool (`a_body_dropped_into_a_pool_falls_into_the_water`: no standing
+  still above the water, the entity is where the body is) never hangs above the surface. What I changed on the way: a part is in the water by the
+  share of five height samples under the surface (buoyancy and drag scale with it; before, a part switched between in and out at the surface, which
+  is also the water flop of R5), and the surface is the drawn one, a ninth of a block under the cell's top (before, a floating body rode about
+  0.1 above the visible water). The client side (own entity and F5 camera in water) was not looked at: if the freeze is still there it is
+  probably there.
+- **Gravity**: 34 (from 32) is a guess at "a tiny bit more weight". Measured on a feet-first drop (3 heights x 8 seeds, bounce = highest rise of
+  the torso after the first landing): mean 1.29 blocks (max 4.3) at 34, mean 1.68 (max 5.4) at 32: the body bounces a lot either way (the
+  limbs act as a spring); not touched, a candidate for a later pass.
