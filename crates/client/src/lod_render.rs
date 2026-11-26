@@ -139,13 +139,31 @@ pub fn mesh_workers(logical: usize) -> usize {
     if v22() { (logical / 4).clamp(2, 6) } else { 2 }
 }
 
+/// LOD-ATOMIC: the sections of a batch with their meshes (`None` removes the section).
+pub type MeshBatch = Vec<(SectionKey, Option<Arc<SectionMesh>>)>;
+
 /// Where finished meshes go.
 pub trait LodTarget {
     /// Makes the section drawable (replaces an older mesh of the key).
     fn upload(&mut self, key: SectionKey, mesh: Arc<SectionMesh>);
     fn remove(&mut self, key: SectionKey);
+    /// LOD-ATOMIC: several sections at once (`None` removes): the new and changed sections of one node and their re-meshed neighbours, which the target must make
+    /// drawable in one step (no frame with half of them). The default is one by one.
+    fn upload_batch(&mut self, items: MeshBatch) {
+        for (k, m) in items {
+            match m {
+                Some(m) => self.upload(k, m),
+                None => self.remove(k),
+            }
+        }
+    }
     /// Sections whose upload the target had to drop (no room); the view forgets them as resident and asks again with the next plan.
     fn take_failed(&mut self) -> Vec<SectionKey> {
+        Vec::new()
+    }
+    /// LOD-SIDEBUF: sections whose mesh came with a light plane (merged by the plane's light) and found no plane slot; the target kept what it drew of them before. The view
+    /// meshes them again with the light in the merge key and no plane.
+    fn take_no_plane(&mut self) -> Vec<SectionKey> {
         Vec::new()
     }
     /// A plan was applied (the numbers the GPU walk reads).
@@ -237,6 +255,9 @@ struct MeshResult {
 /// Counters for the debug line and the tests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ViewStats {
+    /// LOD-ATOMIC: batches handed to the target (a node's new / changed sections and their re-meshed neighbours); LOD-SIDEBUF: meshes asked again because the renderer had no plane slot.
+    pub batches: u64,
+    pub no_plane: u64,
     pub plans: u64,
     pub mesh_jobs: u64,
     pub uploads: u64,
@@ -400,7 +421,20 @@ pub struct LodView {
     retain_drop_regions: Vec<RegionId>,
     /// Tests: the budget in place of [`retain_limits`].
     retain_override: Option<(usize, usize)>,
+    /// LOD-ATOMIC: the mesh jobs of a node's new / changed sections and their neighbours (see [`LodView::form_group`]); their results are handed over together.
+    groups: FxMap<u64, BatchGroup>,
+    group_of: FxMap<SectionKey, u64>,
+    group_clock: u64,
 }
+
+/// LOD-ATOMIC: sections that are meshed because of one change and must reach the renderer in one step.
+struct BatchGroup {
+    members: Vec<SectionKey>,
+    since: Instant,
+}
+
+/// LOD-ATOMIC: a group's finished meshes wait this long for the others (a mesh queue that long behind: the group is handed over as it is).
+const GROUP_MAX_HOLD: Duration = Duration::from_secs(10);
 
 impl LodView {
     pub fn new(store: StoreHandle) -> LodView {
@@ -461,6 +495,9 @@ impl LodView {
             retain_drop_nodes: FxSet::default(),
             retain_drop_regions: Vec::new(),
             retain_override: None,
+            groups: FxMap::default(),
+            group_of: FxMap::default(),
+            group_clock: 0,
         }
     }
 
@@ -730,6 +767,9 @@ impl LodView {
         self.plans.cancel_queued();
         self.queued.clear();
         self.pending_meshes.clear();
+        self.groups.clear();
+        self.group_of.clear();
+        clear_no_plane();
         self.mesh_seq.clear();
         self.evicted_nodes.clear();
         self.plan_leaves.clear();
@@ -867,25 +907,37 @@ impl LodView {
         if !self.retained.is_empty() {
             self.drop_retained_changed(changed, p.dim, target);
         }
-        // 1. changed sections: a resident one is meshed again (and its resident neighbours, whose boundary faces may differ); new ones wait for a plan
+        // 1. changed sections: a resident one is meshed again (and its resident neighbours, whose boundary faces may differ); LOD-ATOMIC: a new section of a wanted node
+        // is meshed at once too (before it waited for the next plan, and its neighbours, meshed against it, drew a hole where it was), and what one node's changes make is
+        // handed to the renderer together
+        set_plane_zone(p.cover, cam);
+        let mut by_node: FxMap<Node, Vec<SectionKey>> = FxMap::default();
         for &k in changed {
             if k.dim() != p.dim {
                 continue;
             }
             self.dirty = true;
             let faces = self.reach.get(&k).copied().unwrap_or(mc_lod::mesh::ALL_FACES);
-            if self.layers.contains(k) {
+            let node = Node::of_key(k);
+            let members = if self.layers.contains(k) {
                 self.stale.insert(k);
-                self.touched.insert(Node::of_key(k));
-                self.request_with_neighbors(k, cam, true, faces);
+                self.touched.insert(node);
+                self.request_with_neighbors(k, cam, true, faces)
             } else {
                 // (a new section: its resident neighbours drew their boundary walls against "open"; they are meshed again with it present; a job of it that
                 // started before this change is repeated when it is done)
                 if self.queued.contains(&k) {
                     self.redo.insert(k);
                 }
-                self.request_with_neighbors(k, cam, false, faces);
-            }
+                let wanted = self.wanted_set.contains(&node);
+                self.request_with_neighbors(k, cam, wanted, faces)
+            };
+            by_node.entry(node).or_default().extend(members);
+        }
+        for (_, mut members) in by_node {
+            members.sort_by_key(|k| k.raw());
+            members.dedup();
+            self.form_group(members);
         }
         self.reach.clear();
         // 2. a plan when the camera moved, the numbers changed, or new data may be there
@@ -959,53 +1011,57 @@ impl LodView {
                 self.pending_meshes.keys().map(|&k| std::cmp::Reverse((self.prio_of(k, cam), k.raw()))).collect();
             while taken < max_uploads && bytes < max_bytes && (taken == 0 || !v22() || spent.elapsed() < UPLOAD_TIME) {
                 let Some(std::cmp::Reverse((_, raw))) = order.pop() else { break };
-                let Some(r) = self.pending_meshes.remove(&SectionKey::from_raw(raw)) else { continue };
-                self.queued.remove(&r.key);
-                let relevant = self.wanted_set.contains(&Node::of_key(r.key)) || self.layers.contains(r.key);
-                // (the data changed while this job ran: it is meshed again; this result is still used, it is the best picture until the new one is there)
-                if self.redo.remove(&r.key) && relevant {
-                    self.request(r.key, cam);
-                }
-                if !relevant {
+                let key = SectionKey::from_raw(raw);
+                if !self.pending_meshes.contains_key(&key) {
                     continue;
                 }
-                match r.mesh {
-                    Some(m) => {
-                        self.stale.remove(&r.key);
-                        if self.layers.contains(r.key) && self.versions.get(&r.key) == Some(&r.version) {
-                            self.touched.insert(Node::of_key(r.key));
-                            continue; // (the same content: nothing to send, and nothing spent of the byte budget: M7)
+                if let Some(gid) = self.group_of.get(&key).copied() {
+                    if self.groups.contains_key(&gid) {
+                        // (LOD-ATOMIC: a mesh of a group waits for the others; when all are in, the whole group goes in one batch, whatever the budget)
+                        if self.group_waits(gid, key) {
+                            continue;
                         }
-                        bytes += m.quads() * 8;
-                        self.versions.insert(r.key, r.version);
-                        self.sizes.insert(r.key, m.quads() as u32);
-                        taken += 1; // (only real hand-overs spend the budget, not stale or repeated results)
-                        if m.is_empty() {
-                            target.remove(r.key);
-                        } else {
-                            target.upload(r.key, Arc::new(m));
-                            self.stats.uploads += 1;
+                        let members: Vec<SectionKey> = self.groups[&gid].members.iter().copied().filter(|m| self.group_of.get(m) == Some(&gid) && self.pending_meshes.contains_key(m)).collect();
+                        let mut batch = Some(Vec::new());
+                        for m in members {
+                            self.group_of.remove(&m);
+                            let Some(r) = self.pending_meshes.remove(&m) else { continue };
+                            let (t, b) = self.hand_over(r, cam, target, &mut batch);
+                            taken += t;
+                            bytes += b;
                         }
-                        self.layers.add(r.key);
+                        self.groups.remove(&gid);
+                        if let Some(b) = batch.filter(|b| !b.is_empty()) {
+                            self.stats.batches += 1;
+                            target.upload_batch(b);
+                        }
+                        continue;
                     }
-                    None => {
-                        if self.layers.contains(r.key) {
-                            taken += 1;
-                            self.stats.mesh_gone += 1;
-                            target.remove(r.key);
-                            self.layers.remove(r.key);
-                            self.versions.remove(&r.key);
-                            self.sizes.remove(&r.key);
-                            self.ready_strict.insert(Node::of_key(r.key));
-                        }
-                    }
+                    self.group_of.remove(&key);
                 }
-                self.touched.insert(Node::of_key(r.key));
+                let Some(r) = self.pending_meshes.remove(&key) else { continue };
+                let (t, b) = self.hand_over(r, cam, target, &mut None);
+                taken += t;
+                bytes += b;
             }
         }
+        if !self.group_of.is_empty() {
+            let groups = &mut self.groups;
+            groups.retain(|_, g| g.since.elapsed() < 3 * GROUP_MAX_HOLD);
+            let groups = &self.groups;
+            self.group_of.retain(|_, g| groups.contains_key(g));
+        }
         // (M9: more than two updates' worth waiting: the workers take no new job until the hand-over has caught up; a running job still delivers)
-        let waiting_bytes: usize = self.pending_meshes.values().map(|r| r.mesh.as_ref().map_or(0, |m| m.quads() * 8)).sum();
-        let hold = self.pending_meshes.len() > 2 * max_uploads || waiting_bytes > 2 * max_bytes;
+        // (LOD-ATOMIC: the results held for their group do not count: the jobs they wait for must not be paused by them)
+        let (mut waiting, mut waiting_bytes) = (0usize, 0usize);
+        for (k, r) in &self.pending_meshes {
+            if self.group_of.get(k).is_some_and(|g| self.group_waits(*g, *k)) {
+                continue;
+            }
+            waiting += 1;
+            waiting_bytes += r.mesh.as_ref().map_or(0, |m| m.quads() * 8);
+        }
+        let hold = waiting > 2 * max_uploads || waiting_bytes > 2 * max_bytes;
         if hold != self.meshes_paused {
             self.meshes_paused = hold;
             self.meshes.set_paused(hold);
@@ -1016,6 +1072,15 @@ impl LodView {
             // (V2-3: the renderer is full: what is only held goes first, so the plan's own sections find room at the next ask)
             self.stats.retain_dropped += self.retained.len() as u64;
             self.drop_retained_where(target, |_| true);
+        }
+        // (LOD-SIDEBUF: a mesh merged by the plane's light found no plane slot: meshed again with the light in the key and no plane; what the renderer drew of it stays)
+        for k in target.take_no_plane() {
+            note_no_plane(k);
+            self.stats.no_plane += 1;
+            self.versions.remove(&k);
+            if self.layers.contains(k) || self.wanted_set.contains(&Node::of_key(k)) {
+                self.request_changed(k, cam);
+            }
         }
         for k in failed {
             if self.layers.contains(k) {
@@ -1038,10 +1103,12 @@ impl LodView {
         }
     }
 
-    /// `faces`: the neighbours (bit per face, the order of `NEIGHBORS`) the change can reach; the others keep their meshes.
-    fn request_with_neighbors(&mut self, k: SectionKey, cam: (f64, f64), itself: bool, faces: u8) {
+    /// `faces`: the neighbours (bit per face, the order of `NEIGHBORS`) the change can reach; the others keep their meshes. Returns the sections asked for.
+    fn request_with_neighbors(&mut self, k: SectionKey, cam: (f64, f64), itself: bool, faces: u8) -> Vec<SectionKey> {
+        let mut asked = Vec::new();
         if itself {
             self.request_changed(k, cam);
+            asked.push(k);
         }
         for (i, d) in NEIGHBORS.into_iter().enumerate() {
             if faces >> i & 1 == 0 {
@@ -1056,8 +1123,87 @@ impl LodView {
                 self.stale.insert(n);
                 self.touched.insert(Node::of_key(n));
                 self.request_changed(n, cam);
+                asked.push(n);
             }
         }
+        asked
+    }
+
+    /// LOD-ATOMIC: the sections `members` are meshed because of one change; their finished meshes are handed to the target in one [`LodTarget::upload_batch`] once all
+    /// are done (or [`GROUP_MAX_HOLD`] passed). What is drawn of them stays until then (the old entry is only replaced by the batch).
+    fn form_group(&mut self, members: Vec<SectionKey>) {
+        if members.len() < 2 {
+            return;
+        }
+        self.group_clock += 1;
+        let id = self.group_clock;
+        for m in &members {
+            self.group_of.insert(*m, id);
+        }
+        self.groups.insert(id, BatchGroup { members, since: Instant::now() });
+    }
+
+    /// Whether the finished mesh of `key` waits for another member of its group whose job has not finished.
+    fn group_waits(&self, gid: u64, key: SectionKey) -> bool {
+        let Some(g) = self.groups.get(&gid) else { return false };
+        g.since.elapsed() < GROUP_MAX_HOLD
+            && g.members.iter().any(|m| *m != key && self.group_of.get(m) == Some(&gid) && self.queued.contains(m) && !self.pending_meshes.contains_key(m))
+    }
+
+    /// Hands one finished mesh to the target (or into `batch`); returns (hand-overs, bytes) spent of the update's budget.
+    fn hand_over(&mut self, r: MeshResult, cam: (f64, f64), target: &mut dyn LodTarget, batch: &mut Option<MeshBatch>) -> (usize, usize) {
+        self.queued.remove(&r.key);
+        let relevant = self.wanted_set.contains(&Node::of_key(r.key)) || self.layers.contains(r.key);
+        // (the data changed while this job ran: it is meshed again; this result is still used, it is the best picture until the new one is there)
+        if self.redo.remove(&r.key) && relevant {
+            self.request(r.key, cam);
+        }
+        if !relevant {
+            return (0, 0);
+        }
+        let (mut taken, mut bytes) = (0, 0);
+        match r.mesh {
+            Some(m) => {
+                self.stale.remove(&r.key);
+                if self.layers.contains(r.key) && self.versions.get(&r.key) == Some(&r.version) {
+                    self.touched.insert(Node::of_key(r.key));
+                    return (0, 0); // (the same content: nothing to send, and nothing spent of the byte budget: M7)
+                }
+                bytes += m.quads() * 8;
+                self.versions.insert(r.key, r.version);
+                self.sizes.insert(r.key, m.quads() as u32);
+                taken += 1; // (only real hand-overs spend the budget, not stale or repeated results)
+                if m.is_empty() {
+                    match batch {
+                        Some(b) => b.push((r.key, None)),
+                        None => target.remove(r.key),
+                    }
+                } else {
+                    match batch {
+                        Some(b) => b.push((r.key, Some(Arc::new(m)))),
+                        None => target.upload(r.key, Arc::new(m)),
+                    }
+                    self.stats.uploads += 1;
+                }
+                self.layers.add(r.key);
+            }
+            None => {
+                if self.layers.contains(r.key) {
+                    taken += 1;
+                    self.stats.mesh_gone += 1;
+                    match batch {
+                        Some(b) => b.push((r.key, None)),
+                        None => target.remove(r.key),
+                    }
+                    self.layers.remove(r.key);
+                    self.versions.remove(&r.key);
+                    self.sizes.remove(&r.key);
+                    self.ready_strict.insert(Node::of_key(r.key));
+                }
+            }
+        }
+        self.touched.insert(Node::of_key(r.key));
+        (taken, bytes)
     }
 
     fn apply_plan(&mut self, r: PlanResult, cam: (f64, f64), target: &mut dyn LodTarget) {
@@ -1432,7 +1578,78 @@ pub fn set_plane_merge(on: bool) -> bool {
     PLANE_MERGE.swap(on, std::sync::atomic::Ordering::Relaxed) != on
 }
 
+/// LOD-SIDEBUF: how far beyond the real chunks' rectangle (blocks) the level-0 sections get a light plane (11k words each in the renderer's side buffer): the stretch of
+/// "nearby chunks" where the smooth light of the real chunks is seen next to the LOD. Beyond it (and for every other level) the faces keep the baked light of their quad.
+pub const PLANE_REACH: i64 = 128;
+
+/// The rectangle (blocks `x0, z0, x1, z1`, end exclusive) in which level-0 sections get a plane: the cover grown by [`PLANE_REACH`] (set by `LodView::update`).
+static PLANE_ZONE: Mutex<Option<[i64; 4]>> = Mutex::new(None);
+
+/// LOD-SIDEBUF: sets [`PLANE_ZONE`]; without a cover (no real chunks yet) the square around the camera.
+pub fn set_plane_zone(cover: Option<(i64, i64, i64, i64)>, cam: (f64, f64)) {
+    let z = zone_of(cover, cam);
+    if let Ok(mut g) = PLANE_ZONE.lock() {
+        if *g != Some(z) {
+            *g = Some(z);
+        }
+    }
+}
+
+fn zone_of(cover: Option<(i64, i64, i64, i64)>, cam: (f64, f64)) -> [i64; 4] {
+    match cover {
+        Some((x0, z0, x1, z1)) => [x0 - PLANE_REACH, z0 - PLANE_REACH, x1 + PLANE_REACH, z1 + PLANE_REACH],
+        None => [cam.0 as i64 - 160, cam.1 as i64 - 160, cam.0 as i64 + 160, cam.1 as i64 + 160],
+    }
+}
+
+/// Whether the level-0 section `key` touches the zone `z`.
+fn zone_has(z: [i64; 4], key: SectionKey) -> bool {
+    let o = key.origin();
+    let size = key.block_size();
+    key.level() == 0 && o[0] < z[2] && o[0] + size > z[0] && o[2] < z[3] && o[2] + size > z[1]
+}
+
+/// LOD-SIDEBUF: sections the renderer had no plane slot for: they are meshed with the light in the merge key and no plane, for good.
+static NO_PLANE: Mutex<Option<FxSet<SectionKey>>> = Mutex::new(None);
+
+fn note_no_plane(k: SectionKey) {
+    if let Ok(mut g) = NO_PLANE.lock() {
+        let set = g.get_or_insert_with(FxSet::default);
+        if set.len() > 16384 {
+            set.clear();
+        }
+        set.insert(k);
+    }
+}
+
+#[cfg(test)]
+fn clear_no_plane() {
+    if let Ok(mut g) = NO_PLANE.lock() {
+        *g = None;
+    }
+}
+
+/// Whether the mesh of `key` gets a light plane (and with it the plane's merge key): a level-0 section in the zone near the real chunks that the renderer did not refuse.
+fn plane_wanted(key: SectionKey) -> bool {
+    if key.level() != 0 {
+        return false;
+    }
+    if NO_PLANE.lock().is_ok_and(|g| g.as_ref().is_some_and(|s| s.contains(&key))) {
+        return false;
+    }
+    match PLANE_ZONE.lock().ok().and_then(|g| *g) {
+        Some(z) => zone_has(z, key),
+        None => true,
+    }
+}
+
 fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshResult {
+    mesh_job_with(store, cache, key, plane_wanted(key))
+}
+
+/// [`mesh_job`] with the plane decision made by the caller (`plane`: the section gets a light plane and, with Smooth Lighting on, the plane's merge key; false: no plane,
+/// the light of every face is part of the merge key, so a quad carries the light of every face it covers).
+fn mesh_job_with(store: &StoreHandle, cache: &SectionCache, key: SectionKey, plane: bool) -> MeshResult {
     let t0 = Instant::now();
     let thread = std::thread::current().name().unwrap_or("?").to_string();
     let Some(section) = cache.get(store, key) else {
@@ -1455,7 +1672,7 @@ fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshR
     // renderer reads the same variable)
     static MORPH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     // (V2-5b: the plane's merge key only while Smooth Lighting is on: the shader lights from the plane then; off, it takes the quad's baked light per face, as before)
-    let plane_merge = key.level() <= SMOOTH_LIGHT_MAX_LEVEL && PLANE_MERGE.load(std::sync::atomic::Ordering::Relaxed) && !crate::cp3_switch::off("lightplane") && !crate::cp3_switch::off("planemerge");
+    let plane_merge = plane && key.level() <= SMOOTH_LIGHT_MAX_LEVEL && PLANE_MERGE.load(std::sync::atomic::Ordering::Relaxed) && !crate::cp3_switch::off("lightplane") && !crate::cp3_switch::off("planemerge");
     let mut mesh = if *MORPH.get_or_init(|| std::env::var("MC_LOD_MORPH").is_ok_and(|v| v == "1")) && morphs_toward_mip(key.level(), section.source) {
         mesh_section_morph(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face))
     } else if !plane_merge {
@@ -1469,7 +1686,7 @@ fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshR
         mesh.occupancy = occupancy(&section, &nb, mc_core::lod_vox::class_table());
     }
     // (V2-5: the light plane of the smoothed levels, for the renderer's per-vertex smooth light; the section must draw solid faces; `MC_CP3_OFF=lightplane` is the A/B switch)
-    if key.level() <= SMOOTH_LIGHT_MAX_LEVEL && !mesh.solid.is_empty() && !crate::cp3_switch::off("lightplane") {
+    if plane && key.level() <= SMOOTH_LIGHT_MAX_LEVEL && !mesh.solid.is_empty() && !crate::cp3_switch::off("lightplane") {
         mesh.light = light_plane(&section, &nb, mc_core::lod_vox::class_table());
     }
     // (the mesh depends on the neighbours' faces too: its version is the section's and the six neighbours' together, 0 for an absent one)
@@ -1536,9 +1753,24 @@ mod tests {
         /// Every node the target was told is not ready any more.
         unready: Vec<Node>,
         plans: Vec<PlanInfo>,
+        /// The batches the view handed over (LOD-ATOMIC) and the keys the renderer is to refuse for want of a plane slot (LOD-SIDEBUF).
+        batches: Vec<Vec<SectionKey>>,
+        to_no_plane: Vec<SectionKey>,
     }
 
     impl LodTarget for Rec {
+        fn upload_batch(&mut self, items: MeshBatch) {
+            self.batches.push(items.iter().map(|(k, _)| *k).collect());
+            for (k, m) in items {
+                match m {
+                    Some(m) => self.upload(k, m),
+                    None => self.remove(k),
+                }
+            }
+        }
+        fn take_no_plane(&mut self) -> Vec<SectionKey> {
+            std::mem::take(&mut self.to_no_plane)
+        }
         fn upload(&mut self, key: SectionKey, _mesh: Arc<SectionMesh>) {
             self.uploads.push(key);
             self.live.insert(key);
@@ -2492,6 +2724,151 @@ mod tests {
         assert!(before >= 1 && !view.is_resident(b));
         ing.store().put(&ground(b, 8)).unwrap();
         drive(&mut view, &mut rec, (0.0, 0.0), &p, &[b], |_, r| r.uploads.iter().filter(|u| **u == a).count() > before);
+    }
+
+    /// LOD-ATOMIC (was the diagnosis test `diag_a_new_section_above_leaves_a_ready_column_without_its_top`, mechanism C): a section that appears ABOVE a resident one.
+    /// The one below is meshed again with its top culled against the new data, so the new section must be meshed at once (not at the next plan) and both must reach the
+    /// target in ONE batch: no step at which the column is ready, the lower section is culled and the new one is not drawn (a see-through hole into the ground).
+    #[test]
+    fn a_new_section_above_a_ready_column_is_meshed_at_once_and_uploads_with_the_one_below() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, -2, 2, -2, 2, 32);
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(300.0, None);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], settled);
+        let (a, up) = (SectionKey::new(0, 0, 0, 0, 0), SectionKey::new(0, 0, 0, 1, 0));
+        let node = Node::of_key(a);
+        assert!(rec.ready.contains(&node) && !view.is_resident(up));
+        let before = rec.uploads.iter().filter(|u| **u == a).count();
+        let batches = rec.batches.len();
+        ing.store().put(&ground(up, 4)).unwrap();
+        // (the first update after the change: both are asked for at once; before, `up` waited for a plan)
+        view.update(Instant::now(), (0.0, 0.0), &p, &[up], &mut rec);
+        assert!(view.queued.contains(&a) || view.pending_meshes.contains_key(&a), "the section below is meshed again at once");
+        assert!(view.queued.contains(&up) || view.pending_meshes.contains_key(&up), "the new section is meshed at once, not at the next plan");
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |_, r| r.uploads.iter().filter(|u| **u == a).count() > before);
+        assert!(view.is_resident(up), "when the lower section is re-uploaded, the new one is there too");
+        assert!(rec.ready.contains(&node), "the node stayed ready");
+        let batch = rec.batches[batches..].iter().find(|b| b.contains(&a)).expect("the re-meshed section went in a batch");
+        assert!(batch.contains(&up), "in the same batch as the new section: {batch:?}");
+        // the lower mesh has no top faces (they are culled against the new data): that is why the two must arrive together
+        let table = mc_core::lod_vox::class_table();
+        let (sa, su) = (ground(a, 32), ground(up, 4));
+        let mut sides: [Option<&Section>; 6] = [None; 6];
+        sides[mc_lod::mesh::FACE_UP as usize] = Some(&su);
+        let m = mc_lod::mesh::mesh_section(&sa, &Neighbors { sides }, table, &|_, _| false);
+        assert_eq!(m.solid.iter().filter(|&&q| mc_lod::mesh::unpack_quad(q).5 == mc_lod::mesh::FACE_UP).count(), 0, "a's top is culled against the new section");
+    }
+
+    /// LOD-ATOMIC: a group's finished mesh waits for the members whose job is still out, and a group never waits forever.
+    #[test]
+    fn the_finished_meshes_of_a_group_wait_for_each_other_and_a_lone_result_goes_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        let mut view = LodView::new(ing.store_handle());
+        let (a, b) = (SectionKey::new(0, 0, 0, 0, 0), SectionKey::new(0, 0, 0, 1, 0));
+        view.form_group(vec![a]);
+        assert!(view.groups.is_empty(), "one section is no group");
+        view.form_group(vec![a, b]);
+        let gid = view.group_of[&a];
+        assert_eq!(view.group_of[&b], gid);
+        // b's job is out, a's result is in: a waits
+        view.queued.insert(a);
+        view.queued.insert(b);
+        view.pending_meshes.insert(a, MeshResult { key: a, version: 1, mesh: None, thread: String::new(), ns: 0, seq: 0 });
+        assert!(view.group_waits(gid, a), "b has not finished");
+        assert!(!view.group_waits(gid, b), "a has: nothing for b to wait for");
+        view.queued.remove(&b);
+        assert!(!view.group_waits(gid, a), "b is no longer asked for (dropped or done)");
+        view.queued.insert(b);
+        view.groups.get_mut(&gid).unwrap().since = Instant::now() - GROUP_MAX_HOLD - Duration::from_millis(1);
+        assert!(!view.group_waits(gid, a), "after the hold time the group goes as it is");
+        // a member that was put in a newer group does not hold the old one
+        view.groups.get_mut(&gid).unwrap().since = Instant::now();
+        view.form_group(vec![b, SectionKey::new(0, 0, 0, 2, 0)]);
+        assert!(!view.group_waits(gid, a), "b belongs to another group now");
+    }
+
+    /// LOD-SIDEBUF: a section without a plane slot is meshed WITH its light in the merge key (and has no plane); a section with the plane merges the faces the plane
+    /// lights whatever their baked light (fewer quads). Before, the plane's key was used with no plane in the renderer for the sections that did not fit its buffer:
+    /// merged quads then carried the light of one face for all (the "nearby chunks with bad lighting").
+    #[test]
+    fn a_section_without_a_plane_slot_gets_its_light_in_the_merge_key() {
+        set_plane_merge(true);
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        let key = SectionKey::new(0, 0, 3, 0, 3);
+        let table = mc_core::lod_vox::class_table();
+        let mut v = vec![0u32; mc_lod::SECTION_VOLUME];
+        for y in 0..8 {
+            for z in 0..32 {
+                for x in 0..32 {
+                    v[voxel::index(x, y, z)] = voxel::pack(STONE << 4, 1, 0xF0);
+                }
+            }
+        }
+        // (a sky light that falls off along x over the ground: every top face has a light of its own)
+        for y in 8..32 {
+            for z in 0..32 {
+                for x in 0..32 {
+                    v[voxel::index(x, y, z)] = voxel::pack(0, 0, 0xF0 | (x % 16) as u8);
+                }
+            }
+        }
+        ing.store().put(&Section::from_voxels(key, Source::Real, 1, v, table)).unwrap();
+        let h = ing.store_handle();
+        let with = mesh_job_with(&h, &SectionCache::default(), key, true).mesh.expect("a mesh");
+        let without = mesh_job_with(&h, &SectionCache::default(), key, false).mesh.expect("a mesh");
+        assert!(with.light.is_some(), "the plane comes with the plane's key");
+        assert!(without.light.is_none(), "no plane without a slot for it");
+        let tops = |m: &SectionMesh| -> Vec<u8> { m.solid.iter().map(|&q| mc_lod::mesh::unpack_quad(q)).filter(|q| q.5 == mc_lod::mesh::FACE_UP).map(|q| q.7).collect() };
+        let (a, b) = (tops(&with), tops(&without));
+        assert!(a.len() < b.len(), "the plane merges the top faces across the light gradient ({} quads against {})", a.len(), b.len());
+        let mut lights = b.clone();
+        lights.sort_unstable();
+        lights.dedup();
+        assert!(lights.len() >= 16, "without the plane every light of the gradient has quads of its own: {lights:?}");
+        // a level above the smoothed ones, or a section outside the zone, is meshed as the second kind whatever the caller says
+        assert!(mesh_job_with(&h, &SectionCache::default(), key, true).version != mesh_job_with(&h, &SectionCache::default(), key, false).version, "the key is part of the mesh's version");
+    }
+
+    /// LOD-SIDEBUF: which sections ask for a plane: level 0 within `PLANE_REACH` of the real chunks' rectangle, nothing else.
+    #[test]
+    fn only_level_zero_sections_near_the_real_chunks_ask_for_a_plane() {
+        let z = zone_of(Some((0, 0, 384, 384)), (0.0, 0.0));
+        assert_eq!(z, [-PLANE_REACH, -PLANE_REACH, 384 + PLANE_REACH, 384 + PLANE_REACH]);
+        assert!(zone_has(z, SectionKey::new(0, 0, 5, 0, 5)), "under the real chunks");
+        assert!(zone_has(z, SectionKey::new(0, 0, 15, 0, 3)), "x 480..512: within 128 blocks of the edge");
+        assert!(!zone_has(z, SectionKey::new(0, 0, 17, 0, 3)), "x 544: beyond");
+        assert!(!zone_has(z, SectionKey::new(0, 0, -5, 0, 0)), "-160..-128 ends where the zone begins");
+        assert!(zone_has(z, SectionKey::new(0, 0, -4, 0, 0)), "-128..-96 is inside it");
+        assert!(!zone_has(z, SectionKey::new(0, 1, 5, 0, 5)), "level 1 keeps the baked light");
+        let none = zone_of(None, (1000.0, -50.0));
+        assert!(zone_has(none, SectionKey::new(0, 0, 31, 0, -2)) && !zone_has(none, SectionKey::new(0, 0, 0, 0, 0)));
+    }
+
+    /// LOD-SIDEBUF: the renderer refused a section for want of a plane slot: it is meshed again without a plane (what the renderer drew of it stays), now and later.
+    #[test]
+    fn a_plane_refusal_meshes_the_section_again_without_the_plane_and_keeps_it_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, -2, 2, -2, 2, 8);
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(300.0, None);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], settled);
+        let k = SectionKey::new(0, 0, 0, 0, 0);
+        let uploads = rec.uploads.iter().filter(|u| **u == k).count();
+        rec.to_no_plane.push(k);
+        view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
+        assert!(view.is_resident(k), "the section is not dropped: the renderer keeps what it had");
+        assert!(rec.ready.contains(&Node::of_key(k)), "the node stays ready");
+        assert!(!plane_wanted(k), "from now on it is meshed without a plane");
+        assert_eq!(view.stats().no_plane, 1);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], |_, r| r.uploads.iter().filter(|u| **u == k).count() > uploads);
+        clear_no_plane();
     }
 
     #[test]

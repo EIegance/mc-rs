@@ -76,8 +76,22 @@ mod real {
                 l.upload_with_side(key.raw(), key.origin(), key.level(), &mesh.solid, &mesh.water, mesh.occupancy.as_deref(), mesh.light.as_deref());
             });
         }
+        /// LOD-ATOMIC: one closure, one lock in the renderer: the sections of a batch (new, changed, re-meshed neighbours) become drawable in the same frame.
+        fn upload_batch(&mut self, items: crate::lod_render::MeshBatch) {
+            for (key, mesh) in &items {
+                self.surface(*key, mesh.as_ref().and_then(|m| m.surface.clone()));
+            }
+            let l = self.0.clone();
+            in_stream(move || {
+                let list: Vec<lod::BatchItem<'_>> = items.iter().map(|(k, m)| lod::BatchItem { key: k.raw(), origin: k.origin(), level: k.level(), mesh: m.as_deref().filter(|m| !m.is_empty()) }).collect();
+                l.upload_batch(&list);
+            });
+        }
         fn take_failed(&mut self) -> Vec<SectionKey> {
             self.0.take_failed_uploads().into_iter().map(SectionKey::from_raw).collect()
+        }
+        fn take_no_plane(&mut self) -> Vec<SectionKey> {
+            self.0.take_no_plane_uploads().into_iter().map(SectionKey::from_raw).collect()
         }
         fn remove(&mut self, key: SectionKey) {
             self.surface(key, None);
