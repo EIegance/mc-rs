@@ -1757,6 +1757,17 @@ fn mesh_job_with(store: &StoreHandle, cache: &SectionCache, key: SectionKey, pla
     if plane && key.level() <= SMOOTH_LIGHT_MAX_LEVEL && !mesh.solid.is_empty() && !crate::cp3_switch::off("lightplane") {
         mesh.light = light_plane(&section, &nb, mc_core::lod_vox::class_table());
     }
+    // (LOD-SNOWGRASS diagnostics, `MC_LOD_LOG`: the card quads and the plant marks of the sections of levels 0 to 2, counted per level)
+    if key.level() <= 2 && std::env::var_os("MC_LOD_LOG").is_some() {
+        static SEEN: [std::sync::atomic::AtomicU32; 3] = [std::sync::atomic::AtomicU32::new(0), std::sync::atomic::AtomicU32::new(0), std::sync::atomic::AtomicU32::new(0)];
+        let n = SEEN[key.level() as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if n % 50 == 0 {
+            let cards = mesh.solid.iter().filter(|q| (q[0] >> 25) & 7 >= 6).count();
+            let t = mc_core::lod_vox::class_table();
+            let marks = (0..mc_lod::SECTION_VOLUME).filter(|&i| mc_lod::mip::plant_mark(section.get_index(i), t) != 0).count();
+            eprintln!("[lod-cards] level {} sections meshed {} source {:?}: this one has {} card quads, {} plant marks, {} quads", key.level(), n, section.source, cards, marks, mesh.solid.len());
+        }
+    }
     // (the mesh depends on the neighbours' faces too: its version is the section's and the six neighbours' together, 0 for an absent one)
     let mut version = section.version();
     for o in &owned {
