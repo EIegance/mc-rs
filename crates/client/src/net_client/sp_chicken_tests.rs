@@ -102,8 +102,8 @@ fn watch(sp: &mut Sp, ticks: usize) -> (usize, usize, Vec<String>) {
                     ground += 1;
                 } else {
                     air += 1;
-                    if sample.len() < 6 {
-                        sample.push(format!("t{n} chicken {id} y={:.5} vy={:.4} floor {py}", m.base.y, m.base.velocity_y));
+                    if sample.len() < 4 {
+                        sample.push(format!("t{n} chicken {id} y={:?} minY={:?} v=({:?}, {:?}, {:?}) floor {py}", m.base.y, m.base.shape.min_y, m.base.velocity_x, m.base.velocity_y, m.base.velocity_z));
                     }
                 }
             }
