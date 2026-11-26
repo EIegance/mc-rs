@@ -114,6 +114,113 @@ class SignTests(unittest.TestCase):
             self.assertEqual(pf.check_zip(out), [], "the friend zip stays clean with the bundle in it")
 
 
+class LinuxBundleTests(unittest.TestCase):
+    """RM-4: the signed Linux server build (.mcl) and the agent's one install file."""
+
+    def files(self, d, with_agent=True):
+        (d / "mc_serve").write_bytes(b"\x7fELF serve")
+        out = {"mc_serve": d / "mc_serve"}
+        if with_agent:
+            (d / "mc-agent").write_bytes(b"\x7fELF agent bytes")
+            out["mc-agent"] = d / "mc-agent"
+        return out
+
+    def test_a_linux_bundle_verifies_only_as_linux_and_holds_only_our_two_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            seed = bytes(range(32))
+            files = self.files(d)
+            mcl = u.build_bundle(d / "s.mcl", files, "0.7.0", "abcd1234", 3, seed, u.PLATFORM_LINUX)
+            m, why = u.verify_bundle(mcl, u.public_key(seed), u.PLATFORM_LINUX)
+            self.assertIsNone(why)
+            self.assertEqual((m["platform"], sorted(e["name"] for e in m["files"])), ("linux-x86_64", ["mc-agent", "mc_serve"]))
+            m, why = u.verify_bundle(mcl, u.public_key(seed))
+            self.assertIsNone(m)
+            self.assertIn("linux-x86_64", why, "the Windows reader refuses a linux bundle")
+            # a Windows bundle has no platform field and is no linux bundle
+            (d / "mc-client.exe").write_bytes(b"MZ")
+            mcu = u.build_bundle(d / "u.mcu", {"mc-client.exe": d / "mc-client.exe"}, "0.7.0", "abcd1234", 3, seed)
+            with zipfile.ZipFile(mcu) as z:
+                self.assertNotIn("platform", z.read("manifest.json").decode())
+            self.assertIsNone(u.verify_bundle(mcu, u.public_key(seed), u.PLATFORM_LINUX)[0])
+            for name in ("mc-client.exe", "client.jar", "sh", "mc_serve.exe", "../mc_serve"):
+                with self.assertRaises(SystemExit, msg=name):
+                    u.build_bundle(d / "bad.mcl", {name: d / "mc_serve"}, "0", "0", 1, seed, u.PLATFORM_LINUX)
+            with self.assertRaises(SystemExit):
+                u.build_bundle(d / "bad.mcu", {"mc_serve": d / "mc_serve"}, "0", "0", 1, seed)
+
+    def test_the_one_file_is_the_agent_then_the_bundle_then_the_trailer(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            seed = bytes(range(32))
+            files = self.files(d)
+            mcl = u.build_bundle(d / "s.mcl", files, "0.7.0", "abcd1234", 3, seed, u.PLATFORM_LINUX)
+            one = u.write_agent_file(d / "mc-agent-0.7.0", files["mc-agent"], mcl)
+            data = one.read_bytes()
+            agent = files["mc-agent"].read_bytes()
+            self.assertTrue(data.startswith(agent))
+            self.assertEqual(data[-8:], b"MCRSAGT1")
+            self.assertEqual(int.from_bytes(data[-16:-8], "little"), len(agent))
+            self.assertEqual(u.read_agent_file(one), mcl.read_bytes())
+            self.assertIsNone(u.read_agent_file(files["mc-agent"]), "a plain binary carries no bundle")
+            # the appended bundle is a real zip the verifier reads
+            inner = d / "inner.mcl"
+            inner.write_bytes(u.read_agent_file(one))
+            self.assertIsNone(u.verify_bundle(inner, u.public_key(seed), u.PLATFORM_LINUX)[1])
+
+    def test_package_linux_skips_loudly_without_a_key_and_writes_both_files_with_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            files = self.files(d)
+            key = d / "k" / "update-signing.key"
+            pubfile = d / "pub.txt"
+            quiet = io.StringIO()
+            with contextlib.redirect_stderr(quiet):
+                mcl, one, problem = u.package_linux(d / "dist", "0.7.0", "abcd1234", files, label="test", key_file=key, pubkey_file=pubfile)
+            self.assertEqual((mcl, one), (None, None))
+            self.assertIn("NO LINUX BUNDLE", problem)
+            self.assertIn("NO LINUX BUNDLE", quiet.getvalue())
+            self.assertFalse((d / "dist").exists())
+            pub = u.keygen(key)
+            pubfile.write_text(pub.hex() + "\n", encoding="ascii")
+            mcl, one, problem = u.package_linux(d / "dist", "0.7.0", "abcd1234", files, label="test", key_file=key, pubkey_file=pubfile)
+            self.assertIsNone(problem)
+            self.assertEqual((mcl.name, one.name), ("server-linux-0.7.0-abcd1234.mcl", "mc-agent-0.7.0"))
+            self.assertIsNone(u.verify_bundle(mcl, pub, u.PLATFORM_LINUX)[1])
+            self.assertEqual(u.read_agent_file(one), mcl.read_bytes())
+            # no agent binary yet (RM-2 not built): the server build alone, no one-file
+            mcl, one, problem = u.package_linux(d / "dist2", "0.7.0", "abcd1234", self.files(d, with_agent=False), label="test", key_file=key, pubkey_file=pubfile)
+            self.assertIsNone(one)
+            self.assertEqual([e["name"] for e in u.verify_bundle(mcl, pub, u.PLATFORM_LINUX)[0]["files"]], ["mc_serve"])
+            self.assertEqual(list((d / "dist2").iterdir()), [mcl])
+            # a committed public key that is not this key's: written, but the packager must fail
+            pubfile.write_text("00" * 32 + "\n", encoding="ascii")
+            with contextlib.redirect_stderr(quiet):
+                mcl, one, problem = u.package_linux(d / "dist3", "0.7.0", "abcd1234", files, label="test", key_file=key, pubkey_file=pubfile)
+            self.assertIsNotNone(mcl)
+            self.assertIn("WRONG PUBLIC KEY", problem)
+
+    def test_the_committed_testdata_is_what_the_rust_tests_read(self):
+        """crates/mc-update/testdata/python-made.mcl + python-made-agent (seed bytes 0..32) verify here too, so both sides agree on the format."""
+        td = Path(__file__).resolve().parents[2] / "crates" / "mc-update" / "testdata"
+        pub = u.public_key(bytes(range(32)))
+        m, why = u.verify_bundle(td / "python-made.mcl", pub, u.PLATFORM_LINUX)
+        self.assertIsNone(why)
+        self.assertEqual((m["version"], m["compat"]), ("0.7.0", 4))
+        self.assertEqual(u.read_agent_file(td / "python-made-agent"), (td / "python-made.mcl").read_bytes())
+
+    def test_the_suite_carries_the_one_file_as_linux_mc_agent(self):
+        # package_personal puts it at MC-RS/linux/mc-agent: a valid suite path, so every install (and the build host's /mc-agent) gets it
+        self.assertTrue(u.suite_valid_path("linux/mc-agent"))
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            z = d / "p.zip"
+            with zipfile.ZipFile(z, "w") as f:
+                f.writestr("MC-RS/mc-client.exe", b"client")
+                f.writestr("MC-RS/linux/mc-agent", b"one file")
+            self.assertEqual([r for r, _ in u.suite_members(z)], ["linux/mc-agent", "mc-client.exe"])
+
+
 class SuiteTests(unittest.TestCase):
     """INST-1: dist/suite-<version>-<commit8>/ from a (fake) personal zip."""
 

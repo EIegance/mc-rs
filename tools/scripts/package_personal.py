@@ -10,6 +10,11 @@ Next to the zip, dist/suite-<version>-<commit8>/ holds the signed suite manifest
 dist/Minecraft-1.6.4-RS-Setup-<version>.exe is the offline installer with that suite inside (INST-4); the small web setup
 dist/Minecraft-1.6.4-RS-WebSetup-<version>.exe is also left in the suite folder as setup.exe, which the Server Manager serves at /setup.exe.
 
+RM-4 (docs/extensions/remote-manager/PLAN.md): the cross build also makes the static Linux x86-64 `mc_serve` (and `mc-agent` once its crate exists);
+dist/server-linux-<version>-<commit8>.mcl is the signed server build for the agent and dist/mc-agent-<version> the one install file (the agent with that
+bundle appended). The zip carries the one file as MC-RS/linux/mc-agent, so the suite manifest ships it and the Server Manager serves it at /mc-agent
+(`curl http://<manager host>:25580/mc-agent -o mc-agent; chmod +x mc-agent; sudo ./mc-agent install` on the VPS).
+
 The zip is named mc164-rust-personal-v<version>-<commit8>.zip (version: VERSION at the repo root). After the zip is
 written, its row is appended to docs/BUILDS.md and VERSION's PATCH is bumped (left in the working tree for the
 coordinator to commit); --no-bump skips both (test builds).
@@ -33,6 +38,7 @@ that joins and leaves. A crash, a panic, a crash report or the 2 minute budget f
 before VERSION / docs/BUILDS.md change. --no-smoke skips it; --smoke-validation also turns the Vulkan validation layer on (needs the SDK).
 """
 import argparse
+import json
 import re
 import shutil
 import subprocess
@@ -158,6 +164,27 @@ def cross_problem(info, version, profile):
     return None
 
 
+def linux_programs(cross, profile, version, linux_dir=None):
+    """RM-4: (files, refusal) of the static Linux build the cross build fetched to target/cross/<profile>/linux: {"mc_serve": Path} and, once the
+    mc-agent crate exists (RM-2: cross_build.linux_exes builds it then, nothing here changes), "mc-agent". `files` is empty, with a printed
+    WARNING, when there is no such build (a local build, or a --no-build of a cross build from before RM-4); `refusal` is why a build that is there
+    is not the one to pack (another commit than HEAD, uncommitted work, another VERSION), None when all is well."""
+    d = Path(linux_dir) if linux_dir else cross_build.linux_out_dir(profile)
+    if not cross:
+        print("[personal] WARNING: --local-build has no Linux build: no mc-agent install file in this package")
+        return {}, None
+    p = d / "CROSS_BUILD.txt"
+    info = json.loads(p.read_text()) if p.is_file() else None
+    if info is None or not (d / "mc_serve").is_file():
+        print(f"[personal] WARNING: no Linux build in {d} (cross_build.py builds it with the Windows programs): no mc-agent install file in this package")
+        return {}, None
+    problem = cross_problem(info, version, profile)
+    if problem:
+        return {}, f"the Linux build in {d}: {problem}"
+    files = {n: d / n for n in cross_build.LINUX_EXES if (d / n).is_file()}
+    return files, None
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-build", action="store_true", help="pack the programs of the last build (the last cross build fetched by cross_build.py)")
@@ -232,7 +259,20 @@ def main(argv):
     update_files = {k: v for k, v in exes.items() if k in ("mc-client.exe", "mc-launcher.exe", "mc-world-studio.exe")}
     update_files.update(dlls)
     bundle, bundle_problem = update_sign.package_bundle(ROOT / "dist", version, rev, update_files, label="personal")
+    # RM-4: the static Linux server build for the remote agent: dist/server-linux-<version>-<commit8>.mcl (signed, platform linux-x86_64) and the ONE
+    # install file dist/mc-agent-<version> (the agent ELF + that .mcl); the file goes into the zip as linux/mc-agent, so the suite manifest carries it to
+    # every install and the Server Manager's build host serves it at /mc-agent. Until crates/mc-agent exists (RM-2) the .mcl holds mc_serve alone and
+    # there is no one-file (update_sign.package_linux says so).
+    linux_files, linux_refusal = linux_programs(cross, profile, version)
+    if linux_refusal:
+        print(f"[personal] {linux_refusal}", file=sys.stderr)
+        if not a.no_bump:
+            return 2
+        linux_files = {}
+    linux_bundle, agent_file, linux_problem = update_sign.package_linux(ROOT / "dist", version, rev, linux_files, label="personal") if linux_files else (None, None, None)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        if agent_file is not None:
+            z.write(agent_file, "MC-RS/linux/mc-agent")
         for exe, src in exes.items():
             z.write(src, f"MC-RS/{exe}")
         for dll, src in dlls.items():
@@ -285,9 +325,9 @@ def main(argv):
         nxt = buildver.record_build(version, rev, "personal", a.highlights)
         print(f"[personal] recorded v{version} in docs/BUILDS.md (highlights: {a.highlights or '-'}); VERSION is now {nxt}")
         print("[personal] REMINDER for the coordinator: commit VERSION and docs/BUILDS.md (fill in the new row's highlights)")
-    if bundle_problem or suite_problem or installer_problem:
+    if bundle_problem or suite_problem or installer_problem or linux_problem:
         # the zip is made, but a build without its signed update would leave every player on it unable to update: fail loudly
-        print(f"[personal] FAILED (the zip is written): {bundle_problem or suite_problem or installer_problem}", file=sys.stderr)
+        print(f"[personal] FAILED (the zip is written): {bundle_problem or suite_problem or installer_problem or linux_problem}", file=sys.stderr)
         return 3
     return 0
 

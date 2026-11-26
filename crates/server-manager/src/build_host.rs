@@ -260,6 +260,10 @@ fn serve(stream: TcpStream, peer: SocketAddr, store: &Store, stats: &Stats, stop
             Some(p) => send_file(&mut out, &p, &req, "application/octet-stream", stats, stop),
             None => message(&mut out, 404, "No setup is published yet.\n", req.head_only, stats),
         },
+        "/mc-agent" => match agent_path(store) {
+            Some(p) => send_file(&mut out, &p, &req, "application/octet-stream", stats, stop),
+            None => message(&mut out, 404, "No Linux agent is published yet.\n", req.head_only, stats),
+        },
         p => match p.strip_prefix("/files/") {
             Some(sha) if is_blob_name(sha) => match store.blob_path(sha) {
                 Some(path) => send_file(&mut out, &path, &req, "application/octet-stream", stats, stop),
@@ -268,6 +272,19 @@ fn serve(stream: TcpStream, peer: SocketAddr, store: &Store, stats: &Stats, stop
             _ => message(&mut out, 404, "Not found.\n", req.head_only, stats),
         },
     }
+}
+
+/// The suite path of the one-file Linux agent installer (RM-4: `package_personal.py` packs it as `MC-RS/linux/mc-agent`).
+pub const AGENT_SUITE_PATH: &str = "linux/mc-agent";
+
+/// The blob of the current signed manifest's `linux/mc-agent` entry (RM-4): what `curl http://<host>/mc-agent` fetches onto a VPS. Like the
+/// blobs it is content-addressed and was checked against the signed manifest when the version was published; `None` while nothing is published
+/// or the build has no such file (a build from before the agent).
+fn agent_path(store: &Store) -> Option<std::path::PathBuf> {
+    let (m, _) = store.current_manifest()?;
+    let manifest: mc_update::suite::SuiteManifest = serde_json::from_slice(&m).ok()?;
+    let entry = manifest.files.iter().find(|f| f.path == AGENT_SUITE_PATH)?;
+    store.blob_path(&entry.sha256)
 }
 
 fn message(out: &mut &TcpStream, status: u16, text: &str, head_only: bool, stats: &Stats) -> std::io::Result<()> {
@@ -512,6 +529,32 @@ mod tests {
         assert_eq!(get(h.port(), "/setup.exe", "").0, 404);
         std::fs::write(empty.root().join("setup.exe"), b"MZsetup").unwrap();
         assert_eq!(get(h.port(), "/setup.exe", "Range: bytes=2-\r\n").2, b"setup");
+    }
+
+    #[test]
+    fn mc_agent_is_the_one_file_of_the_current_manifest_and_404_without_one() {
+        let t = tempfile::tempdir().unwrap();
+        let app = t.path().join("app");
+        let h = start(Store::new(&app));
+        assert_eq!(get(h.port(), "/mc-agent", "").0, 404, "nothing published");
+        // a build without the agent (from before RM-4): 404, the other routes unaffected
+        publish(t.path(), &app, "1.0", "2026-10-31T10:00:00Z", &[("a", b"one")]);
+        assert_eq!(get(h.port(), "/mc-agent", "").0, 404, "the manifest names no linux/mc-agent");
+        assert_eq!(get(h.port(), "/manifest.json", "").0, 200);
+        // a build with it: the blob of that entry, with Content-Length and resume like /files/
+        let agent: Vec<u8> = b"\x7fELF the one file, then a bundle".to_vec();
+        publish(t.path(), &app, "1.1", "2026-11-01T10:00:00Z", &[("a", b"one"), ("linux/mc-agent", &agent)]);
+        let (st, hd, body) = get(h.port(), "/mc-agent", "");
+        assert_eq!((st, body.as_slice()), (200, agent.as_slice()));
+        assert!(hd.contains(&format!("content-length: {}", agent.len())), "{hd}");
+        let (st, _, rest) = get(h.port(), "/mc-agent", "Range: bytes=5-\r\n");
+        assert_eq!((st, rest.as_slice()), (206, &agent[5..]));
+        let (st, hd, none) = raw(h.port(), "HEAD /mc-agent HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(st == 200 && none.is_empty() && hd.contains("content-length"), "HEAD answers without a body");
+        // path tricks do not reach it or anything else
+        for p in ["/mc-agent/", "/mc-agent/../secret", "/linux/mc-agent", "/MC-AGENT", "/files/linux/mc-agent"] {
+            assert_eq!(get(h.port(), p, "").0, 404, "{p}");
+        }
     }
 
     #[test]

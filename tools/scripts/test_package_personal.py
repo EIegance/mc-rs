@@ -100,6 +100,31 @@ class MissingAssets(unittest.TestCase):
             problems, _ = pp.asset_problems(legacy, self._bp(d, good=False))
             self.assertTrue(any("changed since" in p for p in problems), problems)
 
+    def test_the_linux_programs_are_packed_only_from_a_build_of_this_commit(self):
+        import contextlib
+        import io
+        import json
+        import subprocess
+        import tempfile
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=pp.ROOT, capture_output=True, text=True).stdout.strip()
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as out:
+            d = Path(d)
+            self.assertEqual(pp.linux_programs(False, "dist", "1.0"), ({}, None), "a local build has none")
+            self.assertEqual(pp.linux_programs(True, "dist", "1.0", d), ({}, None), "no Linux build: a warning, not a failure")
+            self.assertIn("WARNING", out.getvalue())
+            (d / "mc_serve").write_bytes(b"\x7fELF")
+            info = {"head": head, "dirty": False, "version": "1.0"}
+            (d / "CROSS_BUILD.txt").write_text(json.dumps(info))
+            files, refusal = pp.linux_programs(True, "dist", "1.0", d)
+            self.assertEqual((files, refusal), ({"mc_serve": d / "mc_serve"}, None), "the server alone until the agent crate exists")
+            (d / "mc-agent").write_bytes(b"\x7fELF")
+            self.assertEqual(sorted(pp.linux_programs(True, "dist", "1.0", d)[0]), ["mc-agent", "mc_serve"])
+            for bad in ({"head": "0" * 40}, {"dirty": True}, {"version": "0.9"}):
+                (d / "CROSS_BUILD.txt").write_text(json.dumps({**info, **bad}))
+                files, refusal = pp.linux_programs(True, "dist", "1.0", d)
+                self.assertEqual(files, {})
+                self.assertIn("Linux build", refusal)
+
     def test_main_exits_2_before_building_anything(self):
         import io
         import tempfile
