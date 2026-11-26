@@ -187,6 +187,14 @@ impl Section {
         self
     }
 
+    /// LOD F2: [`Section::with_columns`] for a plane the seed sampler made from the surface (exact heights): stored as it is, without the pass that compares it with the
+    /// derived one (a seed plane is almost never the derived one; storing one that is costs a few bytes). A level below [`colplane::COLUMN_MIN_LEVEL`] or an empty plane stores nothing.
+    pub fn with_seed_columns(mut self, plane: ColumnPlane) -> Section {
+        self.columns = if self.key.level() < colplane::COLUMN_MIN_LEVEL || plane.is_empty() { None } else { Some(Box::new(plane)) };
+        self.version = self.compute_version();
+        self
+    }
+
     /// LOD F1: the stored column plane, `None` when it is the one derived from the voxels ([`colplane::plane_of`] gives either).
     pub fn columns(&self) -> Option<&ColumnPlane> {
         self.columns.as_deref()

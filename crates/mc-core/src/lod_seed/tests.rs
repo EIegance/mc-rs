@@ -85,7 +85,7 @@ fn shade_column(mut c: ChunkColumn) -> ChunkColumn {
 /// The air under an overhang (straight-down light 0) is shaded, not black; the air in the open and the water keep the light they had.
 #[test]
 fn air_under_an_overhang_keeps_the_shade_floor_and_water_its_falloff() {
-    assert_eq!(SAMPLER_VERSION, 8, "V2-7: the near seed land is the populated chunks (L-d before: the decorator's tall grass)");
+    assert_eq!(SAMPLER_VERSION, 9, "F2 (the column planes) after V2-7: the near seed land is the populated chunks (L-d before: the decorator's tall grass)");
     let (mut covered, mut open_air, mut water_dim) = (0, 0, 0);
     for seed in 1..=3i64 {
         let i = tall(seed * 104729);
@@ -1166,35 +1166,264 @@ fn the_light_run_from_the_highest_block_equals_the_walk_over_every_row() {
     });
 }
 
-/// F2 baseline bench (env `MC_F2_BENCH`, a VM-only measurement: the report comes back as the failure text).
+/// F2 A/B bench (env `MC_F2_BENCH`; a VM-only measurement, the report comes back as the failure text): the seed node of levels 3, 4 and 5 as it was (voxels only,
+/// one biome window a column) against the plane path (voxels + planes) and the plane path with the shared biome tiles, the same nodes in turn on three samplers.
 #[test]
-fn f2_bench_baseline() {
+fn f2_bench_ab() {
     if std::env::var_os("MC_F2_BENCH").is_none() {
         return;
     }
     big(|| {
         let i = vanilla(4242);
-        let mut s = Sampler::new(&i).unwrap();
-        s.populate = false;
-        let _ = s.node(2, 7, 7);
         let mut rep = String::new();
+        let make = |columns: bool, tiles: bool| {
+            let mut s = planed(&i, true);
+            s.populate = false;
+            s.columns = columns;
+            s.tile_biomes = tiles;
+            let _ = s.node(2, 7, 7);
+            s
+        };
+        let (mut old, mut planes, mut new) = (make(false, false), make(true, false), make(true, true));
         for level in [3u8, 4, 5] {
-            for (label, forests) in [("forests off", false), ("forests on", true)] {
-                s.forests = forests;
-                let n = 6;
-                let t0 = std::time::Instant::now();
-                for k in 0..n {
-                    let _ = s.node(level, 11 + 3 * k, -9 + 2 * k);
+            let n = 8;
+            let mut t = [0.0f64; 4];
+            for k in 0..n {
+                let (x, z) = (11 + 3 * k, -9 + 2 * k);
+                for (slot, s) in [&mut old, &mut planes, &mut new].into_iter().enumerate() {
+                    let t0 = std::time::Instant::now();
+                    let _ = s.node(level, x, z);
+                    t[slot] += t0.elapsed().as_secs_f64() * 1000.0;
                 }
-                let node = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
-                let t0 = std::time::Instant::now();
-                for k in 0..n {
-                    let _ = s.heights(level, 11 + 3 * k + 40, -9 + 2 * k);
-                }
-                let heights = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
-                rep += &format!("L{level} {label}: node {node:.2} ms, heights alone {heights:.2} ms\n");
             }
+            let m = |v: f64| v / n as f64;
+            rep += &format!("L{level}: today {:.2} ms | planes {:.2} ms | planes + tiles {:.2} ms (x{:.2} faster than today)\n", m(t[0]), m(t[1]), m(t[2]), t[0] / t[2]);
         }
         panic!("\nF2 BENCH\n{rep}");
+    });
+}
+
+/// F2: the shared biome tiles give the windows a column asked for alone: the same heights, biomes and sections, on every kind of world.
+#[test]
+fn tiled_biome_windows_give_the_same_far_columns() {
+    big(|| {
+        let mut worlds: Vec<(String, SeedInfo)> = vec![("vanilla".into(), vanilla(8)), ("amplified".into(), amplified(9)), ("tall".into(), tall(10))];
+        for id in ["volcanoes-tall", "cenote-jungle", "wonders-tall"] {
+            let cfg = mc_worldgen_config::preset(id).unwrap_or_else(|| panic!("preset {id}"));
+            let bounds = if cfg.gen.terrain.max_height > 256 { WorldBounds::TALL } else { WorldBounds::VANILLA };
+            worlds.push((id.into(), info(12, cfg.gen.clone(), bounds)));
+        }
+        for (name, i) in &worlds {
+            let (mut alone, mut tiled) = (planed(i, true), planed(i, true));
+            alone.tile_biomes = false;
+            for (level, x, z) in [(2u8, 3, -2), (3, -4, 1), (4, 1, 1), (5, 0, -1)] {
+                assert_eq!(alone.sample_cols(level, x, z), tiled.sample_cols(level, x, z), "{name} L{level} ({x},{z})");
+                assert!(same_sections(&alone.node(level, x, z), &tiled.node(level, x, z)), "{name} L{level} ({x},{z}): the sections");
+            }
+        }
+    });
+}
+
+// ---- LOD F2: the column planes (`columns.rs`).
+
+fn planed(i: &SeedInfo, forests: bool) -> Sampler {
+    let mut s = Sampler::new(i).unwrap();
+    s.forests = forests;
+    s.columns = true;
+    s
+}
+
+/// The highest block of a column of the node `(level, x, z)` by its plane, per kind: `(ground top, highest top)` in absolute blocks.
+fn plane_tops(node: &BTreeMap<i32, Section>, level: u8, vx: usize, vz: usize) -> Option<(i64, i64)> {
+    use mc_lod::colplane::{kind_of, Kind};
+    let span = 32i64 << level;
+    let (mut ground, mut any) = (None, None::<i64>);
+    for (&sy, sec) in node {
+        let Some(plane) = sec.columns() else { continue };
+        for s in plane.column(vx, vz) {
+            let t = sy as i64 * span + s.top as i64;
+            any = Some(any.map_or(t, |a| a.max(t)));
+            if kind_of(s.state, class_table()) == Some(Kind::Solid) {
+                ground = Some(ground.map_or(t, |a: i64| a.max(t)));
+            }
+        }
+    }
+    Some((ground?, any?))
+}
+
+/// What the generator's terrain stage and surface rules leave at the column of world block `(wx, wz)`: the top of the highest block that is not air or water, and the top of
+/// the highest block that is not air (the sea surface over an ocean).
+fn real_tops(g: &mut OverworldGenerator, cache: &mut HashMap<(i32, i32), Vec<u8>>, wx: i32, wz: i32) -> (i64, i64) {
+    let h = g.column_height();
+    let blocks = cache.entry((wx >> 4, wz >> 4)).or_insert_with(|| {
+        let mut b = vec![0u8; 256 * h];
+        g.generate_base(wx >> 4, wz >> 4, &mut b, &mut |_, _| {});
+        b
+    });
+    let col = (((wx & 15) * 16 + (wz & 15)) as usize) * h;
+    let top_of = |f: &dyn Fn(u8) -> bool| (0..h).rev().find(|&y| f(blocks[col + y])).map_or(0, |y| y as i64 + 1);
+    (top_of(&|b| b != 0 && b != 8 && b != 9), top_of(&|b| b != 0))
+}
+
+/// F2: the plane's ground is the generator's top block (and its water the sea surface), at every level of the column planes, on seeds of every kind of land, the
+/// presets with their own terrain, an amplified and a tall world.
+#[test]
+fn column_planes_stand_on_the_generators_top_block() {
+    big(|| {
+        let mut worlds: Vec<(String, SeedInfo)> = vec![
+            ("vanilla 1".into(), vanilla(1)),
+            ("vanilla 20261126".into(), vanilla(20261126)),
+            ("vanilla -77".into(), vanilla(-77)),
+            ("amplified".into(), amplified(6)),
+            ("tall".into(), tall(7)),
+        ];
+        for id in ["volcanoes-tall", "jagged-peaks-tall", "cenote-jungle", "wonders-tall"] {
+            let cfg = mc_worldgen_config::preset(id).unwrap_or_else(|| panic!("preset {id}"));
+            if cfg.gen.beta.is_none() {
+                let bounds = if cfg.gen.terrain.max_height > 256 { WorldBounds::TALL } else { WorldBounds::VANILLA };
+                worlds.push((id.into(), info(11, cfg.gen.clone(), bounds)));
+            }
+        }
+        assert!(worlds.len() >= 8, "{} worlds", worlds.len());
+        let (mut compared, mut exact, mut biomes, mut water, mut leaves) = (0, 0usize, std::collections::BTreeSet::new(), 0, 0);
+        for (name, i) in &worlds {
+            let mut s = planed(i, true);
+            let mut g = OverworldGenerator::with_config(i.seed, i.config.clone());
+            g.set_top(i.bounds.max_y);
+            let mut cache = HashMap::new();
+            for (level, x, z) in [(3u8, 0, 0), (4, -1, 2), (5, 1, -1), (3, 5, 3)] {
+                let node = s.node(level, x, z);
+                for n in (0..1024usize).step_by(53) {
+                    let (vx, vz) = (n % 32, n / 32);
+                    let (wx, wz) = sample_block(level, x, vx as i32, z, vz as i32);
+                    if g.beta_touches(wx >> 4, wz >> 4) {
+                        continue;
+                    }
+                    let (solid, any) = real_tops(&mut g, &mut cache, wx, wz);
+                    let (ground, top) = plane_tops(&node, level, vx, vz).unwrap_or_else(|| panic!("{name} L{level} ({x},{z}) column {n}: no plane"));
+                    // (the plane's ground is the terrain stage's top, `corner_tops`' number: the real chunk shows it, but for the rare column whose surface rule opens the top
+                    // block - the surface noise of 1.6.4's `genTerrainBlocks` at or under 0 puts air where the stone's top was - which is one block lower there)
+                    let (grid, _) = g.corner_tops(wx >> 4, wz >> 4);
+                    let want = grid[(((wx & 15) / 4) | ((wz & 15) / 4) << 2) as usize] as i64 + 1;
+                    assert_eq!(ground, want, "{name} L{level} ({x},{z}) column {n}: the terrain stage's top");
+                    assert!(solid == ground || solid + 1 == ground, "{name} L{level} ({x},{z}) column {n}: the ground {ground}, the real chunk's {solid}");
+                    exact += (solid == ground) as usize;
+                    // (the water over it up to the sea; leaves, ice and snow only add to what stands on the ground)
+                    if any > solid {
+                        assert!(top >= any, "{name} L{level} ({x},{z}) column {n}: the water surface {any}, the plane's top {top}");
+                        water += 1;
+                    }
+                    if top > ground.max(any) {
+                        leaves += 1;
+                    }
+                    biomes.insert(voxel::biome(top_voxel(&node, vx, vz).unwrap()));
+                    compared += 1;
+                }
+            }
+        }
+        assert!(compared >= 300, "{compared} columns compared");
+        assert!(exact * 100 >= compared * 90, "{exact} of {compared} columns equal the real chunk's top block");
+        assert!(biomes.len() >= 4, "only the biomes {biomes:?}");
+        assert!(water > 0 && leaves > 0, "water {water}, leaves {leaves}");
+    });
+}
+
+/// F2: the plane is an addition: the voxels and the fill plane are the ones the sampler made before, and the plane's highest top is in the voxels' highest row.
+#[test]
+fn column_planes_leave_the_voxels_as_they_were_and_agree_with_their_top() {
+    big(|| {
+        for i in [vanilla(41), amplified(42), tall(43)] {
+            for forests in [false, true] {
+                let (mut on, mut off) = (planed(&i, forests), planed(&i, forests));
+                off.columns = false;
+                for (level, x, z) in [(3u8, 2, -1), (4, 0, 0), (5, -2, 1), (7, 0, 0)] {
+                    let (a, b) = (on.node(level, x, z), off.node(level, x, z));
+                    assert_eq!(a.keys().collect::<Vec<_>>(), b.keys().collect::<Vec<_>>(), "L{level}: the rows");
+                    for (sy, sec) in &a {
+                        let was = &b[sy];
+                        assert_eq!(sec.to_dense(), was.to_dense(), "L{level} row {sy}: the voxels");
+                        assert_eq!(sec.fill(), was.fill(), "L{level} row {sy}: the fill plane");
+                        assert!(was.columns().is_none());
+                    }
+                    let size = 1i64 << level;
+                    for n in (0..1024usize).step_by(7) {
+                        let (vx, vz) = (n % 32, n / 32);
+                        let voxel_row = a.iter().filter_map(|(&sy, sec)| (0..32usize).rev().find(|&vy| !voxel::is_air(sec.get(vx, vy, vz))).map(|vy| sy as i64 * 32 + vy as i64)).max();
+                        let plane_row = plane_tops(&a, level, vx, vz).map(|(_, top)| (top - 1).div_euclid(size));
+                        assert_eq!(plane_row, voxel_row, "L{level} ({x},{z}) column {n} (forests {forests})");
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// F2: with the forests on the canopy is a leaves segment of its own over the ground, with the leaf state; off, none.
+#[test]
+fn a_forest_gets_leaf_segments_over_its_ground() {
+    use mc_lod::colplane::{kind_of, Kind};
+    big(|| {
+        let i = vanilla(4242);
+        for level in [3u8, 4, 5] {
+            let (x, z) = a_forest_node(&i, level);
+            let (on, off) = (planed(&i, true).node(level, x, z), planed(&i, false).node(level, x, z));
+            let leaf_segments = |node: &BTreeMap<i32, Section>| {
+                let mut n = 0;
+                for sec in node.values() {
+                    let plane = sec.columns().expect("a plane");
+                    for c in 0..1024 {
+                        let col = plane.column_at(c);
+                        for (k, seg) in col.iter().enumerate() {
+                            if kind_of(seg.state, class_table()) == Some(Kind::Leaves) {
+                                assert_eq!(seg.state >> 4, forest::LEAVES as u16, "L{level}: a leaves segment's block");
+                                let below = col.get(k + 1).expect("ground under the canopy");
+                                assert!(seg.bottom >= below.top - 1 && seg.top > seg.bottom, "L{level}: the canopy stands on the ground: {seg:?} over {below:?}");
+                                n += 1;
+                            }
+                        }
+                    }
+                }
+                n
+            };
+            assert!(leaf_segments(&on) > 20, "L{level}: leaf segments with the forests on");
+            assert_eq!(leaf_segments(&off), 0, "L{level}: none with them off");
+        }
+    });
+}
+
+/// F2: the same node is the same plane (a version a cache can compare), and the plane is part of the section's version.
+#[test]
+fn column_planes_are_deterministic_and_part_of_the_version() {
+    big(|| {
+        let i = vanilla(99);
+        let (a, b) = (planed(&i, true).node(4, 3, 3), planed(&i, true).node(4, 3, 3));
+        let mut off = planed(&i, true);
+        off.columns = false;
+        let c = off.node(4, 3, 3);
+        assert!(same_sections(&a, &b));
+        for (sy, sec) in &a {
+            assert_eq!(sec.version(), b[sy].version());
+            assert_ne!(sec.version(), c[sy].version(), "the plane changes the version");
+        }
+    });
+}
+
+/// F2: every shipped preset makes planes (ground in every sampled column of a non-Beta world).
+#[test]
+fn every_shipped_preset_makes_column_planes() {
+    big(|| {
+        let ids: Vec<&str> = mc_worldgen_config::preset_ids().chain(mc_worldgen_config::LEGACY_PRESET_IDS).collect();
+        for id in ids {
+            let cfg = mc_worldgen_config::preset(id).unwrap_or_else(|| panic!("preset {id}"));
+            let bounds = if cfg.gen.terrain.max_height > 256 { WorldBounds::TALL } else { WorldBounds::VANILLA };
+            let mut s = planed(&info(5, cfg.gen.clone(), bounds), true);
+            for level in [3u8, 5] {
+                let node = s.node(level, 0, 1);
+                assert!(!node.is_empty(), "{id} L{level}");
+                for n in (0..1024usize).step_by(97) {
+                    assert!(plane_tops(&node, level, n % 32, n / 32).is_some(), "{id} L{level} column {n}");
+                }
+            }
+        }
     });
 }
