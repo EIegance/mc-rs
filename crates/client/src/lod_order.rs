@@ -30,6 +30,7 @@ pub const RINGS_BEFORE_BASE: u16 = 2;
 pub struct Rings {
     ring: FxMap<Node, u16>,
     /// The ring of the base nodes (level [`BASE_LEVEL`] and coarser): after the [`RINGS_BEFORE_BASE`] nearest rings.
+    #[cfg_attr(not(test), allow(dead_code))]
     base: u16,
     /// Nodes in each ring.
     totals: Vec<u32>,
@@ -85,6 +86,7 @@ impl Rings {
     }
 
     /// The ring of the base nodes.
+    #[cfg(test)]
     pub fn base_ring(&self) -> u16 {
         self.base
     }
