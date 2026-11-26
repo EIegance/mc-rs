@@ -634,8 +634,8 @@ fn the_unbuilt_shine_rows_are_in_no_list_but_still_parse() {
 fn every_extension_row_is_on_a_screen_of_the_game_except_the_unbuilt_and_the_launcher_only_backports() {
     for s in SETTINGS {
         if s.shown == Shown::FileOnly {
-            // (the two unbuilt Shine rows; the duplicates the user dropped on 2026-11-25, which still parse; Sonar Block until SN-3)
-            assert!(matches!(s.key, "shine_tint" | "shine_bloom" | "potion_particles" | "far_block_particles" | "clouds" | "uncapped_fps" | "sonar_block" | "chunk_fade_time"), "{} is on no screen", s.key);
+            // (the two unbuilt Shine rows; the duplicates the user dropped on 2026-11-25, which still parse; Sonar Block until SN-3; Fade In, which has no job left since the user's 2026-11-25 decision)
+            assert!(matches!(s.key, "shine_tint" | "shine_bloom" | "potion_particles" | "far_block_particles" | "clouds" | "uncapped_fps" | "sonar_block" | "chunk_fade_time" | "chunk_fade_in"), "{} is on no screen", s.key);
         }
         if s.shown == Shown::Launcher {
             // (the Backports switches: the user's decision, docs/extensions/backports/PLAN.md; the master switch and the `bp_*` rows)
