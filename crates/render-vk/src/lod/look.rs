@@ -54,6 +54,17 @@ pub const SNOW_THIN0: f32 = 0.3;
 pub const SNOW_THIN1: f32 = 1.3;
 pub const SNOW_THIN_KEEP: f32 = 0.15;
 pub const SNOW_THIN_SIDE: f32 = 0.6;
+/// A thin top of any other bright block (snow layers, snow, sand) is dimmed by up to this factor, by how far its luminance lies over [`SNOW_BRIGHT0`] .. [`SNOW_BRIGHT1`].
+pub const SNOW_THIN_DIM: f32 = 0.6;
+pub const SNOW_BRIGHT0: f32 = 0.65;
+pub const SNOW_BRIGHT1: f32 = 0.9;
+
+/// The factor a thin bright top's colour is multiplied by: 1 for a thick one or a dark one.
+pub fn thin_top_dim(thick: f32, lum: f32) -> f32 {
+    let b = ((lum - SNOW_BRIGHT0) / (SNOW_BRIGHT1 - SNOW_BRIGHT0)).clamp(0.0, 1.0);
+    let bright = b * b * (3.0 - 2.0 * b);
+    1.0 + (SNOW_THIN_DIM - 1.0) * (1.0 - snow_thin(thick)) * bright
+}
 
 /// 0 for a snow top under [`SNOW_THIN0`] pixels thick, 1 from [`SNOW_THIN1`] (smoothstep between).
 pub fn snow_thin(thick: f32) -> f32 {
@@ -727,6 +738,10 @@ mod tests {
         assert!(s.contains("const SNOW_THIN0: f32 = 0.3;") && s.contains("const SNOW_THIN1: f32 = 1.3;"));
         assert!(s.contains("const SNOW_THIN_KEEP: f32 = 0.15;") && s.contains("const SNOW_THIN_SIDE: f32 = 0.6;"));
         assert!(s.contains("return smoothstep(SNOW_THIN0, SNOW_THIN1, thick);"));
+        // a thin bright top (snow, sand) is dimmed, a dark one (grass) or a thick one is not
+        assert!(s.contains("const SNOW_THIN_DIM: f32 = 0.6;") && s.contains("const SNOW_BRIGHT0: f32 = 0.65;") && s.contains("const SNOW_BRIGHT1: f32 = 0.9;"));
+        assert!((thin_top_dim(0.1, 0.95) - SNOW_THIN_DIM).abs() < 1e-6);
+        assert_eq!((thin_top_dim(0.1, 0.4), thin_top_dim(2.0, 0.95)), (1.0, 1.0));
     }
 
     #[test]

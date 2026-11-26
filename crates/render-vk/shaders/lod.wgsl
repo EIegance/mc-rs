@@ -129,6 +129,10 @@ const SNOW_THIN0: f32 = 0.3;
 const SNOW_THIN1: f32 = 1.3;
 const SNOW_THIN_KEEP: f32 = 0.15;
 const SNOW_THIN_SIDE: f32 = 0.6;
+// ... and a thin top of any other bright block (snow layers, snow blocks, sand) is dimmed by up to SNOW_THIN_DIM, by how far its luminance lies over SNOW_BRIGHT0 .. SNOW_BRIGHT1
+const SNOW_THIN_DIM: f32 = 0.6;
+const SNOW_BRIGHT0: f32 = 0.65;
+const SNOW_BRIGHT1: f32 = 0.9;
 const SNOW_PX_FAR: f32 = 0.2;
 const LEAF_LAYERS_MAX: f32 = 8.0;
 // LK-4: the clipmap's levels, the texels of a window's edge, the margin kept inside a window (texels)
@@ -1080,6 +1084,15 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
                 col = vec4<f32>(col.rgb * far_variation(world_block(in) >> vec3<u32>(lvl), in.face, lvl, frame.look.y, wv), col.a);
             }
         }
+        // LOD-SNOWGRASS: the thickness of this voxel's top on the screen, in pixels: the blocks a pixel spans square to the face (the smaller gradient), the voxel's size times the
+        // sine of the elevation of the view of it; `snow_thin` is 0 under SNOW_THIN0 pixels and 1 from SNOW_THIN1
+        let thick = in.qd.z * abs(in.rel.y) / max(length(in.rel), 1e-3) / max(min(length(dx), length(dy)), 1e-6);
+        let thin = snow_thin(thick);
+        if (in.face == 1u && !foliage && in.card == 0u) {
+            // (a thin bright top beside dark ground is a white dash that flips from frame to frame: it gives up part of its brightness)
+            let bright = smoothstep(SNOW_BRIGHT0, SNOW_BRIGHT1, dot(col.rgb, vec3<f32>(0.3, 0.59, 0.11)));
+            col = vec4<f32>(col.rgb * mix(1.0, SNOW_THIN_DIM, (1.0 - thin) * bright), col.a);
+        }
         // snow on far canopies (lod-look-2, user 2026-11-18: far snowy trees white, near a frosted top): a leaf voxel of two blocks or more in a cold biome. The quads carry no
         // biome (lod-fix3 H1): the cold flag is the alpha of the column's texel in the foliage layer of the tint clipmap (lod_tint.rs), whatever the leaves' own tint kind.
         // The TOP goes to a flat clean white as the voxel shrinks under a few pixels (no texture or luminance term is left in it: nothing to speckle), near it keeps a frost over
@@ -1091,10 +1104,6 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
             let px_blocks = max(length(dx), length(dy));
             let ramp = smoothstep(SNOW_PX_NEAR, SNOW_PX_FAR, px_blocks);
             let lum = dot(col.rgb, vec3<f32>(0.3, 0.59, 0.11));
-            // (LOD-SNOWGRASS: the thickness of this voxel's top on the screen, in pixels: the blocks a pixel spans square to the face (the smaller gradient), the voxel's size
-            // times the sine of the elevation of the view of it)
-            let thick = in.qd.z * abs(in.rel.y) / max(length(in.rel), 1e-3) / max(min(length(dx), length(dy)), 1e-6);
-            let thin = snow_thin(thick);
             if (in.face == 1u) {
                 let white = SNOW_COLOR * mix(0.8 + 0.5 * lum, 1.0, ramp);
                 let cap = mix(SNOW_CAP_NEAR, SNOW_CAP, ramp) * cold * mix(SNOW_THIN_KEEP, 1.0, thin);
