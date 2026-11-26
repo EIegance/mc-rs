@@ -7,10 +7,10 @@ pub const BEHIND_SHADE: f32 = 0.8;
 /// The most layers of foliage a face counts.
 pub const LAYERS_MAX: f32 = 8.0;
 
-/// Slice 5 (user 2026-11-16: real plants in the first ~96 blocks of LOD, the grass tint beyond): the plants' band begins at the real chunks' edge. The cards have their full weight
+/// Slice 5 (user 2026-11-16: real plants in the first ~96 blocks of LOD, the grass tint beyond; user 2026-11-25: "in near lods its probably cheap enough just to render the whole tall grass": 160 blocks): the plants' band begins at the real chunks' edge. The cards have their full weight
 /// up to [`BAND_FULL`] blocks beyond it, fade out (hashed) to nothing at [`BAND_END`], where the cull drops them; the ground's plant-cover tint takes over with the same smoothstep.
-pub const BAND_FULL: f32 = 64.0;
-pub const BAND_END: f32 = 96.0;
+pub const BAND_FULL: f32 = 128.0;
+pub const BAND_END: f32 = 160.0;
 
 /// The band as Chebyshev distances from the camera (blocks), `(full, end)`: the real chunks' radius (the mean distance from the camera to the four sides of the plan's cover, 0
 /// without a cover) plus [`BAND_FULL`] / [`BAND_END`]. The shader measures `max(|rel.x|, |rel.z|)` against it.
@@ -683,7 +683,7 @@ mod tests {
     }
 
     #[test]
-    fn the_plants_band_starts_at_the_real_chunks_edge_and_ends_96_blocks_beyond_it() {
+    fn the_plants_band_starts_at_the_real_chunks_edge_and_ends_160_blocks_beyond_it() {
         // the camera in the middle of a 16-chunk cover (radius 128): the band is 192 .. 224 blocks from the camera
         let cover = Some([-128, -128, 128, 128]);
         assert_eq!(band(cover, 0.0, 0.0), (128.0 + BAND_FULL, 128.0 + BAND_END));

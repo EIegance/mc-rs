@@ -196,3 +196,9 @@ For this plan: `lod_fade` ("Terrain Fade-In") is gone; the one Fade In switch is
   at least `SWAP_MIN_MS` (300 ms) before the group's youngest child (so a cold fill, where parent and children arrive together, shows no dither); the distance crossfade
   (Level Blend) is unchanged and the swap fade follows the Level Blend slider (0 = hard switch). `chunk_fade_in` ("Fade In") has no job left: `Shown::FileOnly`, still parsed, ignored.
   Open: quick land -> populated version of the same node is an instant mesh swap (a crossfade needs both versions drawn at once: LOD-ATOMIC's keep-old-until-new is the base).
+
+## User decision 2026-11-25 (LOD-SNOWGRASS: near plants)
+User (verbatim): "in near lods its probably cheap enough just to render the whole tall grass". So the near LOD draws the real plants as the real chunks do (the two crossed quads of vanilla's
+`drawCrossedSquares`, the plant texture, the biome tint, vanilla's position jitter): the plants' band (`look.rs` `BAND_FULL` / `BAND_END`) is 128 / 160 blocks past the real chunks' edge (was 64 / 96),
+so the real-chunk -> LOD edge shows no change in the stretch where a plant is many pixels. Levels 1 and 2 (plant marks of `mip.rs` rule 12) draw a tuft per marked voxel, the cheaper form for where a
+single plant is under a few pixels; no birth fade (the existing level crossfade carries the cards). Cost: see `docs/decisions/pending/lod-snow-grass.md`.
