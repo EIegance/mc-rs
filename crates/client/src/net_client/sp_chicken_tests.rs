@@ -88,10 +88,16 @@ fn watch(sp: &mut Sp, ticks: usize) -> (usize, usize, Vec<String>) {
         }
     });
     let (mut ground, mut air, mut sample) = (0, 0, Vec::new());
+    let mut timeline: Vec<String> = Vec::new();
     for n in 0..ticks {
         sp.step();
         if n < 40 {
             continue;
+        }
+        if (54..70).contains(&n) {
+            if let Some(Entity::PathMob(m)) = sp.remote.entities.map.get(&144).map(|r| &r.entity) {
+                timeline.push(format!("t{n} g={} y={:?} vy={:?} fs={} fp={} known={:?}", m.base.on_ground, m.base.y, m.base.velocity_y, m.flap_speed, m.flap_progress, sp.remote.entities.map[&144].known));
+            }
         }
         for (id, r) in sp.remote.entities.map.iter() {
             if let Entity::PathMob(m) = &r.entity {
@@ -102,13 +108,14 @@ fn watch(sp: &mut Sp, ticks: usize) -> (usize, usize, Vec<String>) {
                     ground += 1;
                 } else {
                     air += 1;
-                    if sample.len() < 4 {
+                    if sample.len() < 2 {
                         sample.push(format!("t{n} chicken {id} y={:?} minY={:?} v=({:?}, {:?}, {:?}) floor {py}", m.base.y, m.base.shape.min_y, m.base.velocity_x, m.base.velocity_y, m.base.velocity_z));
                     }
                 }
             }
         }
     }
+    sample.extend(timeline);
     (ground, air, sample)
 }
 
