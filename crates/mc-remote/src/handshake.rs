@@ -252,7 +252,7 @@ impl Acceptor {
         let _ = std::thread::Builder::new().name("mc-remote-handshake".into()).spawn(move || {
             let Ok(est) = me.handshake(stream) else { return };
             let policy = me.policy.clone();
-            let auth: Arc<dyn Fn(&[u8; 32]) -> bool + Send + Sync> = Arc::new(move |k| policy.is_paired(k));
+            let auth: conn::Authorizer = Arc::new(move |k| policy.is_paired(k));
             let _ = conn::start(est, Role::Server, Some(handler), Some(auth), Some(permit), me.opts.clone());
         });
     }

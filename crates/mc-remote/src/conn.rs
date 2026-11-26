@@ -86,7 +86,7 @@ impl OutQ {
     }
 }
 
-type Authorizer = Arc<dyn Fn(&[u8; 32]) -> bool + Send + Sync>;
+pub(crate) type Authorizer = Arc<dyn Fn(&[u8; 32]) -> bool + Send + Sync>;
 
 pub(crate) struct Core {
     role: Role,
@@ -186,7 +186,7 @@ impl Core {
 
     fn handle_req(self: &Arc<Self>, f: Frame, handler: &Option<Arc<dyn Handler>>, last_id: &mut u32) -> Result<()> {
         let id = f.stream;
-        if id % 2 == 0 || id <= *last_id {
+        if id.is_multiple_of(2) || id <= *last_id {
             return Err(Error::Protocol("stream ids must be odd and increasing".into()));
         }
         *last_id = id;
