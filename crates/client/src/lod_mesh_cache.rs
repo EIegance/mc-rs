@@ -393,14 +393,14 @@ fn decode(mut b: &[u8]) -> Option<SectionMesh> {
     let ns = u32_of(take(&mut b, 4)?) as usize;
     let nw = u32_of(take(&mut b, 4)?) as usize;
     let mut m = SectionMesh::default();
-    for i in 0..4 {
+    for sk in m.skirts.iter_mut() {
         let s = take(&mut b, 2)?;
-        m.skirts[i] = u16::from_le_bytes([s[0], s[1]]);
+        *sk = u16::from_le_bytes([s[0], s[1]]);
     }
     if ns.checked_add(nw)?.checked_mul(8)? > b.len() {
         return None;
     }
-    let mut quads = |n: usize, v: &mut Vec<[u32; 2]>, b: &mut &[u8]| -> Option<()> {
+    let quads = |n: usize, v: &mut Vec<[u32; 2]>, b: &mut &[u8]| -> Option<()> {
         v.reserve(n);
         for _ in 0..n {
             let s = take(b, 8)?;
