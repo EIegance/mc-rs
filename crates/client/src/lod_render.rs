@@ -276,7 +276,7 @@ struct PlanResult {
 
 struct MeshResult {
     key: SectionKey,
-    /// PT22 KEEP: the checksum of the mesh itself ([]): the same mesh is not sent to the renderer twice, whatever made it again.
+    /// PT22 KEEP: the checksum of the mesh itself (`lod_mesh_cache::mesh_sum`): the same mesh is not sent to the renderer twice, whatever made it again.
     version: u32,
     /// None: the section is gone from the store.
     mesh: Option<SectionMesh>,
