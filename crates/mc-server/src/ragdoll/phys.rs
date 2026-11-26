@@ -43,8 +43,8 @@ const HIT_MIN: f64 = 0.12;
 const HIT_REACH: f64 = 0.06;
 /// The falling speed's equivalent fall distance (`v^2 / 2g`, blocks per tick and per tick squared).
 const G_TICK: f64 = GRAVITY as f64 / 400.0;
-/// The liquid is looked for this far above a part's centre (blocks): a floating part rides with its upper half out.
-const FLOAT_LINE: f64 = 0.12;
+/// Points over a part's height that are looked up for a liquid.
+const LIQUID_SAMPLES: usize = 5;
 /// Blocks around the body whose boxes are colliders.
 const REACH: f64 = 1.5;
 /// Seconds a server tick simulates ([`SUBSTEPS`] steps of 1/60 s): the colliders cover the body's sweep over this time.
@@ -532,33 +532,53 @@ impl Body {
         })
     }
 
-    /// The liquids at the parts' centres: buoyancy and drag (water floats a body, lava lets it sink slowly).
+    /// The liquids around the parts: buoyancy and drag by how much of a part is under (water floats a body, lava lets it sink slowly). A part's
+    /// height is sampled at a few points, so a part at the surface is lifted and slowed by its submerged share and does not flicker between "in" and
+    /// "out" (that flop was the water's limit cycle).
     fn liquids(&mut self, env: &mut dyn Env) -> bool {
         let mut wet = false;
         for i in 0..self.parts.len() {
             let b = self.part_box(i);
-            // (the point a little above the centre: a floating part shows its upper half above the surface)
-            let c = [(b[0] + b[3]) * 0.5, (b[1] + b[4]) * 0.5 + FLOAT_LINE, (b[2] + b[5]) * 0.5];
-            let l = env.liquid(c[0].floor() as i32, c[1].floor() as i32, c[2].floor() as i32);
+            let c = [(b[0] + b[3]) * 0.5, (b[2] + b[5]) * 0.5];
+            let (mut water, mut lava) = (0usize, 0usize);
+            for k in 0..LIQUID_SAMPLES {
+                let y = b[1] + (b[4] - b[1]) * (k as f64 + 0.5) / LIQUID_SAMPLES as f64;
+                match env.liquid(c[0].floor() as i32, y.floor() as i32, c[1].floor() as i32) {
+                    Liquid::Water => water += 1,
+                    Liquid::Lava => lava += 1,
+                    Liquid::None => {}
+                }
+            }
+            let l = if lava > 0 { Liquid::Lava } else if water > 0 { Liquid::Water } else { Liquid::None };
             wet |= l == Liquid::Water;
             let changed = l != self.in_liquid[i];
             self.in_liquid[i] = l;
             let rb = self.world.bodies.get_mut(self.parts[i]).expect("a part");
-            let (lift, lin, ang) = match l {
-                Liquid::None => (0.0, 0.4, 0.6),
+            let (n, lift, lin, ang) = match l {
+                Liquid::None => (0, 0.0, 0.4, 0.8),
                 // (heavy angular damping: a floating body drifts and rolls slowly, its limbs do not flop about)
-                Liquid::Water => (1.25, 3.5, 5.5),
-                Liquid::Lava => (0.85, 7.0, 4.0),
+                Liquid::Water => (water, 1.25, 3.5, 5.5),
+                Liquid::Lava => (lava, 0.85, 7.0, 4.0),
             };
+            let f = n as f32 / LIQUID_SAMPLES as f32;
             rb.reset_forces(false);
             if lift > 0.0 {
                 let m = rb.mass();
-                rb.add_force(Vector::new(0.0, GRAVITY * m * lift, 0.0), false);
+                rb.add_force(Vector::new(0.0, GRAVITY * m * lift * f, 0.0), false);
             }
-            if changed {
-                rb.set_linear_damping(lin);
-                rb.set_angular_damping(ang);
-                rb.wake_up(true);
+            if l == Liquid::None {
+                if changed {
+                    rb.set_linear_damping(lin);
+                    rb.set_angular_damping(ang);
+                    rb.wake_up(true);
+                }
+            } else {
+                // (the drag of a part that is half out is half of the liquid's over the air's)
+                rb.set_linear_damping(0.4 + (lin - 0.4) * f);
+                rb.set_angular_damping(0.8 + (ang - 0.8) * f);
+                if changed {
+                    rb.wake_up(true);
+                }
             }
         }
         wet

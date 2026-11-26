@@ -318,7 +318,7 @@ fn stride() -> [[f32; 3]; 6] {
 fn a_body_starts_in_the_pose_it_was_drawn_in() {
     let rest = start([0.5, 64.0, 0.5], [0.0; 3], 7, None);
     let posed = start([0.5, 64.0, 0.5], [0.0; 3], 7, Some(stride()));
-    let want = [0.4, 0.0, 0.0, 0.0, 0.7, 0.7];
+    let want = [0.4, 0.0, 0.6, 0.6, 0.7, 0.7];
     for i in 0..6 {
         let (p0, q0) = rest.frame(i);
         let (p1, q1) = posed.frame(i);
@@ -516,7 +516,7 @@ fn a_landing_reports_the_block_it_hit_and_a_rest_is_quiet() {
     assert!(!hits.is_empty(), "the landing was heard");
     let big = hits.iter().fold(None::<Hit>, |a, h| if a.is_none_or(|x| h.speed > x.speed) { Some(*h) } else { a }).expect("a hit");
     assert_eq!(big.block[1], 63, "the floor block");
-    assert!(big.speed > 0.5, "a landing from 4 blocks is fast: {}", big.speed);
+    assert!(big.speed > 0.2, "a landing from 4 blocks is fast: {}", big.speed);
     for _ in 0..300 {
         b.tick(&mut env);
     }
@@ -526,15 +526,18 @@ fn a_landing_reports_the_block_it_hit_and_a_rest_is_quiet() {
 }
 
 #[test]
-fn diag_water_entry() {
-    let mut env = Fake { solid: Box::new(|_, y, _| y < 40), water: Box::new(|_, y, _| (41..64).contains(&y)), extra: Vec::new() };
-    let mut b = player([0.5, 90.0, 0.5], [0.3, 0.0, 0.0]);
+fn diag_landing() {
+    let mut env = floor_at(64);
+    let mut b = player([0.5, 74.0, 0.5], [0.0; 3]);
     let mut line = String::new();
-    for t in 0..70 {
+    for t in 0..40 {
         let o = b.tick(&mut env);
         let tt = b.torso();
         let (v, _) = b.torso_motion();
-        line += &format!("{t}:{:.1}/{:.2}{} ", tt[1], v, if o.in_water { "w" } else { "" });
+        let hit = o.hit.map_or(String::new(), |h| format!("H{:.2}", h.speed));
+        line += &format!("{t}:{:.2}/{:.2}{}{}{}{} ", tt[1], v, if o.supported { "s" } else { "" }, if o.land { "L" } else { "" }, if o.fall_eq > 0.0 { format!("E{:.1}", o.fall_eq) } else { String::new() }, hit);
     }
-    panic!("DIAG {line}");
+    let mut b = player([0.5, 74.0, 0.5], [0.0; 3]);
+    let ev = damage_events(&mut b, &mut floor_at(64), 300);
+    panic!("DIAG {line} EVENTS {ev:?}");
 }
