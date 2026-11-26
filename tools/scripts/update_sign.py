@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 update_sign.py - the signing side of SRV-UPDATE (docs/extensions/server-updates.md): the ed25519 key pair of the owner and the
-signed client update bundles (`.mcu`) the packagers write next to the zips.
+signed client update bundles (`.mcu`) the packagers write next to the zips, and (RM-4) the signed Linux server bundle (`.mcl`, platform
+linux-x86_64: `mc_serve` + `mc-agent`) and the agent's one install file (the agent ELF + the .mcl + a 16-byte trailer).
 
   python -I tools/scripts/update_sign.py keygen            # once, on the owner's PC: makes the key pair, prints the public key
   python -I tools/scripts/update_sign.py pubkey            # prints the public key of the key on this PC
@@ -25,6 +26,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import sys
 import time
 import zipfile
@@ -36,6 +38,14 @@ LIB_RS = ROOT / "crates" / "mc-update" / "src" / "lib.rs"
 FORMAT = 1
 # The names a bundle may hold: our binaries and the runtime DLLs they ship (checked again by the game before it extracts anything).
 ALLOWED_NAMES = re.compile(r"^(mc-client\.exe|mc-launcher\.exe|mc-world-studio\.exe|vcruntime140\.dll|vcruntime140_1\.dll|msvcp140\.dll)$")
+# RM-4: the server build of the remote Linux agent is a bundle of platform linux-x86_64 (`.mcl`) holding exactly these two files (mirror of
+# mc_update::bundle::valid_linux_name). A Windows manifest has no `platform` field (its bytes stay what they were).
+PLATFORM_WINDOWS = "windows"
+PLATFORM_LINUX = "linux-x86_64"
+LINUX_NAMES = re.compile(r"^(mc_serve|mc-agent)$")
+NAMES = {PLATFORM_WINDOWS: ALLOWED_NAMES, PLATFORM_LINUX: LINUX_NAMES}
+# The one-file installer of the agent: the ELF, the .mcl, then u64 LE (offset of the .mcl) and this magic (mc_update::bundle::AGENT_MAGIC).
+AGENT_MAGIC = b"MCRSAGT1"
 
 # ---- ed25519 (RFC 8032, section 6) ----
 _p = 2**255 - 19
@@ -200,23 +210,27 @@ def read_compat(lib_rs=LIB_RS):
     return int(m.group(1))
 
 
-def build_bundle(out, files, version, commit, compat, seed):
-    """Writes the signed bundle `out` of `files` ({name: Path}); returns `out`."""
+def build_bundle(out, files, version, commit, compat, seed, platform=PLATFORM_WINDOWS):
+    """Writes the signed bundle `out` of `files` ({name: Path}); returns `out`. `platform` linux-x86_64 writes a `.mcl`."""
+    if platform not in NAMES:
+        raise SystemExit(f"REFUSED: unknown platform {platform!r}")
     for name in files:
-        if not ALLOWED_NAMES.match(name):
-            raise SystemExit(f"REFUSED: {name!r} may not go in an update bundle (only our binaries and the VC runtime DLLs)")
+        if not NAMES[platform].match(name):
+            raise SystemExit(f"REFUSED: {name!r} may not go in a {platform} update bundle (only our own binaries)")
     entries = []
     blobs = {}
     for name in sorted(files):
         data = Path(files[name]).read_bytes()
         blobs[name] = data
         entries.append({"name": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
-    manifest = json.dumps({"format": FORMAT, "version": version, "commit": commit, "compat": compat, "files": entries},
-                          indent=1, sort_keys=True).encode("utf-8")
+    fields = {"format": FORMAT, "version": version, "commit": commit, "compat": compat, "files": entries}
+    if platform != PLATFORM_WINDOWS:
+        fields["platform"] = platform
+    manifest = json.dumps(fields, indent=1, sort_keys=True).encode("utf-8")
     sig = sign(seed, manifest)
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_suffix(".mcu.tmp")
+    tmp = out.with_name(out.name + ".tmp")
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         z.writestr("manifest.json", manifest)
         z.writestr("manifest.sig", sig)
@@ -226,8 +240,8 @@ def build_bundle(out, files, version, commit, compat, seed):
     return out
 
 
-def verify_bundle(path, public):
-    """(manifest dict, None) when the bundle's signature and every file hash are right, else (None, why)."""
+def verify_bundle(path, public, platform=PLATFORM_WINDOWS):
+    """(manifest dict, None) when the bundle's signature and every file hash are right and it is a bundle of `platform`, else (None, why)."""
     try:
         with zipfile.ZipFile(path) as z:
             manifest = z.read("manifest.json")
@@ -235,8 +249,10 @@ def verify_bundle(path, public):
             if not verify(public, manifest, sig):
                 return None, "the signature does not match"
             m = json.loads(manifest)
+            if m.get("platform", PLATFORM_WINDOWS) != platform:
+                return None, f"a {m.get('platform', PLATFORM_WINDOWS)} bundle, not a {platform} one"
             for e in m["files"]:
-                if not ALLOWED_NAMES.match(e["name"]):
+                if not NAMES[platform].match(e["name"]):
                     return None, f"{e['name']!r} is not an allowed name"
                 data = z.read("files/" + e["name"])
                 if len(data) != e["size"] or hashlib.sha256(data).hexdigest() != e["sha256"]:
@@ -284,6 +300,66 @@ def package_bundle(out_dir, version, commit8, files, label="update", key_file=No
     build_bundle(out, files, version, commit8, compat, seed)
     print(f"[{label}] {out} ({out.stat().st_size // (1 << 20)} MB, compat {compat}); the zip carries it as {in_zip_name(version)}: a server run from that install offers it by itself")
     return out, problem
+
+
+def write_agent_file(out, agent, mcl):
+    """The one install file of the Linux agent: the ELF `agent`, then the `.mcl` bytes, then u64 LE (offset of the .mcl) + AGENT_MAGIC.
+    Returns `out`. The agent finds its bundle by that trailer (mc_update::bundle::appended_bundle) and checks the signature itself."""
+    elf = Path(agent).read_bytes()
+    tail = Path(mcl).read_bytes()
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + ".tmp")
+    tmp.write_bytes(elf + tail + struct.pack("<Q", len(elf)) + AGENT_MAGIC)
+    os.replace(tmp, out)
+    return out
+
+
+def read_agent_file(path):
+    """The `.mcl` bytes appended to a one-file installer (or running agent), or None when it carries none."""
+    data = Path(path).read_bytes()
+    if len(data) < 16 or data[-8:] != AGENT_MAGIC:
+        return None
+    (offset,) = struct.unpack("<Q", data[-16:-8])
+    end = len(data) - 16
+    return data[offset:end] if 0 < offset < end else None
+
+
+def linux_file_names(version, commit8):
+    """(.mcl name, one-file name) in dist/."""
+    return f"server-linux-{version}-{commit8}.mcl", f"mc-agent-{version}"
+
+
+def package_linux(out_dir, version, commit8, files, label="linux", key_file=None, pubkey_file=None):
+    """The packagers' entry for the Linux build: out_dir/server-linux-<version>-<commit8>.mcl from `files` ({"mc_serve": Path, "mc-agent": Path})
+    and, when the agent binary is among them, the one file out_dir/mc-agent-<version> (the agent ELF + that .mcl + the trailer).
+    Returns (mcl, one_file, problem): like [package_bundle], no signing key on this PC -> (None, None, the loud warning), the committed public key
+    not this key's -> written anyway, with the problem text. The agent binary is optional only until the mc-agent crate exists (RM-2): without
+    it the .mcl holds `mc_serve` alone and there is no one-file (a clearly printed note)."""
+    seed = load_seed(key_file)
+    if seed is None:
+        problem = (f"NO LINUX BUNDLE: there is no update signing key on this PC ({key_file or key_path()}), so there is no signed Linux server build and "
+                   "no mc-agent install file. Make the key once: python -I tools/scripts/update_sign.py keygen (commit the public key it writes, then "
+                   "build again).")
+        banner(label, problem)
+        return None, None, problem
+    pk = Path(pubkey_file) if pubkey_file else PUBKEY_FILE
+    pub = pk.read_text(encoding="ascii").strip() if pk.is_file() else ""
+    problem = None
+    if pub != public_key(seed).hex():
+        problem = (f"WRONG PUBLIC KEY: {pk} is not the public key of this PC's signing key, so an agent does not accept this Linux bundle. Put the output of "
+                   "`python -I tools/scripts/update_sign.py pubkey` into that file, commit it and build again.")
+        banner(label, problem)
+    mcl_name, one_name = linux_file_names(version, commit8)
+    mcl = build_bundle(Path(out_dir) / mcl_name, files, version, commit8, read_compat(), seed, PLATFORM_LINUX)
+    print(f"[{label}] {mcl} ({mcl.stat().st_size // (1 << 20)} MB, compat {read_compat()}, {sorted(files)})")
+    one = None
+    if "mc-agent" in files:
+        one = write_agent_file(Path(out_dir) / one_name, files["mc-agent"], mcl)
+        print(f"[{label}] {one} ({one.stat().st_size // (1 << 20)} MB): the one install file (curl it onto the VPS, chmod +x, sudo ./{one_name} install)")
+    else:
+        print(f"[{label}] NOTE: no mc-agent binary yet (crates/mc-agent is RM-2): only the signed server build {mcl.name} was written, no one-file")
+    return mcl, one, problem
 
 
 # ---- the suite (INST-1: docs/extensions/installer/PLAN.md) ----
@@ -472,6 +548,22 @@ def selftest():
             raise AssertionError("a jar got into a bundle")
         except SystemExit:
             pass
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        serve, agent = d / "mc_serve", d / "mc-agent"
+        serve.write_bytes(b"\x7fELF serve")
+        agent.write_bytes(b"\x7fELF agent")
+        seed = bytes(range(32))
+        mcl = build_bundle(d / "s.mcl", {"mc_serve": serve, "mc-agent": agent}, "0.7.0", "abcd1234", 3, seed, PLATFORM_LINUX)
+        assert verify_bundle(mcl, public_key(seed), PLATFORM_LINUX)[0], "linux bundle"
+        assert verify_bundle(mcl, public_key(seed))[0] is None, "a Windows reader refuses a linux bundle"
+        one = write_agent_file(d / "one", agent, mcl)
+        assert read_agent_file(one) == mcl.read_bytes() and read_agent_file(agent) is None
+        try:
+            build_bundle(d / "bad.mcl", {"mc-client.exe": serve}, "0", "0", 1, seed, PLATFORM_LINUX)
+            raise AssertionError("a Windows name got into a linux bundle")
+        except SystemExit:
+            pass
     print("selftest OK")
 
 
@@ -486,10 +578,16 @@ def main(argv):
     b.add_argument("--version", required=True)
     b.add_argument("--commit", required=True)
     b.add_argument("--compat", type=int)
+    b.add_argument("--platform", default=PLATFORM_WINDOWS, choices=sorted(NAMES))
     b.add_argument("files", nargs="+")
     v = sub.add_parser("verify")
     v.add_argument("bundle")
     v.add_argument("--pubkey")
+    v.add_argument("--platform", default=PLATFORM_WINDOWS, choices=sorted(NAMES))
+    af = sub.add_parser("agent-file", help="write the one install file: the agent ELF + a .mcl + the trailer")
+    af.add_argument("--out", required=True)
+    af.add_argument("--agent", required=True)
+    af.add_argument("--mcl", required=True)
     a = ap.parse_args(argv)
     if a.cmd == "keygen":
         pub = keygen().hex()
@@ -512,11 +610,13 @@ def main(argv):
         if seed is None:
             raise SystemExit("no key on this PC: python -I tools/scripts/update_sign.py keygen")
         files = {Path(f).name: Path(f) for f in a.files}
-        out = build_bundle(a.out, files, a.version, a.commit, a.compat if a.compat is not None else read_compat(), seed)
+        out = build_bundle(a.out, files, a.version, a.commit, a.compat if a.compat is not None else read_compat(), seed, a.platform)
         print(out)
+    elif a.cmd == "agent-file":
+        print(write_agent_file(a.out, a.agent, a.mcl))
     elif a.cmd == "verify":
         pub = bytes.fromhex(a.pubkey) if a.pubkey else bytes.fromhex(PUBKEY_FILE.read_text(encoding="ascii").strip())
-        m, why = verify_bundle(a.bundle, pub)
+        m, why = verify_bundle(a.bundle, pub, a.platform)
         if m is None:
             raise SystemExit(f"BAD: {why}")
         print(f"OK: v{m['version']} ({m['commit']}), compat {m['compat']}, {len(m['files'])} files")
