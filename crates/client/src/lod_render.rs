@@ -1836,12 +1836,14 @@ fn plane_wanted(key: SectionKey) -> bool {
     }
 }
 
+#[cfg(test)]
 fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshResult {
     mesh_job_with(store, cache, key, plane_wanted(key))
 }
 
 /// [`mesh_job`] with the plane decision made by the caller (`plane`: the section gets a light plane and, with Smooth Lighting on, the plane's merge key; false: no plane,
 /// the light of every face is part of the merge key, so a quad carries the light of every face it covers).
+#[cfg(test)]
 fn mesh_job_with(store: &StoreHandle, cache: &SectionCache, key: SectionKey, plane: bool) -> MeshResult {
     mesh_job_full(store, cache, None, key, plane)
 }

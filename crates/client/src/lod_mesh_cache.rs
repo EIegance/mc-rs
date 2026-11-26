@@ -103,6 +103,7 @@ fn fx(bytes: &[u8]) -> u32 {
 
 impl MeshCache {
     /// Opens (creating) the cache in `dir` on the calling thread. `budget` 0 = nothing is kept (every `put` is dropped).
+    #[cfg(test)]
     pub fn open_sync(dir: &Path, budget: u64) -> MeshCache {
         let c = MeshCache::empty(dir, budget);
         {
@@ -338,14 +339,15 @@ fn get_rle(inp: &mut &[u8], expect: usize) -> Option<Vec<u8>> {
     let l = u32::from_le_bytes(inp.get(..4)?.try_into().ok()?) as usize;
     let body = inp.get(4..4 + l)?;
     let mut out = Vec::with_capacity(expect);
-    for c in body.chunks_exact(3) {
+    let (runs, rest) = body.as_chunks::<3>();
+    for c in runs {
         let n = u16::from_le_bytes([c[0], c[1]]) as usize;
         out.resize(out.len() + n, c[2]);
         if out.len() > expect {
             return None;
         }
     }
-    if out.len() != expect || body.len() % 3 != 0 {
+    if out.len() != expect || !rest.is_empty() {
         return None;
     }
     *inp = &inp[4 + l..];
@@ -429,8 +431,8 @@ fn decode(mut b: &[u8]) -> Option<SectionMesh> {
     if take(&mut b, 1)?[0] == 1 {
         let bytes = get_rle(&mut b, OCC_WORDS * 4)?;
         let mut w = Box::new([0u32; OCC_WORDS]);
-        for (i, c) in bytes.chunks_exact(4).enumerate() {
-            w[i] = u32_of(c);
+        for (i, c) in bytes.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_le_bytes(*c);
         }
         m.occupancy = Some(w);
     }
