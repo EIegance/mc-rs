@@ -30,8 +30,8 @@ use std::collections::HashMap;
 pub const CHANNEL: &str = "MCRS|Lod";
 /// The payload version, the first byte of every message. **Bump it with `mc_lod::codec::FORMAT`** (the section bytes are the store's own, so a
 /// peer of another codec format must not be sent them: a peer of another VERSION ignores every message, the client then builds its own LOD
-/// and the server sends it nothing). v2: codec FORMAT 2; v3: codec FORMAT 3 (LK-3 leaf fill); v4: the sections may be zstd frames (flag bit 3, ZSTD-WIRE), still FORMAT 3; v5: codec FORMAT 4 (known air, no-data biome 255); v6: codec FORMAT 5 (a water voxel takes its sky light from the bottom layer of the mip). v7: codec FORMAT 6 (V2-4: the fill plane, the mean-light mip).
-pub const VERSION: u8 = 7;
+/// and the server sends it nothing). v2: codec FORMAT 2; v3: codec FORMAT 3 (LK-3 leaf fill); v4: the sections may be zstd frames (flag bit 3, ZSTD-WIRE), still FORMAT 3; v5: codec FORMAT 4 (known air, no-data biome 255); v6: codec FORMAT 5 (a water voxel takes its sky light from the bottom layer of the mip). v7: codec FORMAT 6 (V2-4: the fill plane, the mean-light mip). v8: codec FORMAT 7 (LOD-SNOWGRASS: plant marks at levels 1 and 2).
+pub const VERSION: u8 = 8;
 /// The largest payload a plugin message carries (the length is a signed 16 bit number).
 pub const MAX_PAYLOAD: usize = 32000;
 /// The most nodes one `Want`, `Same` or `Dirty` lists.

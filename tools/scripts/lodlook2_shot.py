@@ -15,7 +15,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.append(site.getusersitepackages())
 sys.path.insert(0, str(HERE))
-SCR = Path("D:/mc-offload/scratch/agent-a89863b216ea2b0ee")
+SCR = Path(os.environ.get("MC_LL2_DIR", "D:/mc-offload/scratch/agent-a89863b216ea2b0ee"))
 os.environ.setdefault("MC_CI_DIR", str(SCR / "work"))
 import chunk_insert_bench as cb  # noqa: E402
 import lod_seam_shots as ls  # noqa: E402
@@ -24,7 +24,7 @@ import rig_creative  # noqa: E402
 import setup_reference as s  # noqa: E402
 
 SRC_WORLD = Path("D:/mc-offload/scratch/stress/rdx/world80")
-OUT = Path("U:/mcwt/reports/lod-look2-shots")
+OUT = Path(os.environ.get("MC_LL2_OUT", "U:/mcwt/reports/lod-look2-shots"))
 SETTLE = ls.SETTLE
 # spot -> (x, z, yaw)  (the survey's cameras)
 SPOTS = {

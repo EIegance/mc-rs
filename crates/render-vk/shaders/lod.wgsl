@@ -139,6 +139,9 @@ const JITTER_XZ: f32 = 0.5 / 15.0;
 const JITTER_Y: f32 = 0.2 / 15.0;
 // lod-fix-e: a card's height at the end of the plants' band (a share of a block), and how far its texel contrast flattens toward the tile's mean colour there
 const CARD_FAR_HEIGHT: f32 = 0.4;
+// LOD-SNOWGRASS: the tuft a card of a coarse level draws: its width across the voxel (blocks, the x / z extent of the diagonal) and its height (blocks)
+const CARD_COARSE_W: f32 = 1.2;
+const CARD_COARSE_H: f32 = 1.0;
 const CARD_FLATTEN: f32 = 0.7;
 
 var<immediate> pc: Pc;
@@ -341,7 +344,10 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32, ro
         var jx = 0.0;
         var jy = 0.0;
         var jz = 0.0;
-        if ((q.y & 0xFFFFu) >> 4u == 31u) {
+        // LOD-SNOWGRASS: a card of a coarse level (1, 2) is a tuft of CARD_COARSE_W blocks across and one block high, standing at the base height (16ths of the voxel) in the
+        // quad's biome byte, centred in its voxel, no jitter
+        let coarse = scale > FAR_SCALE;
+        if (!coarse && (q.y & 0xFFFFu) >> 4u == 31u) {
             jx = f32((q.x >> 15u) & 15u) * JITTER_XZ - 0.25;
             jz = f32((q.x >> 20u) & 15u) * JITTER_XZ - 0.25;
             jy = f32((q.y >> 24u) & 15u) * JITTER_Y - 0.2;
@@ -350,9 +356,17 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32, ro
         // shape stands over the ground tint that takes over; `card_height_scale` in look.rs is the same curve
         let card_t = select(0.0, smoothstep(frame.ao.y, frame.ao.z, max(abs(centre.x), abs(centre.z))), frame.ao.z > 0.0);
         let card_hs = 1.0 - (1.0 - CARD_FAR_HEIGHT) * card_t;
-        p[0] = x + tt + jx;
-        p[1] = y + cv * card_hs + jy;
-        p[2] = z + select(tt, 1.0 - tt, second) + jz;
+        if (coarse) {
+            let u = select(cu, 1.0 - cu, back);
+            let tc = 0.5 + (u - 0.5) * min(0.9, CARD_COARSE_W / scale);
+            p[0] = x + tc;
+            p[1] = y + f32(q.y >> 24u) / 16.0 + cv * card_hs * CARD_COARSE_H / scale;
+            p[2] = z + select(tc, 1.0 - tc, second);
+        } else {
+            p[0] = x + tt + jx;
+            p[1] = y + cv * card_hs + jy;
+            p[2] = z + select(tt, 1.0 - tt, second) + jz;
+        }
     }
     // GP-1 R1 / LK-1: a water surface (mc-lod mesh.rs FLAG_WATER_TOP) lies below the top of its voxel: at level 0 by 1/9 of a block, as vanilla's fluid
     // renderer has it; at a coarser level the mip keeps the fill height (16ths of the voxel, 0 = full) in the water's meta nibble. The top face, and the
@@ -963,7 +977,8 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
         let dims = textureDimensions(tile_tex);
         let lg = firstLeadingBit(dims.x);
         var blk = vec3<i32>(0);
-        let open_leaf = foliage && in.qd.z <= LEAF_OPEN_SCALE;
+        // (LOD-SNOWGRASS: a coarse card is never a far leaf: it keeps its holes)
+        let open_leaf = foliage && (in.qd.z <= LEAF_OPEN_SCALE || is_card);
         if (foliage && (!far || open_leaf)) {
             blk = world_block(in);
         }

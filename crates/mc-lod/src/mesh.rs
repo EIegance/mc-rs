@@ -632,7 +632,7 @@ fn step_wall(s: &Section, n: &Neighbors<'_>, table: &ClassTable, p: [usize; 3], 
         .map(|(sec, i)| sec.get_index(i))
         .find(|&v| table.class(v) != Class::Opaque)
         .map_or(OPEN_LIGHT, voxel::light);
-    let st = voxel::state(own.get_index(oi));
+    let st = face_state(own.get_index(oi));
     Some(1 << 32 | 1 << 38 | (surf_byte(16 - ta, tb) as u64) << 24 | (light as u64) << 16 | st as u64)
 }
 
@@ -700,7 +700,7 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
                         }
                         if cut {
                             if let Some(cl) = cut_wall(s, n, table, p, face, b) {
-                                let st = voxel::state(a);
+                                let st = face_state(a);
                                 let mut biome = if tinted(st, face) { voxel::biome(a) } else { 0 };
                                 // (V2-4: a cut wall of a lowered top stops at the ground too)
                                 let mut surf_bit = 0u64;
@@ -717,7 +717,7 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
                         }
                         continue;
                     }
-                    let mut st = voxel::state(a);
+                    let mut st = face_state(a);
                     // (LOD-RAILS: a fence or wall post carries its connections in the meta nibble, so its faces get the rails between the posts)
                     if table.is_thin(a) {
                         st = (st & !15) | rail_bits(s, n, table, p, a);
@@ -765,7 +765,7 @@ fn mesh_impl(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn
             }
         }
     }
-    cards(s, table, &mut out);
+    cards(s, n, table, &mut out);
     out.surface = surface_of(s, n);
     skirts(s, n, table, surf, &mut out);
     out
@@ -883,7 +883,7 @@ fn skirts(s: &Section, n: &Neighbors<'_>, table: &ClassTable, surf: bool, out: &
                     continue;
                 }
                 let light = [nb_up(1), nb_up(2), own_up(1), own_up(2)].into_iter().flatten().find(|&x| table.class(x) != Class::Opaque).map_or(OPEN_LIGHT, voxel::light);
-                let st = voxel::state(a);
+                let st = face_state(a);
                 // (V2-4: a lowered top's skirt stops at the ground)
                 let marker = if surf && exposed { crate::surf::skirt_byte(crate::surf::top16(s, n, table, p[0] as i32, p[1] as i32, p[2] as i32)) } else { SKIRT_BIOME };
                 cells[v * SECTION_DIM + u] = 1 << 32 | (marker as u64) << 24 | (light as u64) << 16 | st as u64;
@@ -900,26 +900,62 @@ fn skirts(s: &Section, n: &Neighbors<'_>, table: &ClassTable, surf: bool, out: &
     }
 }
 
-/// LK-6: the cards of the crossed-squares plants of a section (level 0 is the only level that holds plants): one 1 x 1 quad for each diagonal, with the plant's own
-/// state and light, appended after the faces (face 6 first, then face 7, so the quads stay sorted by face).
-fn cards(s: &Section, table: &ClassTable, out: &mut SectionMesh) {
-    let mut found: Vec<(u32, u32, u32, Voxel)> = Vec::new();
+/// The state a face of the voxel is drawn with: a grass block's meta nibble is a plant mark at the coarse levels ([`crate::mip`] rule 12), no part of the block's look (the
+/// faces of marked and plain grass merge).
+#[inline]
+fn face_state(v: Voxel) -> u16 {
+    let st = voxel::state(v);
+    if st >> 4 == 2 {
+        st & !15
+    } else {
+        st
+    }
+}
+
+/// LOD-SNOWGRASS: the card of a coarse level (1 and 2, [`crate::mip::PLANT_MAX_LEVEL`]) over a grass block that carries a plant mark, or a plant voxel (a group of air and
+/// the plant): `(state, base)` with the base height of the card in 16ths of the voxel (0 for a plant voxel; the grass block's top height, [`crate::surf::top16`], for a mark).
+fn coarse_card(s: &Section, n: &Neighbors<'_>, table: &ClassTable, p: [usize; 3], a: Voxel) -> Option<(u16, u8)> {
+    if table.is_card(a) {
+        let code = crate::mip::plant_code(a);
+        return (code != 0).then(|| (crate::mip::plant_state(code), 0));
+    }
+    if voxel::block_id(a) != 2 || !table.is_opaque(a) || voxel::meta(a) & 3 == 0 {
+        return None;
+    }
+    let (x, y, z) = (p[0] as i32, p[1] as i32, p[2] as i32);
+    // (nothing solid over the grass: a plant under a roof is not seen)
+    if crate::surf::locate(s, n, x, y + 1, z).is_some_and(|(o, i)| table.is_opaque(o.get_index(i))) {
+        return None;
+    }
+    Some((crate::mip::plant_state(voxel::meta(a) & 3), crate::surf::top16(s, n, table, x, y, z)))
+}
+
+/// LK-6: the cards of the crossed-squares plants of a section: one 1 x 1 quad for each diagonal, with the plant's own
+/// state and light, appended after the faces (face 6 first, then face 7, so the quads stay sorted by face). Level 0 holds the plants themselves; LOD-SNOWGRASS: levels 1
+/// and 2 hold their marks ([`coarse_card`]), the quad's biome byte then is the card's base height in 16ths of the voxel and the shader scales the card to a tuft of about a
+/// block (no jitter).
+fn cards(s: &Section, n: &Neighbors<'_>, table: &ClassTable, out: &mut SectionMesh) {
+    let mut found: Vec<(u32, u32, u32, u16, u8, u8)> = Vec::new();
+    let coarse = (1..=crate::mip::PLANT_MAX_LEVEL).contains(&s.key.level());
     for y in 0..SECTION_DIM {
         for z in 0..SECTION_DIM {
             for x in 0..SECTION_DIM {
                 let a = s.get(x, y, z);
-                if table.is_card(a) {
-                    found.push((x as u32, y as u32, z as u32, a));
+                if coarse {
+                    if let Some((st, base)) = coarse_card(s, n, table, [x, y, z], a) {
+                        found.push((x as u32, y as u32, z as u32, st, voxel::light(a), base));
+                    }
+                } else if table.is_card(a) {
+                    found.push((x as u32, y as u32, z as u32, voxel::state(a), voxel::light(a), 0));
                 }
             }
         }
     }
     let o = s.key.origin();
     for face in [FACE_CARD_A, FACE_CARD_B] {
-        for &(x, y, z, a) in &found {
-            let st = voxel::state(a);
-            let mut q = pack_quad(x, y, z, 1, 1, face, st, voxel::light(a), 0);
-            if st >> 4 == TALL_GRASS {
+        for &(x, y, z, st, light, base) in &found {
+            let mut q = pack_quad(x, y, z, 1, 1, face, st, light, base);
+            if !coarse && st >> 4 == TALL_GRASS {
                 // the jitter of vanilla's tall grass (`tesselate_cross_world`): three nibbles of the position hash, in the unused w / h fields (x, z) and the biome field (y)
                 let [jx, jy, jz] = tall_grass_jitter((o[0] + x as i64) as i32, (o[1] + y as i64) as i32, (o[2] + z as i64) as i32);
                 q[0] |= jx << 15 | jz << 20;
@@ -1887,6 +1923,60 @@ mod tests {
         }
         let a: Vec<_> = cards.iter().filter(|c| c.5 == FACE_CARD_A).map(|c| (c.0, c.1, c.2, c.6, c.7, c.8)).collect();
         assert!(a.contains(&(3, 1, 3, FLOWER << 4 | 2, 0xA5, 0)) && a.contains(&(4, 1, 3, FLOWER << 4 | 2, 0xA5, 0)) && a.contains(&(9, 1, 9, FLOWER << 4, 0x3C, 0)), "{a:?}");
+    }
+
+    /// LOD-SNOWGRASS: a level-1 section with a plant-marked grass block and a plant voxel gets two cards each, with the base height in the biome byte; the marks do not split
+    /// the grass faces; level 3 draws no cards.
+    #[test]
+    fn coarse_levels_draw_cards_for_plant_marks_and_plain_grass_faces_still_merge() {
+        let mut t = table();
+        t.set_card(TALLGRASS, true);
+        let floor = |x: usize, y: usize, z: usize| match (x, y, z) {
+            (5, 0, 5) => voxel::pack(GRASS << 4 | 1, 1, 0xF0),
+            (12, 0, 12) => voxel::pack(GRASS << 4 | 2, 1, 0xF0),
+            (8, 2, 8) => voxel::pack(31 << 4 | 1, 1, 0xA0),
+            (_, 0, _) => v(GRASS),
+            _ => 0,
+        };
+        let build = |level: u8, f: &dyn Fn(usize, usize, usize) -> Voxel| {
+            let mut vox = vec![0u32; crate::SECTION_VOLUME];
+            for y in 0..32 {
+                for z in 0..32 {
+                    for x in 0..32 {
+                        vox[voxel::index(x, y, z)] = f(x, y, z);
+                    }
+                }
+            }
+            let s = Section::from_voxels(SectionKey::new(0, level, 0, 0, 0), Source::Real, 1, vox, &t);
+            mesh_section(&s, &Neighbors::default(), &t, &|_, _| false)
+        };
+        let m = build(1, &floor);
+        let cards: Vec<_> = m.solid.iter().map(|&q| unpack_quad(q)).filter(|q| q.5 >= 6).collect();
+        let a: Vec<_> = cards.iter().filter(|c| c.5 == FACE_CARD_A).map(|c| (c.0, c.1, c.2, c.6, c.7, c.8)).collect();
+        assert_eq!(cards.len(), 2 * a.len());
+        assert!(a.contains(&(5, 0, 5, 31 << 4 | 1, 0xF0, 16)), "a marked block: tall grass at the top of its voxel: {a:?}");
+        assert!(a.contains(&(12, 0, 12, 37 << 4, 0xF0, 16)), "code 2 is a dandelion: {a:?}");
+        assert!(a.contains(&(8, 2, 8, 31 << 4 | 1, 0xA0, 0)), "a plant voxel: base 0: {a:?}");
+        assert_eq!(a.len(), 3);
+        // (a mark is no part of the face: the top of the floor is the same quads with and without marks)
+        let plain = build(1, &|_, y, _| if y == 0 { v(GRASS) } else { 0 });
+        let marked = build(1, &|x, y, z| match (x, y, z) {
+            (_, 0, _) if x % 5 == 0 => voxel::pack(GRASS << 4 | 1, 1, 0),
+            (_, 0, _) => v(GRASS),
+            _ => 0,
+        });
+        let faces = |m: &SectionMesh| m.solid.iter().map(|&q| unpack_quad(q)).filter(|q| q.5 < 6).count();
+        assert_eq!(faces(&plain), faces(&marked), "marked and plain grass merge");
+        // (level 3: no cards even when the voxels carry marks)
+        let far = build(3, &floor);
+        assert!(far.solid.iter().all(|&q| unpack_quad(q).5 < 6));
+        // (a mark under a roof is not seen)
+        let roofed = build(1, &|x, y, z| match (x, y, z) {
+            (5, 0, 5) => voxel::pack(GRASS << 4 | 1, 1, 0),
+            (5, 1, 5) => v(STONE),
+            _ => 0,
+        });
+        assert!(roofed.solid.iter().all(|&q| unpack_quad(q).5 < 6));
     }
 
     #[test]
