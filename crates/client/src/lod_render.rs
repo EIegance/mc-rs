@@ -89,6 +89,13 @@ pub fn v22() -> bool {
 
 /// LOD-KEEP-DETAIL (S1): a ready node stays ready while new sections of it load, and the mesh queue is put in order again (not thrown away) when the camera moves.
 /// On unless `MC_LOD_KEEP=0` (A/B measurements and a way back; no settings row: it changes no picture once everything is loaded).
+/// PT22 diag: `MC_LOD_FLIPS=1` logs every ready node that flips back to unready (`[lod-flip]`) and every strict mark with its cause (`[lod-strict]`).
+pub fn flips_log() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MC_LOD_FLIPS").ok().as_deref() == Some("1"))
+}
+
 pub fn keep_detail() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
@@ -1153,6 +1160,9 @@ impl LodView {
                 self.versions.remove(&k);
                 self.sizes.remove(&k);
                 self.ready_strict.insert(Node::of_key(k));
+                if flips_log() {
+                    eprintln!("[lod-strict] upload failed {k:?}");
+                }
                 self.touched.insert(Node::of_key(k));
                 self.dirty = true;
             }
@@ -1262,6 +1272,10 @@ impl LodView {
                     self.versions.remove(&r.key);
                     self.sizes.remove(&r.key);
                     self.ready_strict.insert(Node::of_key(r.key));
+                    if flips_log() {
+                        let n = Node::of_key(r.key);
+                        eprintln!("[lod-strict] mesh gone L{} ({}, {}) key {:?}", n.level, n.x, n.z, r.key);
+                    }
                 }
             }
         }
@@ -1538,6 +1552,11 @@ impl LodView {
             } else if !ready && self.ready_nodes.remove(n) {
                 self.ready_gen += 1;
                 self.stats.ready_flips += 1;
+                // (PT22 diag: `MC_LOD_FLIPS=1` names why a drawn node stopped being ready: the plan's keys, how many are resident, the strict mark, the server gate)
+                if flips_log() {
+                    let resident = keys.iter().filter(|k| self.layers.contains(**k)).count();
+                    eprintln!("[lod-flip] L{} ({}, {}) keys {} resident {} strict {} settled {}", n.level, n.x, n.z, keys.len(), resident, self.ready_strict.contains(n), self.settled(n));
+                }
                 target.ready(*n, false);
             }
         }
