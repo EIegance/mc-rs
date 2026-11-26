@@ -22,8 +22,10 @@ pub const PAPER_WHITE_MIN: u16 = 80;
 pub const PAPER_WHITE_MAX: u16 = 400;
 pub const MAX_NITS_MIN: u16 = 400;
 pub const MAX_NITS_MAX: u16 = 4000;
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
 /// `hdr_max_nits` Auto (0) while the display's peak is not known.
 pub const AUTO_MAX_NITS: u16 = 1000;
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
 /// How far the bright part of an emissive terrain texel goes above paper white, in 1/1000 of the way (in the frame's units: 1.6 x white for a white
 /// texel, see `render_vk::hdr::to_nits`: 60 % of the way from paper white to the max brightness).
 pub const TERRAIN_GAIN: u16 = 600;
@@ -44,6 +46,7 @@ impl Default for HdrOptions {
 }
 
 impl HdrOptions {
+    #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
     /// Paper white and the max brightness in nits as the renderer takes them (Auto resolved).
     pub fn nits(self) -> (f32, f32) {
         let max = if self.max_nits == 0 { AUTO_MAX_NITS } else { self.max_nits };
