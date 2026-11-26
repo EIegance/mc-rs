@@ -9,6 +9,11 @@ Setting: unchanged (`ragdoll-physics`, Mobs > Ragdolls, default ON). Off = the R
   (1.0 horizontal, 4 down, 1 up). The random slump spin is 0.4x when a pose is given. Humanoid mob corpses (zombie, pigman, skeleton) start in
   the walk cycle of the mob's own limb swing (zombie and pigman: arms up); box corpses carry the mob's motion as before. Not done: angular speed
   of the limbs (the swing's velocity); only the body's linear speed is carried.
+- **R1 cause and shots**: the server took the speed from the entity's `prev_x`, which is not a usable last position, so a collapse always started
+  at rest (the old `all |v| < 4 else 0` check dropped it) and the pose was the standing one. Now the client sends the game's own last move and the
+  drawn pose; the server tips the torso forward over the feet in the direction of the walk (spin up to 2 rad/s from the walk speed, on top of the
+  0.4x slump), so the head ends ahead of the feet. The client's head turn is wrapped to half a turn. Shots (own player, F5 view, collapse at a
+  walk of 0.2 blocks/tick): `U:/mcwt/reports/pt22-rag/ragdoll-walk-0..6.png` (scenario `ragdoll_walk` of `tools/scripts/check_multiplayer_net.py`).
 - **R3 exit**: `stand_spot` no longer accepts a spot a hair inside the floor (a player whose box is 1 mm in a block cannot move sideways):
   penetration is checked from the feet exactly, a hair stands `STAND_LIFT` (3 cm) higher; the search goes up, then half a block aside (sides,
   corners), then a block aside. The cause was not reproducible without the client; this is the one I could find in the logic.

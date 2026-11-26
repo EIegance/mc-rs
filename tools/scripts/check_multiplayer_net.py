@@ -1672,7 +1672,7 @@ def scenario_ragdoll_walk(run):
     back). Shots of the F5 view behind the body right after the key and a few ticks later."""
     name = "McRag"
     shots = [(run.work / f"ragdoll-walk-{n}.png").as_posix() for n in range(7)]
-    steps = ["stand:273.5,236.5", "wait:20", "look:-90,0", "keys:f,70", "wait:26", "ragdoll"]
+    steps = ["stand:273.5,236.5", "wait:20", "look:-90,0", "keys:f,30", "ragdoll"]
     for n, w in enumerate([1, 2, 3, 3, 5, 8, 14]):
         steps += [f"wait:{w}", f"shot:{shots[n]}"]
     steps += ["wait:5", "quit"]
