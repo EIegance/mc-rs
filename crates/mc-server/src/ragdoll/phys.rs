@@ -85,6 +85,20 @@ pub const PLAYER: [PartSpec; 6] = [
     part([-2.0, 0.0, -2.0], [2.0, 12.0, 2.0], [1.9, 12.0, 0.0], 1.5, Some(TORSO), [[-1.9, 0.7], [-0.5, 0.5], [-0.5, 0.15]]),
 ];
 
+/// Tests: switches that put one of the PT22-RAG changes back (1 shoulder contacts off, 2 restitution 0.05, 4 mass x1, 8 gravity 32).
+#[cfg(test)]
+thread_local! {
+    pub static KNOBS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
+fn knob(bit: u32) -> bool {
+    KNOBS.with(|k| k.get() & bit != 0)
+}
+#[cfg(not(test))]
+fn knob(_bit: u32) -> bool {
+    false
+}
+
 /// A block's collision box with its friction (ice is slippery).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BlockBox {
@@ -216,7 +230,7 @@ pub fn posed_frame(p: &PartSpec, yaw_deg: f64, angles: [f32; 3]) -> (Vector, Rot
 impl Body {
     pub fn new(s: &Start) -> Body {
         let mut world = PhysicsWorld::new();
-        world.gravity = Vector::new(0.0, -GRAVITY, 0.0);
+        world.gravity = Vector::new(0.0, if knob(8) { -32.0 } else { -GRAVITY }, 0.0);
         world.integration_parameters.dt = 1.0 / 60.0;
         let vel = Vector::new(s.vel[0] as f32, s.vel[1] as f32, s.vel[2] as f32) * 20.0;
         let mut parts = Vec::new();
@@ -250,9 +264,9 @@ impl Body {
             let h = world.insert_body(rb);
             let col = ColliderBuilder::cuboid(half[0], half[1], half[2])
                 .translation(Vector::new(centre[0], centre[1], centre[2]))
-                .mass(p.mass * WEIGHT)
+                .mass(p.mass * if knob(4) { 1.0 } else { WEIGHT })
                 .friction(0.6)
-                .restitution(0.02)
+                .restitution(if knob(2) { 0.05 } else { 0.02 })
                 .build();
             world.insert_collider(col, Some(h));
             parts.push(h);
@@ -271,7 +285,7 @@ impl Body {
                     .local_anchor1(anchor)
                     .local_anchor2(Vector::ZERO)
                     // (the shoulders keep the arms out of the torso; the neck and the hips overlap their parent's box by design)
-                    .contacts_enabled(p.parent == Some(TORSO) && (i == 2 || i == 3))
+                    .contacts_enabled(!knob(1) && p.parent == Some(TORSO) && (i == 2 || i == 3))
                     .limits(JointAxis::AngX, p.limits[0])
                     .limits(JointAxis::AngY, p.limits[1])
                     .limits(JointAxis::AngZ, p.limits[2]);

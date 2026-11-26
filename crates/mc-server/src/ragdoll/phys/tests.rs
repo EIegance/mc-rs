@@ -527,17 +527,26 @@ fn a_landing_reports_the_block_it_hit_and_a_rest_is_quiet() {
 
 #[test]
 fn diag_landing() {
-    let mut env = floor_at(64);
-    let mut b = player([0.5, 74.0, 0.5], [0.0; 3]);
-    let mut line = String::new();
-    for t in 0..40 {
-        let o = b.tick(&mut env);
-        let tt = b.torso();
-        let (v, _) = b.torso_motion();
-        let hit = o.hit.map_or(String::new(), |h| format!("H{:.2}", h.speed));
-        line += &format!("{t}:{:.2}/{:.2}{}{}{}{} ", tt[1], v, if o.supported { "s" } else { "" }, if o.land { "L" } else { "" }, if o.fall_eq > 0.0 { format!("E{:.1}", o.fall_eq) } else { String::new() }, hit);
+    let mut out = String::new();
+    for knobs in [0u32, 1, 2, 4, 8, 15] {
+        super::KNOBS.with(|k| k.set(knobs));
+        let mut env = floor_at(64);
+        let mut b = player([0.5, 74.0, 0.5], [0.0; 3]);
+        let (mut first, mut y_first, mut bounce) = (None, 0.0, 0.0f64);
+        for t in 0..60 {
+            let o = b.tick(&mut env);
+            let y = b.torso()[1];
+            if first.is_none() && o.land {
+                first = Some(t);
+                y_first = y;
+            } else if first.is_some() {
+                bounce = bounce.max(y - y_first);
+            }
+        }
+        let mut b = player([0.5, 74.0, 0.5], [0.0; 3]);
+        let ev = damage_events(&mut b, &mut floor_at(64), 300);
+        let (_, fall) = run(&mut player([0.5, 74.0, 0.5], [0.0; 3]), &mut floor_at(64), 600);
+        out += &format!("[knobs {knobs}: first land {first:?} bounce {bounce:.2} fall {fall:.1} events {ev:?}] ");
     }
-    let mut b = player([0.5, 74.0, 0.5], [0.0; 3]);
-    let ev = damage_events(&mut b, &mut floor_at(64), 300);
-    panic!("DIAG {line} EVENTS {ev:?}");
+    panic!("DIAG {out}");
 }
