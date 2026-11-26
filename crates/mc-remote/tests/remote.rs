@@ -291,7 +291,7 @@ fn no_active_code_refuses_pairing() {
     let mgr = Keypair::generate().unwrap();
     assert!(matches!(Conn::pair_with(fx.addr, CODE, &mgr, &fx.opts), Err(Error::Rejected)));
     assert_eq!(fx.state.failures.load(SeqCst), 0);
-    assert!(matches!(Conn::pair_with(fx.addr, "not a code", &mgr, &fx.opts), Err(Error::Protocol(_))), "a malformed code never leaves the PC");
+    assert!(matches!(Conn::pair_with(fx.addr, "K7QF-2MX!", &mgr, &fx.opts), Err(Error::Protocol(_))), "a malformed code never leaves the PC");
 }
 
 #[test]
@@ -537,7 +537,6 @@ fn streams_interleave_with_a_50_mb_upload_and_latency_stays_low() {
         if down_done.is_none() {
             down_done = down.poll();
         }
-        std::thread::sleep(Duration::from_millis(5));
     }
     let up_r = up_done.expect("upload finished").expect("upload ok");
     assert_eq!(up_r["received"], size, "all 50 MB arrived, hash verified by the agent");
