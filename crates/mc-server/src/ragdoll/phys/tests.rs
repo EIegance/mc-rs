@@ -133,7 +133,8 @@ fn a_body_floats_in_water() {
     let t = b.torso();
     assert!(t[1] > 63.4 && t[1] < 64.5, "the torso floats at the surface (64): {t:?}");
     let top = (0..b.parts()).map(|i| b.part_box(i)[4]).fold(f64::MIN, f64::max);
-    assert!(top > 64.0, "a part shows above the surface: {top}");
+    assert!(top > 63.9, "a part shows above the drawn surface (63.89): {top}");
+    assert!(top < 64.4, "and the body does not ride high above it: {top}");
 }
 
 #[test]
@@ -525,37 +526,13 @@ fn a_landing_reports_the_block_it_hit_and_a_rest_is_quiet() {
     }
 }
 
+/// R4: a long fall hurts by its whole height at the first contact, whichever part lands first (the bounce after it is its own, smaller event).
 #[test]
-fn diag_landing() {
-    let mut out = String::new();
-    for knobs in [0u32, 8] {
-        super::KNOBS.with(|k| k.set(knobs));
-        let (mut sum, mut max, mut n) = (0.0f64, 0.0f64, 0);
-        let mut firsts = Vec::new();
-        for h in [70.0, 76.0, 90.0] {
-            for seed in 0..8u64 {
-                let mut env = floor_at(64);
-                let mut b = start([0.5, h, 0.5], [0.1, 0.0, 0.05], seed, None);
-                let (mut first, mut y_first, mut bounce) = (false, 0.0, 0.0f64);
-                for _ in 0..80 {
-                    let o = b.tick(&mut env);
-                    let y = b.torso()[1];
-                    if !first && o.land {
-                        first = true;
-                        y_first = y;
-                    } else if first {
-                        bounce = bounce.max(y - y_first);
-                    }
-                }
-                sum += bounce;
-                max = max.max(bounce);
-                n += 1;
-                let mut b = start([0.5, h, 0.5], [0.1, 0.0, 0.05], seed, None);
-                let ev = damage_events(&mut b, &mut floor_at(64), 300);
-                firsts.push(ev.first().map_or(0, |e| e.1));
-            }
-        }
-        out += &format!("[knobs {knobs}: mean bounce {:.2} max {max:.2} first damages {firsts:?}] ", sum / n as f64);
+fn a_long_fall_hurts_by_its_whole_height_at_the_first_contact() {
+    for seed in 0..8u64 {
+        let mut b = start([0.5, 90.0, 0.5], [0.1, 0.0, 0.05], seed, None);
+        let ev = damage_events(&mut b, &mut floor_at(64), 300);
+        let big = ev.first().map_or(0, |e| e.1);
+        assert!(big >= 20, "seed {seed}: the 26 block fall: {ev:?}");
     }
-    panic!("DIAG {out}");
 }

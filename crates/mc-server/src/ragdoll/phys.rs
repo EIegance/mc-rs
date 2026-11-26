@@ -45,6 +45,8 @@ const HIT_REACH: f64 = 0.06;
 const G_TICK: f64 = GRAVITY as f64 / 400.0;
 /// Points over a part's height that are looked up for a liquid.
 const LIQUID_SAMPLES: usize = 5;
+/// How far under the top of its cell the surface of a liquid is drawn (`BlockFluid.getFluidHeightPercent(0)`, 1/9).
+const LIQUID_DIP: f64 = 1.0 / 9.0;
 /// Blocks around the body whose boxes are colliders.
 const REACH: f64 = 1.5;
 /// Seconds a server tick simulates ([`SUBSTEPS`] steps of 1/60 s): the colliders cover the body's sweep over this time.
@@ -84,20 +86,6 @@ pub const PLAYER: [PartSpec; 6] = [
     part([-2.0, 0.0, -2.0], [2.0, 12.0, 2.0], [-1.9, 12.0, 0.0], 1.5, Some(TORSO), [[-1.9, 0.7], [-0.5, 0.5], [-0.15, 0.5]]),
     part([-2.0, 0.0, -2.0], [2.0, 12.0, 2.0], [1.9, 12.0, 0.0], 1.5, Some(TORSO), [[-1.9, 0.7], [-0.5, 0.5], [-0.5, 0.15]]),
 ];
-
-/// Tests: switches that put one of the PT22-RAG changes back (1 shoulder contacts off, 2 restitution 0.05, 4 mass x1, 8 gravity 32).
-#[cfg(test)]
-thread_local! {
-    pub static KNOBS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
-#[cfg(test)]
-fn knob(bit: u32) -> bool {
-    KNOBS.with(|k| k.get() & bit != 0)
-}
-#[cfg(not(test))]
-fn knob(_bit: u32) -> bool {
-    false
-}
 
 /// A block's collision box with its friction (ice is slippery).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -230,7 +218,7 @@ pub fn posed_frame(p: &PartSpec, yaw_deg: f64, angles: [f32; 3]) -> (Vector, Rot
 impl Body {
     pub fn new(s: &Start) -> Body {
         let mut world = PhysicsWorld::new();
-        world.gravity = Vector::new(0.0, if knob(8) { -32.0 } else { -GRAVITY }, 0.0);
+        world.gravity = Vector::new(0.0, -GRAVITY, 0.0);
         world.integration_parameters.dt = 1.0 / 60.0;
         let vel = Vector::new(s.vel[0] as f32, s.vel[1] as f32, s.vel[2] as f32) * 20.0;
         let mut parts = Vec::new();
@@ -264,9 +252,9 @@ impl Body {
             let h = world.insert_body(rb);
             let col = ColliderBuilder::cuboid(half[0], half[1], half[2])
                 .translation(Vector::new(centre[0], centre[1], centre[2]))
-                .mass(p.mass * if knob(4) { 1.0 } else { WEIGHT })
+                .mass(p.mass * WEIGHT)
                 .friction(0.6)
-                .restitution(if knob(2) { 0.05 } else { 0.02 })
+                .restitution(0.02)
                 .build();
             world.insert_collider(col, Some(h));
             parts.push(h);
@@ -285,7 +273,7 @@ impl Body {
                     .local_anchor1(anchor)
                     .local_anchor2(Vector::ZERO)
                     // (the shoulders keep the arms out of the torso; the neck and the hips overlap their parent's box by design)
-                    .contacts_enabled(!knob(1) && p.parent == Some(TORSO) && (i == 2 || i == 3))
+                    .contacts_enabled(p.parent == Some(TORSO) && (i == 2 || i == 3))
                     .limits(JointAxis::AngX, p.limits[0])
                     .limits(JointAxis::AngY, p.limits[1])
                     .limits(JointAxis::AngZ, p.limits[2]);
@@ -557,7 +545,13 @@ impl Body {
             let (mut water, mut lava) = (0usize, 0usize);
             for k in 0..LIQUID_SAMPLES {
                 let y = b[1] + (b[4] - b[1]) * (k as f64 + 0.5) / LIQUID_SAMPLES as f64;
-                match env.liquid(c[0].floor() as i32, y.floor() as i32, c[1].floor() as i32) {
+                let (cx, cy, cz) = (c[0].floor() as i32, y.floor() as i32, c[1].floor() as i32);
+                let mut here = env.liquid(cx, cy, cz);
+                // (the drawn surface of a liquid is a ninth of a block under the top of its cell: a part above it is out of the water)
+                if here != Liquid::None && y - f64::from(cy) > 1.0 - LIQUID_DIP && env.liquid(cx, cy + 1, cz) == Liquid::None {
+                    here = Liquid::None;
+                }
+                match here {
                     Liquid::Water => water += 1,
                     Liquid::Lava => lava += 1,
                     Liquid::None => {}
