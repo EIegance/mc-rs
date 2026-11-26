@@ -172,6 +172,37 @@ impl<'a> ChunkMapView<'a> {
         self.chunks.get(&(cx, cz))
     }
 
+    /// lod-water: the biome id of a column whose chunk is not loaded, for the tint blend of the columns at the edge of the loaded chunks. Vanilla (the client has
+    /// no biome there) and without `lod`: plains, so the outermost column of a lake takes a 3 x 3 average with white (a one-block line of another water colour
+    /// at the real terrain's edge, where the distant terrain's own blend uses the true biomes). With `lod` on: the nearest column of a loaded neighbouring chunk
+    /// (the edge is replicated: the blend sees the water's own biome beyond the edge, the colour the distant terrain gives the columns there).
+    fn edge_biome(&self, x: i32, z: i32) -> u8 {
+        self.edge_biome_with(crate::lod_cfg::params().enabled, x, z)
+    }
+
+    fn edge_biome_with(&self, lod: bool, x: i32, z: i32) -> u8 {
+        if !lod {
+            return 1;
+        }
+        let (cx, cz) = (x >> 4, z >> 4);
+        for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
+            let (nx, nz) = (cx.wrapping_add(dx), cz.wrapping_add(dz));
+            // (the copy of a mesh job holds its 3 x 3 window only: a chunk outside it is not asked)
+            if let Some((x0, z0, _)) = &self.window {
+                if !(0..3).contains(&nx.wrapping_sub(*x0)) || !(0..3).contains(&nz.wrapping_sub(*z0)) {
+                    continue;
+                }
+            }
+            let (px, pz) = (if dx < 0 { cx * 16 - 1 } else if dx > 0 { cx * 16 + 16 } else { x }, if dz < 0 { cz * 16 - 1 } else if dz > 0 { cz * 16 + 16 } else { z });
+            if let Some(c) = self.chunk(px, pz) {
+                if let Some(&b) = c.biomes.get(((pz & 15) << 4 | (px & 15)) as usize) {
+                    return b;
+                }
+            }
+        }
+        1
+    }
+
     /// `WorldChunk.getLightAt(type, x, y, z)` (y already clamped to 0..255); an `EmptyChunk` gives 0.
     fn light(&self, sky: bool, x: i32, y: i32, z: i32) -> i32 {
         if let Some(v) = self.slice.as_ref().and_then(|s| s.light(sky, x, y, z)) {
@@ -332,7 +363,10 @@ impl BlockView for ChunkMapView<'_> {
         if let Some(id) = self.slice.as_ref().and_then(|s| s.biome_id(x, z)) {
             return mc_core::client_bands::biome_of(id);
         }
-        let id = self.chunk(x, z).map_or(1, |c| c.biomes.get(((z & 15) << 4 | (x & 15)) as usize).copied().unwrap_or(1));
+        let id = match self.chunk(x, z) {
+            Some(c) => c.biomes.get(((z & 15) << 4 | (x & 15)) as usize).copied().unwrap_or(1),
+            None => self.edge_biome(x, z),
+        };
         mc_core::client_bands::biome_of(id)
     }
 }
@@ -4151,6 +4185,8 @@ mod buried_tests;
 mod unknown_tests;
 #[cfg(test)]
 mod bell_tests;
+#[cfg(test)]
+mod edge_biome_tests;
 
 /// CULL-FACES: the faces on the wall of a cell that look into a solid neighbour.
 #[cfg(test)]

@@ -33,6 +33,8 @@ def main():
     ap.add_argument("--timeout", type=int, default=1800)
     ap.add_argument("--prime", action="store_true", help="one long run first (fills the distant-terrain cache of the tag)")
     ap.add_argument("--truth", action="store_true")
+    ap.add_argument("--env", action="append", default=[], help="K=V for the game (repeatable)")
+    ap.add_argument("--ticks", default="", help="more pictures of the run at these ticks (names <scene>-t<tick>-L.png), the last one is the run's end")
     ap.add_argument("--quality", default="balanced")
     ap.add_argument("--lod-distance", type=int, default=None)
     a = ap.parse_args()
@@ -50,6 +52,7 @@ def main():
 
     ll.pose = pose
     env = {"MC_LODWATER_BIOME": "1"} if a.rig_water else {}
+    env.update(kv.split("=", 1) for kv in a.env)
     if a.prime:
         print("priming the distant-terrain cache ...", flush=True)
         keep = a.warm
@@ -64,6 +67,7 @@ def main():
             continue
         names = [a.out / f"{scene}-L.png"] + [a.out / f"{scene}-D{k}@{k}.png" for k in views]
         seq = [(a.warm - 10 - 4 * (len(names) - 1 - i), str(f)) for i, f in enumerate(names)]
+        seq = [(int(t), str(a.out / f"{scene}-t{t}-L.png")) for t in a.ticks.split(",") if t] + seq
         for _, f in seq:
             Path(f).unlink(missing_ok=True)
         ll.run(a, a.tag, "L", scene, seq, True, a.n, env)
