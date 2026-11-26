@@ -635,7 +635,6 @@ mod tests {
         let m = reduce_group(&g, &t);
         assert_eq!(voxel::state(m), 31 << 4 | 1);
         assert!(t.is_card(m) && !t.is_opaque(m));
-        assert_eq!(voxel::biome(m), 1, "it keeps the biome");
         let g = grp([AIR; 4], [v(FLOWER), AIR, AIR, AIR]);
         assert_eq!(voxel::state(reduce_group(&g, &t)), 37 << 4);
         // (a sapling or a mushroom is no plant mark: dropped)

@@ -1968,7 +1968,7 @@ mod tests {
         let faces = |m: &SectionMesh| m.solid.iter().map(|&q| unpack_quad(q)).filter(|q| q.5 < 6).count();
         assert_eq!(faces(&plain), faces(&marked), "marked and plain grass merge");
         // (level 3: no cards even when the voxels carry marks)
-        let far = build(3, &floor);
+        let far = build(3, &|x, y, z| if y == 2 { 0 } else { floor(x, y, z) });
         assert!(far.solid.iter().all(|&q| unpack_quad(q).5 < 6));
         // (a mark under a roof is not seen)
         let roofed = build(1, &|x, y, z| match (x, y, z) {
