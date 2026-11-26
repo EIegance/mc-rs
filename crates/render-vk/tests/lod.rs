@@ -1659,21 +1659,18 @@ fn sky_fraction(f: &render_vk::Frame, x0: u32, y0: u32, w: u32, h: u32) -> f64 {
 }
 
 #[test]
-fn a_far_leaf_slab_shows_the_sky_with_the_chance_the_layers_leave_it() {
+fn a_leaf_slab_with_sub_pixel_texels_is_opaque_and_shows_no_sky() {
     let Some(e) = env() else { return };
-    // every level has half coverage (a = 128 / 255): the sky shows through (1 - a)^n of the pixels, n = 1 for a single leaf block at level 0 (LOD-PT0718-B: its inner layers are real faces)
+    // every level has half coverage (a = 128 / 255)
     let mut r = leaf_rig(&e, solid_chain([40, 200, 40, 128])[0].clone());
     let lm = [0xFFFF_FFFFu32; 256];
     // about four pixels a block (tier B): the camera 21 blocks over the slab's top
     let p = params((16.0, 29.0, 16.0), [0.0, -1.0, 0.001], &lm);
     let (f, _) = r.render(SKY, &p).unwrap();
     save("lk3_far.png", &f);
-    let a = 128.0f64 / 255.0;
-    // (LOD-PT0718-B: a level-0 face in front of real inner faces counts one layer: the geometry behind the hole is drawn, not stood for)
-    let layers = 1.0f64;
-    let want = (1.0 - a).powf(layers);
+    // (LOD-PT22-SHADE: at four pixels a block a texel is a quarter pixel, so the open leaf takes the opaque coverage-shaded path: its holes would only shimmer; the sky shows nowhere)
     let got = sky_fraction(&f, W / 2 - 24, H / 2 - 24, 48, 48);
-    assert!((got - want).abs() < 0.03, "sky fraction {got:.3}, wanted (1 - a)^n = {want:.3}");
+    assert!(got < 0.01, "sky fraction {got:.3}, wanted 0 (opaque leaf beyond one texel a pixel)");
     drop(r);
     e.finish();
 }
