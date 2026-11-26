@@ -47,6 +47,26 @@ pub fn card_weight(d: f32, band: (f32, f32)) -> f32 {
 pub const CARD_FAR_HEIGHT: f32 = 0.4;
 pub const CARD_FLATTEN: f32 = 0.7;
 
+/// LOD-SNOWGRASS (user 2026-11-25, far snow shimmers): a far snow top that is thinner than [`SNOW_THIN0`] pixels on the screen (a tier of a canopy seen at a grazing angle) keeps only
+/// [`SNOW_THIN_KEEP`] of its white and the sides around it carry the rest (at most [`SNOW_THIN_SIDE`]); from [`SNOW_THIN1`] pixels up the top is the flat white as before. The
+/// shader's `snow_thin` and its `thick` (the voxel's size times the sine of the view elevation, over the blocks a pixel spans square to the face).
+pub const SNOW_THIN0: f32 = 0.3;
+pub const SNOW_THIN1: f32 = 1.3;
+pub const SNOW_THIN_KEEP: f32 = 0.15;
+pub const SNOW_THIN_SIDE: f32 = 0.6;
+
+/// 0 for a snow top under [`SNOW_THIN0`] pixels thick, 1 from [`SNOW_THIN1`] (smoothstep between).
+pub fn snow_thin(thick: f32) -> f32 {
+    let t = ((thick - SNOW_THIN0) / (SNOW_THIN1 - SNOW_THIN0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The white weight a snow top of `thick` pixels keeps (a share of its cap), and the share of white a side of the same voxel takes over.
+pub fn snow_thin_weights(thick: f32) -> (f32, f32) {
+    let thin = snow_thin(thick);
+    (SNOW_THIN_KEEP + (1.0 - SNOW_THIN_KEEP) * thin, (thick * (1.0 - thin) / (1.0 - thick).max(0.25)).min(SNOW_THIN_SIDE))
+}
+
 /// The share of the band's fade a card at `d` blocks (Chebyshev) has gone through: the ground tint's weight, `1 - card_weight`; 0 without a band (`band.1 <= 0`).
 pub fn far_fade(d: f32, band: (f32, f32)) -> f32 {
     if band.1 <= 0.0 {
@@ -684,6 +704,41 @@ mod tests {
         assert!(mc_lod::mesh::card_jitter_y(15).abs() < 1e-6 && (mc_lod::mesh::card_jitter_y(0) + 0.2).abs() < 1e-6);
         // the tall grass tile the far ground takes its colour from: state 31 << 4 | 1
         assert!(s.contains("const PLANT_STATE: u32 = 497u;") && 31 * 16 + 1 == 497);
+    }
+
+    #[test]
+    fn a_thin_far_snow_top_gives_its_white_to_the_sides_and_a_thick_one_keeps_it() {
+        // thick tops are untouched: the flat white and no extra on the sides
+        for thick in [1.3f32, 2.0, 10.0, 500.0] {
+            assert_eq!(snow_thin_weights(thick), (1.0, 0.0), "{thick}");
+        }
+        // a sub-pixel top keeps little, the sides take over (more of it the thicker the top), the weights are continuous and monotone
+        let (keep, side) = snow_thin_weights(0.3);
+        assert!((keep - SNOW_THIN_KEEP).abs() < 1e-6 && side > 0.3 && side <= SNOW_THIN_SIDE);
+        assert_eq!(snow_thin_weights(0.0), (SNOW_THIN_KEEP, 0.0), "no top at all: no white to hand over");
+        let mut prev = snow_thin_weights(0.0).0;
+        for i in 1..=130 {
+            let (k, s) = snow_thin_weights(i as f32 * 0.01);
+            assert!(k >= prev - 1e-6 && (0.0..=SNOW_THIN_SIDE + 1e-6).contains(&s), "{i}");
+            prev = k;
+        }
+        // the shader writes the same constants and the same smoothstep
+        let s = shader();
+        assert!(s.contains("const SNOW_THIN0: f32 = 0.3;") && s.contains("const SNOW_THIN1: f32 = 1.3;"));
+        assert!(s.contains("const SNOW_THIN_KEEP: f32 = 0.15;") && s.contains("const SNOW_THIN_SIDE: f32 = 0.6;"));
+        assert!(s.contains("return smoothstep(SNOW_THIN0, SNOW_THIN1, thick);"));
+    }
+
+    #[test]
+    fn the_coarse_card_constants_match_the_mesh_levels() {
+        // a tuft of a coarse level: 1.2 blocks across and 1 block high, for the levels the mip keeps plant marks at (1 and 2)
+        let s = shader();
+        assert!(s.contains("const CARD_COARSE_W: f32 = 1.2;") && s.contains("const CARD_COARSE_H: f32 = 1.0;"));
+        assert_eq!(mc_lod::mip::PLANT_MAX_LEVEL, 2);
+        // a level-2 voxel is 4 blocks: the tuft takes 0.3 of it, a level-1 voxel (2 blocks) 0.6; never more than 0.9
+        for (scale, want) in [(2.0f32, 0.6f32), (4.0, 0.3)] {
+            assert!(((1.2f32 / scale).min(0.9) - want).abs() < 1e-6);
+        }
     }
 
     #[test]
