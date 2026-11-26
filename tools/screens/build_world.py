@@ -2095,6 +2095,9 @@ def world_ptwg():
             w.set(x, 4, z, 20 if (x + z) % 2 else 98, 0)
     w.fill(8, 4, 14, 13, 6, 14, 20, 0)
     w.fill(15, 4, 16, 20, 6, 16, 98, 0)
+    # the camera stands on stone pillars (the scene's player falls otherwise): a (16, 8) top 13, b (16, z 0) top 12, c (33, 8) top 12, d (20, z 0) top 8, e (14, 13) top 8
+    for x, top, z in ((16, 12, 8), (16, 11, 0), (33, 11, 8), (20, 7, 0), (14, 7, 13)):
+        w.fill(x, 4, z, x, top, z, 1, 0)
     w.set(28, 4, 28, 1)
     return w
 

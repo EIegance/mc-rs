@@ -13,6 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import screens  # noqa: E402
 import vk_mip_shots  # noqa: E402
 
+# the look options run at their defaults here (screens.py forces them off for its vanilla comparisons); a variant sets them itself
+for _k in [k for k in screens.VANILLA_LOOK_ENV if k.startswith("MC_GFX_")]:
+    del screens.VANILLA_LOOK_ENV[_k]
+
 VARIANTS = {
     "default": {},
     "vanilla": {"CLEAR_GLASS_WATER": "off", "TRANSLUCENT_SORT": "off"},

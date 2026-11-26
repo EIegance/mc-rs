@@ -2499,25 +2499,38 @@ mod tests {
     /// them only while `!onGround`.
     #[test]
     fn a_chicken_walking_on_a_floor_stays_on_the_ground_and_keeps_its_wings_folded() {
+        let mut report = Vec::new();
         for smooth in [false, true] {
-            let mut w = world();
-            w.remote_net_smooth = smooth;
-            floor(&mut w);
-            let mut e = Entities::new();
-            assert!(e.add_mob(5, 93, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
-            let mut air = Vec::new();
-            for t in 0..200 {
-                if t % 3 == 0 {
-                    e.moved(&mut w, 5, (2, 0, 1), None);
+            // the server's y rounded to 1/32 lands on the floor, a step below it or above it
+            for dy in [0i8, -1, 1] {
+                let mut w = world();
+                w.remote_net_smooth = smooth;
+                floor(&mut w);
+                let mut e = Entities::new();
+                assert!(e.add_mob(5, 93, (8 * 32, 4 * 32, 8 * 32), 0, 0, 0, &None));
+                let mut air = 0;
+                let mut first = String::new();
+                for t in 0..200 {
+                    if t % 3 == 0 {
+                        // (one step off the floor, then back: the y stays within a step of it)
+                        let step = if t % 6 == 0 { dy } else { -dy };
+                        e.moved(&mut w, 5, (2, step, 1), None);
+                    }
+                    e.tick(&mut w);
+                    let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
+                    if t > 0 && !m.base.on_ground {
+                        air += 1;
+                        if first.is_empty() {
+                            first = format!("t{t} y={:.6} vy={:.4}", m.base.y, m.base.velocity_y);
+                        }
+                    }
                 }
-                e.tick(&mut w);
-                let Entity::PathMob(m) = &e.map[&5].entity else { unreachable!() };
-                if !m.base.on_ground {
-                    air.push(format!("t{t} y={:.6} vy={:.4}", m.base.y, m.base.velocity_y));
+                if air > 0 {
+                    report.push(format!("smooth {smooth} dy {dy}: airborne {air} of 199 ticks, first {first}"));
                 }
             }
-            assert!(air.is_empty(), "smooth {smooth}: airborne {} of 200 ticks: {:?}", air.len(), &air[..air.len().min(8)]);
         }
+        assert!(report.is_empty(), "{report:#?}");
     }
 
     /// `SquidEntity.mobTick` on a client: in water the tentacles move, the body turns with the velocity the server told it.

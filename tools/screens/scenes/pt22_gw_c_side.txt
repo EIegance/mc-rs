@@ -2,8 +2,8 @@
 world=ptwg
 rustonly=1
 seed=1
-x=36.0
-y=12.0
+x=33.5
+y=13.62
 z=8.5
 yaw=90
 pitch=45

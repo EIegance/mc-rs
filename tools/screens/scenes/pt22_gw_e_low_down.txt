@@ -2,9 +2,9 @@
 world=ptwg
 rustonly=1
 seed=1
-x=10.5
-y=9.0
-z=8.5
+x=14.5
+y=9.62
+z=13.5
 yaw=0
 pitch=90
 time=6000
