@@ -142,7 +142,7 @@ impl ApplicationHandler for App {
             _ => return self.fail(event_loop, "no raw window handles".into()),
         };
         let size = window.inner_size();
-        let options = RendererOptions { validation: self.validation, gpu_timer: true, want: PresentWant::Vsync };
+        let options = RendererOptions { validation: self.validation, gpu_timer: true, want: PresentWant::Vsync, hdr: false };
         match Renderer::new_windowed(display, handle, (size.width, size.height), &options) {
             Ok(r) => {
                 println!("{:?}", r.info());

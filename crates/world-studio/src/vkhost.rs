@@ -237,7 +237,7 @@ impl Host {
         let handle = window.window_handle().map_err(|e| format!("window handle: {e}"))?.as_raw();
         let timing = std::env::var_os("MC_STUDIO_GPU_TIME").is_some() || std::env::var_os("MC_STUDIO_FRAMELOG").is_some_and(|v| v != "0" && !v.is_empty());
         let want = if std::env::var_os("MC_STUDIO_UNCAPPED").is_some() { PresentWant::Uncapped } else { PresentWant::Vsync };
-        let options = RendererOptions { validation: std::env::var_os("MC_STUDIO_VK_VALIDATION").is_some(), gpu_timer: timing, want };
+        let options = RendererOptions { validation: std::env::var_os("MC_STUDIO_VK_VALIDATION").is_some(), gpu_timer: timing, want, hdr: false };
         let mut renderer = Renderer::new_windowed(display, handle, (size.width.max(1), size.height.max(1)), &options).map_err(|e| format!("Vulkan is not available: {e}"))?;
         let gpu = StudioGpu::new(renderer.device(), renderer.frames_in_flight()).map_err(|e| format!("the Vulkan renderer: {e}"))?;
         renderer.set_client(gpu.clone());

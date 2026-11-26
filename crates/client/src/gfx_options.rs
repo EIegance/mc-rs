@@ -320,6 +320,8 @@ pub struct GfxOptions {
     pub chunk_fade: crate::chunk_fade::FadeOptions,
     /// The `shine_*` keys (SHINE, not vanilla; `shine.rs`): emissive glow, coloured light and bloom, off by default.
     pub shine: crate::shine::ShineOptions,
+    /// The `hdr*` keys (HDR, not vanilla; `hdr.rs`, `docs/extensions/hdr/PLAN.md`): HDR output on an HDR display, off by default.
+    pub hdr: crate::hdr::HdrOptions,
 }
 
 impl Default for GfxOptions {
@@ -397,6 +399,7 @@ impl Default for GfxOptions {
             atmos: crate::atmos_client::AtmosOptions::default(),
             chunk_fade: crate::chunk_fade::FadeOptions::default(),
             shine: crate::shine::ShineOptions::default(),
+            hdr: crate::hdr::HdrOptions::default(),
         }
     }
 }
@@ -641,6 +644,7 @@ fn resolve_for(file: &HashMap<String, String>, env: &dyn Fn(&str) -> Option<Stri
     o.atmos = crate::atmos_client::resolve(&value, warnings);
     o.chunk_fade = crate::chunk_fade::resolve(&value, warnings);
     o.shine = crate::shine::resolve(&value, warnings);
+    o.hdr = crate::hdr::resolve(&value, warnings);
     o
 }
 
@@ -1643,6 +1647,7 @@ pub fn file_order() -> Vec<String> {
     v.extend(crate::clouds_far::KEYS.iter().map(|k| k.to_string()));
     v.extend(crate::chunk_fade::KEYS.iter().map(|k| k.to_string()));
     v.extend(crate::shine::KEYS.iter().map(|k| k.to_string()));
+    v.extend(crate::hdr::KEYS.iter().map(|k| k.to_string()));
     v.extend(["fog_mode", "fog_start", "fog_curve"].iter().map(|k| k.to_string()));
     v.extend(crate::mip_options::KEYS.iter().map(|k| k.to_string()));
     v.push("antialiasing".to_string());
@@ -1785,6 +1790,7 @@ pub fn entries(o: &GfxOptions) -> Vec<(String, String)> {
     v.extend(crate::clouds_far::entries(&o.clouds_far));
     v.extend(crate::chunk_fade::entries(&o.chunk_fade));
     v.extend(crate::shine::entries(&o.shine));
+    v.extend(crate::hdr::entries(&o.hdr));
     v.push(("fog_mode".into(), o.fog.mode.key().into()));
     v.push(("fog_start".into(), o.fog.start.key().into()));
     v.push(("fog_curve".into(), o.fog.curve.to_string()));

@@ -999,6 +999,24 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_SHINE_BLOOM"])
         .hint("A soft halo around the glowing pixels only.")
         .at(U::Graphics, "Shine").cost(C::MediumCost),
+    // ---- HDR (docs/extensions/hdr/PLAN.md): HDR10 / scRGB output with the light sources above paper white; Vulkan only ----
+    tog("hdr", Shine, "HDR", "off", Restart)
+        .vk()
+        .env(&["MC_GFX_HDR"])
+        .hint("The sun, lava, glowstone, torches and lightning shine brighter on an HDR display (turn HDR on in Windows); applies on restart.")
+        .at(U::Graphics, "Shine").cost(C::LowCost),
+    slider("hdr_paper_white", Shine, "Paper White", 80, 400, 10, " nits", "200", Live)
+        .vk()
+        .needs("hdr")
+        .env(&["MC_GFX_HDR_PAPER_WHITE"])
+        .hint("How bright white is in HDR: the GUI, the sky and everything that is not a light.")
+        .at(U::Graphics, "Shine").cost(C::NoCost),
+    ends(slider("hdr_max_nits", Shine, "Max Brightness", 400, 4000, 100, " nits", "0", Live), Some(End::Auto), None)
+        .vk()
+        .needs("hdr")
+        .env(&["MC_GFX_HDR_MAX_NITS"])
+        .hint("How bright the sun and the lights get in HDR; set it to your display's peak brightness. Auto is 1000 nits.")
+        .at(U::Graphics, "Shine").cost(C::NoCost),
     // ---- Quality of Life ----
     tog("ctrl_sprint", QualityOfLife, "Ctrl to Sprint", "off", Live)
         .ext()

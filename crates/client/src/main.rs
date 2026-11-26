@@ -138,6 +138,7 @@ mod hires_shot;
 mod hotkeys;
 mod chunk_fade;
 mod shine;
+mod hdr;
 mod hud_cache;
 mod hud_fade;
 mod hud_scene;

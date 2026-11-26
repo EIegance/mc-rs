@@ -229,6 +229,16 @@ pub fn set_glow_lanes(block: &mut [u8], percent: u8, mask_levels: u32) {
     block[UNIFORM_OFF_DYN + 8..UNIFORM_OFF_DYN + 12].copy_from_slice(&mask_levels.max(1).to_le_bytes());
 }
 
+/// HDR: the lift lanes of the pass block, `grp.w` (the gain in 1/1000, 0 = off: the shader leaves the colour alone and does not read the mask) and
+/// `dyn_count.z` (the emissive mask's levels, at least 1; the glow writes the same value).
+pub fn set_hdr_lanes(block: &mut [u8], permille: u16, mask_levels: u32) {
+    if permille == 0 {
+        return;
+    }
+    block[UNIFORM_OFF_GRP + 12..UNIFORM_OFF_GRP + 16].copy_from_slice(&i32::from(permille).to_le_bytes());
+    block[UNIFORM_OFF_DYN + 8..UNIFORM_OFF_DYN + 12].copy_from_slice(&mask_levels.max(1).to_le_bytes());
+}
+
 /// Where the fade lanes are (FADE-IN): `aa.y` (the fade time in seconds, 0 = off), `aa.z` (the terrain clock now) and `aa.w` (1 for the blended
 /// translucent colour pass, whose alpha is scaled by the fade; 0 for the passes whose fragments are dithered away).
 pub const UNIFORM_OFF_FADE: usize = UNIFORM_OFF_AA + 4;

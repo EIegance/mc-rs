@@ -263,6 +263,9 @@ pub struct GlState {
     pub line_width: f32,
     /// `glLogicOp` (`GL_COPY` until set).
     pub logic_op: u32,
+    /// HDR (`crate::hdr`, not GL state): the draws are a light source (the sun, lightning, the end portal) and go above paper white in the HDR frame,
+    /// [`FLAG_HDR_EMISSIVE`]. The client sets it only while the frame is the HDR frame ([`super::Emu::hdr_emissive`]).
+    pub hdr_emissive: bool,
 }
 
 impl Default for GlState {
@@ -303,6 +306,7 @@ impl Default for GlState {
             polygon_offset: [0.0, 0.0],
             line_width: 1.0,
             logic_op: g::COPY,
+            hdr_emissive: false,
         }
     }
 }
@@ -426,6 +430,9 @@ impl GlState {
         }
         f |= light_flags(self.cap(g::LIGHTING), self.light.tracks(), self.cap(g::COLOR_MATERIAL), self.cap(g::NORMALIZE), self.cap(g::RESCALE_NORMAL));
         f |= self.texgen.flags(self.texgen_on());
+        if self.hdr_emissive {
+            f |= FLAG_HDR_EMISSIVE;
+        }
         f
     }
 
@@ -460,6 +467,9 @@ pub const FLAG_EARLY_ALPHA: u32 = 1 << 26;
 pub const FLAG_SAMPLES_SHIFT: u32 = 27;
 /// With the linear fog mode: the fog amount is the custom curve's at distance / end (VK-FOG).
 pub const FLAG_FOG_CURVE: u32 = 1 << 25;
+/// HDR: the fragment's colour, clamped to 0..1, is scaled by `HDR_EMISSIVE` of `emu.wgsl` (above paper white in the RGBA16F frame). Never set while
+/// the frame is the 8-bit one.
+pub const FLAG_HDR_EMISSIVE: u32 = 1 << 31;
 /// What a draw whose vertices are already in clip space (the expanded lines) leaves out: fog, lighting, texture-coordinate generation.
 pub const FLAGS_NOT_IN_CLIP_SPACE: u32 = 3
     | FLAG_FOG_CURVE

@@ -428,6 +428,14 @@ mod real {
     /// the one it always was).
     fn apply_glow(t: &Arc<Terrain>, o: crate::shine::ShineOptions) {
         t.set_glow(o.strength());
+        // HDR: the emissive texels' lift above paper white (fixed for the run: only with the HDR frame)
+        t.set_hdr_gain(if crate::hdr::active() { crate::hdr::TERRAIN_GAIN } else { 0 });
+    }
+
+    /// `hdr_paper_white` / `hdr_max_nits` (HDR) to the renderer's encoding pass and the swapchain's metadata.
+    fn apply_hdr_params(r: &mut Renderer, o: crate::hdr::HdrOptions) {
+        let (paper_white, max_nits) = o.nits();
+        r.set_hdr_params(render_vk::hdr::HdrParams { paper_white, max_nits });
     }
 
     fn set_solid_split_of(t: &Arc<Terrain>, on: bool) {
@@ -674,6 +682,8 @@ mod real {
             // (PERF-FLIGHT-1104: the flight recorder keeps the GPU time of each frame; two timestamp queries a frame)
             gpu_timer: std::env::var_os("MC_GPU_TIMER").is_some() || (!offscreen && crate::flight::enabled()),
             want: PresentWant::from_flags(true, uncapped),
+            // HDR (`hdr`, docs/extensions/hdr/PLAN.md; a window only): the renderer takes it when the surface offers an HDR colour space
+            hdr: !offscreen && crate::gfx_options::get().hdr.on,
         };
         // (GP-0: the per-pass GPU times ride on the same timestamps: a pair round each native pass, no extra flush)
         render_vk::emu::gpass::set_enabled(options.gpu_timer);
@@ -726,6 +736,11 @@ mod real {
             crate::gpu_bench::start_on_device(renderer.device(), monitor);
         }
         let mut renderer = renderer;
+        // HDR: the frame is the RGBA16F frame for the whole run (the terrain's lift and the marked light sources follow it), the sliders now
+        crate::hdr::set_active(renderer.hdr_output().is_some());
+        if crate::hdr::active() {
+            apply_hdr_params(&mut renderer, crate::gfx_options::get().hdr);
+        }
         // `MC_VK_CLEAR=rrggbb`: clear to this colour whatever the game asks for, so a test can tell the drawn pixels from the clear
         if let Some(c) = std::env::var("MC_VK_CLEAR").ok().and_then(|v| u32::from_str_radix(v.trim(), 16).ok()) {
             renderer.set_clear_override(Some([(c >> 16 & 255) as f32 / 255.0, (c >> 8 & 255) as f32 / 255.0, (c & 255) as f32 / 255.0, 1.0]));
@@ -947,6 +962,10 @@ mod real {
                 if let Some(t) = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
                     apply_glow(&t, now.shine);
                 }
+            }
+            if now.hdr != was.hdr && crate::hdr::active() {
+                // (the `hdr` switch itself applies on restart: the frame's format is the renderer's for the whole run)
+                apply_hdr_params(&mut self.lock(), now.hdr);
             }
             if now.vk_vertex_palette != was.vk_vertex_palette {
                 if let Some(t) = TERRAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {

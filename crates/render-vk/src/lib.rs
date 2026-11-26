@@ -19,6 +19,7 @@ pub mod emu;
 pub mod fog_curve;
 #[cfg(feature = "gl-stub")]
 pub mod gl_stub;
+pub mod hdr;
 pub mod headless;
 pub mod instance;
 pub mod lod;

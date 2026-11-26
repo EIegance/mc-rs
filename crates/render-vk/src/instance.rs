@@ -144,6 +144,10 @@ impl Instance {
                 }
                 extensions.push(e);
             }
+            // (HDR, `crate::hdr`: the HDR colour spaces of a window surface are listed only with this one; the SDR format choice ignores them)
+            if listed.iter().any(|l| l.extension_name_as_c_str().is_ok_and(|n| n == ash::ext::swapchain_colorspace::NAME)) {
+                extensions.push(ash::ext::swapchain_colorspace::NAME.as_ptr());
+            }
         }
         if validation {
             let have_layer = unsafe { entry.enumerate_instance_layer_properties() }

@@ -28,7 +28,7 @@ fn setup(in_place: bool, palette: bool) -> Option<(Renderer, Arc<Terrain>)> {
             std::env::set_var("VK_LAYER_ENABLES", "VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT");
         }
     });
-    let options = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync };
+    let options = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync, hdr: false };
     let mut r = match Renderer::new_offscreen(W, H, &options) {
         Ok(r) => r,
         Err(e @ (VkError::Load(_) | VkError::NoDevice | VkError::ValidationUnavailable(_) | VkError::Unsupported(_))) => {
@@ -270,7 +270,7 @@ fn an_empty_terrain_and_a_terrain_dropped_with_uploads_pending_are_fine_in_place
 #[test]
 fn streaming_frames_staged_against_in_place_on_a_unified_memory_stand_in() {
     fn run(in_place: bool) -> Option<(f64, u64, u64)> {
-        let options = RendererOptions { validation: false, gpu_timer: false, want: PresentWant::Vsync };
+        let options = RendererOptions { validation: false, gpu_timer: false, want: PresentWant::Vsync, hdr: false };
         let mut r = match Renderer::new_offscreen(W, H, &options) {
             Ok(r) => r,
             Err(VkError::Load(_) | VkError::NoDevice | VkError::Unsupported(_)) => return None,

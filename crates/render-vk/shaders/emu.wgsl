@@ -81,6 +81,10 @@ const FLAG_FOG_CURVE: u32 = 33554432u;
 
 // bit 26: the fragment stage tests colour x texture 0 alpha before it samples the lightmap (PERF-RAIN; set only with the alpha test GREATER / GEQUAL)
 const FLAG_EARLY_ALPHA: u32 = 67108864u;
+// bit 31: HDR (docs/extensions/hdr/PLAN.md): a light source's draw in the RGBA16F frame: its colour (clamped to 0..1) times HDR_EMISSIVE, above
+// paper white. Never set while the frame is the 8-bit one (the client sets it only with the HDR frame).
+const FLAG_HDR_EMISSIVE: u32 = 2147483648u;
+const HDR_EMISSIVE: f32 = 2.0;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -402,6 +406,9 @@ fn finish(c: vec4<f32>, fog_dist: f32, atm_rel: vec3<f32>, px: vec2<f32>) -> vec
         discard;
     }
     var rgb = c.rgb;
+    if (pc.flags & FLAG_HDR_EMISSIVE) != 0u {
+        rgb = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * HDR_EMISSIVE;
+    }
     if (ub.atm.haze.w > 0.0) {
         rgb = atmos_apply(ub.atm, atm_rel, px, rgb);
     }

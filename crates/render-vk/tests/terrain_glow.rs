@@ -18,7 +18,7 @@ fn vulkan_required() -> bool {
 }
 
 fn setup() -> Option<(Renderer, Arc<Terrain>)> {
-    let options = RendererOptions { validation: std::env::var_os("MC_TEST_NOVAL").is_none(), gpu_timer: false, want: PresentWant::Vsync };
+    let options = RendererOptions { validation: std::env::var_os("MC_TEST_NOVAL").is_none(), gpu_timer: false, want: PresentWant::Vsync, hdr: false };
     let mut r = match Renderer::new_offscreen(W, H, &options) {
         Ok(r) => r,
         Err(e @ (VkError::Load(_) | VkError::NoDevice | VkError::ValidationUnavailable(_) | VkError::Unsupported(_))) => {

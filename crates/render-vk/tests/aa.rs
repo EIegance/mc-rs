@@ -60,7 +60,7 @@ const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1
 impl Rig {
     /// A renderer with the anti-aliasing `mode`; None (skipped) without a Vulkan device.
     fn new(mode: AaMode) -> Option<Rig> {
-        let opts = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync };
+        let opts = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync, hdr: false };
         let mut r = match Renderer::new_offscreen(W, H, &opts) {
             Ok(r) => r,
             Err(e @ (VkError::Load(_) | VkError::NoDevice | VkError::ValidationUnavailable(_) | VkError::Unsupported(_))) => {

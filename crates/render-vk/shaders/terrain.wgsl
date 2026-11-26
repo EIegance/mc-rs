@@ -540,6 +540,20 @@ fn glowed(lm: vec4<f32>, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f3
     return vec4<f32>(mix(lm.rgb, vec3<f32>(1.0), m), lm.a);
 }
 
+// HDR (`docs/extensions/hdr/PLAN.md`, `grp.w` = the gain in 1/1000, set only while the frame is the RGBA16F HDR frame): the bright part of an emissive
+// texel goes above 1 (paper white), in proportion to the mask and to how close the colour is to full brightness (dark texels stay as they are). Before
+// the fog: fogged lava does not glow through it. The caller is in uniform control flow (the gain is a pass constant).
+fn hdr_lift(c: vec4<f32>, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(emis_tex, 0));
+    let foot = max(length(gx * size), length(gy * size));
+    let top = f32(max(pass_u.dyn_count.z, 1u) - 1u);
+    let lod = clamp(log2(max(foot, 1.0)), 0.0, min(top, 3.0));
+    let m = textureSampleLevel(emis_tex, emis_sampler, uv, lod).r;
+    let rgb = clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let k = f32(pass_u.grp.w) * 0.001 * m * smoothstep(0.55, 1.0, max(rgb.r, max(rgb.g, rgb.b)));
+    return vec4<f32>(rgb + rgb * k, c.a);
+}
+
 //@full-begin
 // the light the lightmap is read at: the vertex light, ramped to the flat one in the last chunk of real terrain (`ramp` is 0 everywhere with no seam)
 fn seam_light(f: VertexOut) -> vec2<f32> {
@@ -570,6 +584,9 @@ fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
         lm = glowed(lm, f.uv, dpdx(f.uv_px), dpdy(f.uv_px));
     }
     var c = water_rgba(t, f.color.rgb, 1.0, lm, f.color.a);
+    if pass_u.grp.w != 0 {
+        c = hdr_lift(c, f.uv, dpdx(f.uv_px), dpdy(f.uv_px));
+    }
     // LOD-SEAM-WATER: the translucent colour pass beside distant terrain (`aa.x` = -1, `set_water_seam`): in the last SEAM_WATER_BAND blocks the real water's alpha makes room
     // for the distant water drawn under it (`parts/seam.wgsl`); `ramp` is the light ramp's weight, 1 - d / SEAM_RAMP_BLOCKS
     if pass_u.aa.x < -0.5 && f.ramp > 0.0 {
@@ -665,6 +682,9 @@ fn fs_ms(f: VertexOut) -> MsOut {
             discard;
         }
     }
+    if pass_u.grp.w != 0 {
+        pick = hdr_lift(pick, f.uv, gx, gy);
+    }
     return MsOut(shade(f, pick), mask);
 }
 
@@ -685,7 +705,11 @@ fn fs_solid(f: VertexOut) -> @location(0) vec4<f32> {
     if pass_u.dyn_count.y != 0u {
         lm = glowed(lm, f.uv, dpdx(f.uv_px), dpdy(f.uv_px));
     }
-    return shade(f, t * f.color * lm);
+    var c = t * f.color * lm;
+    if pass_u.grp.w != 0 {
+        c = hdr_lift(c, f.uv, dpdx(f.uv_px), dpdy(f.uv_px));
+    }
+    return shade(f, c);
     //@full-end
 }
 //@full-begin
@@ -698,10 +722,14 @@ fn fs_solid_fade(f: VertexOut) -> @location(0) vec4<f32> {
     if pass_u.dyn_count.y != 0u {
         lm = glowed(lm, f.uv, dpdx(f.uv_px), dpdy(f.uv_px));
     }
+    var c = t * f.color * lm;
+    if pass_u.grp.w != 0 {
+        c = hdr_lift(c, f.uv, dpdx(f.uv_px), dpdy(f.uv_px));
+    }
     if fade_cut(f.fade, f.clip.xy) {
         discard;
     }
-    return shade(f, t * f.color * lm);
+    return shade(f, c);
 }
 
 //@full-end

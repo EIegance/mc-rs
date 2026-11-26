@@ -27,7 +27,7 @@ struct Rig {
 
 impl Rig {
     fn new() -> Option<Rig> {
-        let opts = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync };
+        let opts = RendererOptions { validation: true, gpu_timer: false, want: PresentWant::Vsync, hdr: false };
         let mut r = match Renderer::new_offscreen(W, H, &opts) {
             Ok(r) => r,
             Err(e @ (VkError::Load(_) | VkError::NoDevice | VkError::ValidationUnavailable(_) | VkError::Unsupported(_))) => {

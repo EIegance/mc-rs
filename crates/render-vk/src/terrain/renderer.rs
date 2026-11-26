@@ -440,6 +440,8 @@ struct Inner {
     emis_sampler: vk::Sampler,
     /// SHINE: the glow in per cent (0 = off: the shader does not read the mask and its output is what it was without it).
     glow: u8,
+    /// HDR (`crate::hdr`): the lift of the emissive texels above paper white in 1/1000 (0 = off: the shader's output is what it was without it).
+    hdr_gain: u16,
     lightmap: Target,
     light_pixels: [u32; 256],
     light_uploaded: Option<[u32; 256]>,
@@ -840,6 +842,12 @@ impl Terrain {
     /// dark. Sent with every atlas; the shader reads it only while [`Terrain::set_glow`] is above 0.
     pub fn set_emissive_mask(&self, width: u32, height: u32, levels: Vec<Vec<u8>>) {
         self.lock().set_emissive_mask(width, height, levels);
+    }
+
+    /// HDR (`docs/extensions/hdr/PLAN.md`): how far the bright parts of the emissive mask's texels go above paper white in the RGBA16F frame, in 1/1000
+    /// (0 = off, the terrain is drawn as it was without HDR). Only for a renderer whose frame is the HDR frame.
+    pub fn set_hdr_gain(&self, permille: u16) {
+        self.lock().hdr_gain = permille.min(8000);
     }
 
     /// SHINE: the glow in per cent: how far a texel of the emissive mask leaves the lightmap (100 = fully lit, 0 = off: the terrain is drawn as it was without Shine).
@@ -1336,6 +1344,7 @@ impl Inner {
             emis_generation: 0,
             emis_sampler,
             glow: 0,
+            hdr_gain: 0,
             lightmap: Target::null(),
             light_pixels: [0; 256],
             light_uploaded: None,
@@ -2773,6 +2782,7 @@ impl Inner {
         self.lean
             && self.fade_seconds <= 0.0
             && self.glow == 0
+            && self.hdr_gain == 0
             && self.seam_rect.is_none()
             && self.atlas.as_ref().is_none_or(|a| a.mips == 0)
     }
@@ -3256,6 +3266,7 @@ impl Inner {
                     pass::set_dyn_lights(&mut block, l, p.params.cam);
                 }
                 pass::set_glow_lanes(&mut block, self.glow, emis_levels);
+                pass::set_hdr_lanes(&mut block, self.hdr_gain, emis_levels);
                 pass::set_seam_lane(&mut block, self.seam_rect);
                 pass::set_atmos_lane(&mut block);
                 if self.seam_rect.is_some() && variant(p.params.layer, p.params.depth_only, p.solid) == 1 {
