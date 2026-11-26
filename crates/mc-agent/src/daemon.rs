@@ -150,8 +150,8 @@ extern "C" fn on_term(_: libc::c_int) {
 fn install_signals() {
     // SAFETY: the handler only stores into an atomic (async-signal-safe).
     unsafe {
-        libc::signal(libc::SIGTERM, on_term as libc::sighandler_t);
-        libc::signal(libc::SIGINT, on_term as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, on_term as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, on_term as *const () as libc::sighandler_t);
     }
 }
 

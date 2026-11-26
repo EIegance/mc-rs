@@ -726,11 +726,7 @@ fn step(inner: &Inner, s: &Arc<Server>, g: &mut St) {
                 begin_start(inner, s, g);
             }
         }
-        Status::Stopped | Status::Crashed => {
-            if g.start_requested && !inner.shutting_down.load(Ordering::Relaxed) {
-                begin_start(inner, s, g);
-            }
-        }
+        Status::Stopped | Status::Crashed if g.start_requested && !inner.shutting_down.load(Ordering::Relaxed) => begin_start(inner, s, g),
         _ => {}
     }
 }

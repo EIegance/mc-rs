@@ -206,8 +206,11 @@ pub fn hex(b: &[u8]) -> String {
 /// The paired PCs, reloaded when the file's mtime or length changes (the CLI edits it too).
 pub struct PairedStore {
     path: PathBuf,
-    cache: Mutex<(Option<(SystemTime, u64)>, Vec<PairedPc>)>,
+    cache: Mutex<PairedCache>,
 }
+
+/// The file's (mtime, length) when last read, and what it held.
+type PairedCache = (Option<(SystemTime, u64)>, Vec<PairedPc>);
 
 impl PairedStore {
     pub fn new(paths: &Paths) -> Self {

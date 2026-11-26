@@ -199,7 +199,7 @@ pub fn prune_builds(paths: &Paths, keep: usize) {
     let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(paths.builds())
         .map(|rd| rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && !e.file_name().to_string_lossy().ends_with(".part")).map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path())).collect())
         .unwrap_or_default();
-    dirs.sort_by(|a, b| b.0.cmp(&a.0));
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.0));
     for (_, p) in dirs.into_iter().skip(keep) {
         if Some(p.file_name().unwrap_or_default().to_os_string()) != cur {
             let _ = std::fs::remove_dir_all(p);
