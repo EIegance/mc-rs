@@ -56,6 +56,7 @@ impl Game {
             let limp = self.own_streamed().is_some_and(|s| s.is_limp());
             let st = self.limp_status(ctx);
             let seed = if limp { None } else { self.collapse_seed() };
+            eprintln!("[ragdoll] key: server body, limp {limp}, seed {}", seed.is_some());
             let blocked = self.is_dead() || self.sleeping() || st.is_none_or(|st| st.spectator || st.riding);
             if let Some(r) = self.remote.as_mut() {
                 if limp {

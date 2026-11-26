@@ -203,10 +203,12 @@ impl Net {
                 }
                 if !self.players[idx].teleported {
                     // (the limp client would never confirm the teleport or setback it still owes: the body would end and snap the player back)
+                    eprintln!("[ragdoll] collapse of player {nid} refused: its last teleport is not confirmed yet");
                     return;
                 }
                 let Some(Entity::Player(p)) = world.entity_map.get(&eid) else { return };
                 if p.is_spectator() || p.living.health <= 0.0 || p.living.sleeping || p.base.vehicle.is_some() {
+                    eprintln!("[ragdoll] collapse of player {nid} refused: spectator, dead, asleep or riding");
                     return;
                 }
                 let feet = [p.base.x, p.base.y, p.base.z];

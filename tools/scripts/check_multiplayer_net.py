@@ -1680,6 +1680,14 @@ def scenario_ragdoll_walk(run):
     run.check(wait_login(run, name), f"{name}: the client is in")
     text = run.finish(a, timeout=240)
     run.check("[ragdoll] body of entity" in text and "own" in text, "ragdoll_walk: the own body started")
+    # (the shots and the log go where the report can see them: run/ is not readable for the agents)
+    out = Path("U:/mcwt/reports/pt22-rag")
+    out.mkdir(parents=True, exist_ok=True)
+    for x in shots:
+        if Path(x).exists():
+            shutil.copy(x, out)
+    (out / "rag.log").write_text(text, encoding="utf-8", errors="replace")
+    print(chr(10).join(l for l in text.splitlines() if "ragdoll" in l.lower() or "step:" in l)[-3000:])
     run.check(all(Path(x).exists() for x in shots), "ragdoll_walk: the shots were saved")
 
 
