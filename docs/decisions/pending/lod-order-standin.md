@@ -18,3 +18,9 @@ Choices the spec did not settle:
 - No COMPAT bump: no packet, block id or world-format change (the stats stamp for levels 0/1 existed already).
 
 Cost to measure: the walk now probes the four children of every ancestor of a section (the old rule skipped it for hidden nodes): GPU ms of `cs_cull`.
+
+OPEN (needs the renderer, blocked on LOD-ATOMIC): the quick land -> populated swap of a node is an INSTANT mesh swap. The user's rule (dither only for swaps of terrain already on
+screen) wants it crossfaded with the Level Blend crossfade. Design: `LodRenderer::upload` of a key that is resident keeps the old entry as a ghost (own table slot, flag +
+swap stamp in the spare entry words) until `retire_at`; `cs_cull` gives the ghost the stand-in role (ROLE_FADE, code_f from the stamp) and the new entry ROLE_CHILD (code_c), the
+same complementary pixel sets the stand-in -> children swap uses; the CPU path and `cull::reference` mirror it; the ghost is freed after `BIRTH_MS`. It rides on LOD-ATOMIC's
+"keep the old entry until the new one is set" (`upload` / `apply_pending_quads`), which a parallel builder is rewriting, so it was not built here.
