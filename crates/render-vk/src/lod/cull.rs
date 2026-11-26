@@ -2532,7 +2532,7 @@ mod tests {
     }
 
     fn swap_pass(now: u32) -> CullPass {
-        let mut p = walk_pass([5000.5, 5000.5], 2.0, 1e9, None);
+        let mut p = walk_pass([5000.5, -5000.5], 2.0, 1e9, None);
         p.slots = 2;
         p.select.birth_ms = FADE;
         p.select.now_ms = now;
