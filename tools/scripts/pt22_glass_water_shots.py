@@ -23,7 +23,7 @@ VARIANTS = {
     "clearoff": {"CLEAR_GLASS_WATER": "off"},
     "sortoff": {"TRANSLUCENT_SORT": "off"},
 }
-ALL = ["a_down", "b_pitch50", "c_side", "d_graze", "e_low_down"]
+ALL = ["a_down", "b_pitch50", "c_side", "d_graze", "e_low_down", "f_in_glass", "g_in_brick", "h_in_wall", "i_in_down", "j_in_checker"]
 
 
 def ensure_world(scene):

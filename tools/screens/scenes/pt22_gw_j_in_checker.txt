@@ -1,0 +1,16 @@
+# PT22-B2 (tools/scripts/pt22_glass_water_shots.py): a Rust-only scene of the synthetic world ptwg, the player standing on the pool's floor under 3 blocks of water
+world=ptwg
+rustonly=1
+seed=1
+x=21.0
+y=5.62
+z=8.5
+yaw=270
+pitch=70
+time=6000
+weather=clear
+wait=120
+width=1280
+height=720
+opt.clouds=false
+opt.viewDistance=0

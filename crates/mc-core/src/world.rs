@@ -3749,6 +3749,9 @@ mod precipitation_tests;
 #[path = "world/deep_audit_tests.rs"]
 mod deep_audit_tests;
 #[cfg(test)]
+#[path = "world/chicken_ground_tests.rs"]
+mod chicken_ground_tests;
+#[cfg(test)]
 #[path = "world/deep_portal_tests.rs"]
 mod deep_portal_tests;
 #[cfg(test)]
