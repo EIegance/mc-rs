@@ -1,0 +1,553 @@
+//! RM-1 tests: pairing, sessions, limits, tampering, multiplexing under a 50 MB transfer. Everything on 127.0.0.1.
+
+use mc_remote::{display_code, Acceptor, AgentPolicy, Conn, ConnHandle, Error, Handler, Inbound, Keypair, Mode, Options, PairCode, Request, CODE_TTL};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const CODE: &str = "K7QF-2MXD";
+
+fn pat(i: u64) -> u8 {
+    (i.wrapping_mul(31).wrapping_add(7)) as u8
+}
+
+struct Gen {
+    pos: u64,
+    size: u64,
+}
+
+impl Read for Gen {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = buf.len().min((self.size - self.pos) as usize);
+        for (i, b) in buf[..n].iter_mut().enumerate() {
+            *b = pat(self.pos + i as u64);
+        }
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+struct Sink {
+    n: Arc<AtomicU64>,
+    hasher: Arc<Mutex<Sha256>>,
+}
+
+impl Write for Sink {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.n.fetch_add(b.len() as u64, SeqCst);
+        self.hasher.lock().unwrap().update(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct State {
+    code: Mutex<Option<Arc<PairCode>>>,
+    paired: Mutex<Vec<[u8; 32]>>,
+    failures: AtomicU32,
+    conns: Mutex<Vec<ConnHandle>>,
+    down_result: AtomicU32, // 0 running, 1 sent everything, 2 stopped early
+    disconnects: AtomicU32,
+}
+
+impl AgentPolicy for State {
+    fn pair_code(&self) -> Option<String> {
+        self.code.lock().unwrap().as_ref().and_then(|c| c.secret())
+    }
+    fn pair_failed(&self) {
+        self.failures.fetch_add(1, SeqCst);
+        if let Some(c) = self.code.lock().unwrap().as_ref() {
+            c.record_failure();
+        }
+    }
+    fn is_paired(&self, key: &[u8; 32]) -> bool {
+        self.paired.lock().unwrap().contains(key)
+    }
+}
+
+struct H(Arc<State>);
+
+impl Handler for H {
+    fn connected(&self, c: &ConnHandle) {
+        self.0.conns.lock().unwrap().push(c.clone());
+    }
+    fn disconnected(&self, _c: &ConnHandle) {
+        self.0.disconnects.fetch_add(1, SeqCst);
+    }
+    fn handle(&self, req: Request) {
+        let st = &self.0;
+        match req.op.as_str() {
+            "pair.finish" => {
+                st.paired.lock().unwrap().push(*req.conn.peer_key());
+                if let Some(c) = st.code.lock().unwrap().as_ref() {
+                    c.mark_used();
+                }
+                let name = req.args["pc_name"].clone();
+                let _ = req.ok(json!({ "agent_name": "test-agent", "pc": name }));
+            }
+            "echo" => {
+                let a = req.args.clone();
+                let _ = req.ok(a);
+            }
+            "drop" => {} // never answered
+            "hang" => loop {
+                match req.stream.recv() {
+                    Ok(Inbound::Cancel) | Err(_) => return,
+                    Ok(_) => {}
+                }
+            },
+            "ticker" => {
+                let mut i = 0;
+                while req.stream.event(&json!({ "n": i })).is_ok() {
+                    i += 1;
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            "up" => {
+                let resume = req.args["resume"].as_u64().unwrap_or(0);
+                let mut hasher = Sha256::new();
+                for i in 0..resume {
+                    hasher.update([pat(i)]);
+                }
+                if req.stream.res_more(json!({ "resume_from": resume })).is_err() {
+                    return;
+                }
+                let mut got = 0u64;
+                loop {
+                    match req.stream.recv() {
+                        Ok(Inbound::Data(d)) => {
+                            got += d.len() as u64;
+                            hasher.update(&d);
+                        }
+                        Ok(Inbound::End(t)) => {
+                            let mine = mc_remote::keys::hex(&hasher.finalize());
+                            let same = t["sha256"].as_str() == Some(mine.as_str());
+                            let _ = if same { req.stream.res_ok(json!({ "received": got, "sha256": mine })) } else { req.stream.res_err("io", "hash mismatch") };
+                            return;
+                        }
+                        Ok(_) => {}
+                        Err(_) => return,
+                    }
+                }
+            }
+            "down" => {
+                let size = req.args["size"].as_u64().unwrap();
+                let mut g = Gen { pos: 0, size };
+                let mut hasher = Sha256::new();
+                let mut buf = vec![0u8; 60_000];
+                let mut ok = true;
+                loop {
+                    let n = g.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    hasher.update(&buf[..n]);
+                    if req.stream.data(&buf[..n]).is_err() {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    ok = req.stream.end(&json!({ "sha256": mc_remote::keys::hex(&hasher.finalize()), "size": size })).is_ok();
+                }
+                st.down_result.store(if ok { 1 } else { 2 }, SeqCst);
+            }
+            _ => {
+                let _ = req.err("unsupported", "unknown op");
+            }
+        }
+    }
+}
+
+fn fast() -> Options {
+    Options {
+        pair_interval: Duration::ZERO,
+        recheck_interval: Duration::from_millis(100),
+        handshake_timeout: Duration::from_secs(3),
+        ..Options::default()
+    }
+}
+
+struct Fixture {
+    addr: SocketAddr,
+    state: Arc<State>,
+    agent_pub: [u8; 32],
+    code: Option<Arc<PairCode>>,
+    stop: Arc<AtomicBool>,
+    opts: Options,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.stop.store(true, SeqCst);
+        for c in self.state.conns.lock().unwrap().iter() {
+            c.close();
+        }
+    }
+}
+
+fn fixture(opts: Options, with_code: bool) -> Fixture {
+    let state = Arc::new(State::default());
+    let code = with_code.then(|| Arc::new(PairCode::from_text(CODE, CODE_TTL).unwrap()));
+    *state.code.lock().unwrap() = code.clone();
+    let key = Keypair::generate().unwrap();
+    let agent_pub = *key.public();
+    let acc = Acceptor::new(key, state.clone(), opts.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (s2, h) = (stop.clone(), Arc::new(H(state.clone())));
+    std::thread::spawn(move || {
+        let _ = acc.serve(&listener, h, &s2);
+    });
+    Fixture { addr, state, agent_pub, code, stop, opts }
+}
+
+fn pair_and_finish(fx: &Fixture, mgr: &Keypair) -> Conn {
+    let (conn, agent) = Conn::pair_with(fx.addr, CODE, mgr, &fx.opts).expect("pairing");
+    assert_eq!(agent, fx.agent_pub, "the pairing hands out the agent's static key");
+    let r = conn.request("pair.finish", json!({ "pc_name": "test-pc" })).wait(Duration::from_secs(5)).unwrap();
+    assert_eq!(r["agent_name"], "test-agent");
+    conn
+}
+
+fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < end {
+        if f() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[test]
+fn pair_ok_then_session() {
+    let fx = fixture(fast(), true);
+    let mgr = Keypair::generate().unwrap();
+    let c = pair_and_finish(&fx, &mgr);
+    assert_eq!(c.handle().mode(), Mode::Pair);
+    // The same connection continues as a normal session after pair.finish.
+    let e = c.request("echo", json!({ "x": 1 })).wait(Duration::from_secs(5)).unwrap();
+    assert_eq!(e["x"], 1);
+    assert_eq!(e["ok"], true);
+    assert!(fx.state.paired.lock().unwrap().contains(mgr.public()));
+    assert!(fx.code.as_ref().unwrap().secret().is_none(), "single use");
+    drop(c);
+
+    // A new session by IK.
+    let s = Conn::connect_with(fx.addr, &mgr, &fx.agent_pub, &fx.opts).expect("IK session");
+    assert_eq!(s.handle().mode(), Mode::Session);
+    assert_eq!(s.handle().peer_key(), &fx.agent_pub);
+    let e = s.request("echo", json!("hi")).wait(Duration::from_secs(5)).unwrap();
+    assert_eq!(e["value"], "hi");
+    // An op the handler does not know is a clean error, not a hang.
+    match s.request("nope", Value::Null).wait(Duration::from_secs(5)) {
+        Err(Error::Remote { code, .. }) => assert_eq!(code, "unsupported"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(display_code("K7QF2MXD"), CODE);
+}
+
+#[test]
+fn wrong_code_fails_and_is_counted_then_burns() {
+    let fx = fixture(fast(), true);
+    let mgr = Keypair::generate().unwrap();
+    for i in 1..=10u32 {
+        match Conn::pair_with(fx.addr, "ZZZZ-ZZZZ", &mgr, &fx.opts) {
+            Err(Error::Rejected) => {}
+            other => panic!("attempt {i}: {:?}", other.map(|_| ())),
+        }
+        wait_until("the failure to be counted", 3, || fx.state.failures.load(SeqCst) == i);
+    }
+    assert!(fx.code.as_ref().unwrap().is_burnt());
+    // Burnt: even the right code is refused now, without a failure being counted (refused before any crypto).
+    assert!(matches!(Conn::pair_with(fx.addr, CODE, &mgr, &fx.opts), Err(Error::Rejected)));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(fx.state.failures.load(SeqCst), 10);
+    assert!(fx.state.paired.lock().unwrap().is_empty(), "nobody got paired");
+}
+
+#[test]
+fn right_code_after_a_wrong_one_still_works() {
+    let fx = fixture(fast(), true);
+    let mgr = Keypair::generate().unwrap();
+    assert!(matches!(Conn::pair_with(fx.addr, "ZZZZ-ZZZZ", &mgr, &fx.opts), Err(Error::Rejected)));
+    wait_until("the failure to be counted", 3, || fx.state.failures.load(SeqCst) == 1);
+    let _c = pair_and_finish(&fx, &mgr);
+}
+
+#[test]
+fn no_active_code_refuses_pairing() {
+    let fx = fixture(fast(), false);
+    let mgr = Keypair::generate().unwrap();
+    assert!(matches!(Conn::pair_with(fx.addr, CODE, &mgr, &fx.opts), Err(Error::Rejected)));
+    assert_eq!(fx.state.failures.load(SeqCst), 0);
+    assert!(matches!(Conn::pair_with(fx.addr, "K7QF-2MX!", &mgr, &fx.opts), Err(Error::Protocol(_))), "a malformed code never leaves the PC");
+}
+
+#[test]
+fn pairing_rate_limit_is_global() {
+    let opts = Options { pair_interval: Duration::from_millis(500), ..fast() };
+    let fx = fixture(opts, true);
+    let mgr = Keypair::generate().unwrap();
+    assert!(matches!(Conn::pair_with(fx.addr, "ZZZZ-ZZZZ", &mgr, &fx.opts), Err(Error::Rejected)));
+    wait_until("the first failure", 3, || fx.state.failures.load(SeqCst) == 1);
+    // Immediately again: refused before any crypto, so not counted either.
+    assert!(matches!(Conn::pair_with(fx.addr, CODE, &mgr, &fx.opts), Err(Error::Rejected)));
+    assert_eq!(fx.state.failures.load(SeqCst), 1);
+    std::thread::sleep(Duration::from_millis(600));
+    let _c = pair_and_finish(&fx, &mgr);
+}
+
+#[test]
+fn unknown_key_is_closed_and_agent_key_mismatch_too() {
+    let fx = fixture(fast(), true);
+    let stranger = Keypair::generate().unwrap();
+    assert!(matches!(Conn::connect_with(fx.addr, &stranger, &fx.agent_pub, &fx.opts), Err(Error::Rejected)));
+    // A paired PC that expects another agent key (impersonation, reinstalled agent) is refused as well.
+    let mgr = Keypair::generate().unwrap();
+    drop(pair_and_finish(&fx, &mgr));
+    let other = Keypair::generate().unwrap();
+    assert!(matches!(Conn::connect_with(fx.addr, &mgr, other.public(), &fx.opts), Err(Error::Rejected)));
+    assert!(Conn::connect_with(fx.addr, &mgr, &fx.agent_pub, &fx.opts).is_ok());
+}
+
+#[test]
+fn pairing_connection_may_only_finish_pairing() {
+    let opts = Options { pair_finish_timeout: Duration::from_millis(400), ..fast() };
+    let fx = fixture(opts, true);
+    let mgr = Keypair::generate().unwrap();
+    let (conn, _) = Conn::pair_with(fx.addr, CODE, &mgr, &fx.opts).unwrap();
+    match conn.request("echo", json!(1)).wait(Duration::from_secs(5)) {
+        Err(Error::Remote { code, .. }) => assert_eq!(code, "denied"),
+        other => panic!("{other:?}"),
+    }
+    wait_until("the unfinished pairing connection to be closed", 3, || conn.is_closed());
+    assert!(fx.state.paired.lock().unwrap().is_empty());
+}
+
+#[test]
+fn unpaired_key_loses_its_live_session() {
+    let fx = fixture(fast(), true);
+    let mgr = Keypair::generate().unwrap();
+    drop(pair_and_finish(&fx, &mgr));
+    let s = Conn::connect_with(fx.addr, &mgr, &fx.agent_pub, &fx.opts).unwrap();
+    assert!(s.request("echo", json!(1)).wait(Duration::from_secs(5)).is_ok());
+    fx.state.paired.lock().unwrap().clear();
+    wait_until("the live session to be closed", 5, || s.is_closed());
+    assert!(s.request("echo", json!(1)).wait(Duration::from_secs(2)).is_err());
+}
+
+/// Forwards one TCP connection to `target`; the next chunk in the chosen direction gets one bit flipped when its flag is set.
+fn tamper_proxy(target: SocketAddr, c2s: Arc<AtomicBool>, s2c: Arc<AtomicBool>) -> SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let Ok((client, _)) = l.accept() else { return };
+        let server = TcpStream::connect(target).unwrap();
+        for (mut from, mut to, flag) in [(client.try_clone().unwrap(), server.try_clone().unwrap(), c2s), (server, client, s2c)] {
+            std::thread::spawn(move || {
+                let mut buf = vec![0u8; 70_000];
+                loop {
+                    let n = match from.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    if flag.swap(false, SeqCst) {
+                        buf[n - 1] ^= 1;
+                    }
+                    if to.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+                let _ = to.shutdown(std::net::Shutdown::Both);
+            });
+        }
+    });
+    addr
+}
+
+#[test]
+fn a_tampered_frame_closes_the_connection() {
+    for client_to_server in [true, false] {
+        let fx = fixture(fast(), true);
+        let mgr = Keypair::generate().unwrap();
+        drop(pair_and_finish(&fx, &mgr));
+        let (c2s, s2c) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let proxy = tamper_proxy(fx.addr, c2s.clone(), s2c.clone());
+        let conn = Conn::connect_with(proxy, &mgr, &fx.agent_pub, &fx.opts).unwrap();
+        assert!(conn.request("echo", json!(1)).wait(Duration::from_secs(5)).is_ok(), "untampered traffic passes the proxy");
+        let before = fx.state.disconnects.load(SeqCst);
+        if client_to_server {
+            c2s.store(true, SeqCst);
+        } else {
+            s2c.store(true, SeqCst);
+        }
+        assert!(conn.request("echo", json!(2)).wait(Duration::from_secs(5)).is_err(), "a tampered frame is never answered");
+        wait_until("the connection to close", 5, || conn.is_closed());
+        wait_until("the agent to see the close", 5, || fx.state.disconnects.load(SeqCst) > before);
+        assert!(conn.request("echo", json!(3)).wait(Duration::from_secs(1)).is_err());
+    }
+}
+
+#[test]
+fn version_mismatch_is_reported_not_fatal() {
+    let fx = fixture(fast(), true);
+    let mut s = TcpStream::connect(fx.addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut p = Vec::new();
+    p.extend_from_slice(b"MCRA");
+    p.push(2);
+    p.extend_from_slice(&2u16.to_be_bytes());
+    p.extend_from_slice(&3u16.to_be_bytes());
+    s.write_all(&p).unwrap();
+    let mut a = [0u8; 10];
+    s.read_exact(&mut a).unwrap();
+    assert_eq!(&a[..4], b"MCRA");
+    assert_eq!(u16::from_be_bytes([a[4], a[5]]), 0, "no common version");
+    assert_eq!(u16::from_be_bytes([a[6], a[7]]), 1);
+    assert_eq!(u16::from_be_bytes([a[8], a[9]]), 1);
+}
+
+#[test]
+fn connection_limit_per_ip() {
+    let opts = Options { max_per_ip: 2, ..fast() };
+    let fx = fixture(opts, true);
+    let _a = TcpStream::connect(fx.addr).unwrap();
+    let _b = TcpStream::connect(fx.addr).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let mut c = TcpStream::connect(fx.addr).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut b = [0u8; 1];
+    match c.read(&mut b) {
+        Ok(0) => {}
+        Err(e) if e.kind() != std::io::ErrorKind::WouldBlock && e.kind() != std::io::ErrorKind::TimedOut => {}
+        other => panic!("the third connection from one IP must be closed at once, got {other:?}"),
+    }
+}
+
+#[test]
+fn stream_limit_gives_busy_and_frees_up() {
+    let opts = Options { max_streams: 4, ..fast() };
+    let fx = fixture(opts, true);
+    let mgr = Keypair::generate().unwrap();
+    let c = pair_and_finish(&fx, &mgr);
+    let hung: Vec<_> = (0..4).map(|_| c.open("hang", Value::Null).unwrap()).collect();
+    // `pair.finish` and the echo above are done; four hung streams fill the table.
+    std::thread::sleep(Duration::from_millis(200));
+    match c.request("echo", json!(1)).wait(Duration::from_secs(5)) {
+        Err(Error::Remote { code, .. }) => assert_eq!(code, "busy"),
+        other => panic!("{other:?}"),
+    }
+    hung[0].cancel();
+    wait_until("a slot to free up", 5, || c.request("echo", json!(1)).wait(Duration::from_secs(2)).is_ok());
+}
+
+#[test]
+fn a_request_dropped_without_an_answer_is_cancelled() {
+    let fx = fixture(fast(), true);
+    let mgr = Keypair::generate().unwrap();
+    let c = pair_and_finish(&fx, &mgr);
+    assert!(matches!(c.request("drop", Value::Null).wait(Duration::from_secs(5)), Err(Error::Cancelled)));
+    assert!(c.request("echo", json!(1)).wait(Duration::from_secs(5)).is_ok(), "the connection is fine");
+}
+
+#[test]
+fn connection_events_and_close_wake_everything() {
+    let fx = fixture(fast(), true);
+    let mgr = Keypair::generate().unwrap();
+    let c = pair_and_finish(&fx, &mgr);
+    let h = fx.state.conns.lock().unwrap()[0].clone();
+    h.event(&json!({ "status": "running" })).unwrap();
+    let e = c.events().recv_timeout(Duration::from_secs(3)).unwrap();
+    assert_eq!(e["status"], "running");
+    let hang = c.open("hang", Value::Null).unwrap();
+    h.close();
+    assert!(matches!(hang.recv(), Err(Error::Closed)), "a blocked receiver wakes with Closed");
+    assert!(c.events().recv_timeout(Duration::from_secs(3)).is_err(), "the event channel disconnects");
+    assert!(c.request("echo", json!(1)).wait(Duration::from_secs(1)).is_err());
+}
+
+#[test]
+fn upload_resume_hash_and_download_cancel() {
+    let fx = fixture(fast(), true);
+    let mgr = Keypair::generate().unwrap();
+    let c = pair_and_finish(&fx, &mgr);
+
+    // Upload that resumes at 1000: the agent already had the first 1000 bytes; the END hash covers the whole file.
+    let size = 3_000_000u64;
+    let r = c.upload("up", json!({ "resume": 1000 }), Gen { pos: 0, size }, size).wait().unwrap();
+    assert_eq!(r["received"], size - 1000);
+
+    // Download, verified against the trailer.
+    let (n, hasher) = (Arc::new(AtomicU64::new(0)), Arc::new(Mutex::new(Sha256::new())));
+    let t = c.download("down", json!({ "size": 5_000_000u64 }), Sink { n: n.clone(), hasher: hasher.clone() });
+    let trailer = t.wait().unwrap();
+    assert_eq!(n.load(SeqCst), 5_000_000);
+    let got = mc_remote::keys::hex(&hasher.lock().unwrap().clone().finalize());
+    assert_eq!(trailer["sha256"], got.as_str());
+
+    // Cancel a big download: the agent's sender stops.
+    fx.state.down_result.store(0, SeqCst);
+    let n2 = Arc::new(AtomicU64::new(0));
+    let t = c.download("down", json!({ "size": 2_000_000_000u64 }), Sink { n: n2.clone(), hasher: Arc::new(Mutex::new(Sha256::new())) });
+    wait_until("1 MB to arrive", 10, || t.bytes() > 1_000_000);
+    t.cancel();
+    assert!(matches!(t.wait(), Err(Error::Cancelled)));
+    wait_until("the agent's sender to stop", 10, || fx.state.down_result.load(SeqCst) == 2);
+    assert!(n2.load(SeqCst) < 100_000_000, "flow control kept the sender within its credit");
+    assert!(c.request("echo", json!(1)).wait(Duration::from_secs(5)).is_ok());
+}
+
+#[test]
+fn streams_interleave_with_a_50_mb_upload_and_latency_stays_low() {
+    let fx = fixture(fast(), true);
+    let mgr = Keypair::generate().unwrap();
+    let c = pair_and_finish(&fx, &mgr);
+
+    let size = 50_000_000u64;
+    let started = Instant::now();
+    let mut up = c.upload("up", json!({}), Gen { pos: 0, size }, size);
+    let (dn, hasher) = (Arc::new(AtomicU64::new(0)), Arc::new(Mutex::new(Sha256::new())));
+    let mut down = c.download("down", json!({ "size": 20_000_000u64 }), Sink { n: dn.clone(), hasher });
+    let ticker = c.open("ticker", Value::Null).unwrap();
+
+    let (mut lat, mut ticks) = (Vec::new(), 0u32);
+    let (mut up_done, mut down_done) = (None, None);
+    while (up_done.is_none() || down_done.is_none()) && started.elapsed() < Duration::from_secs(120) {
+        let t0 = Instant::now();
+        let r = c.request("echo", json!({ "i": lat.len() })).wait(Duration::from_secs(5)).expect("echo during the transfer");
+        lat.push(t0.elapsed());
+        assert_eq!(r["i"], lat.len() - 1);
+        while let Some(Inbound::Event(_)) = ticker.try_recv().unwrap() {
+            ticks += 1;
+        }
+        if up_done.is_none() {
+            up_done = up.poll();
+        }
+        if down_done.is_none() {
+            down_done = down.poll();
+        }
+    }
+    let up_r = up_done.expect("upload finished").expect("upload ok");
+    assert_eq!(up_r["received"], size, "all 50 MB arrived, hash verified by the agent");
+    down_done.expect("download finished").expect("download ok");
+    assert_eq!(dn.load(SeqCst), 20_000_000);
+    assert!(ticks > 5, "the event stream kept flowing ({ticks} events)");
+    assert!(lat.len() >= 20, "only {} echoes ran", lat.len());
+    lat.sort();
+    let p90 = lat[lat.len() * 9 / 10];
+    let max = *lat.last().unwrap();
+    eprintln!("[rm1] {} echoes during the transfers: median {:?}, p90 {:?}, max {:?}", lat.len(), lat[lat.len() / 2], p90, max);
+    assert!(p90 < Duration::from_millis(100), "REQ/RES p90 {p90:?} must stay < 100 ms while 50 MB move");
+    assert!(max < Duration::from_millis(1000), "REQ/RES max {max:?}");
+}
