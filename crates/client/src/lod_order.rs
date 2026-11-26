@@ -1,7 +1,9 @@
 //! LOD-ORDER (user 2026-11-25, `docs/extensions/lod/V2-PLAN.md` "Load order"; **not vanilla**, an extension): the rings the distant terrain is loaded in.
 //!
-//! The plan's nodes are put in rings round the camera. The **base** (ring 0) is every node of level [`BASE_LEVEL`] or more: one cheap coarse picture of the whole
-//! view, so the far land is never empty. The rest go in rings by distance: a ring starts at the first leaf past the previous ring's end and is two leaf sizes of
+//! The plan's nodes are put in rings round the camera. The **base** is every node of level [`BASE_LEVEL`] or more: one cheap coarse picture of the whole
+//! view, so the far land is never empty. PT22 (L3): the base does not gate the near rings (a coarse node costs ~1 s on a weak machine and the base's membership
+//! changes with every step of a moving camera, so it never reached its share and the near detail was never made in new land): the two nearest rings come first
+//! (their nodes are level 0-1, a quick land of a few ms), the base is one more ring right after them ([`Rings::base_ring`]), the rest follow it. The rest go in rings by distance: a ring starts at the first leaf past the previous ring's end and is two leaf sizes of
 //! that leaf's level wide (finer leaves near the camera, so the rings are narrow near and wide far). The leaves are the plan's selection; the ancestors the walk
 //! needs to reach them (a node refines only when its four children are ready, `render-vk` `CullPass::refines`) take the ring of the nearest leaf under their parent,
 //! so the siblings of a chain are made with it and a ring that is ready draws all its detail, not a stand-in over it.
@@ -20,10 +22,15 @@ pub const RELEASE_PERCENT: usize = 95;
 /// while the outer rings fill, and no ring waits for it.
 pub const POPULATE_LAG: u16 = 2;
 
+/// How many of the nearest rings are made before the base.
+pub const RINGS_BEFORE_BASE: u16 = 2;
+
 /// The ring of every node of a plan.
 #[derive(Default)]
 pub struct Rings {
     ring: FxMap<Node, u16>,
+    /// The ring of the base nodes (level [`BASE_LEVEL`] and coarser): after the [`RINGS_BEFORE_BASE`] nearest rings.
+    base: u16,
     /// Nodes in each ring.
     totals: Vec<u32>,
 }
@@ -55,15 +62,18 @@ impl Rings {
             }
         }
         let outer = near.last().map_or(0, |_| r + 1);
+        // (the base goes in after the nearest rings: the ring numbers from there on are one more)
+        let base = outer.min(RINGS_BEFORE_BASE);
+        let shift = |j: u16| if j < base { j } else { j + 1 };
         let mut ring: FxMap<Node, u16> = FxMap::default();
         ring.reserve(nodes.len());
         let mut totals: Vec<u32> = Vec::new();
         for &n in nodes {
             let k = if n.level >= BASE_LEVEL {
-                0
+                base
             } else {
                 // (the ring of the nearest leaf under the parent: the siblings of a chain are made with it)
-                1 + under.get(&n.ancestor(1)).or_else(|| under.get(&n)).copied().unwrap_or(outer)
+                shift(under.get(&n.ancestor(1)).or_else(|| under.get(&n)).copied().unwrap_or(outer))
             };
             ring.insert(n, k);
             if totals.len() <= k as usize {
@@ -71,10 +81,15 @@ impl Rings {
             }
             totals[k as usize] += 1;
         }
-        Rings { ring, totals }
+        Rings { ring, base, totals }
     }
 
-    /// The ring of `n`: 0 the base, 1 and up by distance; a node the plan does not list is in the outermost ring.
+    /// The ring of the base nodes.
+    pub fn base_ring(&self) -> u16 {
+        self.base
+    }
+
+    /// The ring of `n`: by distance, with the base ([`Rings::base_ring`]) after the nearest [`RINGS_BEFORE_BASE`]; a node the plan does not list is in the outermost ring.
     pub fn ring_of(&self, n: Node) -> u16 {
         self.ring.get(&n).copied().unwrap_or(self.totals.len().saturating_sub(1) as u16)
     }
@@ -85,7 +100,8 @@ impl Rings {
     }
 
     /// The outermost ring that may be asked for: ring `k + 1` is released when ring `k` has [`RELEASE_PERCENT`] of its nodes for which `seeded` holds (a ring
-    /// with no node counts as seeded); the base is always released.
+    /// with no node counts as seeded); ring 0 is always released. Both counts are over the nodes of this plan only (a node that left it is not in the map, so a camera
+    /// that moves and changes the base's members never holds a ring back with nodes that are not wanted any more).
     pub fn released(&self, seeded: impl Fn(Node) -> bool) -> u16 {
         let mut have = vec![0u32; self.totals.len()];
         for (&n, &k) in &self.ring {
@@ -119,17 +135,18 @@ mod tests {
         let rings = Rings::compute(&nodes, &leaves, cam);
         assert!(rings.count() > 3, "{} rings", rings.count());
         for &n in &nodes {
-            assert_eq!(rings.ring_of(n) == 0, n.level >= BASE_LEVEL, "{n:?}");
+            assert_eq!(rings.ring_of(n) == rings.base_ring(), n.level >= BASE_LEVEL, "{n:?}");
         }
         // the chain of the nearest leaf is in its ring: the leaf's ancestors below the base and its siblings
         let first = *leaves.iter().filter(|n| n.level < BASE_LEVEL).min_by(|a, b| a.distance(cam.0, cam.1).total_cmp(&b.distance(cam.0, cam.1))).unwrap();
-        assert_eq!(rings.ring_of(first), 1);
+        assert_eq!(rings.ring_of(first), 0, "the nearest ring comes before the base");
+        assert_eq!(rings.base_ring(), RINGS_BEFORE_BASE);
         for up in 1..(BASE_LEVEL - first.level) {
             let a = first.ancestor(up);
-            assert_eq!(rings.ring_of(a), 1, "{a:?}");
+            assert_eq!(rings.ring_of(a), 0, "{a:?}");
             for sib in a.ancestor(1).children() {
                 if nodes.contains(&sib) {
-                    assert_eq!(rings.ring_of(sib), 1, "sibling {sib:?} of the chain");
+                    assert_eq!(rings.ring_of(sib), 0, "sibling {sib:?} of the chain");
                 }
             }
         }
@@ -162,10 +179,33 @@ mod tests {
             steps += 1;
             assert!(steps < 100_000);
         }
-        // the base is made first
-        assert_eq!(rings.released(|_| false), 0, "nothing is seeded: only the base is released");
-        assert_eq!(rings.released(|n| rings.ring_of(n) == 0), 1, "the base is done: ring 1 starts");
-        assert_eq!(rings.released(|n| rings.ring_of(n) == 0 && n.x % 2 == 0), 0, "a base that is half done does not release ring 1");
+        // PT22: the two nearest rings are made first, the base is one more ring after them
+        let base = rings.base_ring();
+        assert_eq!(rings.released(|_| false), 0, "nothing is seeded: only ring 0 is released");
+        assert_eq!(rings.released(|n| rings.ring_of(n) == 0), 1, "ring 0 is done: ring 1 starts, the base waits");
+        assert_eq!(rings.released(|n| rings.ring_of(n) < base), base, "the rings before the base are done: the base is released");
+        assert_eq!(rings.released(|n| rings.ring_of(n) <= base && !(rings.ring_of(n) == base && n.x % 2 == 0)), base, "a base that is half done does not release the ring after it");
+    }
+
+    /// PT22 (L3): a camera that moves changes the base's members and every ring's nodes; the rings of each new plan are counted over its own nodes, so the near rings
+    /// are released at once however much of the old base is unseeded, and nothing the old plan listed is counted.
+    #[test]
+    fn a_moving_camera_never_stalls_the_near_rings_on_the_base() {
+        let mut seeded: std::collections::HashSet<Node> = std::collections::HashSet::new();
+        for step in 0..12 {
+            let cam = (8.0 + f64::from(step) * 700.0, 8.0);
+            let (nodes, leaves) = plan(cam, 1600.0);
+            let rings = Rings::compute(&nodes, &leaves, cam);
+            // nothing of the new land is seeded (only nodes the previous plans had): ring 0 is the one that is asked, whatever the base is
+            let released = rings.released(|n| seeded.contains(&n));
+            let nearest_unseeded = nodes.iter().filter(|n| !seeded.contains(n)).map(|n| rings.ring_of(*n)).min();
+            assert!(nearest_unseeded.is_none_or(|k| k <= released.max(rings.base_ring())), "step {step}: ring {nearest_unseeded:?} not released ({released})");
+            // the near rings are made in a few asks each; the base is not made at all
+            for n in nodes.iter().filter(|n| rings.ring_of(**n) < rings.base_ring()) {
+                seeded.insert(*n);
+            }
+            assert!(rings.released(|n| seeded.contains(&n)) >= rings.base_ring(), "step {step}: the base is released once the rings before it are done");
+        }
     }
 
     #[test]

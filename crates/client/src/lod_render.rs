@@ -1262,19 +1262,20 @@ impl LodView {
             }
             None => {
                 if self.layers.contains(r.key) {
+                    // (PT22 L4: the section is empty now: it stops drawing but keeps its key resident-empty, as an empty mesh does, so the node stays ready while its
+                    // plan lists the key; a strict mark made the node unready, its parent stood in and the children crossfaded back. A plan that does not list the key
+                    // any more removes it with the rest of the unwanted)
                     taken += 1;
                     self.stats.mesh_gone += 1;
                     match batch {
                         Some(b) => b.push((r.key, None)),
                         None => target.remove(r.key),
                     }
-                    self.layers.remove(r.key);
                     self.versions.remove(&r.key);
                     self.sizes.remove(&r.key);
-                    self.ready_strict.insert(Node::of_key(r.key));
                     if flips_log() {
                         let n = Node::of_key(r.key);
-                        eprintln!("[lod-strict] mesh gone L{} ({}, {}) key {:?}", n.level, n.x, n.z, r.key);
+                        eprintln!("[lod-empty] mesh gone L{} ({}, {}) key {:?} kept", n.level, n.x, n.z, r.key);
                     }
                 }
             }
@@ -3188,14 +3189,15 @@ mod tests {
         (dir, ing, view)
     }
 
-    /// LOD-ORDER (user 2026-11-25): the seed asks go ring by ring, the coarse base first; a ring is asked only once the one before is 95 % seeded. A simulated fill
+    /// LOD-ORDER (user 2026-11-25): the seed asks go ring by ring (PT22: the two nearest rings, then the coarse base); a ring is asked only once the one before is 95 % seeded. A simulated fill
     /// (the workers answer 7 asks at a time): no ask of ring r + 1 comes before ring r is 95 % seeded, and every node is asked in the end.
     #[test]
     fn the_seed_asks_go_ring_by_ring_and_no_ring_starts_before_the_one_before_is_95_percent_ready() {
         let (_d, _ing, mut view) = unanswered_view(1280.0);
         assert!(view.rings.count() > 3, "{} rings", view.rings.count());
         let first = view.seed_asks((0, 0), usize::MAX, None);
-        assert!(!first.is_empty() && first.iter().all(|(n, _)| n.0 >= crate::lod_order::BASE_LEVEL), "only the base is asked first: {:?}", &first[..first.len().min(8)]);
+        // (PT22: the nearest ring is asked first, not the base: the base is one more ring after the two nearest)
+        assert!(!first.is_empty() && first.iter().all(|(n, _)| n.0 < crate::lod_order::BASE_LEVEL && view.rings.ring_of(Node { level: n.0, x: n.1, z: n.2 }) == 0), "only ring 0 is asked first: {:?}", &first[..first.len().min(8)]);
         let total = view.asks(&|_| false, usize::MAX).len();
         let mut answered = 0;
         let mut steps = 0;
@@ -3275,9 +3277,11 @@ mod tests {
         view.horizon.inject(&[(near, Vis::Hidden)], false);
         let key = |n: Node| SectionKey::new(0, n.level, n.x, 0, n.z);
         assert!(view.prio_of(key(near), (0.0, 0.0)) < view.prio_of(key(far), (0.0, 0.0)), "a hidden near-ring node before a seen far-ring one");
-        // the base before every ring
+        // (PT22: the two nearest rings before the base, the base before every ring after it)
         let base = view.wanted.iter().map(|(n, _)| *n).find(|n| n.level >= crate::lod_order::BASE_LEVEL).expect("a base node");
-        assert!(view.prio_of(key(base), (0.0, 0.0)) < view.prio_of(key(near), (0.0, 0.0)));
+        assert!(view.rings.ring_of(near) < view.rings.base_ring() && view.rings.ring_of(far) > view.rings.base_ring());
+        assert!(view.prio_of(key(near), (0.0, 0.0)) < view.prio_of(key(base), (0.0, 0.0)));
+        assert!(view.prio_of(key(base), (0.0, 0.0)) < view.prio_of(key(far), (0.0, 0.0)));
     }
 
     #[test]
@@ -3624,6 +3628,30 @@ mod tests {
         assert!(rec.unready.is_empty(), "no node was announced unready: {:?}", rec.unready);
         assert_eq!(view.stats().ready_flips, flips0);
         let _ = seen_waiting;
+    }
+
+    /// PT22 (L4): a section whose new mesh is "gone" (the section is empty / not in the store any more) stops drawing but keeps its key: the node stays ready (no strict
+    /// mark, no flip to the coarse parent and back) while its plan lists the key.
+    #[test]
+    fn an_empty_new_mesh_keeps_the_node_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, -2, 2, -2, 2, 8);
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(200.0, None);
+        settle(&mut view, &mut rec, (0.0, 0.0), &p);
+        let node = Node { level: 0, x: 0, z: 0 };
+        let k0 = SectionKey::new(0, 0, 0, 0, 0);
+        assert!(rec.ready.contains(&node) && view.is_resident(k0));
+        let flips = view.stats().ready_flips;
+        let gone = MeshResult { key: k0, version: 0, mesh: None, thread: String::new(), ns: 0, seq: 0 };
+        view.hand_over(gone, (0.0, 0.0), &mut rec, &mut None);
+        assert!(view.is_resident(k0), "the key stays (resident, empty)");
+        assert!(!view.ready_strict.contains(&node), "no strict mark");
+        view.update_ready(&mut rec);
+        assert!(rec.ready.contains(&node), "the node stays ready");
+        assert_eq!(view.stats().ready_flips, flips, "no flip to unready");
     }
 
     /// The rule itself: sticky only with a resident section, and a section removed for good makes the node strict again.
