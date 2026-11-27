@@ -47,8 +47,8 @@ pub fn mesh_sum(m: &SectionMesh) -> u32 {
     }
     if let Some(s) = &m.surface {
         put(1);
-        for c in s.biome.chunks_exact(8) {
-            put(u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]));
+        for c in s.biome.as_chunks::<8>().0 {
+            put(u64::from_le_bytes(*c));
         }
         for w in s.mask {
             put(u64::from(w));
