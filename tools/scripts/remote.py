@@ -981,13 +981,13 @@ def vm_jobs(vm):
     return int(VMS.get(vm, {}).get("jobs", DEFAULT_JOBS))
 
 
-AUTO_TIER = {"civo": 0, "ovh": 1, "oracle": 2, "akamai": 3}  # overflow order of `--vm auto` (2026-11-23): a VM of a higher tier is only picked when
+AUTO_TIER = {"civo": 0, "ovh": 0, "oracle": 2, "akamai": 3}  # overflow order of `--vm auto` (2026-11-23; ovh joined tier 0 on 2026-11-27: civo ran at load ~31 on 16 vCPU while ovh had room): a VM of a higher tier is only picked when
 # every qualifying VM of the lower tiers has its heavy slot taken (queue_pressure >= 1). A VM not named here is tier 0.
 
 
 def vm_tier(vm):
     """Overflow tier of a VM for `--vm auto` (0 = preferred). >>> [vm_tier("civo"), vm_tier("ovh"), vm_tier("oracle"), vm_tier("akamai"), vm_tier("gcp")]
-    [0, 1, 2, 3, 0]"""
+    [0, 0, 2, 3, 0]"""
     return AUTO_TIER.get(vm, 0)
 
 

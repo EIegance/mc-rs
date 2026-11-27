@@ -20,7 +20,7 @@ mod tests_rm8;
 use link::{HostLink, Timing};
 use mc_remote::{Conn, Error, Keypair, Options};
 use serde_json::json;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,11 +42,16 @@ pub struct Polled {
     pub notes: Vec<(bool, String)>,
 }
 
+/// A finished pairing attempt: the host and the line about the console text that was copied with it (if asked for), or why it failed.
+type PairResult = Result<(HostEntry, Option<String>), String>;
+
 pub struct Remote {
     store: Store,
     pub hosts: Vec<Arc<HostLink>>,
     /// The dialog's pairing attempt in flight (the handshake and `pair.finish` run on a thread).
-    pairing: Option<Receiver<Result<HostEntry, String>>>,
+    pairing: Option<Receiver<PairResult>>,
+    /// The game jar to copy to a host right after pairing (the English console text); `None` = do not.
+    lang_jar: Option<PathBuf>,
     /// "Unpair this PC" runs on a worker each (the host may take seconds to answer): the status text when done.
     unpairing: Vec<Receiver<String>>,
     repaint: Arc<dyn Fn() + Send + Sync>,
@@ -70,7 +75,7 @@ impl Remote {
 
     pub fn load_with(data_dir: &Path, repaint: Arc<dyn Fn() + Send + Sync>, opts: Options, timing: Timing) -> Self {
         let store = Store::new(data_dir);
-        let mut r = Remote { store, hosts: Vec::new(), pairing: None, unpairing: Vec::new(), repaint, opts, timing, pc_name: pc_name(), startup_notes: Vec::new() };
+        let mut r = Remote { store, hosts: Vec::new(), pairing: None, lang_jar: None, unpairing: Vec::new(), repaint, opts, timing, pc_name: pc_name(), startup_notes: Vec::new() };
         let entries = r.store.load_hosts();
         if !entries.is_empty() {
             match r.store.manager_key() {
@@ -101,6 +106,11 @@ impl Remote {
         self.pairing.is_some()
     }
 
+    /// The jar the next pairing copies to the host (the dialog's "Copy the game's English console text" box); `None` = nothing is copied.
+    pub fn set_lang_jar(&mut self, jar: Option<PathBuf>) {
+        self.lang_jar = jar;
+    }
+
     /// Pairs with a host: the handshake with the code, `pair.finish`, then the host is saved and connected. The result comes from [`Self::poll`].
     pub fn begin_pair(&mut self, req: PairRequest) -> Result<(), String> {
         if self.pairing.is_some() {
@@ -109,12 +119,19 @@ impl Remote {
         let key = self.store.manager_key()?;
         let id = Store::next_id(&self.store.load_hosts().into_iter().chain(self.hosts.iter().map(|h| h.entry.clone())).collect::<Vec<_>>());
         let (tx, rx) = channel();
-        let (pc, opts, repaint) = (self.pc_name.clone(), self.opts.clone(), self.repaint.clone());
+        let (pc, opts, repaint, jar) = (self.pc_name.clone(), self.opts.clone(), self.repaint.clone(), self.lang_jar.clone());
         self.pairing = Some(rx);
         std::thread::Builder::new()
             .name("remote-pair".into())
             .spawn(move || {
-                let _ = tx.send(pair_host(id, &req, &key, &pc, &opts));
+                let res = pair_host(id, &req, &key, &pc, &opts).map(|entry| {
+                    let note = jar.map(|j| match send_lang_jar(&entry, &key, &j, &opts) {
+                        Ok(()) => "The game's English console text was copied to the host.".to_string(),
+                        Err(e) => format!("The English console text could not be copied ({e}): the console shows text keys until it is."),
+                    });
+                    (entry, note)
+                });
+                let _ = tx.send(res);
                 repaint();
             })
             .map_err(|e| e.to_string())?;
@@ -128,11 +145,17 @@ impl Remote {
             if let Ok(res) = rx.try_recv() {
                 self.pairing = None;
                 out.pair = Some(match res {
-                    Ok(entry) => self.store.manager_key().and_then(|key| {
+                    Ok((entry, note)) => self.store.manager_key().and_then(|key| {
+                        // pairing again with a host that is listed already (it forgot this PC): the old entry goes, there is one row per host
+                        let same = |h: &Arc<HostLink>| h.entry.address == entry.address && h.entry.port == entry.port;
+                        for old in self.hosts.iter().filter(|h| same(h)) {
+                            old.shutdown();
+                        }
+                        self.hosts.retain(|h| !same(h));
                         let mut all: Vec<HostEntry> = self.hosts.iter().map(|h| h.entry.clone()).collect();
                         all.push(entry.clone());
                         self.store.save_hosts(&all)?;
-                        let text = format!("Paired with {} (key {}). Connecting...", entry.name, entry.fingerprint);
+                        let text = format!("Paired with {} (key {}). Connecting...{}", entry.name, entry.fingerprint, note.map(|n| format!(" {n}")).unwrap_or_default());
                         self.start_link(entry, key);
                         Ok(text)
                     }),
@@ -187,6 +210,21 @@ impl Remote {
             h.shutdown();
         }
     }
+}
+
+/// Copies the game's `client.jar` to the host (`agent.put_lang_jar`): the server's console then speaks English instead of showing text keys
+/// (`commands.players.list`). A session of its own, right after pairing.
+pub fn send_lang_jar(entry: &HostEntry, key: &Keypair, jar: &Path, opts: &Options) -> Result<(), String> {
+    let agent = entry.agent_key().ok_or("the host's key is not known")?;
+    let addr = entry.resolve().map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(jar).map_err(|e| format!("{}: {e}", jar.display()))?;
+    let (size, sha) = (bytes.len() as u64, mc_remote::sha256_hex(&bytes));
+    let conn = Conn::connect_with(addr, key, &agent, opts).map_err(|e| e.to_string())?;
+    let t = conn.upload("agent.put_lang_jar", json!({"size": size, "sha256": sha}), std::io::Cursor::new(bytes), size);
+    t.wait().map(|_| ()).map_err(|e| match e {
+        Error::Remote { code, msg } => format!("{msg} ({code})"),
+        e => e.to_string(),
+    })
 }
 
 /// The pairing attempt: SPAKE2 + Noise with the code, then `pair.finish {pc_name}` on the same connection.

@@ -4,7 +4,8 @@
 //! * Stop: `stop` on stdin; the process is never killed while it still prints: only after `Timing::stop_timeout` of silence, or by an
 //!   explicit [`Supervisor::kill`].
 //! * Auto-restart after a crash (an exit nobody asked for): 5 s, 10, 20, 40 ... capped at 300 s; the delay starts again after 10 minutes of
-//!   uptime; 5 crashes within 15 minutes -> `crashed`, no more tries until Start. Status `backoff` carries `restart_in`.
+//!   uptime; 5 crashes within 15 minutes -> `crashed`, no more tries until Start (or the hourly retry, `ServerConfig::retry_crashed_hourly`).
+//!   Status `backoff` carries `restart_in`.
 //! * [`Supervisor::boot`] starts every server with `start_at_boot && desired_running`; [`Supervisor::shutdown`] stops all (SIGTERM).
 
 use crate::state::{now_unix, Paths, ServerConfig};
@@ -42,6 +43,8 @@ pub struct Timing {
     pub drain: Duration,
     /// The state machine's tick.
     pub tick: Duration,
+    /// L5: a server that stays `crashed` is started again after this long (`ServerConfig::retry_crashed_hourly`).
+    pub crash_retry: Duration,
 }
 
 impl Default for Timing {
@@ -56,6 +59,7 @@ impl Default for Timing {
             shutdown_wait: Duration::from_secs(240),
             drain: Duration::from_millis(150),
             tick: Duration::from_millis(50),
+            crash_retry: Duration::from_secs(3600),
         }
     }
 }
@@ -72,6 +76,7 @@ impl Timing {
             shutdown_wait: Duration::from_secs(20),
             drain: Duration::from_millis(100),
             tick: Duration::from_millis(10),
+            crash_retry: Duration::from_secs(3600),
         }
     }
 }
@@ -240,6 +245,8 @@ struct St {
     consecutive: u32,
     started_at: Option<Instant>,
     backoff_until: Option<Instant>,
+    /// L5: when a `crashed` server is tried again (None: never, e.g. automatic restart is off).
+    retry_at: Option<Instant>,
     /// `ServerProcess::console.total` already copied into the ring.
     drained: u64,
     joins: u64,
@@ -361,6 +368,7 @@ impl Supervisor {
                 consecutive: 0,
                 started_at: None,
                 backoff_until: None,
+                retry_at: None,
                 drained: 0,
                 joins: 0,
             }),
@@ -600,6 +608,36 @@ fn pump(s: &Server, g: &mut St) {
     g.drained = c.total;
 }
 
+/// Server options that take a path: with them the server could write its files anywhere under the agent's root.
+const PATH_FLAGS: [&str; 5] = ["--world", "--files", "--jar", "--upgrade-world", "--art-scan"];
+
+/// L2: `Err` (the console line) when `extra_args` holds a path option or `level-name` is not a plain folder name.
+fn server_paths_ok(extra_args: &str, level_name: &Option<String>) -> Result<(), String> {
+    for a in mc_host::launch::split_args(extra_args) {
+        let flag = a.split('=').next().unwrap_or("");
+        if PATH_FLAGS.contains(&flag) {
+            return Err(format!("the extra arguments hold {flag}, which names a folder: the agent starts the server in its own folder only. Remove it from the server's extra arguments."));
+        }
+    }
+    if let Some(l) = level_name.as_deref().filter(|l| !l.is_empty()) {
+        profiles::valid_world_folder(l).map_err(|m| format!("level-name '{l}' is not a folder name inside the server folder ({m})"))?;
+    }
+    Ok(())
+}
+
+/// L3: `server.log` (written with the `server-log-times` extension) is rotated at a server start when it is bigger than this.
+pub const LOG_ROTATE_BYTES: u64 = 64 << 20;
+
+/// Renames `log` to `<log>.1` (replacing an older one) when it is over `max` bytes; whether it did.
+pub fn rotate_log(log: &std::path::Path, max: u64) -> bool {
+    if !std::fs::metadata(log).is_ok_and(|m| m.is_file() && m.len() > max) {
+        return false;
+    }
+    let mut old = log.as_os_str().to_owned();
+    old.push(".1");
+    std::fs::rename(log, PathBuf::from(old)).is_ok()
+}
+
 fn spawn_process(inner: &Inner, s: &Arc<Server>, g: &mut St) -> Result<(), String> {
     let paths = &inner.paths;
     if inner.serve_override.is_none() {
@@ -622,7 +660,13 @@ fn spawn_process(inner: &Inner, s: &Arc<Server>, g: &mut St) -> Result<(), Strin
         jar: jar.is_file().then_some(jar),
     };
     let dir = paths.server_dir(&s.name);
-    let cmd = mc_host::launch::server_command(&layout, &dir, &ProfileSettings::load(&dir))?;
+    let settings = ProfileSettings::load(&dir);
+    // L2: a paired PC writes manager.json and server.properties; they must not point the server outside its own folder
+    server_paths_ok(&settings.extra_args, &mc_host::props::PropsFile::load(&dir.join("server.properties")).ok().and_then(|p| p.get("level-name").map(|s| s.trim().to_string())))?;
+    if rotate_log(&dir.join("server.log"), LOG_ROTATE_BYTES) {
+        s.ring.push_system("server.log was over 64 MiB: kept as server.log.1, a new server.log starts.");
+    }
+    let cmd = mc_host::launch::server_command(&layout, &dir, &settings)?;
     let srv = s.clone();
     let p = ServerProcess::spawn(cmd, move || srv.wake.notify_all())?;
     g.proc = Some(p);
@@ -638,12 +682,14 @@ fn spawn_process(inner: &Inner, s: &Arc<Server>, g: &mut St) -> Result<(), Strin
 
 fn begin_start(inner: &Inner, s: &Arc<Server>, g: &mut St) {
     s.ring.push_system("Starting the server...");
+    g.retry_at = None;
     match spawn_process(inner, s, g) {
         Ok(()) => set_status(inner, s, g, Status::Starting),
         Err(e) => {
             // a start that cannot even begin will not get better by retrying: no backoff loop
             s.ring.push_system(&format!("Could not start the server: {e}"));
             g.proc = None;
+            g.retry_at = Some(Instant::now() + inner.timing.crash_retry);
             set_status(inner, s, g, Status::Crashed);
         }
     }
@@ -681,6 +727,8 @@ fn handle_exit(inner: &Inner, s: &Arc<Server>, g: &mut St) {
     if !auto || g.crashes.len() >= t.max_crashes {
         let why = if auto { format!("It crashed {} times within {} minutes: not restarting. Start it again when the cause is fixed.", g.crashes.len(), t.crash_window.as_secs() / 60) } else { "Automatic restart is off.".to_string() };
         s.ring.push_system(&format!("The server crashed ({exit}). {why}"));
+        // L5: the crash-loop stop is tried again after an hour; with automatic restart off the user wants it to stay down
+        g.retry_at = auto.then(|| now + t.crash_retry);
         set_status(inner, s, g, Status::Crashed);
     } else {
         let factor = 1u32 << (g.consecutive - 1).min(16);
@@ -735,6 +783,16 @@ fn step(inner: &Inner, s: &Arc<Server>, g: &mut St) {
         Status::Backoff => {
             if g.start_requested || g.backoff_until.is_some_and(|t| Instant::now() >= t) {
                 begin_start(inner, s, g);
+            }
+        }
+        Status::Crashed if g.retry_at.is_some_and(|t| Instant::now() >= t) && !g.start_requested && !inner.shutting_down.load(Ordering::Relaxed) => {
+            if ServerConfig::load(&inner.paths, &s.name).retry_crashed_hourly {
+                s.ring.push_system("Trying to start the crashed server again (once an hour).");
+                g.crashes.clear();
+                g.consecutive = 0;
+                begin_start(inner, s, g);
+            } else {
+                g.retry_at = Some(Instant::now() + inner.timing.crash_retry);
             }
         }
         Status::Stopped | Status::Crashed if g.start_requested && !inner.shutting_down.load(Ordering::Relaxed) => begin_start(inner, s, g),

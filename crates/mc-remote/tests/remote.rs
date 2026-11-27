@@ -55,6 +55,8 @@ struct State {
     conns: Mutex<Vec<ConnHandle>>,
     down_result: AtomicU32, // 0 running, 1 sent everything, 2 stopped early
     disconnects: AtomicU32,
+    /// `Some(text)`: `check_peer` refuses every source with this text.
+    refuse: Mutex<Option<String>>,
 }
 
 impl AgentPolicy for State {
@@ -69,6 +71,12 @@ impl AgentPolicy for State {
     }
     fn is_paired(&self, key: &[u8; 32]) -> bool {
         self.paired.lock().unwrap().contains(key)
+    }
+    fn check_peer(&self, _ip: std::net::IpAddr) -> Result<(), String> {
+        match self.refuse.lock().unwrap().clone() {
+            Some(t) => Err(t),
+            None => Ok(()),
+        }
     }
 }
 
@@ -856,4 +864,31 @@ fn a_silent_replay_is_closed_at_the_handshake_budget_not_the_dead_timer() {
         }
     }
     assert!(t.elapsed() < Duration::from_secs(4), "closed after {:?} (handshake budget 1 s, dead_after 30 s)", t.elapsed());
+}
+
+#[test]
+fn a_refused_source_gets_a_readable_text_before_any_handshake_work() {
+    let fx = fixture(fast(), true);
+    *fx.state.refuse.lock().unwrap() = Some("only on the local network".into());
+    let mgr = Keypair::generate().unwrap();
+    match Conn::pair_with(fx.addr, CODE, &mgr, &fx.opts) {
+        Err(Error::Refused(t)) => assert_eq!(t, "only on the local network"),
+        other => panic!("expected a refusal, got ok={}", other.is_ok()),
+    }
+    assert!(matches!(Conn::connect_with(fx.addr, &mgr, &fx.agent_pub, &fx.opts), Err(Error::Refused(_))), "a session is refused the same way");
+    assert_eq!(fx.state.failures.load(SeqCst), 0, "no handshake work: no pairing try was counted");
+    assert!(fx.state.conns.lock().unwrap().is_empty());
+    // a long text is cut at a character boundary (the length is one byte)
+    *fx.state.refuse.lock().unwrap() = Some("\u{e9}".repeat(200));
+    match Conn::pair_with(fx.addr, CODE, &mgr, &fx.opts) {
+        Err(Error::Refused(t)) => assert!(t.len() <= 255 && t.chars().all(|c| c == '\u{e9}') && t.len() >= 254),
+        other => panic!("expected a refusal, got ok={}", other.is_ok()),
+    }
+    // a flood of silent refused sockets (each would wait for its prelude) costs the accept loop nothing: the policy opened again, a pairing works at once
+    let flood: Vec<std::net::TcpStream> = (0..40).map(|_| std::net::TcpStream::connect(fx.addr).unwrap()).collect();
+    std::thread::sleep(Duration::from_millis(500)); // the accept loop has judged them all
+    *fx.state.refuse.lock().unwrap() = None;
+    let Ok((c, _)) = Conn::pair_with(fx.addr, CODE, &mgr, &fx.opts) else { panic!("accepted after the policy opened") };
+    drop(c);
+    drop(flood);
 }

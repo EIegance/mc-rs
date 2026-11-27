@@ -119,7 +119,8 @@ impl ColumnCache {
     /// The snapshot of the live column `c` at `pos`: the cached one or a new one.
     fn column(&mut self, pos: (i32, i32), c: &Chunk) -> Arc<Snap> {
         self.clock += 1;
-        if let Some((a, used)) = self.cols.get_mut(&pos) {
+        // (DIMS-PANIC: a copy is reused only for the very column it was made from: another world's column at the same position has another revision)
+        if let Some((a, used)) = self.cols.get_mut(&pos).filter(|(a, _)| a.0.rev == c.rev) {
             *used = self.clock;
             self.reused += 1;
             self.frame[2] += 1;
@@ -1138,5 +1139,47 @@ mod tests {
             eprintln!("[rev_bench] {name:12} {:.0} ns per check ({n} checks)", t.elapsed().as_nanos() as f64 / n as f64);
         }
         crate::mesh_rev::set_use_rev(true);
+    }
+
+    /// DIMS-PANIC: the column copies of one world are never handed to a job of another (a respawn into the overworld meshed Nether columns, which have
+    /// no sky light, with the overworld's sky flag): a copy is reused only for the column of its revision, and `MeshAhead::clear` drops them all.
+    #[test]
+    fn a_column_copy_of_another_world_is_not_reused() {
+        let mut cache = ColumnCache::new();
+        let key = (0, 3, 0);
+        // the Nether: the same positions, chunks made without sky light
+        let mut nether = World::new(false);
+        nether.empty_for_missing = true;
+        for cx in -2..=2 {
+            for cz in -2..=2 {
+                let mut c = Chunk::empty(cx, cz);
+                for y in 0..63 {
+                    c.set_block(1, y, 1, 87, 0, false);
+                }
+                nether.insert_chunk(c);
+            }
+        }
+        let hell = MeshInput::capture(nether.chunk_map(), key, &mut cache);
+        assert!(hell.cols.iter().flatten().all(|s| s.0.section_at(48).is_none_or(|sec| sec.sky_light.is_none())));
+        assert_eq!(cache.held(), 9);
+        // the overworld in the same positions: the copies hold sky light, nothing of the Nether's is reused
+        let over = rev_world();
+        let input = MeshInput::capture(over.chunk_map(), key, &mut cache);
+        for s in input.cols.iter().flatten() {
+            assert!(s.0.section_at(48).unwrap().sky_light.is_some(), "a column copy of the Nether in the overworld's window");
+        }
+        assert!(input.matches(over.chunk_map()));
+        // the same world again: the copies are reused
+        let reused = cache.reused;
+        let again = MeshInput::capture(over.chunk_map(), key, &mut cache);
+        assert_eq!(cache.reused, reused + 9);
+        assert!(again.matches(over.chunk_map()));
+        // a dimension change drops the jobs and the copies
+        let mut a = MeshAhead::new(1, None);
+        let _ = MeshInput::capture(over.chunk_map(), key, &mut a.cache);
+        assert!(a.cache.held() > 0);
+        a.clear();
+        assert_eq!(a.cache.held(), 0);
+        crate::client_light::set_option_here(None);
     }
 }
