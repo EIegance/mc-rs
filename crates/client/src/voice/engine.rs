@@ -5,6 +5,7 @@
 //! the players once a frame.
 
 use super::mic::{resolve_device, DeviceSel, MicInput, Resolved};
+use super::mic_hold::MicHold;
 use super::net::BRIDGE;
 use super::players::Pref;
 use super::Settings;
@@ -525,6 +526,7 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
     let mut prefs: HashMap<String, Pref> = HashMap::new();
     let mut prefs_gen = u64::MAX;
     let mut was_key = false;
+    let mut hold = MicHold::default();
     let mut watch = AudioWatch::default();
     while !shared.stop.load(Ordering::Relaxed) {
         let pass = Instant::now();
@@ -538,6 +540,21 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
             let c = if key { &shared.stats.ptt_presses } else { &shared.stats.ptt_releases };
             c.fetch_add(1, Ordering::Relaxed);
             crate::flight::event("voice", format_args!("key {} (mic open {}x, output streams {})", if key { "down" } else { "up" }, shared.stats.mic_opens.load(Ordering::Relaxed), mixer.as_ref().map_or(0, |m| m.stream_count())));
+        }
+
+        // (F7, Bluetooth: with push-to-talk the microphone is open only while the key is held and for a short hang time after it; open mic and the mic
+        // test keep it open. A new press opens a closed microphone at once, whatever the backoff of an earlier failed open.)
+        let held = hold.step(s.mode, s.mic_test, key, Instant::now());
+        let want_open = held.open;
+        if held.pressed && mic.is_none() {
+            watch_mic.retry_now();
+        }
+        if !want_open && mic.is_some() {
+            crate::flight::event("voice", format_args!("microphone closed (push-to-talk idle)"));
+            mic = None;
+            capture = None;
+            shared.mic_state.store(0, Ordering::Relaxed);
+            watch_mic.retry_now();
         }
 
         // the session of the game connection: a new Hello builds the link (the old one is dropped with its streams), no session drops it
@@ -582,7 +599,7 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
         // used at once, not after the backoff; and the name of the system default while "Default" is open: V3, a headset the OS made the default
         // is followed. The query runs on a helper thread, its answer is read here.)
         let now_i = Instant::now();
-        let want_list = mic.as_ref().is_none_or(|m| m.fell_back);
+        let want_list = want_open && mic.as_ref().is_none_or(|m| m.fell_back);
         let want_default = mic.as_ref().is_some_and(|m| m.device == DeviceSel::Default);
         if (want_list || want_default) && !probe.busy() && watch_mic.poll_due(now_i) {
             probe.start(move || Probed { names: want_list.then(super::mic::input_device_names), default: want_default.then(super::mic::default_input_name) });
@@ -626,7 +643,7 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
         }
         // (re)open the microphone when there is none or the device changed (never two opens at once: the loop goes on while one runs)
         watch_mic.want(&s.device);
-        if !opening.busy() && watch_mic.due(mic.as_ref().is_some_and(|m| m.device == s.device), now_i) {
+        if want_open && !opening.busy() && watch_mic.due(mic.as_ref().is_some_and(|m| m.device == s.device), now_i) {
             watch_mic.attempt(&s.device, now_i);
             mic = None;
             capture = None;
@@ -873,6 +890,26 @@ mod tests {
     }
 
     use super::*;
+
+    /// F6 of voice-sound-audit-1127: push-to-talk works only with this game's window focused (the keys come from the window's events, no global hotkey): the
+    /// focus loss releases both keys, and the microphone then closes after the hang time. Open mic does not look at the keys, so it goes on sending.
+    #[test]
+    fn a_focus_loss_releases_push_to_talk_and_the_mic_then_closes_while_open_mic_stays_open() {
+        use super::super::mic_hold::{MicHold, HANG};
+        use mc_voice::gate::Mode;
+        let shared = Shared::new(Settings::from_words(&|_| None));
+        shared.set_keys(true, true);
+        shared.release_keys();
+        assert!(!shared.key_down.load(Ordering::Relaxed) && !shared.whisper_down.load(Ordering::Relaxed));
+        let t0 = Instant::now();
+        let (mut ptt, mut open_mic) = (MicHold::default(), MicHold::default());
+        let (key_down, key_up) = (true, shared.key_down.load(Ordering::Relaxed));
+        assert!(ptt.step(Mode::PushToTalk, false, key_down, t0).open && open_mic.step(Mode::Activation, false, key_down, t0).open);
+        let later = t0 + HANG + Duration::from_millis(10);
+        ptt.step(Mode::PushToTalk, false, key_up, t0);
+        assert!(!ptt.step(Mode::PushToTalk, false, key_up, later).open, "push-to-talk: closed after the focus loss");
+        assert!(open_mic.step(Mode::Activation, false, key_up, later).open, "open mic keeps the microphone (and the sending) with the window unfocused");
+    }
 
     /// Voice audit 2026-11-25 S7: a panic in the voice loop is caught, the shared state is cleared (no stuck talking icon) and the loop starts again.
     #[test]
