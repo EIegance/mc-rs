@@ -38,6 +38,11 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     result
 }
 
+/// [`write_atomic`] for text (the extension config files of the server: SAVE-FIX-D, a full disk or a crash never leaves them truncated).
+pub fn write_atomic_text(path: &Path, text: impl AsRef<[u8]>) -> std::io::Result<()> {
+    write_atomic(path, text.as_ref())
+}
+
 /// SAVE-LOAD-FIX: reads a file that may legitimately not exist. `Ok(None)` is only "not found"; any other error (a sharing violation
 /// of an antivirus / backup tool, a permission error, a directory in its place) is retried a few times (`tries` reads, `pause` apart)
 /// and then returned, so a caller never mistakes an existing-but-unreadable file for an absent one (and never overwrites it).
@@ -78,6 +83,21 @@ fn sync_parent(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_atomic_text_replaces_the_file_and_a_failure_leaves_it_whole() {
+        let d = std::env::temp_dir().join(format!("mcrs-atomic-text-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("x-config.properties");
+        write_atomic_text(&f, "one\n").unwrap();
+        write_atomic_text(&f, String::from("two\n")).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "two\n");
+        std::fs::create_dir(tmp_path(&f)).unwrap();
+        assert!(write_atomic_text(&f, "three").is_err());
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "two\n");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     fn temp(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("mcrs-atomic-{tag}-{}", std::process::id()));

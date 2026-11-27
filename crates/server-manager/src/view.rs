@@ -189,6 +189,8 @@ impl ProfileView {
                 self.props_disk = bytes;
                 self.props_error = None;
             }
+            // (SAVE-FIX-D: a file that exists but cannot be read keeps what the editor has and is never replaced by an empty one)
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => self.props_error = Some(format!("server.properties: {e}")),
             Err(_) => {
                 // no file yet: the server writes one at its first start; the editor starts from nothing
                 self.props = PropsFile::default();

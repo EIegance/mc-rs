@@ -85,3 +85,23 @@ fn a_missing_player_file_is_a_new_player() {
     assert!(dir.join("players").join("erin.dat").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// SAVE-FIX-D F10: a gzip-valid player file whose NBT is not a player (here an empty compound) no longer crashes the login: the player
+/// starts fresh and the file is kept; a second bad file does not overwrite the first copy (`.corrupt.1`).
+#[test]
+fn a_gzip_valid_file_that_is_not_a_player_logs_in_fresh_and_keeps_every_copy() {
+    let (mut server, dir) = server("wrongtag");
+    let players = dir.join("players");
+    let not_a_player = mc_core::compression::gzip_compress(&[0x0A, 0, 0, 0]);
+    std::fs::write(players.join("fay.dat"), &not_a_player).unwrap();
+    server.login("fay");
+    assert_eq!(std::fs::read(players.join("fay.dat.corrupt")).unwrap(), not_a_player);
+    // the next save replaces the file; a second damaged file is kept next to the first copy
+    server.save_players();
+    assert!(mc_core::nbt::read_compressed(&std::fs::read(players.join("fay.dat")).unwrap()).unwrap().compound.get("Pos").is_some());
+    std::fs::write(players.join("fay.dat"), b"second bad file").unwrap();
+    server.login("fay");
+    assert_eq!(std::fs::read(players.join("fay.dat.corrupt")).unwrap(), not_a_player, "the first copy stays");
+    assert_eq!(std::fs::read(players.join("fay.dat.corrupt.1")).unwrap(), b"second bad file");
+    let _ = std::fs::remove_dir_all(&dir);
+}

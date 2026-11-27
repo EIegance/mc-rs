@@ -614,9 +614,11 @@ impl App {
             Action::DuplicateWorld(world) => {
                 let dir = self.layout.profile_dir(&name);
                 let new_name = profiles::unique_name(&dir, &format!("{world} copy"));
-                self.spawn_task_for(ctx, Some(name.clone()), format!("Copying {world}"), move || Outcome::Done {
-                    select: None,
-                    result: worlds::duplicate(&dir, &world, &new_name).map(|_| format!("Copied to '{new_name}'.")),
+                let sender = self.procs.get(&name).and_then(|p| p.sender());
+                self.spawn_task_for(ctx, Some(name.clone()), format!("Copying {world}"), move || {
+                    // (SAVE-FIX-D F11: like a backup, a copy of a running world saves everything first and stops saving while it copies)
+                    let (r, saved) = console::with_save_off(sender.as_ref(), std::time::Duration::from_secs(120), |saved| (worlds::duplicate(&dir, &world, &new_name), saved));
+                    Outcome::Done { select: None, result: copy_result(r.map(|()| new_name.clone()), saved) }
                 });
             }
             Action::BackupWorld(world) => {
@@ -1512,6 +1514,15 @@ impl App {
 
 /// The text of a finished backup task: written, and whether the server's save was confirmed (a copy of a world the server was still writing may
 /// be inconsistent).
+/// The result line of a copy made while the server was saving ([`console::with_save_off`]).
+fn copy_result(r: Result<String, String>, saved: Option<console::SaveState>) -> Result<String, String> {
+    let new_name = r?;
+    match saved {
+        Some(console::SaveState::Unconfirmed) => Err(format!("Copied to '{new_name}', but the server did not confirm that its save finished: the copy may be inconsistent (copy again when the server is quiet).")),
+        _ => Ok(format!("Copied to '{new_name}'.")),
+    }
+}
+
 fn backup_result(r: Result<PathBuf, String>, saved: Option<console::SaveState>) -> Result<String, String> {
     let p = r?;
     match saved {
@@ -1527,9 +1538,18 @@ fn world_task_running<'a>(mut profiles: impl Iterator<Item = Option<&'a str>>, n
 
 #[cfg(test)]
 mod world_task_tests {
-    use super::{backup_result, world_task_running};
+    use super::{backup_result, copy_result, world_task_running};
     use crate::console::SaveState;
     use std::path::PathBuf;
+
+    /// SAVE-FIX-D F11: a copy made while the server's save was not confirmed says so.
+    #[test]
+    fn a_copy_of_a_running_world_reports_an_unconfirmed_save() {
+        assert_eq!(copy_result(Ok("w copy".into()), None), Ok("Copied to 'w copy'.".to_string()));
+        assert_eq!(copy_result(Ok("w copy".into()), Some(SaveState::Confirmed)), Ok("Copied to 'w copy'.".to_string()));
+        assert!(copy_result(Ok("w copy".into()), Some(SaveState::Unconfirmed)).unwrap_err().contains("did not confirm"));
+        assert_eq!(copy_result(Err("no space".into()), Some(SaveState::Confirmed)), Err("no space".to_string()));
+    }
 
     #[test]
     fn a_backup_is_only_reported_written_when_the_save_was_confirmed() {

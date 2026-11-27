@@ -91,7 +91,11 @@ fn plain_backup_file(file: &str) -> bool {
 /// `level-name` of the mirrored `server.properties` (the host gets the change through the config mirror within a second).
 fn set_level_name(link: &HostLink, server: &str, name: &str) -> Result<(), String> {
     let path = link.cache_dir(server).ok_or("not a plain server name")?.join("server.properties");
-    let mut p = mc_host::props::PropsFile::load(&path).unwrap_or_default();
+    let mut p = match mc_host::props::PropsFile::load(&path) {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => mc_host::props::PropsFile::default(),
+        Err(e) => return Err(format!("server.properties: {e}")),
+    };
     p.set("level-name", name);
     p.save(&path).map_err(|e| e.to_string())
 }
