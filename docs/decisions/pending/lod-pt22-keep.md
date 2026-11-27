@@ -16,6 +16,14 @@ Branch: worktree-agent-a07da0c8fd6ebae49. No new setting; env knobs only: `MC_LO
 5. **Populated swap**: nothing to do in the client. `render-vk` `swap_in` already crossfades any replaced section (ghost + new entry) when the hierarchy walk and
    Level Blend are on, so the quick-land -> populated replacement goes through the swap crossfade as long as it arrives as a replacement of the same key (the view hands it over
    as one). Not touched: `render-vk/src/lod/*` belongs to the SHADE builder.
-6. Items (3) and (4) of L4 (empty mesh keeps its key, gate start flips) were slice 1.
+6. **A mesh's version is its own checksum** (`lod_mesh_cache::mesh_sum`), not the neighbourhood hash: a neighbour that changed where the mesh does not read gives the
+   same mesh, the same version, and nothing is sent to the renderer (no re-upload, no swap ghost). Half of the cold flight's jobs were such repeats. The neighbourhood
+   hash (own + six neighbours' content versions) stays the disk key. The disk lookup is made from the store's version index (`LodStore::meta`), so a hit reads and decodes
+   no section; a miss reads them as before and keys its record from what it read. Records are zstd level 1 (uncompressed, one flight overran the 512 MB share).
+7. Items (3) and (4) of L4 (empty mesh keeps its key, gate start flips) were slice 1.
+
+Not done / left: the first warm revisit still misses most records (stale = another version of the same key: the near nodes are made quick land -> populated on each
+session, and coarse mips change as more fine land arrives); jobs per upload stays above 1.2 (6 neighbours are asked for again with every landing section, now cheap
+and unsent when equal). A per-section mesh LRU on hits (repack) and a seed that does not rewrite equal content are the next steps.
 
 Compat: no packet, id or world format change (the cache is client-local and rebuilds), so `mc_update::COMPAT` is not bumped.

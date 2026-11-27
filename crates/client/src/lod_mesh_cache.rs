@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -62,10 +62,11 @@ pub fn mesh_sum(m: &SectionMesh) -> u32 {
     }
     if let Some(l) = &m.light {
         put(3);
-        for c in l.chunks_exact(8) {
-            put(u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]));
+        let (words, rest) = l.as_chunks::<8>();
+        for c in words {
+            put(u64::from_le_bytes(*c));
         }
-        for b in l.chunks_exact(8).remainder() {
+        for b in rest {
             put(u64::from(*b));
         }
     }
@@ -95,8 +96,30 @@ struct Entry {
     sum: u32,
 }
 
+/// Reads `buf.len()` bytes at `off` without moving a file cursor (many workers read one handle).
+fn read_at(f: &File, buf: &mut [u8], off: u64) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::FileExt::read_exact_at(f, buf, off)
+    }
+    #[cfg(windows)]
+    {
+        let mut done = 0;
+        while done < buf.len() {
+            let n = std::os::windows::fs::FileExt::seek_read(f, &mut buf[done..], off + done as u64)?;
+            if n == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            done += n;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct Inner {
+    /// Open read handles of the packs (an open per hit costs more than the read: virus scanners look at every open on Windows).
+    readers: HashMap<u32, Arc<File>>,
     index: HashMap<u64, Entry>,
     /// Pack id -> its length in bytes.
     packs: BTreeMap<u32, u64>,
@@ -209,6 +232,7 @@ impl MeshCache {
         while g.total > self.budget && g.packs.len() > 1 {
             let cur = g.cur.as_ref().map(|c| c.0);
             let Some((&oldest, &len)) = g.packs.iter().find(|(id, _)| Some(**id) != cur) else { break };
+            g.readers.remove(&oldest);
             let _ = fs::remove_file(pack_path(&self.dir, oldest));
             g.packs.remove(&oldest);
             g.total = g.total.saturating_sub(len);
@@ -221,6 +245,7 @@ impl MeshCache {
                 let _ = fs::remove_file(pack_path(&self.dir, id));
             }
             g.packs.clear();
+            g.readers.clear();
             g.index.clear();
             g.cur = None;
             g.total = 0;
@@ -229,23 +254,30 @@ impl MeshCache {
 
     /// The mesh kept for `key` when it was made for exactly this `version` and option `flags`; `None` otherwise (nothing kept, another version, a bad record).
     pub fn get(&self, key: SectionKey, version: u32, flags: u8) -> Option<SectionMesh> {
-        let e = {
-            let g = self.lock();
-            g.index.get(&key.raw()).copied()
+        let (e, file) = {
+            let mut g = self.lock();
+            let Some(e) = g.index.get(&key.raw()).copied() else {
+                self.misses.fetch_add(1, Ordering::Relaxed);
+                return None;
+            };
+            if e.version != version || e.flags != flags {
+                self.stale.fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+            let file = match g.readers.get(&e.pack) {
+                Some(f) => Some(f.clone()),
+                None => File::open(pack_path(&self.dir, e.pack)).ok().map(|f| {
+                    let f = Arc::new(f);
+                    g.readers.insert(e.pack, f.clone());
+                    f
+                }),
+            };
+            (e, file)
         };
-        let Some(e) = e else {
-            self.misses.fetch_add(1, Ordering::Relaxed);
-            return None;
-        };
-        if e.version != version || e.flags != flags {
-            self.stale.fetch_add(1, Ordering::Relaxed);
-            return None;
-        }
         let mesh = (|| -> Option<SectionMesh> {
-            let mut f = File::open(pack_path(&self.dir, e.pack)).ok()?;
-            f.seek(SeekFrom::Start(e.off)).ok()?;
+            let f = file?;
             let mut buf = vec![0u8; e.len as usize];
-            f.read_exact(&mut buf).ok()?;
+            read_at(&f, &mut buf, e.off).ok()?;
             if fx(&buf) != e.sum {
                 return None;
             }
