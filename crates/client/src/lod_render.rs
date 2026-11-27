@@ -2889,12 +2889,14 @@ mod tests {
         std::thread::sleep(Duration::from_millis(150));
         drive(&mut view, &mut rec, (0.0, 0.0), &p, &[], ready);
         assert_eq!(count(&rec, east), e0, "the neighbour's mesh cannot have changed");
-        // the same without a note about reach: every resident neighbour is meshed again with it (its version holds the section's)
-        let (k1, e1) = (count(&rec, k), count(&rec, east));
+        // the same without a note about reach: every resident neighbour is meshed again with it (the mesh job's input holds the section's content; PT22 KEEP: the neighbour's
+        // mesh comes out the same here, and what is the same is not sent to the renderer again)
+        let (k1, e1, j1) = (count(&rec, k), count(&rec, east), view.stats().mesh_jobs);
         let mut dense = hole(3).to_dense();
         dense[voxel::index(16, 4, 16)] = voxel::pack(0, 1, 0xF0);
         ing.store().put(&Section::from_voxels(k, Source::Real, 3, dense, mc_core::lod_vox::class_table())).unwrap();
-        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[k], |_, r| count(r, k) > k1 && count(r, east) > e1);
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[k], |v, r| count(r, k) > k1 && v.stats().mesh_jobs >= j1 + 2 && v.stats().queued == 0);
+        assert_eq!(count(&rec, east), e1, "the same mesh is not sent twice");
     }
 
     #[test]
