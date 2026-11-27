@@ -11,7 +11,7 @@ Part of the project handbook (`docs/handbook/README.md`). Updated after every sl
 | 5 | PARITY.md | done |
 | 6 | PROCESS.md | done |
 | 7 | ROADMAP-AND-OPEN-WORK.md | done |
-| 8 | GLOSSARY.md | todo |
+| 8 | GLOSSARY.md | done |
 
 ## How to continue
 Work the first `todo` row. Facts come from the code and docs, with file paths; mark what you could not check
