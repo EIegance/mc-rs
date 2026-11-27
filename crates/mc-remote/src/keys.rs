@@ -124,20 +124,26 @@ fn check_key_file_mode(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// `create_dir_all` whose new folders are 0700 on Unix whatever the umask (an existing folder is left as it is). Use it for
+/// the folder that holds key files: `Keypair::load_or_create` refuses a group / world writable one.
+pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(dir)
+}
+
 /// Writes `bytes` to `path` so that no other user can read it at any moment: a temp file created 0600 (Unix), fsync, rename.
 /// Parent folders are created (0700 on Unix). On Windows the file inherits the folder's ACL (the Manager's key is DPAPI-wrapped
 /// anyway).
 pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         if !dir.as_os_str().is_empty() {
-            let mut b = std::fs::DirBuilder::new();
-            b.recursive(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                b.mode(0o700);
-            }
-            b.create(dir)?;
+            create_private_dir(dir)?;
         }
     }
     let mut tmp = path.as_os_str().to_owned();
