@@ -7,14 +7,22 @@ Open rows only (a row <= ~250 chars; details live in the plan / decision file). 
 are moved verbatim to `docs/history/queue-YYYY-MM.md` by `python -I tools/scripts/queue_archive.py` (run it after each land
 batch); find an old id with `grep -n ID docs/history/queue-*.md`. Edit this file with `Read offset/limit` around the grep'd row.
 
-## PLAYTEST 0.7.22 (user 2026-11-26, docs/playtest/NOTES-0.7.22.md) + REMOTE MANAGER (docs/extensions/remote-manager/PLAN.md)
+## HANDOVER 2026-11-27 (polish night before the 0.7.24 build; handbook: docs/handbook/README.md; ledger U:/mcwt/reports/coord-night-notes-1111.md)
+Landed 11-27: remote Linux manager RM-8/RM-9 + security fixes A-E (LAN-only by default, update rollback, hardening), Linux guide + dist folder, Pause When Empty,
+mouse-button key bindings, LOD water tiling, audits 1127 + fixes (save safety, villagers, multiplayer, renderer, voice/sound, installer, settings, long-run server, 0.7.23 code),
+Nether-respawn mesh panic, project handbook. Details: docs/decisions/pending/*-1127*.md, rm-*.md, save-fix*.md, server-pause.md.
 | ID | Task | Size | Agent | Status |
 |---|---|---|---|---|
-| RM-0..RM-7 | Remote Linux manager alpha | XL | builder | landed (in 0.7.23); gaps after the user's VPS test: restore button, upload overwrite prompt, zip resume, remote Content tab |
-| PT22-LOD | LOD look: GAP, SHADE, KEEP-2, F1-F3 DH-style columns landed (0.7.23). Open: slice 4 WATER (world-tiled still water, ice mip, skirts), slice 5 SEAM-LOOK (tall grass, leaves, L1 tint), F4 tuning (PT22-PLAN.md) | L | builder | WATER running; SEAM-LOOK then F4 next (one lod.wgsl writer) |
-| PT22-RAG | Ragdoll R1-R5, R7 landed (0.7.23). R6 (high fall into water freezes) not reproduced: wait for the user's 0.7.23 report | S | builder | open (user) |
-| PT22-BUGS | B1 chickens, B2 glass under water | S | builder | landed (0.7.23) |
-| PT22-HDR | HDR SDR gamma + calibration screen | M | builder | landed (0.7.23); needs the user's HDR screen test |
+| USER-Q-1127 | User decisions: code signing (Smart App Control blocks unsigned setup; install-update-audit #1), wgpu fallback for the GUI apps (#3), HTTPS for the update host (#6), voice activation sending in menus/unfocused (voice audit F6), Bluetooth headset quality when the mic opens on join (F7), "Relaunch After GPU Reset" default ON (picked by the coordinator); HDR calibration still needs a real HDR screen test | S | user | open |
+| LOD-FLY-LEAK | Client RSS grows ~14 GB/h flying across new land at RD 32 with LOD (soak 11-27); fix in progress at the handover (docs/decisions/pending/lod-fly-leak.md) | M | builder | see git log / decision file |
+| RM-NEXT | Remote manager leftovers: ARM agent build, SELinux-enforcing untested, curl one-liner in the How to install dialog, uninstall leaves firewall rules, rollback success line, admin copy of mc-agent goes stale after self-update (rerun install), Host switch can't change ufw/firewalld | S-M | builder | open (after the user's first real use) |
+| INSTALL-E | Update host HTML page + signing-key backup command (install-update audit package E; key backup = user call) | S | builder | open |
+| VOICE-VS5 | Server voice for fallback listeners queued behind chunk data (voice audit F8, optional) | S | builder | open |
+| PT22-LOD-REST | LOD look slices parked by the user (11-27 "LODs may stay imperfect"): SEAM-LOOK (tall grass, leaves, L1 tint), F4 column tuning; frozen-lake line not reproduced | M | builder | parked |
+| PT22-RAG-R6 | Ragdoll freeze on a high fall into water: not reproduced; wait for a user report | S | builder | open (user) |
+| MACHINE-SLEEP | Whole-machine sleep + Wake-on-LAN for the self-hosted 5950X (user 11-27: later, no always-on device yet; router WoL is an option) | M | builder | later |
+| VILLAGES-ARENA | Vanilla Villages.arena grows per session (vox audit note; parity question, regular play first) | S | porter | later |
+| STALE-COMMENTS | Old version numbers in lod_channel.rs / codec.rs comments, render-gl/build.rs + CLIENT_PERF_VULKAN.md vk4 pointers, .claude/agents/builder.md (414 scenes), nightly.py "Azure VM" (handbook ROADMAP section 5) | S | haiku | open |
 
 ## TOP OF QUEUE (2026-11-24 ~02:00 UTC 11-25; order: bugs > perf > LOD > features; open rows only, details in the plan / decision files)
 State: main eb035abeb (COMPAT 52, VERSION 0.7.22). 0.7.21 shipped (d59f3e12, docs/playtest/PLAYTEST-0.7.21.md). VMs: ovh (32 vCPU, default big), civo, oracle + akamai (overflow).
