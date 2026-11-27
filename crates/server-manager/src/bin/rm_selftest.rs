@@ -405,6 +405,7 @@ fn main() {
     // ---------------------------------------------------------------- 6: files
     t.run("files", "files: list, mkdir, upload file + folder, download file + zip, text edit + conflict, rename / copy / move / delete, bad paths", |t| {
         let f = t.files("server")?;
+        let _ = f.delete(&[rp("rm9")]); // (a run before this one left it behind)
         let work = t.work.join("files");
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(work.join("tree/sub")).map_err(|e| e.to_string())?;
@@ -547,6 +548,7 @@ fn main() {
         if t.cfg.ssh.is_empty() {
             return Ok("skipped".into());
         }
+        t.req("server.config.set", json!({"server": SRV, "auto_restart": true}))?;
         t.wait_status("running", 240)?;
         let l = t.link()?;
         let pid0 = l.server(SRV).and_then(|s| s.status().pid);
