@@ -24,15 +24,69 @@ pub struct AddHost {
     pub error: Option<String>,
     /// A pairing is running (the dialog stays open until it ends).
     pub pending: bool,
+    /// What "Open the full guide" last said (the guide could not be found / opened).
+    pub guide_note: Option<String>,
 }
 
 impl Default for AddHost {
     fn default() -> Self {
-        AddHost { open: false, address: String::new(), port: DEFAULT_PORT.to_string(), code: String::new(), name: String::new(), error: None, pending: false }
+        AddHost { open: false, address: String::new(), port: DEFAULT_PORT.to_string(), code: String::new(), name: String::new(), error: None, pending: false, guide_note: None }
     }
 }
 
-const INSTALL_TEXT: &str = "1. Copy the file linux/mc-agent from this install's folder to the machine (WinSCP, scp).\n2. On the machine run:  chmod +x mc-agent && sudo ./mc-agent install\n   It starts the service, prints the pair code and the agent's key fingerprint.\n3. Type the machine's address and the code above, then press Pair.\nA code is valid 30 minutes and works once; `sudo mc-agent pair` prints a new one.";
+/// The file name of the full Linux server guide (RM-10: `docs/guides/LINUX-SERVER.md` made into one self-contained page by `make_linux_guide.py`).
+pub const GUIDE_NAME: &str = "LINUX-SERVER.html";
+
+/// Where the installed guide is: `linux/` of the install folder (the zip, the installers and the suite carry it there), the folder itself, a source
+/// checkout's `docs/guides/`, or the newest `dist/linux-server-*` folder a package run left. `None` when none of them has it.
+pub fn find_guide(app_dir: &std::path::Path) -> Option<PathBuf> {
+    let mut candidates = vec![app_dir.join("linux").join(GUIDE_NAME), app_dir.join(GUIDE_NAME), app_dir.join("docs").join("guides").join(GUIDE_NAME)];
+    if let Ok(rd) = std::fs::read_dir(app_dir.join("dist")) {
+        let mut dirs: Vec<PathBuf> = rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("linux-server-")).map(|e| e.path().join(GUIDE_NAME)).collect();
+        dirs.sort_by_key(|p| std::cmp::Reverse(p.metadata().and_then(|m| m.modified()).ok()));
+        candidates.extend(dirs);
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// "Open the full guide": finds the guide and hands it to the system's browser. `Err` is the sentence to show.
+fn open_guide(app_dir: &std::path::Path) -> Result<(), String> {
+    let Some(path) = find_guide(app_dir) else {
+        return Err(format!("The guide {GUIDE_NAME} was not found in {} (it is the file linux/{GUIDE_NAME} of the install). Reinstall this build, or open docs/guides/LINUX-SERVER.md of the source.", app_dir.display()));
+    };
+    std::process::Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(&path).spawn().map(|_| ()).map_err(|e| format!("Could not open {}: {e}", path.display()))
+}
+
+const INSTALL_TEXT: &str = "1. Copy the file linux/mc-agent from this install's folder to the machine (WinSCP, scp).\n2. On the machine run:  chmod +x mc-agent && sudo ./mc-agent install\n   It starts the service, prints the pair code and the agent's key fingerprint.\n3. Type the machine's address and the code above, then press Pair.\nA code is valid 30 minutes and works once; `sudo mc-agent pair` prints a new one.\nThe full guide covers the firewalls, backups, updates and what to do when something does not work.";
+
+#[cfg(test)]
+mod guide_tests {
+    use super::*;
+
+    #[test]
+    fn the_guide_is_found_next_to_the_install_or_in_a_package_folder_and_a_missing_one_is_a_clear_message() {
+        let t = tempfile::tempdir().unwrap();
+        let app = t.path();
+        assert_eq!(find_guide(app), None);
+        let err = open_guide(app).unwrap_err();
+        assert!(err.contains(GUIDE_NAME) && err.contains("not found"), "{err}");
+        // a package run's folder (the newest one wins) ...
+        let old = app.join("dist").join("linux-server-0.7.1");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join(GUIDE_NAME), "old").unwrap();
+        assert_eq!(find_guide(app), Some(old.join(GUIDE_NAME)));
+        // ... the install folder's linux/ is preferred over it, and over the folder itself
+        std::fs::write(app.join(GUIDE_NAME), "top").unwrap();
+        assert_eq!(find_guide(app), Some(app.join(GUIDE_NAME)));
+        std::fs::create_dir_all(app.join("linux")).unwrap();
+        std::fs::write(app.join("linux").join(GUIDE_NAME), "linux").unwrap();
+        assert_eq!(find_guide(app), Some(app.join("linux").join(GUIDE_NAME)));
+        // a directory with the name is no guide
+        let t2 = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(t2.path().join("linux").join(GUIDE_NAME)).unwrap();
+        assert_eq!(find_guide(t2.path()), None);
+    }
+}
 
 /// The dialog. Returns the request when "Pair" is pressed with a usable form.
 pub fn add_host_dialog(ctx: &egui::Context, st: &mut AddHost, busy: bool) -> Option<PairRequest> {
@@ -61,6 +115,12 @@ pub fn add_host_dialog(ctx: &egui::Context, st: &mut AddHost, busy: bool) -> Opt
             ui.label(INSTALL_TEXT);
             if ui.small_button("Copy the install command").clicked() {
                 ui.ctx().copy_text("chmod +x mc-agent && sudo ./mc-agent install".to_string());
+            }
+            if ui.small_button("Open the full guide").on_hover_text("Opens LINUX-SERVER.html from this install in your web browser: renting a VPS, the firewall, pairing, backups, updates and troubleshooting.").clicked() {
+                st.guide_note = open_guide(&mc_host::layout::Layout::discover().app_dir).err();
+            }
+            if let Some(n) = &st.guide_note {
+                ui.colored_label(WARN, n);
             }
         });
         if let Some(e) = &st.error {

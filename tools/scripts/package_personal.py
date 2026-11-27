@@ -14,6 +14,9 @@ RM-4 (docs/extensions/remote-manager/PLAN.md): the cross build also makes the st
 dist/server-linux-<version>-<commit8>.mcl is the signed server build for the agent and dist/mc-agent-<version> the one install file (the agent with that
 bundle appended). The zip carries the one file as MC-RS/linux/mc-agent, so the suite manifest ships it and the Server Manager serves it at /mc-agent
 (`curl http://<manager host>:25580/mc-agent -o mc-agent; chmod +x mc-agent; sudo ./mc-agent install` on the VPS).
+RM-10: dist/linux-server-<version>/ holds the install file, the .mcl, docs/guides/LINUX-SERVER.md, its self-contained LINUX-SERVER.html
+(make_linux_guide.py) and a README.txt; the zip (so the suite and both installers) carries the guide files in linux/ next to linux/mc-agent,
+and the Server Manager's "Add Linux host... > How to install > Open the full guide" opens linux/LINUX-SERVER.html.
 
 The zip is named mc164-rust-personal-v<version>-<commit8>.zip (version: VERSION at the repo root). After the zip is
 written, its row is appended to docs/BUILDS.md and VERSION's PATCH is bumped (left in the working tree for the
@@ -55,6 +58,7 @@ import make_installer  # noqa: E402
 import cross_build  # noqa: E402
 import package_smoke  # noqa: E402
 import make_studio_icon  # noqa: E402
+import make_linux_guide  # noqa: E402
 # the player builds use cargo's dist profile (root Cargo.toml [profile.dist]); --fast builds release (a much shorter
 # build, programs a little slower); tests, preland and screens keep release
 DIST_PROFILE = "dist"
@@ -185,6 +189,44 @@ def linux_programs(cross, profile, version, linux_dir=None):
     return files, None
 
 
+LINUX_GUIDE_MD = ROOT / "docs" / "guides" / "LINUX-SERVER.md"
+LINUX_FOLDER = "linux-server-{version}"
+# (5 lines, CRLF on disk: a Windows user opens it in Notepad)
+LINUX_README = """Minecraft 1.6.4 RS - run your server on a Linux VPS (build {version})
+Open LINUX-SERVER.html in your web browser: it explains every step, from the rented server to your first world.
+The install file for the VPS is {agent} (an x86-64 Linux VPS: Ubuntu 22.04 / 24.04 or Debian 12; it does not run on Windows).
+The Server Manager (Add Linux host... > How to install > Open the full guide) controls the server from this PC.
+Personal use only, do not share.
+"""
+
+
+def linux_readme(version, agent_name):
+    return LINUX_README.format(version=version, agent=agent_name).replace(chr(10), chr(13) + chr(10))
+
+
+def linux_server_folder(dist, version, agent_file, bundle, guide_md=LINUX_GUIDE_MD):
+    """RM-10: dist/linux-server-<version>/ = the one install file (mc-agent-<version>), the signed server build (.mcl), the guide LINUX-SERVER.md
+    and its self-contained LINUX-SERVER.html, and a 5-line README.txt (open the html). Returns (folder, zip_files): `zip_files` is {archive name:
+    Path, or bytes for a generated file} for the Windows zip (so the suite and both installers carry it): the guide, its html and a README under
+    MC-RS/linux/ next to linux/mc-agent, which IS the install file (the one file already contains the .mcl: a second copy would only double the
+    size). Returns (None, {}) without an install file or without the guide."""
+    guide_md = Path(guide_md)
+    if agent_file is None or not guide_md.is_file():
+        return None, {}
+    folder = Path(dist) / LINUX_FOLDER.format(version=version)
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    shutil.copy2(agent_file, folder / Path(agent_file).name)
+    if bundle is not None:
+        shutil.copy2(bundle, folder / Path(bundle).name)
+    shutil.copy2(guide_md, folder / guide_md.name)
+    guide_html = make_linux_guide.make(guide_md, folder / make_linux_guide.DST_NAME)
+    (folder / "README.txt").write_bytes(linux_readme(version, Path(agent_file).name).encode("utf-8"))
+    return folder, {"MC-RS/linux/LINUX-SERVER.md": folder / guide_md.name, "MC-RS/linux/LINUX-SERVER.html": guide_html,
+                    "MC-RS/linux/README.txt": linux_readme(version, "mc-agent (in this folder)").encode("utf-8")}
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-build", action="store_true", help="pack the programs of the last build (the last cross build fetched by cross_build.py)")
@@ -270,9 +312,15 @@ def main(argv):
             return 2
         linux_files = {}
     linux_bundle, agent_file, linux_problem = update_sign.package_linux(ROOT / "dist", version, rev, linux_files, label="personal") if linux_files else (None, None, None)
+    # RM-10: dist/linux-server-<version>/ (the install file, the .mcl, the guide as .md and .html, a README) and the guide files in the zip's linux/ folder
+    linux_folder, linux_zip_files = linux_server_folder(ROOT / "dist", version, agent_file, linux_bundle)
+    if linux_folder is not None:
+        print(f"[personal] {linux_folder} (install file, server build, LINUX-SERVER.html)")
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         if agent_file is not None:
             z.write(agent_file, "MC-RS/linux/mc-agent")
+        for arc, src in linux_zip_files.items():
+            z.writestr(arc, src) if isinstance(src, bytes) else z.write(src, arc)
         for exe, src in exes.items():
             z.write(src, f"MC-RS/{exe}")
         for dll, src in dlls.items():
