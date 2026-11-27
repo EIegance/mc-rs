@@ -53,6 +53,8 @@ pub struct NewVoice {
     pub spatial: Option<([f32; 3], f32)>,
     /// Where a stream starts, seconds into its file (0: the start; CUSTOM-ART: a player who arrives mid-song), counted from the moment `play` is called.
     pub start: f64,
+    /// VOICE-CAP: a sound effect louder than 1.0 (an explosion, thunder, fireworks): these are capped at 28 of their own (see `play_inner`).
+    pub priority: bool,
 }
 
 /// The sound card side.
@@ -86,6 +88,10 @@ pub trait Output: Send {
         self.set_gain(Kind::Record, gain);
     }
     fn sfx_voices(&self) -> usize;
+    /// VOICE-CAP: the priority sound effects playing (or waiting for their file); the default is none.
+    fn priority_voices(&self) -> usize {
+        0
+    }
     /// A looping source of an entity (`SoundEngine.play(id, entity, ...)`), named by the entity's network id.
     fn play_loop(&mut self, key: i32, v: NewVoice);
     fn loop_playing(&self, key: i32) -> bool;
@@ -641,7 +647,7 @@ impl SoundEngine {
             self.out.stop(Kind::Music);
         }
         let (file, pos) = (rec.file.clone(), rec.pos);
-        self.out.play(NewVoice { kind: Kind::Record, file, pitch: 1.0, gain, spatial: Some((pos, 64.0)), start: at });
+        self.out.play(NewVoice { kind: Kind::Record, file, pitch: 1.0, gain, spatial: Some((pos, 64.0)), start: at, priority: false });
     }
 
     /// Whether a Custom Disc is remembered (it plays, or waits for its level to come back).
@@ -669,7 +675,7 @@ impl SoundEngine {
             } else if let Some(file) = self.music.get_any().map(str::to_string) {
                 self.music_cooldown = self.random.next_int_bounded(12000) + 12000;
                 self.record("music", &file, self.music_volume, 1.0, None);
-                self.out.play(NewVoice { kind: Kind::Music, file, pitch: 1.0, gain, spatial: None, start: 0.0 });
+                self.out.play(NewVoice { kind: Kind::Music, file, pitch: 1.0, gain, spatial: None, start: 0.0, priority: false });
             }
         }
     }
@@ -723,14 +729,20 @@ impl SoundEngine {
         if volume > 1.0 {
             range *= volume;
         }
-        // paulscode drops a normal source when all 28 channels are busy; a priority one (volume > 1) replaces the oldest
-        if self.out.sfx_voices() >= 28 && volume <= 1.0 {
+        // paulscode drops a normal source when all 28 channels are busy. A priority one (volume > 1: explosions, thunder, fireworks) is capped at
+        // 28 priority sources of its own (VOICE-CAP, F4): a TNT chain of 4.0 voices no longer overruns the mixer; a normal one still counts all sources.
+        let priority = volume > 1.0;
+        if priority {
+            if self.out.priority_voices() >= 28 {
+                return;
+            }
+        } else if self.out.sfx_voices() >= 28 {
             return;
         }
         let v = volume.min(1.0);
         let pitch = clamp_pitch(pitch);
         self.record(id, &file, v, pitch, Some([x, y, z]));
-        self.out.play(NewVoice { kind: Kind::Sfx, file, pitch, gain: v * self.sound_volume * cat, spatial: Some(([x, y, z], range)), start: 0.0 });
+        self.out.play(NewVoice { kind: Kind::Sfx, file, pitch, gain: v * self.sound_volume * cat, spatial: Some(([x, y, z], range)), start: 0.0, priority });
     }
 
     /// `play(id, volume, pitch)`: a GUI sound, without a place, a quarter as loud.
@@ -752,7 +764,7 @@ impl SoundEngine {
         let v = volume.min(1.0) * 0.25;
         let pitch = clamp_pitch(pitch);
         self.record(id, &file, v, pitch, None);
-        self.out.play(NewVoice { kind: Kind::Sfx, file, pitch, gain: v * self.sound_volume * cat, spatial: None, start: 0.0 });
+        self.out.play(NewVoice { kind: Kind::Sfx, file, pitch, gain: v * self.sound_volume * cat, spatial: None, start: 0.0, priority: false });
     }
 
     /// One game tick passes (the sound thread of paulscode starts a queued source before the next one).
@@ -799,7 +811,7 @@ impl SoundEngine {
         let _ = priority;
         let pitch = clamp_pitch(pitch);
         self.record(id, &file, volume, pitch, Some(pos));
-        self.out.play_loop(key, NewVoice { kind: Kind::Sfx, file, pitch, gain: volume * self.sound_volume * cat, spatial: Some((pos, range)), start: 0.0 });
+        self.out.play_loop(key, NewVoice { kind: Kind::Sfx, file, pitch, gain: volume * self.sound_volume * cat, spatial: Some((pos, range)), start: 0.0, priority: false });
         self.loop_cat.insert(key, category);
         self.loop_started.insert(key, self.ticks);
         self.moving.insert(key);
@@ -935,7 +947,7 @@ impl SoundEngine {
         }
         self.overlay = Some(format!("Now playing: {}", if title.is_empty() { "Custom Disc" } else { title }));
         self.record("custom_disc", &file, gain, 1.0, Some([x, y, z]));
-        self.out.play(NewVoice { kind: Kind::Record, file, pitch: 1.0, gain, spatial: Some(([x, y, z], 64.0)), start: start.max(0.0) });
+        self.out.play(NewVoice { kind: Kind::Record, file, pitch: 1.0, gain, spatial: Some(([x, y, z], 64.0)), start: start.max(0.0), priority: false });
     }
 
     /// ART-MANAGE M2: "Now playing: <title>" for a Custom Disc that makes no sound (its file is removed or missing and the fallback is silence), or that plays a
@@ -957,7 +969,7 @@ impl SoundEngine {
             if self.out.playing(Kind::Music) {
                 self.out.stop(Kind::Music);
             }
-            self.out.play_record_at(PREVIEW_KEY, NewVoice { kind: Kind::Record, file: file.to_string_lossy().to_string(), pitch: 1.0, gain, spatial: None, start: 0.0 });
+            self.out.play_record_at(PREVIEW_KEY, NewVoice { kind: Kind::Record, file: file.to_string_lossy().to_string(), pitch: 1.0, gain, spatial: None, start: 0.0, priority: false });
             self.previewing = true;
             return true;
         }
@@ -973,7 +985,7 @@ impl SoundEngine {
         if self.out.playing(Kind::Music) {
             self.out.stop(Kind::Music);
         }
-        self.out.play(NewVoice { kind: Kind::Record, file: file.to_string_lossy().to_string(), pitch: 1.0, gain, spatial: None, start: 0.0 });
+        self.out.play(NewVoice { kind: Kind::Record, file: file.to_string_lossy().to_string(), pitch: 1.0, gain, spatial: None, start: 0.0, priority: false });
         self.previewing = true;
         true
     }
@@ -1021,7 +1033,7 @@ impl SoundEngine {
                 }
                 let gain = 0.5 * self.sound_volume * cat;
                 self.record(id, &file, gain, 1.0, Some([x, y, z]));
-                self.out.play(NewVoice { kind: Kind::Record, file, pitch: 1.0, gain, spatial: Some(([x, y, z], 64.0)), start: 0.0 });
+                self.out.play(NewVoice { kind: Kind::Record, file, pitch: 1.0, gain, spatial: Some(([x, y, z], 64.0)), start: 0.0, priority: false });
             }
         }
     }
@@ -1059,7 +1071,7 @@ impl SoundEngine {
             self.overlay = Some(format!("Now playing: {}", if t.is_empty() { "Custom Disc" } else { t }));
         }
         self.record(if is_custom { "custom_disc" } else { id.unwrap_or("") }, &file, gain, 1.0, Some([x, y, z]));
-        self.out.play_record_at(key, NewVoice { kind: Kind::Record, file, pitch: 1.0, gain, spatial: Some(([x, y, z], 64.0)), start: start.max(0.0) });
+        self.out.play_record_at(key, NewVoice { kind: Kind::Record, file, pitch: 1.0, gain, spatial: Some(([x, y, z], 64.0)), start: start.max(0.0), priority: false });
         self.recs.insert(key, is_custom);
     }
 }
@@ -1647,6 +1659,20 @@ mod tests {
         assert!(!e.entity_playing(5) && e.carts.is_empty());
     }
 
+    /// VOICE-CAP (F4): a TNT chain of 100 explosions at 4.0 in one tick hands the output 28 priority voices, not 100; a normal sound still plays.
+    #[test]
+    fn priority_sounds_cap_at_28() {
+        let (mut e, seen) = spy_engine(&["sound/random/explode.ogg", "sound/random/click.ogg"]);
+        for _ in 0..100 {
+            e.play("random.explode", 0.0, 0.0, 0.0, 4.0, 1.0);
+        }
+        let prio = seen.lock().unwrap().voices.iter().filter(|v| v.priority).count();
+        assert_eq!(prio, 28);
+        e.play("random.click", 0.0, 0.0, 0.0, 1.0, 1.0);
+        assert_eq!(seen.lock().unwrap().voices.len(), 29);
+        assert!(!seen.lock().unwrap().voices.last().unwrap().priority);
+    }
+
     // ---- EXT-SND: the category levels ----
 
     /// What the engine handed to its output.
@@ -1715,6 +1741,9 @@ mod tests {
         }
         fn sfx_voices(&self) -> usize {
             0
+        }
+        fn priority_voices(&self) -> usize {
+            self.seen.lock().unwrap().voices.iter().filter(|v| v.kind == Kind::Sfx && v.priority).count()
         }
         fn play_loop(&mut self, key: i32, v: NewVoice) {
             self.seen.lock().unwrap().voices.push(v.clone());
