@@ -687,10 +687,9 @@ fn a_daemon_on_a_config_with_remote_access_any_starts_open_and_the_default_start
 #[test]
 fn the_unit_falls_back_to_a_rollback_unit_that_needs_nothing_from_the_new_program() {
     let u = mc_agent::cli::unit_text(Path::new(state::DEFAULT_ROOT));
-    for want in ["StartLimitIntervalSec=120\n", "StartLimitBurst=5\n", "OnFailure=mc-agent-rollback.service\n"] {
-        assert!(u.contains(want), "{want}\n{u}");
-    }
-    assert!(u.find("OnFailure=").unwrap() < u.find("[Service]").unwrap(), "the start limit lines belong to [Unit]");
+    assert!(u.contains("OnFailure=mc-agent-rollback.service\n"), "{u}");
+    assert!(u.find("OnFailure=").unwrap() < u.find("[Service]").unwrap(), "OnFailure belongs to [Unit]");
+    assert!(!u.contains("StartLimit"), "no tighter start limit than systemd's default: a transient boot problem must not leave the host down");
     let r = mc_agent::cli::rollback_unit_text(Path::new(state::DEFAULT_ROOT));
     for want in [
         "Type=oneshot\n",

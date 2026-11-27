@@ -180,7 +180,7 @@ pub fn unit_text(root: &Path) -> String {
     let exec = if root == Path::new(DEFAULT_ROOT) { format!("{exe} run") } else { format!("{exe} run --root {}", unit_word(&root.display().to_string(), true)) };
     format!(
         "[Unit]\nDescription=Minecraft RS remote host agent\nAfter=network-online.target\nWants=network-online.target\n\
-         StartLimitIntervalSec=120\nStartLimitBurst=5\nOnFailure={ROLLBACK_UNIT_NAME}\n\n\
+         OnFailure={ROLLBACK_UNIT_NAME}\n\n\
          [Service]\nType=simple\nUser={SERVICE_USER}\nGroup={SERVICE_USER}\nWorkingDirectory={r}\nExecStart={exec}\nRestart=always\nRestartSec=3\n\
          KillMode=mixed\nTimeoutStopSec=300\nLimitNOFILE=65536\nUMask=0027\n{HARDENING}\
          ReadWritePaths={r}\n\n\
