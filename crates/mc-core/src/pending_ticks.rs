@@ -164,6 +164,11 @@ impl PendingTicks {
         self.len
     }
 
+    /// `MC_MEMSTAT`: the node slots the arena holds (its high-water mark: freed slots are reused, never given back).
+    pub(crate) fn slots(&self) -> usize {
+        self.nodes.capacity()
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -332,6 +337,44 @@ impl PendingTicks {
             out.push(e);
         }
         out
+    }
+
+    /// LOD-FLY-LEAK (`drop-unloaded-ticks`, not vanilla): every tick of the chunks `keys` (by the tick's position) leaves both collections at once;
+    /// returns how many. One pass over the time buckets those ticks are in (a tick at a time would search its bucket's queue: the buckets of a
+    /// fast flight hold thousands). The order of the other ticks does not change.
+    pub(crate) fn remove_chunks(&mut self, keys: &[(i32, i32)]) -> usize {
+        let mut gone: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        let mut times: Vec<i64> = Vec::new();
+        for key in keys {
+            let Some(c) = self.chunks.remove(key) else { continue };
+            let mut h = c.head;
+            while h != NONE {
+                let n = &self.nodes[h as usize];
+                gone.insert(h);
+                times.push(n.e.time);
+                h = n.next;
+            }
+        }
+        if gone.is_empty() {
+            return 0;
+        }
+        times.sort_unstable();
+        times.dedup();
+        for t in times {
+            let std::collections::btree_map::Entry::Occupied(mut ent) = self.by_time.entry(t) else { continue };
+            let b = ent.get_mut();
+            for g in b.groups.iter_mut() {
+                g.q.retain(|h| !gone.contains(h));
+            }
+            b.groups.retain(|g| !g.q.is_empty());
+            if b.groups.is_empty() {
+                ent.remove();
+            }
+        }
+        let n = gone.len();
+        self.free.extend(gone);
+        self.len -= n;
+        n
     }
 
     /// The first tick leaves the ordered set (and its chunk's list); the hash set loses one equal block entry at its
@@ -537,6 +580,52 @@ mod tests {
     fn ids_out_of_order_are_placed_by_id() {
         for seed in 1..=8u64 {
             run(seed * 104729, 5000, 2, true);
+        }
+    }
+
+    /// LOD-FLY-LEAK: `remove_chunks` takes exactly the ticks positioned in those chunks out of both collections; the others keep their order, the freed
+    /// slots are used again, and the set goes on agreeing with the ordered set it replaced.
+    #[test]
+    fn removing_chunks_leaves_the_others_in_order_and_reuses_the_slots() {
+        for seed in 1..=8u64 {
+            let mut rng = Rng(seed.wrapping_mul(31337) | 1);
+            let (mut new, mut old) = (PendingTicks::default(), Reference::default());
+            let tick = |rng: &mut Rng, id: u64| TickEntry {
+                block: BLOCKS[rng.below(BLOCKS.len() as u64) as usize],
+                x: rng.below(112) as i32 - 56,
+                y: 60 + rng.below(4) as i32,
+                z: rng.below(112) as i32 - 56,
+                time: (id / 300) as i64 + rng.below(3) as i64,
+                priority: rng.below(3) as i32 - 1,
+            };
+            for id in 1..=20_000u64 {
+                let (t, dedupe) = (tick(&mut rng, id), rng.below(6) != 0);
+                new.insert(t, id, dedupe);
+                old.insert(t, id, dedupe);
+            }
+            let keys = [(0, 0), (-1, 2), (3, -4), (9, 9)];
+            let slots = new.nodes.len();
+            let n = new.remove_chunks(&keys);
+            let before = old.ticks.len();
+            old.ticks.retain(|o| !keys.contains(&(o.0.x >> 4, o.0.z >> 4)));
+            for k in keys {
+                old.by_chunk.remove(&k);
+            }
+            old.at.retain(|&(x, _, z), _| !keys.contains(&(x >> 4, z >> 4)));
+            assert!(n > 0 && n == before - old.ticks.len(), "seed {seed}: {n} removed");
+            assert!(new.iter().eq(old.ticks.iter().map(|o| &o.0)), "seed {seed}: the order of the rest");
+            assert!(keys.iter().all(|k| new.chunk_list(*k).next().is_none()));
+            compare(&new, &old, &mut rng, "after the removal");
+            for id in 20_001..=20_000 + n as u64 {
+                let (t, dedupe) = (tick(&mut rng, id), rng.below(6) != 0);
+                new.insert(t, id, dedupe);
+                old.insert(t, id, dedupe);
+            }
+            assert_eq!(new.nodes.len(), slots, "seed {seed}: the freed slots took the new ticks");
+            while let Some(t) = old.pop_first() {
+                assert_eq!(new.pop_first(), Some(t));
+            }
+            assert!(new.is_empty() && new.chunks.is_empty() && new.by_time.is_empty());
         }
     }
 

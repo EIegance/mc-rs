@@ -20,6 +20,7 @@ uncapped_fps=on
 simulation_distance=12
 server_view_distance=5
 tick_limit_to_view=off
+drop_unloaded_ticks=off
 chunk_send_rate=20
 local_chunks_raw=off
 net_decode_thread=off

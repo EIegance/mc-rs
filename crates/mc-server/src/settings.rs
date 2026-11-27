@@ -123,6 +123,9 @@ pub struct DedicatedSettings {
     /// The extension `tick-limit-to-view` (not a vanilla property): random ticks, lightning, snow / ice and the spawner stay within the chunks the players hold
     /// (the view distance). Default true (the current behaviour); false is vanilla's radius 7 / 8 whatever the view distance. Read only when the file has the key, and never written back.
     pub tick_limit_to_view: bool,
+    /// The extension `drop-unloaded-ticks` (not a vanilla property, LOD-FLY-LEAK): a chunk that unloads takes its pending ticks out of the set (they are
+    /// in its save). Default true; false is vanilla. Read only when the file has the key, and never written back.
+    pub drop_unloaded_ticks: bool,
     /// The extension `snow-golem-damage` (not a vanilla property): the damage a snow golem's snowball does to a mob it hits, 0..=20 (1 is half a heart;
     /// blazes take at least 3). Default 1; 0 is vanilla. Read only when the file has the key, and never written back.
     pub snow_golem_damage: i32,
@@ -428,6 +431,7 @@ impl DedicatedSettings {
         };
         let enderman_griefing = if p.contains("enderman-griefing") { p.get_bool("enderman-griefing", true) } else { true };
         let tick_limit_to_view = if p.contains("tick-limit-to-view") { p.get_bool("tick-limit-to-view", true) } else { true };
+        let drop_unloaded_ticks = if p.contains("drop-unloaded-ticks") { p.get_bool("drop-unloaded-ticks", true) } else { true };
         let snow_golem_damage = if p.contains("snow-golem-damage") { p.get_int("snow-golem-damage", 1).clamp(0, 20) } else { 1 };
         let mob_perf = mc_core::world::MobPerf {
             dormant: !p.contains("dormant-mobs") || p.get_bool("dormant-mobs", true),
@@ -549,6 +553,7 @@ impl DedicatedSettings {
             backports,
             enderman_griefing,
             tick_limit_to_view,
+            drop_unloaded_ticks,
             snow_golem_damage,
             mob_perf,
             deep_rules,

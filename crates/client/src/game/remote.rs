@@ -1620,7 +1620,7 @@ impl Game {
                 }
             }
             if self.lod_age.is_multiple_of(600) && std::env::var_os("MC_LOD_LOG").is_some() {
-                eprintln!("[lod] {:?}, {} chunk snapshots handed over, {} waiting; frame thread {} us a tick over {} ticks", l.stats(), l.submitted, l.waiting(), self.lod_ns / 1000 / self.lod_ticks.max(1), self.lod_ticks);
+                eprintln!("[lod] {:?}, {} chunk snapshots handed over ({} at the worker, {} dropped at the cap), {} waiting; frame thread {} us a tick over {} ticks", l.stats(), l.submitted, l.live_waiting(), l.dropped, l.waiting(), self.lod_ns / 1000 / self.lod_ticks.max(1), self.lod_ticks);
                 if let Some(rs) = l.remote_stats() {
                     eprintln!("[lod] server: {rs:?}");
                 }
