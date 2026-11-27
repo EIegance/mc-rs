@@ -15,6 +15,8 @@ pub enum Error {
     /// The agent closed the handshake without an answer: wrong pair code, no pair code active, unpaired key,
     /// rate limit or connection limit.
     Rejected,
+    /// The agent refused this source address with a readable reason ([`crate::AgentPolicy::check_peer`]).
+    Refused(String),
     /// No protocol version in common; the agent speaks `min..=max`.
     Version { min: u16, max: u16 },
     /// The connection (or the stream's connection) is closed.
@@ -33,6 +35,7 @@ impl fmt::Display for Error {
             Error::Protocol(s) => write!(f, "protocol: {s}"),
             Error::Crypto(s) => write!(f, "crypto: {s}"),
             Error::Rejected => write!(f, "the agent refused the handshake (wrong code, or this PC is not paired)"),
+            Error::Refused(text) => write!(f, "{text}"),
             Error::Version { min, max } => write!(f, "no common protocol version (the agent speaks {min}..={max})"),
             Error::Closed => write!(f, "connection closed"),
             Error::Cancelled => write!(f, "stream cancelled"),

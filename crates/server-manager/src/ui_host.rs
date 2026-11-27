@@ -134,6 +134,9 @@ struct HostUi {
     remove_pc: Option<String>,
     tasks: Tasks,
     btasks: Tasks,
+    /// The remote-access switch: the host's answer to `agent.access.get`, and the buttons in flight.
+    access: Fetch,
+    atasks: Tasks,
 }
 
 impl HostUi {
@@ -162,6 +165,8 @@ impl HostUi {
             remove_pc: None,
             tasks: Tasks::default(),
             btasks: Tasks::default(),
+            access: Fetch::default(),
+            atasks: Tasks::default(),
         }
     }
 
@@ -188,6 +193,8 @@ pub fn host_page(ui: &mut egui::Ui, link: &Arc<HostLink>, confirm: &mut bool) ->
             update_section(ui, link, st);
             ui.separator();
             backup_section(ui, link, st);
+            ui.separator();
+            access_section(ui, link, st);
             ui.separator();
             paired_section(ui, link, st);
         });
@@ -451,6 +458,25 @@ fn backup_section(ui: &mut egui::Ui, link: &Arc<HostLink>, st: &mut HostUi) {
     if st.start_at_boot != b {
         st.btasks.start(link, "save the boot switch", "server.config.set", json!({"server": server, "start_at_boot": st.start_at_boot}));
     }
+}
+
+// ------------------------------------------------------------------------------------------------ who may manage the host
+
+/// The agent accepts Manager connections from private (local network) addresses only, unless this switch (or `install --allow-internet`) opens it.
+fn access_section(ui: &mut egui::Ui, link: &Arc<HostLink>, st: &mut HostUi) {
+    st.access.poll(link, "agent.access.get", json!({}), Duration::from_secs(10));
+    let _ = st.atasks.poll(link);
+    ui.heading("Remote access");
+    let online = link.connected();
+    let known = st.access.value.is_some();
+    let mut on = st.access.get("mode").as_str() == Some("any");
+    let r = ui.add_enabled(online && known, egui::Checkbox::new(&mut on, "Manage from the internet")).on_hover_text("Off: the host only accepts a Manager on its own network (private addresses, Tailscale included). On: any address may connect (a pair code or a paired key is still needed).");
+    if r.changed() {
+        st.atasks.start(link, "change who may manage the host", "agent.access.set", json!({"mode": if on { "any" } else { "lan" }}));
+        st.access.value = Some(json!({"mode": if on { "any" } else { "lan" }}));
+        st.access.invalidate();
+    }
+    ui.weak("The host's firewall (ufw) is set by `sudo mc-agent install` (add `--allow-internet` to open it); this switch only changes what the agent accepts.");
 }
 
 // ------------------------------------------------------------------------------------------------ paired PCs

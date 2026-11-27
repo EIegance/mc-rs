@@ -67,6 +67,7 @@ impl Daemon {
         let public_key = *key.public();
 
         let policy = Arc::new(FilePolicy::new(&paths, opts.policy_poll));
+        policy.set_remote_any(config.remote_any());
         let sup = Supervisor::new(paths.clone(), opts.timing, opts.serve_override);
         let table = ops::table();
         let ctx = Arc::new(Ctx { paths: paths.clone(), sup: sup.clone(), policy: policy.clone(), config, public_key, conns: Mutex::new(Vec::new()),

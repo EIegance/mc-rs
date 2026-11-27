@@ -538,6 +538,7 @@ fn permanent_state(s: &LinkState) -> bool {
 fn classify(e: &Error) -> Option<String> {
     match e {
         Error::Rejected => Some("This PC is not (or no longer) paired with the host, or the host's key changed. Unpair this host and add it again with a new pair code.".into()),
+        Error::Refused(text) => Some(text.clone()),
         Error::Version { min, .. } if *min > OUR_PROTOCOL => Some("The agent needs a newer Server Manager.".into()),
         Error::Version { .. } => Some("The agent is too old for this Server Manager: update the agent.".into()),
         _ => None,

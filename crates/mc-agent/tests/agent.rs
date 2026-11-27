@@ -394,6 +394,21 @@ fn install_dry_path_writes_the_unit_and_state_and_the_code_pairs() {
         "ProtectSystem=strict",
         "ProtectHome=yes",
         "PrivateTmp=yes",
+        "PrivateDevices=yes",
+        "ProtectKernelTunables=yes",
+        "ProtectKernelModules=yes",
+        "ProtectKernelLogs=yes",
+        "ProtectControlGroups=yes",
+        "ProtectClock=yes",
+        "ProtectHostname=yes",
+        "RestrictSUIDSGID=yes",
+        "RestrictNamespaces=yes",
+        "RestrictRealtime=yes",
+        "LockPersonality=yes",
+        "CapabilityBoundingSet=\n",
+        "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX",
+        "SystemCallArchitectures=native",
+        "UMask=0027",
         &format!("ReadWritePaths={r}"),
         "WantedBy=multi-user.target",
     ] {
@@ -484,4 +499,165 @@ fn pair_and_status_need_an_installed_agent_and_purge_refuses_a_foreign_folder() 
     assert_eq!(out_of(&["bogus"]).0, 1);
     assert_eq!(out_of(&["install", "--port", "x"]).0, 2);
     assert_eq!(out_of(&[]).0, 2);
+}
+
+#[test]
+fn the_unit_quotes_a_root_with_spaces_and_odd_characters() {
+    let u = mc_agent::cli::unit_text(Path::new("/srv/my mc/a\"b$c%d"));
+    assert!(u.contains("ExecStart=\"/srv/my mc/a\\\"b$$c%%d/bin/mc-agent\" run --root \"/srv/my mc/a\\\"b$$c%%d\"\n"), "{u}");
+    assert!(u.contains("WorkingDirectory=\"/srv/my mc/a\\\"b$c%%d\"\n") && u.contains("ReadWritePaths=\"/srv/my mc/a\\\"b$c%%d\"\n"), "{u}");
+    assert!(mc_agent::cli::unit_text(Path::new("/srv/mc")).contains("ReadWritePaths=/srv/mc\n"));
+}
+
+#[test]
+fn install_puts_an_admin_copy_on_the_path_and_uninstall_removes_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("agent");
+    let r = root.to_str().unwrap();
+    let (code, text) = out_of(&["install", "--root", r, "--no-systemd"]);
+    assert_eq!(code, 0, "{text}");
+    let admin = root.join("usr-local-bin").join("mc-agent");
+    assert!(admin.is_file() && !std::fs::symlink_metadata(&admin).unwrap().file_type().is_symlink(), "a copy, never a link into the service's bin/");
+    assert_eq!(std::fs::metadata(&admin).unwrap().permissions().mode() & 0o777, 0o755);
+    assert_eq!(mc_agent::cli::admin_copy_path(&mc_agent::cli::Opts { no_systemd: true, ..Default::default() }, &Paths::new(&root)), admin);
+    assert_eq!(mc_agent::cli::ADMIN_BIN, "/usr/local/bin/mc-agent");
+    assert!(text.contains("admin command"), "{text}");
+    // a rerun replaces it
+    assert_eq!(out_of(&["install", "--root", r, "--no-systemd"]).0, 0);
+    assert!(admin.is_file() && !root.join("usr-local-bin").join("mc-agent.new").exists());
+    assert_eq!(out_of(&["uninstall", "--root", r, "--no-systemd"]).0, 0);
+    assert!(!admin.exists(), "uninstall removes the admin copy");
+}
+
+#[test]
+fn install_flags_set_remote_access_and_the_default_is_the_local_network() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("agent");
+    let r = root.to_str().unwrap();
+    let paths = Paths::new(&root);
+    let (code, text) = out_of(&["install", "--root", r, "--no-systemd"]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(state::AgentConfig::load(&paths).remote_access, "lan");
+    assert!(text.contains("local network only"), "{text}");
+    assert_eq!(out_of(&["install", "--root", r, "--no-systemd", "--allow-internet"]).0, 0);
+    assert!(state::AgentConfig::load(&paths).remote_any());
+    assert_eq!(out_of(&["install", "--root", r, "--no-systemd"]).0, 0);
+    assert!(state::AgentConfig::load(&paths).remote_any(), "a rerun without a flag keeps the choice");
+    assert!(out_of(&["status", "--root", r, "--no-systemd"]).1.contains("any address"));
+    assert_eq!(out_of(&["install", "--root", r, "--no-systemd", "--lan-only"]).0, 0);
+    assert!(!state::AgentConfig::load(&paths).remote_any());
+    assert!(out_of(&["status", "--root", r, "--no-systemd"]).1.contains("local network only"));
+}
+
+#[test]
+fn ufw_rules_per_mode() {
+    use mc_agent::cli::{ufw_commands, UfwCmd};
+    let line = |c: &UfwCmd| c.args.join(" ");
+    let lan = ufw_commands(25590, false, &[25565], &[25565, 30000]);
+    let lines: Vec<String> = lan.iter().map(line).collect();
+    assert_eq!(lines[0], "delete allow 25590/tcp");
+    assert!(lan[0].best_effort, "deleting an absent rule may fail");
+    for net in ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "127.0.0.0/8", "100.64.0.0/10", "fc00::/7", "fe80::/10"] {
+        let want = format!("allow from {net} to any port 25590 proto tcp");
+        assert!(lines.contains(&want), "{want}\n{lines:#?}");
+    }
+    assert!(!lines.contains(&"allow 25590/tcp".to_string()), "the agent port is not open to everyone in lan mode");
+    for want in ["allow 25565/tcp", "allow 25565/udp", "allow 30000/udp"] {
+        assert!(lines.contains(&want.to_string()), "{want}");
+    }
+    assert!(lan.iter().filter(|c| line(c).starts_with("allow")).all(|c| !c.best_effort));
+
+    let any = ufw_commands(25590, true, &[25565], &[25565]);
+    let lines: Vec<String> = any.iter().map(line).collect();
+    assert!(lines.contains(&"allow 25590/tcp".to_string()) && lines.contains(&"allow 25565/tcp".to_string()) && lines.contains(&"allow 25565/udp".to_string()));
+    assert!(lines.contains(&"delete allow from 10.0.0.0/8 to any port 25590 proto tcp".to_string()), "the lan rules go when the internet is allowed");
+    assert!(!lines.iter().any(|l| l.starts_with("allow from")));
+}
+
+struct FakeRoot {
+    dropped: std::sync::Mutex<Vec<(u32, u32)>>,
+    code_file: PathBuf,
+    code_existed_at_drop: std::sync::atomic::AtomicBool,
+}
+
+impl state::Privileges for FakeRoot {
+    fn uid(&self) -> u32 {
+        0
+    }
+    fn service_user(&self) -> Option<(u32, u32)> {
+        Some((4242, 4243))
+    }
+    fn drop_to(&self, uid: u32, gid: u32) -> Result<(), String> {
+        self.code_existed_at_drop.store(self.code_file.exists(), std::sync::atomic::Ordering::SeqCst);
+        self.dropped.lock().unwrap().push((uid, gid));
+        Ok(())
+    }
+}
+
+#[test]
+fn pair_unpair_and_status_as_root_drop_to_the_service_user_first() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("agent");
+    let r = root.to_str().unwrap();
+    assert_eq!(out_of(&["install", "--root", r, "--no-systemd"]).0, 0);
+    let paths = Paths::new(&root);
+    let _ = std::fs::remove_file(paths.pair_code());
+    for args in [vec!["pair", "--root", r], vec!["status", "--root", r, "--no-systemd"], vec!["unpair", "--all", "--root", r]] {
+        let fake = FakeRoot { dropped: Default::default(), code_file: paths.pair_code(), code_existed_at_drop: Default::default() };
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let mut out = Vec::new();
+        assert_eq!(mc_agent::cli::run_cli_with(&args, &mut out, &mut std::io::empty(), &fake), 0, "{}", String::from_utf8_lossy(&out));
+        assert_eq!(*fake.dropped.lock().unwrap(), vec![(4242, 4243)], "{args:?}: one drop to the service user");
+        assert!(!fake.code_existed_at_drop.load(std::sync::atomic::Ordering::SeqCst) || args[0] != "pair", "the drop comes before pair writes anything");
+        let _ = std::fs::remove_file(paths.pair_code());
+    }
+    // a failing drop stops the command: root never goes on
+    struct Broken;
+    impl state::Privileges for Broken {
+        fn uid(&self) -> u32 {
+            0
+        }
+        fn service_user(&self) -> Option<(u32, u32)> {
+            Some((1, 1))
+        }
+        fn drop_to(&self, _: u32, _: u32) -> Result<(), String> {
+            Err("nope".into())
+        }
+    }
+    let args: Vec<String> = ["pair", "--root", r].iter().map(|s| s.to_string()).collect();
+    assert_eq!(mc_agent::cli::run_cli_with(&args, &mut Vec::new(), &mut std::io::empty(), &Broken), 1);
+    assert!(!paths.pair_code().exists(), "no code was written by a root that could not drop");
+}
+
+#[test]
+fn the_access_switch_is_live_saved_and_cannot_lock_the_caller_out() {
+    let env = start();
+    let (_k, c) = pair(&env.d, "Desk");
+    assert_eq!(req(&c, "agent.access.get", json!({})).unwrap()["mode"], "lan");
+    assert_eq!(code_of(req(&c, "agent.access.set", json!({"mode": "everyone"}))), "bad_args");
+    assert_eq!(code_of(req(&c, "agent.access.set", json!({}))), "bad_args");
+    assert_eq!(req(&c, "agent.access.set", json!({"mode": "any"})).unwrap()["mode"], "any");
+    assert!(state::AgentConfig::load(env.d.paths()).remote_any(), "saved to config.json");
+    assert!(env.d.ctx.policy.remote_any(), "and live");
+    assert_eq!(req(&c, "agent.access.get", json!({})).unwrap()["mode"], "any");
+    // the test client is on 127.0.0.1 (private): switching back is allowed
+    assert_eq!(req(&c, "agent.access.set", json!({"mode": "lan"})).unwrap()["mode"], "lan");
+    assert!(!state::AgentConfig::load(env.d.paths()).remote_any() && !env.d.ctx.policy.remote_any());
+}
+
+#[test]
+fn a_daemon_on_a_config_with_remote_access_any_starts_open_and_the_default_starts_closed() {
+    let t = tempfile::tempdir().unwrap();
+    {
+        let d = Daemon::start(opts(t.path())).unwrap();
+        assert!(!d.ctx.policy.remote_any());
+        d.shutdown();
+    }
+    let mut cfg = state::AgentConfig::load(&Paths::new(t.path()));
+    cfg.remote_access = "any".into();
+    cfg.save(&Paths::new(t.path())).unwrap();
+    let d = Daemon::start(opts(t.path())).unwrap();
+    assert!(d.ctx.policy.remote_any());
+    d.shutdown();
 }
