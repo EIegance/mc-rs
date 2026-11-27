@@ -2473,8 +2473,11 @@ mod tests {
         // (the new content is the farthest of them: it comes after all the no-ops)
         results.push(mesh_job(&h, &SectionCache::default(), last));
         let before = rec.uploads.iter().filter(|u| **u == last).count();
+        let dbg_last = (results.last().unwrap().version, view.versions.get(&last).copied(), results.last().unwrap().mesh.as_ref().map(|m| m.quads()));
+        let dbg_diff: Vec<_> = results.iter().zip(noops.iter().chain(std::iter::once(&last))).filter(|(r, k)| view.versions.get(k) != Some(&r.version)).map(|(r, k)| (*k, r.mesh.as_ref().map(|m| m.quads()))).collect();
         inject(&view, results);
         view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
+        eprintln!("DBG last {dbg_last:?} differing results {dbg_diff:?} stats {:?}", view.stats());
         assert_eq!(rec.uploads.iter().filter(|u| **u == last).count(), before + 1, "the new content is handed over in the same update");
     }
 
