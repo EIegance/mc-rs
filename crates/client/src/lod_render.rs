@@ -2463,7 +2463,8 @@ mod tests {
         resident.sort_by_key(|k| LodView::priority(*k, (0.0, 0.0)));
         assert!(resident.len() >= 6, "{} sections are resident", resident.len());
         let last = resident.pop().unwrap();
-        let noops: Vec<SectionKey> = resident.into_iter().filter(|k| LodView::priority(*k, (0.0, 0.0)) < LodView::priority(last, (0.0, 0.0))).collect();
+        // (not the sections beside it: since a mesh's version is its own checksum (PT22 KEEP) their meshes really change with it, the wall toward it is new)
+        let noops: Vec<SectionKey> = resident.into_iter().filter(|k| LodView::priority(*k, (0.0, 0.0)) < LodView::priority(last, (0.0, 0.0)) && ((k.x() - last.x()).abs() > 1 || (k.z() - last.z()).abs() > 1)).collect();
         assert!(noops.len() >= 4);
         let h = ing.store_handle();
         ing.store().put(&ground(last, 12)).unwrap();
@@ -2473,11 +2474,8 @@ mod tests {
         // (the new content is the farthest of them: it comes after all the no-ops)
         results.push(mesh_job(&h, &SectionCache::default(), last));
         let before = rec.uploads.iter().filter(|u| **u == last).count();
-        let dbg_last = (results.last().unwrap().version, view.versions.get(&last).copied(), results.last().unwrap().mesh.as_ref().map(|m| m.quads()));
-        let dbg_diff: Vec<_> = results.iter().zip(noops.iter().chain(std::iter::once(&last))).filter(|(r, k)| view.versions.get(k) != Some(&r.version)).map(|(r, k)| (*k, r.mesh.as_ref().map(|m| m.quads()))).collect();
         inject(&view, results);
         view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
-        eprintln!("DBG last {dbg_last:?} differing results {dbg_diff:?} stats {:?}", view.stats());
         assert_eq!(rec.uploads.iter().filter(|u| **u == last).count(), before + 1, "the new content is handed over in the same update");
     }
 
