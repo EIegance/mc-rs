@@ -27,15 +27,69 @@ pub struct AddHost {
     /// The game jar was found (the Manager folder or the game folder): the box "Copy the game's English console text" is shown.
     pub has_jar: bool,
     pub send_text: bool,
+    /// What "Open the full guide" last said (the guide could not be found / opened).
+    pub guide_note: Option<String>,
 }
 
 impl Default for AddHost {
     fn default() -> Self {
-        AddHost { open: false, address: String::new(), port: DEFAULT_PORT.to_string(), code: String::new(), name: String::new(), error: None, pending: false, has_jar: false, send_text: true }
+        AddHost { open: false, address: String::new(), port: DEFAULT_PORT.to_string(), code: String::new(), name: String::new(), error: None, pending: false, has_jar: false, send_text: true, guide_note: None }
     }
 }
 
-const INSTALL_TEXT: &str = "1. Copy the file linux/mc-agent from this install's folder to the machine (WinSCP, scp).\n2. On the machine run:  chmod +x mc-agent && sudo ./mc-agent install\n   It starts the service, prints the pair code and the agent's key fingerprint.\n3. Type the machine's address and the code above, then press Pair.\nA code is valid 30 minutes and works once; `sudo mc-agent pair` prints a new one.";
+/// The file name of the full Linux server guide (RM-10: `docs/guides/LINUX-SERVER.md` made into one self-contained page by `make_linux_guide.py`).
+pub const GUIDE_NAME: &str = "LINUX-SERVER.html";
+
+/// Where the installed guide is: `linux/` of the install folder (the zip, the installers and the suite carry it there), the folder itself, a source
+/// checkout's `docs/guides/`, or the newest `dist/linux-server-*` folder a package run left. `None` when none of them has it.
+pub fn find_guide(app_dir: &std::path::Path) -> Option<PathBuf> {
+    let mut candidates = vec![app_dir.join("linux").join(GUIDE_NAME), app_dir.join(GUIDE_NAME), app_dir.join("docs").join("guides").join(GUIDE_NAME)];
+    if let Ok(rd) = std::fs::read_dir(app_dir.join("dist")) {
+        let mut dirs: Vec<PathBuf> = rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("linux-server-")).map(|e| e.path().join(GUIDE_NAME)).collect();
+        dirs.sort_by_key(|p| std::cmp::Reverse(p.metadata().and_then(|m| m.modified()).ok()));
+        candidates.extend(dirs);
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// "Open the full guide": finds the guide and hands it to the system's browser. `Err` is the sentence to show.
+fn open_guide(app_dir: &std::path::Path) -> Result<(), String> {
+    let Some(path) = find_guide(app_dir) else {
+        return Err(format!("The guide {GUIDE_NAME} was not found in {} (it is the file linux/{GUIDE_NAME} of the install). Reinstall this build, or open docs/guides/LINUX-SERVER.md of the source.", app_dir.display()));
+    };
+    std::process::Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(&path).spawn().map(|_| ()).map_err(|e| format!("Could not open {}: {e}", path.display()))
+}
+
+const INSTALL_TEXT: &str = "1. Copy the file linux/mc-agent from this install's folder to the machine (WinSCP, scp).\n2. On the machine run:  chmod +x mc-agent && sudo ./mc-agent install\n   It starts the service, prints the pair code and the agent's key fingerprint.\n3. Type the machine's address and the code above, then press Pair.\nA code is valid 30 minutes and works once; `sudo mc-agent pair` prints a new one.\nThe full guide covers the firewalls, backups, updates and what to do when something does not work.";
+
+#[cfg(test)]
+mod guide_tests {
+    use super::*;
+
+    #[test]
+    fn the_guide_is_found_next_to_the_install_or_in_a_package_folder_and_a_missing_one_is_a_clear_message() {
+        let t = tempfile::tempdir().unwrap();
+        let app = t.path();
+        assert_eq!(find_guide(app), None);
+        let err = open_guide(app).unwrap_err();
+        assert!(err.contains(GUIDE_NAME) && err.contains("not found"), "{err}");
+        // a package run's folder (the newest one wins) ...
+        let old = app.join("dist").join("linux-server-0.7.1");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join(GUIDE_NAME), "old").unwrap();
+        assert_eq!(find_guide(app), Some(old.join(GUIDE_NAME)));
+        // ... the install folder's linux/ is preferred over it, and over the folder itself
+        std::fs::write(app.join(GUIDE_NAME), "top").unwrap();
+        assert_eq!(find_guide(app), Some(app.join(GUIDE_NAME)));
+        std::fs::create_dir_all(app.join("linux")).unwrap();
+        std::fs::write(app.join("linux").join(GUIDE_NAME), "linux").unwrap();
+        assert_eq!(find_guide(app), Some(app.join("linux").join(GUIDE_NAME)));
+        // a directory with the name is no guide
+        let t2 = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(t2.path().join("linux").join(GUIDE_NAME)).unwrap();
+        assert_eq!(find_guide(t2.path()), None);
+    }
+}
 
 /// The dialog. Returns the request when "Pair" is pressed with a usable form.
 pub fn add_host_dialog(ctx: &egui::Context, st: &mut AddHost, busy: bool) -> Option<PairRequest> {
@@ -67,6 +121,12 @@ pub fn add_host_dialog(ctx: &egui::Context, st: &mut AddHost, busy: bool) -> Opt
             ui.label(INSTALL_TEXT);
             if ui.small_button("Copy the install command").clicked() {
                 ui.ctx().copy_text("chmod +x mc-agent && sudo ./mc-agent install".to_string());
+            }
+            if ui.small_button("Open the full guide").on_hover_text("Opens LINUX-SERVER.html from this install in your web browser: renting a VPS, the firewall, pairing, backups, updates and troubleshooting.").clicked() {
+                st.guide_note = open_guide(&mc_host::layout::Layout::discover().app_dir).err();
+            }
+            if let Some(n) = &st.guide_note {
+                ui.colored_label(WARN, n);
             }
         });
         if let Some(e) = &st.error {
@@ -126,6 +186,8 @@ struct HostUi {
     pcs: Fetch,
     cfg: Fetch,
     /// The server the schedule form belongs to (it is reloaded when this changes).
+    /// The name typed for a new server on this host.
+    new_server: String,
     server: String,
     form_loaded: bool,
     every: u32,
@@ -155,6 +217,7 @@ impl HostUi {
             pcs: Fetch::default(),
             cfg: Fetch::default(),
             server: String::new(),
+            new_server: String::new(),
             form_loaded: false,
             every: 24,
             at: "04:00".into(),
@@ -192,6 +255,7 @@ pub fn host_page(ui: &mut egui::Ui, link: &Arc<HostLink>, confirm: &mut bool) ->
         let st = all.entry(link.entry.id).or_insert_with(HostUi::new);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             action = overview(ui, link, confirm);
+            new_server_row(ui, link, st);
             ui.separator();
             update_section(ui, link, st);
             ui.separator();
@@ -239,25 +303,6 @@ fn overview(ui: &mut egui::Ui, link: &Arc<HostLink>, confirm: &mut bool) -> Host
         let st = s.status();
         ui.label(format!("{}  -  {}", s.name, if st.status.is_empty() { "unknown" } else { st.status.as_str() }));
     }
-    // a second (third ...) server on the machine: an empty server folder with its own game port; "default" is made by the install
-    if link.connected() {
-        let id = ui.id().with(("new-server", link.entry.id));
-        let mut name = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_default();
-        let mut create = false;
-        ui.horizontal(|ui| {
-            ui.label("New server:");
-            let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text("folder name").desired_width(140.0));
-            let valid = mc_host::profiles::valid_name(name.trim()).is_ok();
-            let go = ui.add_enabled(valid, egui::Button::new("Create")).on_hover_text("Makes an empty server on the host (change its server-port in Properties before starting a second one).").clicked();
-            create = go || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && valid);
-        });
-        ui.weak("It gets the next free game port (see server-port in its Properties). Open that port in the host's firewall: sudo ufw allow PORT/tcp.");
-        if create {
-            link.call("server.create", json!({"name": name.trim()}), "create the server");
-            name.clear();
-        }
-        ui.data_mut(|d| d.insert_temp(id, name));
-    }
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         if ui.button("Reconnect now").clicked() {
@@ -280,6 +325,22 @@ fn overview(ui: &mut egui::Ui, link: &Arc<HostLink>, confirm: &mut bool) -> Host
         }
     });
     action
+}
+
+/// RM-8: "New server" on this host (`server.create`: a server folder with a `server.properties`; it appears in the list within seconds).
+fn new_server_row(ui: &mut egui::Ui, link: &Arc<HostLink>, st: &mut HostUi) {
+    ui.horizontal(|ui| {
+        ui.label("New server:");
+        ui.add(egui::TextEdit::singleline(&mut st.new_server).hint_text("name").desired_width(160.0));
+        let name = st.new_server.trim().to_string();
+        let valid = mc_host::profiles::valid_name(&name).is_ok() && !link.servers().iter().any(|s| s.name == name);
+        let tip = "Makes another server folder on this host. Its own game port is set on its Properties tab (server-port); the host's firewall needs that port open.";
+        if ui.add_enabled(valid && link.connected(), egui::Button::new("Create")).on_hover_text(tip).clicked() {
+            link.call("server.create", json!({"name": name}), "create the server");
+            st.new_server.clear();
+        }
+    });
+    ui.weak("It gets the next free game port. Open that port in the host's firewall: sudo ufw allow PORT/tcp.");
 }
 
 // ------------------------------------------------------------------------------------------------ updates

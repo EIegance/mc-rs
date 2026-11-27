@@ -142,7 +142,11 @@ pub enum Shot {
 /// Whether the press of `code` (with Shift held or not) is the binding `bound`: the code must be the bound key's, and a binding with the Shift bit
 /// needs Shift (one without it takes the key with or without).
 pub fn binding_matches(bound: i32, code: i32, shift: bool) -> bool {
-    if bound <= 0 {
+    // (KEYBIND-MOUSE: a mouse button binding, `button - 100`, is plain: it has no Shift bit)
+    if bound < 0 {
+        return bound == code;
+    }
+    if bound == NO_KEY {
         return false;
     }
     let key = bound & !SHIFT_FLAG;
@@ -173,7 +177,7 @@ pub fn key_text(code: i32, key_name: &dyn Fn(i32) -> String) -> String {
 }
 
 /// The binding a Controls press makes: the key with the Shift bit when Shift is held. A key that is only a modifier (`None`: the press is taken
-/// as the start of a combination) and the mouse buttons (`None`: the key is a keyboard key) are not bound.
+/// as the start of a combination) and the mouse buttons (`None`: the Controls screen binds `button - 100` itself) are not bound here.
 pub fn binding_of_press(code: i32, shift: bool) -> Option<i32> {
     if code <= 0 || is_modifier(code) {
         return None;
@@ -444,8 +448,11 @@ mod tests {
         assert_eq!(shot_for(67, false, 67 | SHIFT_FLAG), None);
         assert_eq!(shot_for(67, false, 67), Some(Shot::HiRes));
         assert_eq!(shot_for(67, true, 67), Some(Shot::HiRes));
-        // a mouse button binding or a stray negative code never matches a key
+        // a mouse button binding (`button - 100`) matches its button only, with Shift or without
         assert_eq!(shot_for(KEY_F2, false, -100), Some(Shot::Normal));
+        assert_eq!(shot_for(-96, false, -96), Some(Shot::HiRes));
+        assert_eq!(shot_for(-96, true, -96), Some(Shot::HiRes));
+        assert_eq!(shot_for(-95, false, -96), None);
     }
 
     #[test]

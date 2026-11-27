@@ -56,7 +56,7 @@ def run(a):
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     g = ss.WORK / f"game-hold-{a.view}"
-    pb.write_options(g, {"viewDistance": "0"})
+    pb.write_options(g, {"viewDistance": "0", "clouds": "false"})
     ss.fresh_world(g)
     (g / "rust-graphics.txt").write_text(gfx_text(a.view, a.lod, a.lod_distance), encoding="utf-8")
     tag = a.tag or f"hold{a.hold}"

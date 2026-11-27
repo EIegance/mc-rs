@@ -112,6 +112,14 @@ pub struct Trailer {
     pub size: u64,
 }
 
+/// A zip the host made (`fs.zip_build`): its id for `zip_read`, its size and the number of entries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedZip {
+    pub id: String,
+    pub size: u64,
+    pub entries: u64,
+}
+
 /// What a running transfer reports and what cancels it.
 #[derive(Default)]
 pub struct XCtx {
@@ -242,6 +250,17 @@ pub trait FileOps: Send + Sync {
     fn upload(&self, path: &RelPath, src: Box<dyn Read + Send>, size: u64, mtime: Option<u64>, cx: &XCtx) -> Result<(), FsError>;
     /// The given files and folders as one zip (`""` = the whole root without a folder name). Returns the number of entries.
     fn zip(&self, paths: &[RelPath], sink: Box<dyn Write + Send>, cx: &XCtx) -> Result<u64, FsError>;
+    /// RM-8: a zip made on the host first (a file there), so the download can resume after a lost connection. `Ok(None)`: not offered (a local
+    /// server, an agent without `fs.zip_build`, no room for it on the host's disk): the caller streams with [`FileOps::zip`] instead.
+    fn zip_prepare(&self, _paths: &[RelPath], _cx: &XCtx) -> Result<Option<PreparedZip>, FsError> {
+        Ok(None)
+    }
+    /// RM-8: the prepared zip from `offset` (like `download`; the trailer is the sha256 and size of the whole zip). `not_found`: the host cleaned it up.
+    fn zip_read(&self, _id: &str, _offset: u64, _sink: Box<dyn Write + Send>, _cx: &XCtx) -> Result<Trailer, FsError> {
+        Err(FsError::new("unsupported", "this host cannot resume zip downloads"))
+    }
+    /// RM-8: the host may delete the prepared zip now (best effort).
+    fn zip_drop(&self, _id: &str) {}
     /// `binary` / `too_large` when the file is not a text file for the editor.
     fn text_get(&self, path: &RelPath) -> Result<TextFile, FsError>;
     /// `conflict` when `if_sha256` is given and the file changed (or is gone). Returns the new sha256.
@@ -751,6 +770,47 @@ impl FileOps for RemoteFiles {
         Ok(v["entries"].as_u64().unwrap_or(0))
     }
 
+    fn zip_prepare(&self, paths: &[RelPath], cx: &XCtx) -> Result<Option<PreparedZip>, FsError> {
+        let conn = self.conn()?;
+        let mut args = self.args("");
+        args["paths"] = json!(paths.iter().map(RelPath::as_str).collect::<Vec<_>>());
+        let mut pending = conn.request("fs.zip_build", args);
+        cx.set_status("Preparing the zip on the host...");
+        let r = loop {
+            if let Some(r) = pending.try_get() {
+                break r;
+            }
+            if cx.cancelled() {
+                pending.cancel();
+                cx.set_status("");
+                return Err(FsError::cancelled());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        cx.set_status("");
+        match r {
+            Ok(v) => match v["id"].as_str() {
+                Some(id) => Ok(Some(PreparedZip { id: id.to_string(), size: v["size"].as_u64().unwrap_or(0), entries: v["entries"].as_u64().unwrap_or(0) })),
+                None => Err(FsError::new("io", "the host's answer to fs.zip_build has no id")),
+            },
+            // an older agent, or no room for the zip on the host: the zip is streamed instead (and starts again if the connection is lost)
+            Err(mc_remote::Error::Remote { code, .. }) if code == "unsupported" || code == "no_space" => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn zip_read(&self, id: &str, offset: u64, sink: Box<dyn Write + Send>, cx: &XCtx) -> Result<Trailer, FsError> {
+        let conn = self.conn()?;
+        let slot = ErrSlot::default();
+        let t = conn.download("fs.zip_read", json!({"id": id, "offset": offset}), GuardWrite { inner: sink, slot: slot.clone() });
+        let v = drive(t, cx).map_err(|e| local_or(&slot, e))?;
+        Ok(Trailer { sha256: v["sha256"].as_str().unwrap_or("").to_string(), size: v["size"].as_u64().unwrap_or(0) })
+    }
+
+    fn zip_drop(&self, id: &str) {
+        let _ = self.call("fs.zip_drop", json!({"id": id}), SHORT);
+    }
+
     fn text_get(&self, path: &RelPath) -> Result<TextFile, FsError> {
         let conn = self.conn()?;
         let sink = MemSink::default();
@@ -899,18 +959,81 @@ pub fn download_file(ops: &dyn FileOps, rel: &RelPath, dest: &Path, size_hint: u
     }
 }
 
-/// Downloads files / folders as one zip at `dest` (through `dest.part`; no resume: the zip is built on the fly, so it starts again).
+/// Downloads files / folders as one zip at `dest` (through `dest.part`, renamed only when the zip is complete and checked).
+///
+/// A host that can (RM-8) builds the zip into a file first; the download of that file then resumes after any interruption, from the length of the
+/// part. Anything else (a local server, an older agent, a full disk on the host) streams the zip, which starts again from the beginning after a lost
+/// connection. Either way the `.part` is renamed to `dest` only after the whole zip arrived (checksum and zip directory checked): an interrupted or
+/// cancelled download never leaves a file at `dest` that looks complete. A part from an earlier run is not continued (the host's zip has a new id).
 pub fn download_zip(ops: &dyn FileOps, rels: &[RelPath], dest: &Path, cx: &XCtx) -> Result<u64, FsError> {
     let part = part_of(dest);
+    let mut rebuilt = 0;
+    loop {
+        let Some(prep) = retrying(ops, cx, || ops.zip_prepare(rels, cx))? else {
+            return download_zip_streaming(ops, rels, dest, &part, cx);
+        };
+        let _ = std::fs::remove_file(&part);
+        cx.set_total(prep.size);
+        let r = download_prepared(ops, &prep, dest, &part, cx);
+        let gone = r.as_ref().is_err_and(|e| e.is("not_found"));
+        if r.is_ok() || !gone || rebuilt >= 3 {
+            ops.zip_drop(&prep.id);
+            if r.is_err() {
+                let _ = std::fs::remove_file(&part);
+            }
+            return r.map(|()| prep.entries);
+        }
+        // the host lost the zip (restarted, cleaned up): build it again
+        rebuilt += 1;
+    }
+}
+
+fn download_prepared(ops: &dyn FileOps, prep: &PreparedZip, dest: &Path, part: &Path, cx: &XCtx) -> Result<(), FsError> {
+    let t = retrying(ops, cx, || {
+        let mut offset = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+        if offset > prep.size {
+            let _ = std::fs::remove_file(part);
+            offset = 0;
+        }
+        cx.set_base(offset);
+        cx.set_cur(0);
+        let f = std::fs::OpenOptions::new().create(true).append(true).open(part).map_err(|e| FsError::new("io", format!("could not write {}: {e}", part.display())))?;
+        ops.zip_read(&prep.id, offset, Box::new(io::BufWriter::new(f)), cx)
+    });
+    let checked = t.and_then(|t| {
+        let len = std::fs::metadata(part).map(|m| m.len()).map_err(io_err)?;
+        if len != prep.size || (t.size != 0 && t.size != prep.size) {
+            return Err(FsError::new("io", "the downloaded zip has the wrong size"));
+        }
+        if !t.sha256.is_empty() && file_sha(part).map_err(io_err)? != t.sha256 {
+            return Err(FsError::new("io", "the downloaded zip does not match its checksum"));
+        }
+        // the zip's own directory must read (a zip that ends early has none)
+        let f = std::fs::File::open(part).map_err(io_err)?;
+        zip::ZipArchive::new(f).map_err(|e| FsError::new("io", format!("the downloaded zip is damaged: {e}")))?;
+        Ok(())
+    });
+    match checked {
+        Ok(()) => finish_part(part, dest),
+        Err(e) => {
+            // a damaged or cancelled download is not kept (the part belongs to one zip of the host and is not resumed by a later run)
+            let _ = std::fs::remove_file(part);
+            Err(e)
+        }
+    }
+}
+
+/// The streamed zip (no resume: it is made while it is sent, so it starts again).
+fn download_zip_streaming(ops: &dyn FileOps, rels: &[RelPath], dest: &Path, part: &Path, cx: &XCtx) -> Result<u64, FsError> {
     let r = retrying(ops, cx, || {
         cx.set_cur(0);
-        let f = std::fs::File::create(&part).map_err(|e| FsError::new("io", format!("could not write {}: {e}", part.display())))?;
+        let f = std::fs::File::create(part).map_err(|e| FsError::new("io", format!("could not write {}: {e}", part.display())))?;
         ops.zip(rels, Box::new(io::BufWriter::new(f)), cx)
     });
     match r {
-        Ok(n) => finish_part(&part, dest).map(|()| n),
+        Ok(n) => finish_part(part, dest).map(|()| n),
         Err(e) => {
-            let _ = std::fs::remove_file(&part);
+            let _ = std::fs::remove_file(part);
             Err(e)
         }
     }
@@ -1285,6 +1408,163 @@ mod tests {
         let mut z = zip::ZipArchive::new(std::fs::File::open(&dest).unwrap()).unwrap();
         assert!(z.by_name("w/region/r.mca").is_ok() && z.by_name("w/level.dat").is_ok());
         assert!(!part_of(&dest).exists());
+    }
+
+    /// RM-8: a zip the host built is downloaded in pieces: a lost connection continues at the part's length, a zip the host lost is built again, and a
+    /// download that is damaged, short or cancelled never leaves a file at the destination.
+    #[test]
+    fn a_zip_download_resumes_and_never_leaves_a_broken_zip() {
+        use std::sync::atomic::AtomicU32;
+        #[derive(Clone, Copy)]
+        enum Step {
+            Lost(usize),
+            Gone,
+            BadSha,
+            Short,
+        }
+        struct ZipHost {
+            bytes: Vec<u8>,
+            steps: Mutex<Vec<Step>>,
+            prepares: AtomicU32,
+            offer: bool,
+        }
+        impl FileOps for ZipHost {
+            fn available(&self) -> bool {
+                true
+            }
+            fn zip_prepare(&self, _p: &[RelPath], _cx: &XCtx) -> Result<Option<PreparedZip>, FsError> {
+                self.prepares.fetch_add(1, Ordering::Relaxed);
+                Ok(self.offer.then(|| PreparedZip { id: "id".into(), size: self.bytes.len() as u64, entries: 2 }))
+            }
+            fn zip_read(&self, _id: &str, offset: u64, mut sink: Box<dyn Write + Send>, _cx: &XCtx) -> Result<Trailer, FsError> {
+                let rest = &self.bytes[offset as usize..];
+                let step = {
+                    let mut s = self.steps.lock().unwrap();
+                    if s.is_empty() {
+                        None
+                    } else {
+                        Some(s.remove(0))
+                    }
+                };
+                let full = Trailer { sha256: mc_remote::sha256_hex(&self.bytes), size: self.bytes.len() as u64 };
+                match step {
+                    Some(Step::Lost(n)) => {
+                        sink.write_all(&rest[..n.min(rest.len())]).unwrap();
+                        sink.flush().unwrap();
+                        Err(FsError::offline("the connection is gone"))
+                    }
+                    Some(Step::Gone) => Err(FsError::new("not_found", "the zip is gone")),
+                    Some(Step::BadSha) => {
+                        sink.write_all(rest).unwrap();
+                        sink.flush().unwrap();
+                        Ok(Trailer { sha256: "00".repeat(32), size: full.size })
+                    }
+                    Some(Step::Short) => {
+                        let half = &rest[..rest.len() / 2];
+                        sink.write_all(half).unwrap();
+                        sink.flush().unwrap();
+                        Ok(Trailer { sha256: full.sha256.clone(), size: full.size })
+                    }
+                    None => {
+                        sink.write_all(rest).unwrap();
+                        sink.flush().unwrap();
+                        Ok(full)
+                    }
+                }
+            }
+            fn zip(&self, _p: &[RelPath], mut s: Box<dyn Write + Send>, _cx: &XCtx) -> Result<u64, FsError> {
+                s.write_all(&self.bytes).unwrap();
+                s.flush().unwrap();
+                Ok(2)
+            }
+            fn list(&self, _p: &RelPath) -> Result<Vec<Entry>, FsError> {
+                Err(FsError::new("unsupported", "not in this test"))
+            }
+            fn download(&self, _p: &RelPath, _o: u64, _s: Box<dyn Write + Send>, _c: &XCtx) -> Result<Trailer, FsError> {
+                Err(FsError::new("unsupported", "not in this test"))
+            }
+            fn upload(&self, _p: &RelPath, _s: Box<dyn Read + Send>, _z: u64, _m: Option<u64>, _c: &XCtx) -> Result<(), FsError> {
+                Err(FsError::new("unsupported", "not in this test"))
+            }
+            fn text_get(&self, _p: &RelPath) -> Result<TextFile, FsError> {
+                Err(FsError::new("unsupported", "not in this test"))
+            }
+            fn text_put(&self, _p: &RelPath, _t: &str, _i: Option<&str>) -> Result<String, FsError> {
+                Err(FsError::new("unsupported", "not in this test"))
+            }
+            fn mkdir(&self, _p: &RelPath) -> Result<(), FsError> {
+                Err(FsError::new("unsupported", "not in this test"))
+            }
+            fn rename(&self, _a: &RelPath, _b: &RelPath) -> Result<(), FsError> {
+                Err(FsError::new("unsupported", "not in this test"))
+            }
+            fn copy(&self, _a: &RelPath, _b: &RelPath) -> Result<(), FsError> {
+                Err(FsError::new("unsupported", "not in this test"))
+            }
+            fn delete(&self, _p: &[RelPath]) -> Result<(), FsError> {
+                Err(FsError::new("unsupported", "not in this test"))
+            }
+            fn tail(&self, _p: &RelPath, _s: u64, _m: u64) -> Result<Vec<u8>, FsError> {
+                Err(FsError::new("unsupported", "not in this test"))
+            }
+        }
+        RETRY_PAUSE_MS.store(10, Ordering::Relaxed);
+        // a real zip (so the check of its directory passes)
+        let mut buf = io::Cursor::new(Vec::new());
+        {
+            let mut z = zip::ZipWriter::new(&mut buf);
+            let o = zip::write::SimpleFileOptions::default();
+            z.start_file("world/level.dat", o).unwrap();
+            z.write_all(&(0..30_000u32).map(|i| (i % 251) as u8).collect::<Vec<u8>>()).unwrap();
+            z.finish().unwrap();
+        }
+        let bytes = buf.into_inner();
+        let host = |steps: Vec<Step>, offer: bool| ZipHost { bytes: bytes.clone(), steps: Mutex::new(steps), prepares: AtomicU32::new(0), offer };
+        let d = tempfile::tempdir().unwrap();
+        let rels = [rp("world")];
+
+        // two lost connections: the third read continues at the part's length; the zip was built once
+        let (dest, h) = (d.path().join("a.zip"), host(vec![Step::Lost(1000), Step::Lost(500)], true));
+        let cx = XCtx::new(0);
+        assert_eq!(download_zip(&h, &rels, &dest, &cx).unwrap(), 2);
+        assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+        assert!(!part_of(&dest).exists());
+        assert_eq!(h.prepares.load(Ordering::Relaxed), 1);
+        assert_eq!((cx.done(), cx.total()), (bytes.len() as u64, bytes.len() as u64));
+
+        // the host lost the zip half way (restarted): it is built again and the download starts from the beginning
+        let (dest, h) = (d.path().join("b.zip"), host(vec![Step::Lost(700), Step::Gone], true));
+        download_zip(&h, &rels, &dest, &XCtx::new(0)).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+        assert_eq!(h.prepares.load(Ordering::Relaxed), 2);
+
+        // a wrong checksum, or a zip that ends early, is an error and leaves nothing
+        for (name, step) in [("c.zip", Step::BadSha), ("d.zip", Step::Short)] {
+            let (dest, h) = (d.path().join(name), host(vec![step], true));
+            let e = download_zip(&h, &rels, &dest, &XCtx::new(0)).unwrap_err();
+            assert!(e.is("io"), "{name}: {e:?}");
+            assert!(!dest.exists() && !part_of(&dest).exists(), "{name}: nothing is left");
+        }
+        // a host that keeps losing the zip is given up on (no endless rebuilding)
+        let (dest, h) = (d.path().join("e.zip"), host(vec![Step::Gone, Step::Gone, Step::Gone, Step::Gone, Step::Gone], true));
+        assert!(download_zip(&h, &rels, &dest, &XCtx::new(0)).unwrap_err().is("not_found"));
+        assert!(!dest.exists() && !part_of(&dest).exists());
+        // cancelled: no file at all
+        let (dest, h) = (d.path().join("f.zip"), host(vec![], true));
+        let cx = XCtx::new(0);
+        cx.cancel();
+        assert!(download_zip(&h, &rels, &dest, &cx).unwrap_err().is("cancelled"));
+        assert!(!dest.exists() && !part_of(&dest).exists());
+        // a host without the resumable zip (an older agent): the streamed zip, through the same part and rename
+        let (dest, h) = (d.path().join("g.zip"), host(vec![], false));
+        assert_eq!(download_zip(&h, &rels, &dest, &XCtx::new(0)).unwrap(), 2);
+        assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+        assert!(!part_of(&dest).exists());
+        // a part left by an earlier run is not mistaken for this zip's
+        let (dest, h) = (d.path().join("h.zip"), host(vec![], true));
+        std::fs::write(part_of(&dest), b"leftover of another zip").unwrap();
+        download_zip(&h, &rels, &dest, &XCtx::new(0)).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), bytes);
     }
 
     /// The same suite against the real agent (in-process, 127.0.0.1, a temp root).

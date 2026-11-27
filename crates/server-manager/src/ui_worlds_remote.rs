@@ -1,6 +1,7 @@
 //! RM-7: the Worlds tab of a remote server (plan sections 3 and 4): the host's worlds (back up now, duplicate, delete, use a new one), its backups
 //! (download as a resumable zip, delete). Everything runs on the host's agent (`worlds.*`, `backup.*`, `fs.read` of the backups root); this page only
-//! asks and shows. Restore is not offered: the agent has no restore op yet (download the zip and unpack it with the Files tab's tools).
+//! asks and shows. Restore (RM-8, `backup.restore`) works like the local Worlds tab: the world folder of that name is kept as `<name>.before-restore-<time>`;
+//! a running server is stopped first (the confirmation says so) and started again afterwards.
 //!
 //! The state (the last answers, the open confirmation, the running downloads) lives in a thread-local of the UI thread, per (host, server).
 
@@ -20,6 +21,8 @@ const REFRESH: Duration = Duration::from_secs(5);
 enum Confirm {
     DeleteWorld(String),
     DeleteBackup(String),
+    /// The backup's file name and the date shown for it.
+    Restore(String, String),
 }
 
 #[derive(Default)]
@@ -47,11 +50,37 @@ pub fn page(ui: &mut egui::Ui, link: &Arc<HostLink>, server: &str) {
 
 fn poll_tasks(link: &Arc<HostLink>, st: &mut WorldsUi) {
     for (what, v) in st.tasks.poll(link) {
-        let extra = v["file"].as_str().map(|f| format!(" ({f})")).unwrap_or_default();
-        link.note(true, format!("Done: {what}{extra}."));
+        if what.starts_with("restore") {
+            link.note(true, restored_text(&v));
+        } else {
+            let extra = v["file"].as_str().map(|f| format!(" ({f})")).unwrap_or_default();
+            link.note(true, format!("Done: {what}{extra}."));
+        }
         st.worlds.invalidate();
         st.backups.invalidate();
     }
+}
+
+/// The status line after `backup.restore` (the local Worlds tab says "Restored the world '<w>'.").
+fn restored_text(v: &Value) -> String {
+    let world = v["world"].as_str().unwrap_or("the world");
+    let mut t = format!("Restored the world '{world}'.");
+    if let Some(k) = v["kept"].as_str() {
+        t.push_str(&format!(" The world that was there is kept as '{k}' (delete it on this page when you do not need it)."));
+    }
+    if v["started"] == true {
+        t.push_str(" The server is starting again.");
+    }
+    t
+}
+
+/// The confirmation text of a restore (the local one: "Restore <file> into the server '<name>'? A world folder with the same name is kept as ...").
+fn restore_text(file: &str, date: &str, server: &str, host: &str, running: bool) -> String {
+    let mut t = format!("Restore {file} (made {date}) into the server '{server}' on {host}? A world folder with the same name is kept as <name>.before-restore-<time>.");
+    if running {
+        t.push_str("\n\nThe server is running: it is stopped first (players are disconnected, the world is saved) and started again when the restore is done.");
+    }
+    t
 }
 
 /// `level-name` of the mirrored `server.properties` (the host gets the change through the config mirror within a second).
@@ -159,13 +188,18 @@ fn show(ui: &mut egui::Ui, link: &Arc<HostLink>, server: &str, st: &mut WorldsUi
             ui.weak("No backups yet.");
         }
         let mut download: Option<(String, u64)> = None;
-        egui::Grid::new("remote-backups").num_columns(5).spacing([14.0, 6.0]).striped(true).show(ui, |ui| {
+        egui::Grid::new("remote-backups").num_columns(6).spacing([14.0, 6.0]).striped(true).show(ui, |ui| {
             for b in &backups {
                 let file = b["file"].as_str().unwrap_or("").to_string();
                 let size = b["size"].as_u64().unwrap_or(0);
                 ui.label(&file);
                 ui.label(human(size));
-                ui.label(mc_settings::logtime::LogStamp::from_unix_local(b["mtime"].as_i64().unwrap_or(0)).full());
+                let date = mc_settings::logtime::LogStamp::from_unix_local(b["mtime"].as_i64().unwrap_or(0)).full();
+                ui.label(&date);
+                let restore_tip = if running { "Puts this backup's world back. The server is stopped first and started again afterwards." } else { "Puts this backup's world back; the world folder of the same name is kept as <name>.before-restore-<time>." };
+                if ui.add_enabled(online && !st.tasks.busy_with("restore"), egui::Button::new("Restore...")).on_hover_text(restore_tip).clicked() {
+                    st.confirm = Some(Confirm::Restore(file.clone(), date.clone()));
+                }
                 if ui.add_enabled(online, egui::Button::new("Download...")).on_hover_text("Saves the zip on this PC. An interrupted download continues from the part that is saved.").clicked() {
                     download = Some((file.clone(), size));
                 }
@@ -224,12 +258,14 @@ fn show(ui: &mut egui::Ui, link: &Arc<HostLink>, server: &str, st: &mut WorldsUi
         let (title, text) = match c {
             Confirm::DeleteWorld(w) => ("Delete the world?", format!("Delete the world folder \"{w}\" on {}? It cannot be undone (make a backup first).", link.entry.name)),
             Confirm::DeleteBackup(f) => ("Delete the backup?", format!("Delete {f} on {}?", link.entry.name)),
+            Confirm::Restore(f, date) => ("Restore the backup?", restore_text(f, date, server, &link.entry.name, running)),
         };
+        let yes_label = if matches!(c, Confirm::Restore(..)) { "Restore" } else { "Delete" };
         let mut decision: Option<bool> = None;
         egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ui.ctx(), |ui| {
             ui.label(text);
             ui.horizontal(|ui| {
-                if ui.button(RichText::new("Delete").color(Color32::LIGHT_RED)).clicked() {
+                if ui.button(RichText::new(yes_label).color(Color32::LIGHT_RED)).clicked() {
                     decision = Some(true);
                 }
                 if ui.button("Cancel").clicked() {
@@ -243,6 +279,12 @@ fn show(ui: &mut egui::Ui, link: &Arc<HostLink>, server: &str, st: &mut WorldsUi
                 match c {
                     Confirm::DeleteWorld(w) => st.tasks.start(link, &format!("delete the world '{w}'"), "worlds.delete", json!({"server": server, "world": w})),
                     Confirm::DeleteBackup(f) => st.tasks.start(link, &format!("delete the backup {f}"), "backup.delete", json!({"server": server, "file": f})),
+                    Confirm::Restore(f, _) => {
+                        // (read again now: the server may have started or stopped while the question was open)
+                        let was_running = link.server(server).is_some_and(|s| s.status().alive());
+                        let args = json!({"server": server, "file": f, "stop_first": was_running, "start_after": was_running});
+                        st.tasks.start(link, &format!("restore the backup {f}"), "backup.restore", args)
+                    }
                 }
             }
         }

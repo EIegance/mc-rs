@@ -507,6 +507,12 @@ pub trait Container {
         }
         let pick = ctx.options.keys[12].code + 100;
         let is_pick = button == pick;
+        // (KEYBIND-MOUSE: the sort and deposit keys bound to a mouse button act on its press; the left, right and pick buttons click slots)
+        if button != 0 && button != 1 && !is_pick && self.sort_allowed() {
+            let code = crate::mouse_bind::code_of(button);
+            self.sort_key_pressed(ctx, code);
+            self.deposit_key_pressed(ctx, code);
+        }
         let slot = self.slot_at(mouse_x, mouse_y);
         // MOUSETWEAKS: a press that picks up a stack (or shift-clicks one) may start a drag; judged before vanilla's press changes anything
         let mt_cfg = crate::mouse_tweaks::Config::current();

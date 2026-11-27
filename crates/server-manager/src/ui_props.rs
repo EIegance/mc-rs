@@ -45,7 +45,10 @@ fn preset_picker(ui: &mut egui::Ui, view: &mut ProfileView, def: &KeyDef) -> Opt
     let (value, choice) = pick?;
     if let Some(src) = choice.and_then(|c| c.copy_from) {
         let folder = view.dir.join(mc_content::library::FOLDER);
-        if !folder.join(&value).is_file() {
+        if let Some(r) = view.remote.clone() {
+            // (RM-8) a host's server finds the pack in its own packs/ folder: the file goes up to the host, not into this PC's cache
+            crate::ui_content_remote::upload_library_pack(&r, &src, &value);
+        } else if !folder.join(&value).is_file() {
             if let Err(e) = std::fs::create_dir_all(&folder).and_then(|_| std::fs::copy(&src, folder.join(&value)).map(|_| ())) {
                 return Some(format!("Could not copy {value} into the server's packs/ folder: {e}"));
             }
@@ -446,7 +449,10 @@ Changed from the default.", def.help));
         // the live mode of the World Studio app: it connects to the running server's admin socket
         ui.horizontal(|ui| {
             let tip = "Opens the World Studio app connected to this server: look at the world, publish a world generation config and make it the active one for the chunks the server makes from then on. Needs the server running with worldgen=true.";
-            if ui.add_enabled(running, egui::Button::new("World Studio")).on_hover_text(tip).on_disabled_hover_text("Start the server first: World Studio connects to the running server.").clicked() {
+            // (RM-8: the Studio app connects to a server on this PC; a host's server is reached through its console and the Content tab)
+            let remote = view.remote.is_some();
+            let off = if remote { "World Studio connects to a server on this PC. For a server on a Linux host use its Console (/worldgen ...) and the Content tab." } else { "Start the server first: World Studio connects to the running server." };
+            if ui.add_enabled(running && !remote, egui::Button::new("World Studio")).on_hover_text(tip).on_disabled_hover_text(off).clicked() {
                 actions.push(Action::OpenWorldStudio);
             }
             // WG-UPG: an old world becomes a deep & tall one (offline; a running server has /worldgen upgrade in its console)
@@ -454,8 +460,10 @@ Changed from the default.", def.help));
             let upgraded = view.dir.join(&world).join("worldgen").join("bounds.txt").is_file();
             let exists = view.dir.join(&world).join("level.dat").is_file();
             let tip = format!("Makes '{world}' a deep & tall world (y -128 to 512). One way: a backup of the world folder is made first (a .zip next to the world folder). The server must be stopped; a running server can do it with /worldgen upgrade in its console.");
-            let enabled = !running && exists && !upgraded;
-            let off = if running {
+            let enabled = !running && exists && !upgraded && view.remote.is_none();
+            let off = if view.remote.is_some() {
+                "On a Linux host: stop the server and type /worldgen upgrade in its Console (the upgrade runs inside the server)."
+            } else if running {
                 "Stop the server first (or type /worldgen upgrade in its console)."
             } else if upgraded {
                 "This world is a deep & tall world already."

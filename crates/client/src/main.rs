@@ -23,6 +23,7 @@ mod bench;
 mod buf_pool;
 mod exit_save;
 mod click_gate;
+mod mouse_bind;
 mod flight;
 mod stall_stack;
 mod cam_matrix;
@@ -2117,6 +2118,122 @@ impl App {
         }
     }
 
+    /// A press of the binding `code` with no screen open (a keyboard key or a mouse button, `button - 100`): `Minecraft.tick`'s key branch.
+    fn game_key(&mut self, code: i32, event_loop: &ActiveEventLoop) {
+        // the attack / use / pick bindings (`while (keyBindAttack.isPressed()) clickMouse(0)` ...): a mouse button by default, any key if rebound
+        // (ORBIT-CAM: the player stands still while the orbit view is on)
+        let clicks = {
+            let k = &self.ctx.as_ref().unwrap().options.keys;
+            mouse_bind::clicks_of(k[0].code, k[1].code, k[12].code, code)
+        };
+        if !clicks.is_empty() {
+            let ctrl = self.ctx.as_ref().unwrap().ctrl;
+            if let Some(g) = self.game.as_mut() {
+                let orbit = g.input_blocked();
+                for click in clicks {
+                    match click {
+                        mouse_bind::Click::Attack if !orbit => g.break_block(),
+                        mouse_bind::Click::Use if !orbit => g.use_item(),
+                        // the pick item key (the middle button): `Minecraft.doPick()`
+                        mouse_bind::Click::Pick if !orbit => g.pick_block(ctrl),
+                        _ => {}
+                    }
+                }
+            }
+            if self.game.as_mut().is_some_and(|g| g.take_screen_request()) {
+                self.open_container_screen(event_loop);
+            }
+        }
+        // in the game: F3 + S or F3 + T is `reloadResources()` (the key goes on to its own binding as well: T is the chat key)
+        if (code == 31 || code == 20) && self.ctx.as_ref().unwrap().keys_down.contains(&keys::F3) {
+            self.ctx.as_mut().unwrap().reload_resources();
+        }
+        // the vanilla F3 combinations (`Minecraft.tick`): H, F, P, A
+        if self.ctx.as_ref().unwrap().keys_down.contains(&keys::F3) {
+            let shift = self.ctx.as_ref().unwrap().keys_down.contains(&42) || self.ctx.as_ref().unwrap().keys_down.contains(&54);
+            if let Some(combo) = hotkeys::f3_combo(code, shift, backport::modern_f3()) {
+                self.vanilla_f3_combo(combo);
+            }
+        }
+        // F3 + G / H / A of the modern debug screen (`bp_modern_f3`): chunk borders, advanced tooltips, reload chunks
+        if let Some(sc) = modern_f3::Shortcut::of_key(code) {
+            if self.ctx.as_ref().unwrap().keys_down.contains(&keys::F3) && backport::modern_f3() {
+                self.modern_f3_shortcut(sc);
+            }
+        }
+        match code {
+            keys::ESCAPE => {
+                self.set_grab(false);
+                self.handle(Action::Open(Box::new(game::GameMenuScreen::new())), event_loop);
+            }
+            keys::F3 => {
+                if let Some(g) = self.game.as_mut() {
+                    g.debug = !g.debug;
+                    g.f3_combo = false;
+                }
+            }
+            // F8: the cinematic camera (`options.smoothCamera`)
+            66 => {
+                let o = &mut self.ctx.as_mut().unwrap().options;
+                o.smooth_camera = !o.smooth_camera;
+            }
+            // the drop key (Q): one item of the held stack; with Control all of it (`player.dropItem(Screen.isControlDown())`)
+            c if c == self.ctx.as_ref().unwrap().options.keys[8].code => {
+                let whole = self.ctx.as_ref().unwrap().ctrl;
+                if let Some(g) = self.game.as_mut().filter(|g| !g.input_blocked()) {
+                    g.drop_item(whole);
+                }
+            }
+            // the sandbox's diagnostics overlay (F6 is not bound in 1.6.4; not vanilla, off by default; a server game has
+            // no non-vanilla keys: the key does nothing there)
+            keys::F6 if !self.game.as_ref().is_some_and(|g| g.is_remote()) => {
+                let ctx = self.ctx.as_mut().unwrap();
+                ctx.perf.overlay = !ctx.perf.overlay;
+            }
+            // the light overlay key (F9; EXT-LIGHTOV, not vanilla: the parity mode has none)
+            c if c == self.ctx.as_ref().unwrap().options.keys[light_overlay::KEY_INDEX].code && !options::vanilla_menus() => light_overlay::toggle(),
+            // the orbit camera key (F4; ORBIT-CAM, not vanilla): this branch is the game with no screen open
+            c if orbit_cam::key_acts(c, self.ctx.as_ref().unwrap().options.keys[orbit_cam::KEY_INDEX].code, self.stack.is_empty(), orbit_cam::params().enabled && !options::vanilla_menus()) => {
+                if let Some(g) = self.game.as_mut() {
+                    g.toggle_orbit();
+                }
+            }
+            // the ragdoll key (no default; RAGDOLL, not vanilla): the own player collapses, or gets up
+            c if c != ragdoll::NO_KEY && c == self.ctx.as_ref().unwrap().options.keys[ragdoll::KEY_INDEX].code && !options::vanilla_menus() => {
+                let ctx = self.ctx.as_ref().unwrap();
+                if let Some(g) = self.game.as_mut() {
+                    g.toggle_ragdoll(ctx);
+                }
+            }
+            // the Voice Chat key (no default; VOICE V4, not vanilla): the Voice screen
+            c if c != voice::NO_KEY
+                && c == self.ctx.as_ref().unwrap().options.keys[voice::SCREEN_KEY_INDEX].code
+                && !options::vanilla_menus()
+                && voice::Settings::current().enabled =>
+            {
+                self.set_grab(false);
+                self.handle(Action::Open(Box::new(voice::screen::VoiceScreen::new())), event_loop);
+            }
+            // the inventory key (E)
+            c if c == self.ctx.as_ref().unwrap().options.keys[9].code => self.open_inventory(event_loop),
+            // the chat key (T) and the command key (/): `new ChatScreen()` / `new ChatScreen("/")`
+            // (chat visibility "Hidden": neither key opens the chat, `var11 = chatVisibility != 2`)
+            c if c == self.ctx.as_ref().unwrap().options.keys[10].code && chat::key_opens(self.ctx.as_ref().unwrap().options.chat_visibility) => {
+                self.handle(Action::OpenChat(String::new()), event_loop)
+            }
+            c if c == self.ctx.as_ref().unwrap().options.keys[13].code && chat::key_opens(self.ctx.as_ref().unwrap().options.chat_visibility) => {
+                self.handle(Action::OpenChat("/".into()), event_loop)
+            }
+            // 1-9: the hotbar slot
+            2..=10 => {
+                if let Some(g) = self.game.as_mut() {
+                    g.select_slot((code - 2) as usize);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// One tick of `Minecraft.tick()`: the screen's inputs and tick, or the game's keys; then the world.
     fn tick(&mut self, event_loop: &ActiveEventLoop) {
         let (sw, sh, _, _) = self.scaled_size();
@@ -2205,112 +2322,17 @@ impl App {
                 };
                 self.handle(action, event_loop);
             } else if let Input::Button { button, pressed: true, .. } = input {
-                // in the game: left breaks, right places / uses
-                let pick_button = self.ctx.as_ref().unwrap().options.keys[12].code + 100;
-                let ctrl = self.ctx.as_ref().unwrap().ctrl;
-                if let Some(g) = self.game.as_mut() {
-                    // (ORBIT-CAM: the player stands still while the orbit view is on; the middle button orbits)
-                    let orbit = g.input_blocked();
-                    match button {
-                        0 if !orbit => g.break_block(),
-                        1 if !orbit => g.use_item(),
-                        // the pick item key (the middle button): `Minecraft.doPick()`
-                        b if b == pick_button && !orbit => g.pick_block(ctrl),
-                        _ => {}
-                    }
-                }
-                if self.game.as_mut().is_some_and(|g| g.take_screen_request()) {
-                    self.open_container_screen(event_loop);
-                }
+                // (KEYBIND-MOUSE: a mouse button is the binding `button - 100`: `KeyBinding.onTick(button - 100)`)
+                let code = mouse_bind::code_of(button);
+                // (HIRES-SHOT on a mouse button: the same hotkey path as a key; a mouse binding has no Shift bit)
+                let hires_key = {
+                    let ctx = self.ctx.as_ref().unwrap();
+                    if self.vk.is_some() && !options::vanilla_menus() { ctx.options.keys[hires_shot::KEY_INDEX].code } else { hires_shot::NO_KEY }
+                };
+                hotkeys::key_pressed(self.game.as_mut(), code, false, false, hires_key);
+                self.game_key(code, event_loop);
             } else if let Input::Key { code, .. } = input {
-                // in the game: F3 + S or F3 + T is `reloadResources()` (the key goes on to its own binding as well: T is the chat key)
-                if (code == 31 || code == 20) && self.ctx.as_ref().unwrap().keys_down.contains(&keys::F3) {
-                    self.ctx.as_mut().unwrap().reload_resources();
-                }
-                // the vanilla F3 combinations (`Minecraft.tick`): H, F, P, A
-                if self.ctx.as_ref().unwrap().keys_down.contains(&keys::F3) {
-                    let shift = self.ctx.as_ref().unwrap().keys_down.contains(&42) || self.ctx.as_ref().unwrap().keys_down.contains(&54);
-                    if let Some(combo) = hotkeys::f3_combo(code, shift, backport::modern_f3()) {
-                        self.vanilla_f3_combo(combo);
-                    }
-                }
-                // F3 + G / H / A of the modern debug screen (`bp_modern_f3`): chunk borders, advanced tooltips, reload chunks
-                if let Some(sc) = modern_f3::Shortcut::of_key(code) {
-                    if self.ctx.as_ref().unwrap().keys_down.contains(&keys::F3) && backport::modern_f3() {
-                        self.modern_f3_shortcut(sc);
-                    }
-                }
-                match code {
-                    keys::ESCAPE => {
-                        self.set_grab(false);
-                        self.handle(Action::Open(Box::new(game::GameMenuScreen::new())), event_loop);
-                    }
-                    keys::F3 => {
-                        if let Some(g) = self.game.as_mut() {
-                            g.debug = !g.debug;
-                            g.f3_combo = false;
-                        }
-                    }
-                    // F8: the cinematic camera (`options.smoothCamera`)
-                    66 => {
-                        let o = &mut self.ctx.as_mut().unwrap().options;
-                        o.smooth_camera = !o.smooth_camera;
-                    }
-                    // the drop key (Q): one item of the held stack; with Control all of it (`player.dropItem(Screen.isControlDown())`)
-                    c if c == self.ctx.as_ref().unwrap().options.keys[8].code => {
-                        let whole = self.ctx.as_ref().unwrap().ctrl;
-                        if let Some(g) = self.game.as_mut().filter(|g| !g.input_blocked()) {
-                            g.drop_item(whole);
-                        }
-                    }
-                    // the sandbox's diagnostics overlay (F6 is not bound in 1.6.4; not vanilla, off by default; a server game has
-                    // no non-vanilla keys: the key does nothing there)
-                    keys::F6 if !self.game.as_ref().is_some_and(|g| g.is_remote()) => {
-                        let ctx = self.ctx.as_mut().unwrap();
-                        ctx.perf.overlay = !ctx.perf.overlay;
-                    }
-                    // the light overlay key (F9; EXT-LIGHTOV, not vanilla: the parity mode has none)
-                    c if c == self.ctx.as_ref().unwrap().options.keys[light_overlay::KEY_INDEX].code && !options::vanilla_menus() => light_overlay::toggle(),
-                    // the orbit camera key (F4; ORBIT-CAM, not vanilla): this branch is the game with no screen open
-                    c if orbit_cam::key_acts(c, self.ctx.as_ref().unwrap().options.keys[orbit_cam::KEY_INDEX].code, self.stack.is_empty(), orbit_cam::params().enabled && !options::vanilla_menus()) => {
-                        if let Some(g) = self.game.as_mut() {
-                            g.toggle_orbit();
-                        }
-                    }
-                    // the ragdoll key (no default; RAGDOLL, not vanilla): the own player collapses, or gets up
-                    c if c != ragdoll::NO_KEY && c == self.ctx.as_ref().unwrap().options.keys[ragdoll::KEY_INDEX].code && !options::vanilla_menus() => {
-                        let ctx = self.ctx.as_ref().unwrap();
-                        if let Some(g) = self.game.as_mut() {
-                            g.toggle_ragdoll(ctx);
-                        }
-                    }
-                    // the Voice Chat key (no default; VOICE V4, not vanilla): the Voice screen
-                    c if c != voice::NO_KEY
-                        && c == self.ctx.as_ref().unwrap().options.keys[voice::SCREEN_KEY_INDEX].code
-                        && !options::vanilla_menus()
-                        && voice::Settings::current().enabled =>
-                    {
-                        self.set_grab(false);
-                        self.handle(Action::Open(Box::new(voice::screen::VoiceScreen::new())), event_loop);
-                    }
-                    // the inventory key (E)
-                    c if c == self.ctx.as_ref().unwrap().options.keys[9].code => self.open_inventory(event_loop),
-                    // the chat key (T) and the command key (/): `new ChatScreen()` / `new ChatScreen("/")`
-                    // (chat visibility "Hidden": neither key opens the chat, `var11 = chatVisibility != 2`)
-                    c if c == self.ctx.as_ref().unwrap().options.keys[10].code && chat::key_opens(self.ctx.as_ref().unwrap().options.chat_visibility) => {
-                        self.handle(Action::OpenChat(String::new()), event_loop)
-                    }
-                    c if c == self.ctx.as_ref().unwrap().options.keys[13].code && chat::key_opens(self.ctx.as_ref().unwrap().options.chat_visibility) => {
-                        self.handle(Action::OpenChat("/".into()), event_loop)
-                    }
-                    // 1-9: the hotbar slot
-                    2..=10 => {
-                        if let Some(g) = self.game.as_mut() {
-                            g.select_slot((code - 2) as usize);
-                        }
-                    }
-                    _ => {}
-                }
+                self.game_key(code, event_loop);
             }
         }
         let paused = self.game_paused();
@@ -2318,6 +2340,7 @@ impl App {
         // `openScreen(screen)` -> `unlockMouse()` -> `KeyBinding.releaseAll()`: a button held when a screen opened is not held for the game
         if !self.stack.is_empty() {
             click_gate::release_all(&mut ctx.mouse_down, &mut ctx.mouse_right, &mut ctx.mouse_middle);
+            mouse_bind::release_buttons(&mut ctx.keys_down);
         }
         // in the game the wheel picks the hotbar slot; otherwise the tick drains LWJGL's mouse queue: wheel turns
         // not taken by a list since the last render are lost
@@ -5515,21 +5538,21 @@ impl ApplicationHandler for App {
                 };
                 let pressed = state == ElementState::Pressed;
                 // (GUI-CLICK-LEAK: `KeyBinding.set` of the mouse loop runs with no screen only: a press that lands on a screen is never held for the game)
-                let held = click_gate::held_after(pressed, !self.stack.is_empty());
-                if b == 0 {
-                    if let Some(ctx) = self.ctx.as_mut() {
-                        ctx.mouse_down = held;
+                // (KEYBIND-MOUSE: the button is the binding `b - 100`: held in `keys_down`; the attack / use flags follow their bindings)
+                let screen = !self.stack.is_empty();
+                if let Some(ctx) = self.ctx.as_mut() {
+                    let was_down = ctx.keys_down.contains(&mouse_bind::code_of(b));
+                    let held = mouse_bind::window_button(&mut ctx.keys_down, b, pressed, screen);
+                    let (attack, use_code) = (ctx.options.keys[0].code, ctx.options.keys[1].code);
+                    mouse_bind::attack_use_flags(attack, use_code, mouse_bind::code_of(b), held, &mut ctx.mouse_down, &mut ctx.mouse_right);
+                    if b == 0 {
                         ctx.ui_mouse_down = pressed;
                     }
-                }
-                if b == 1 {
-                    if let Some(ctx) = self.ctx.as_mut() {
-                        ctx.mouse_right = held;
+                    if b == 2 {
+                        ctx.mouse_middle = click_gate::held_after(pressed, screen);
                     }
-                }
-                if b == 2 {
-                    if let Some(ctx) = self.ctx.as_mut() {
-                        ctx.mouse_middle = held;
+                    if was_down != ctx.keys_down.contains(&mouse_bind::code_of(b)) {
+                        voice::key_event(ctx, !screen);
                     }
                 }
                 self.inputs.push(Input::Button { x: self.mouse.0, y: self.mouse.1, button: b, pressed });
@@ -5570,6 +5593,8 @@ impl ApplicationHandler for App {
                 }
                 if let Some(ctx) = self.ctx.as_mut() {
                     ctx.keys_down.clear();
+                    // (KEYBIND-MOUSE: a button held when the focus went is never reported released: the attack / use flags let go too)
+                    click_gate::release_all(&mut ctx.mouse_down, &mut ctx.mouse_right, &mut ctx.mouse_middle);
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -5577,6 +5602,10 @@ impl ApplicationHandler for App {
                 let code = keys::lwjgl_code(key);
                 let Some(ctx) = self.ctx.as_mut() else { return };
                 let was_down = ctx.keys_down.contains(&code);
+                // (KEYBIND-MOUSE: the attack / use bindings can be keys; a key held with a screen open is not held for the game)
+                let (attack, use_code) = (ctx.options.keys[0].code, ctx.options.keys[1].code);
+                let held = event.state == ElementState::Pressed && self.stack.is_empty();
+                mouse_bind::attack_use_flags(attack, use_code, code, held, &mut ctx.mouse_down, &mut ctx.mouse_right);
                 if event.state == ElementState::Pressed {
                     ctx.keys_down.insert(code);
                     // Keyboard.enableRepeatEvents(true) in text screens: repeats go to screens only

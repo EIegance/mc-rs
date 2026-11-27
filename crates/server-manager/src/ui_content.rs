@@ -25,6 +25,8 @@ pub struct State {
     lib_pick: usize,
     message: Option<(bool, String)>,
     confirm: Option<String>,
+    /// RM-8: a remote server's copy of the content folder (see `ui_content_remote`): where it really is, shown instead of the cache folder.
+    remote: Option<String>,
 }
 
 struct Used {
@@ -39,12 +41,36 @@ struct Used {
 }
 
 impl State {
+    /// RM-8: an action of this frame changed the folder (the remote page then sends the change to the host).
+    pub(crate) fn acted(&self) -> bool {
+        self.stale
+    }
+
+    /// RM-8: read the folder again at the next frame (the remote page replaced its files).
+    pub(crate) fn refresh(&mut self) {
+        self.stale = true;
+    }
+
+    pub(crate) fn say_error(&mut self, text: String) {
+        self.message = Some((false, text));
+        self.stale = true;
+    }
+
+    pub(crate) fn message(&self) -> Option<(bool, &str)> {
+        self.message.as_ref().map(|(ok, t)| (*ok, t.as_str()))
+    }
+
+    pub(crate) fn set_remote(&mut self, label: Option<String>) {
+        self.remote = label;
+    }
+
     /// Read the world's packs and the library again.
     pub fn reload(&mut self, world_dir: &Path, app_dir: &Path) {
         self.packs.clear();
         self.warnings.clear();
         self.worldgen_note = None;
-        self.blend = world::blend_status(world_dir).map(|b| (b.line(), b.is_fine()));
+        // (a remote server's world stays on the host: its chunks are not here, so there is no blend state to show)
+        self.blend = if self.remote.is_some() { None } else { world::blend_status(world_dir).map(|b| (b.line(), b.is_fine())) };
         match world::open(world_dir) {
             Ok(Some(c)) => {
                 self.packs = c
@@ -62,7 +88,10 @@ impl State {
                     })
                     .collect();
                 self.warnings = c.warnings.clone();
-                self.worldgen_note = c.worldgen_pending().map(|p| worldgen_note(&p.pack.manifest.name, world_dir.join("worldgen").is_dir()));
+                self.worldgen_note = c.worldgen_pending().map(|p| match &self.remote {
+                    Some(_) => format!("{}: its world gen settings are applied by the host's server the next time it starts (restart a running server).", p.pack.manifest.name),
+                    None => worldgen_note(&p.pack.manifest.name, world_dir.join("worldgen").is_dir()),
+                });
             }
             Ok(None) => {}
             Err(e) => self.warnings.push(e),
@@ -108,7 +137,10 @@ pub fn content_tab(ui: &mut egui::Ui, view: &mut ProfileView, app_dir: &Path, ru
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.label(RichText::new("Content packs").strong());
         ui.label("Packs add world generation settings (and later entities, structures and loot) to this server's world. Players who join get the packs automatically.");
-        ui.weak(format!("World folder: {}", world::folder(&world_dir).display()));
+        match &state.remote {
+            Some(place) => ui.weak(format!("Content folder on the host - {place}")),
+            None => ui.weak(format!("World folder: {}", world::folder(&world_dir).display())),
+        };
         if !enabled_setting {
             ui.colored_label(ui.visuals().warn_fg_color, "content-packs is false in server.properties: the server ignores this folder. Turn it on in Extensions.");
         }

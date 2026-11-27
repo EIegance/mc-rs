@@ -14,6 +14,8 @@ pub mod store;
 mod tests;
 #[cfg(all(test, unix))]
 mod tests_rm7;
+#[cfg(all(test, unix))]
+mod tests_rm8;
 
 use link::{HostLink, Timing};
 use mc_remote::{Conn, Error, Keypair, Options};
