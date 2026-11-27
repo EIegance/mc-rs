@@ -455,6 +455,10 @@ impl Run {
         let dir2 = temp_dir(&format!("{tag}-again"));
         std::fs::create_dir_all(&dir2).unwrap();
         loaded.storage = Some(RegionStorage::new(&dir2));
+        // (a loaded chunk nobody changed is not saved again, like a vanilla one: this check wants every chunk written)
+        for &(cx, cz) in &keys {
+            loaded.chunk_mut(cx, cz).expect("loaded").mark_dirty();
+        }
         loaded.save_all_chunks().unwrap();
         for cx in -1..=1 {
             for cz in -1..=1 {
