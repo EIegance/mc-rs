@@ -391,7 +391,7 @@ impl App {
                 p.console.lock().unwrap().push(&format!("--- starting {name} (mc_serve, port {port}, listening on {}) ---", if settings.host.is_empty() { "127.0.0.1" } else { &settings.host }), Some(Level::System));
                 self.finished.remove(name);
                 self.ports.insert(name.to_string(), port);
-                self.procs.insert(name.to_string(), p);
+                self.procs.insert(name.to_string(), Proc::Local(p));
                 self.note(true, format!("Started {name}."));
             }
             Err(e) => self.note(false, e),
