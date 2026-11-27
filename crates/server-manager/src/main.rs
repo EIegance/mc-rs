@@ -26,6 +26,7 @@ mod single;
 mod ui_art;
 mod ui_builds;
 mod ui_content;
+mod ui_content_remote;
 mod ui_ext;
 mod ui_files;
 mod ui_host;
@@ -173,6 +174,17 @@ struct App {
     host_view: Option<u32>,
     add_host: ui_host::AddHost,
     unpair_confirm: bool,
+}
+
+/// Why a button that works on this PC's server folder does nothing for a server on a Linux host (RM-8: no button says only "not available").
+fn remote_action_text(a: &Action) -> &'static str {
+    match a {
+        Action::OpenWorldStudio => "World Studio connects to a server on this PC. For a server on a Linux host use its Console (/worldgen ...) and the Content tab.",
+        Action::ArtScan(_) => "A server on a Linux host scans its art while it runs: start it and use Scan now (it sends art scan to the server).",
+        Action::Explorer(_) => "Open in Explorer is for servers on this PC. Use the Files tab to browse, edit and download the host's files.",
+        Action::DuplicateWorld(_) | Action::BackupWorld(_) => "Use the Worlds tab: the copy and the backup run on the host.",
+        _ => "This works on servers on this PC. For a server on a Linux host use the Worlds and Files tabs.",
+    }
 }
 
 impl App {
@@ -552,7 +564,7 @@ impl App {
         }
         // (the world, art and Studio actions work on the profile folder of this PC; a remote server's worlds come with the Files / Worlds slices)
         if host::remote_of(&name).is_some() && !matches!(action, Action::Send(_) | Action::Ask(_) | Action::OpenProperties) {
-            self.note(false, "Not available for remote servers yet.");
+            self.note(false, remote_action_text(&action));
             return;
         }
         match action {
@@ -626,7 +638,7 @@ impl App {
             return;
         }
         if host::remote_of(&name).is_some() {
-            self.note(false, "Not available for remote servers yet.");
+            self.note(false, "This is done on the Worlds tab for a server on a Linux host (restore, delete and copy run on the host).");
             return;
         }
         let dir = self.layout.profile_dir(&name);
@@ -800,7 +812,7 @@ impl App {
             self.show_builds = false;
         }
         ui.separator();
-        if ui.button("New server...").clicked() {
+        if ui.button("New server...").on_hover_text("Makes a server on this PC. For a Linux host use the host's page (click its name in the list).").clicked() {
             self.new_server = NewServer { open: true, name: String::new() };
         }
         if ui.button("Import server folder...").on_hover_text("Copies a whole 1.6.4 server folder (properties, lists, world with DIM-1 / DIM1) into a new profile.").clicked() {
@@ -1241,8 +1253,9 @@ impl eframe::App for App {
                     }
                 }
                 Tab::Content if remote_view => {
-                    ui.add_space(8.0);
-                    ui.label("Not available for remote servers yet.");
+                    if let Some(v) = self.view.as_mut() {
+                        ui_content_remote::page(ui, v, &self.layout.app_dir, running);
+                    }
                 }
                 Tab::Console => self.console_tab(ui, &name),
                 Tab::Properties => {
