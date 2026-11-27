@@ -3,7 +3,7 @@
 
 use mc_agent::backup::{self, Outcome};
 use mc_agent::daemon::{Daemon, DaemonOptions};
-use mc_agent::state::{self, Paths};
+use mc_agent::state;
 use mc_agent::supervisor::Timing;
 use mc_remote::{Conn, Error, Inbound, Keypair, Options, Stream};
 use serde_json::{json, Value};
