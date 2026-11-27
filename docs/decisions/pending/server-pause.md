@@ -18,4 +18,9 @@
 - Not changed: the voice UDP relay, the LOD service and the far ring are idle without players (far ring waits 500 ms, the connection sweeper 500 ms).
 
 ## Measurement
-(below)
+Linux VM (ovh, loaded), empty `mc_serve`, 120 s window after the pause settled; env-gated tests `MC_IDLE_MEASURE=120` (`tests/pause_empty.rs`, `mc-agent/tests/idle_cost.rs`):
+- mc_serve before (pause off, the old loop: 1 ms socket polling): cpu 1.89 s / 120 s (4.7 s per 5 min), 930 wakeups/s.
+- mc_serve after (paused): cpu 0.01 s / 120 s (0.03 s per 5 min), 3.0 wakeups/s (the connection sweeper 2/s, the main loop 1/s).
+- mc-agent with one running idle server, before: cpu 0.27 s / 120 s, 90 wakeups/s (acceptor 50/s, supervisor 20/s, backup 10/s, status 10/s).
+  after: cpu 0.04 s / 120 s, 10.5 wakeups/s (acceptor 5/s backoff 20-200 ms in mc-remote, status 2, supervisor 2, backup 1, policy 0.5).
+- docs/ref/SETTINGS.md: the generator fails on `.ext()` (settings-audit F3, FP-C not landed), so the row was added by hand; regenerate once FP-C lands.
