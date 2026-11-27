@@ -234,6 +234,10 @@ impl World {
         let _t = crate::gen_timing::scope(crate::gen_timing::Stage::Light);
         let queue = std::mem::take(&mut self.relight_ext.pending);
         let mut kept = Vec::new();
+        // (RELIGHT-HANG: the kept chunks are deduplicated through a set, in first-queued order as before; `kept.contains` made each flush
+        // quadratic in the waiting chunks, and a flush runs at every chunk load: a fast flight at render distance 32 left thousands of
+        // loaded, unpopulated chunks waiting and one player move's loads ran past the 90 s server watchdog)
+        let mut seen = std::collections::HashSet::with_capacity(queue.len());
         for (cx, cz) in queue {
             let Some(c) = self.chunks.get(&(cx, cz)) else { continue };
             if c.light_lit {
@@ -241,7 +245,7 @@ impl World {
             }
             if self.light_ready(cx, cz) {
                 self.light_initial(cx, cz);
-            } else if !kept.contains(&(cx, cz)) {
+            } else if seen.insert((cx, cz)) {
                 kept.push((cx, cz));
             }
         }
