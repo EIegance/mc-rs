@@ -412,24 +412,24 @@ fn a_restore_refuses_zip_slip_links_devices_and_oversized_entries() {
     }
     // a symlink entry (mode 120777) and a device entry (mode 20666)
     let z = evil_zip(&[("evil/level.dat", None, b"l".to_vec()), ("evil/link", Some(0o120777), b"/etc".to_vec())]);
-    assert_eq!(restore_refused(&e, "case", &z), "bad_args");
+    assert_eq!(restore_refused(&e, "symlink", &z), "bad_args");
     let z = evil_zip(&[("evil/level.dat", None, b"l".to_vec()), ("evil/dev", Some(0o020666), Vec::new())]);
-    assert_eq!(restore_refused(&e, "case", &z), "bad_args");
+    assert_eq!(restore_refused(&e, "device", &z), "bad_args");
     // one entry over the per-entry cap, and the sum over the total cap (the caps are lowered for this test: the other tests' worlds are tiny)
     use std::sync::atomic::Ordering::Relaxed;
     let (old_e, old_t) = (mc_agent::restore::MAX_ENTRY_BYTES.load(Relaxed), mc_agent::restore::MAX_TOTAL_BYTES.load(Relaxed));
     mc_agent::restore::MAX_ENTRY_BYTES.store(50_000, Relaxed);
     let z = evil_zip(&[("evil/level.dat", None, b"l".to_vec()), ("evil/big.bin", None, vec![7u8; 60_000])]);
-    let c1 = restore_refused(&e, "case", &z);
+    let c1 = restore_refused(&e, "entry cap", &z);
     mc_agent::restore::MAX_ENTRY_BYTES.store(old_e, Relaxed);
     mc_agent::restore::MAX_TOTAL_BYTES.store(100_000, Relaxed);
     let z = evil_zip(&[("evil/level.dat", None, b"l".to_vec()), ("evil/a.bin", None, vec![7u8; 40_000]), ("evil/b.bin", None, vec![8u8; 40_000]), ("evil/c.bin", None, vec![9u8; 40_000])]);
-    let c2 = restore_refused(&e, "case", &z);
+    let c2 = restore_refused(&e, "total cap", &z);
     mc_agent::restore::MAX_TOTAL_BYTES.store(old_t, Relaxed);
     assert_eq!((c1.as_str(), c2.as_str()), ("bad_args", "bad_args"));
     // a zip bomb: 64 MiB of zeros packs to about 64 KB
     let z = evil_zip(&[("evil/level.dat", None, b"l".to_vec()), ("evil/zeros.bin", None, vec![0u8; 64 << 20])]);
-    assert_eq!(restore_refused(&e, "case", &z), "bad_args");
+    assert_eq!(restore_refused(&e, "bomb", &z), "bad_args");
     // and a normal backup still restores afterwards
     let ok = req(&e.c, "backup.now", json!({"server": "s1", "world": "world"})).unwrap();
     req(&e.c, "backup.restore", json!({"server": "s1", "file": ok["file"]})).unwrap();
