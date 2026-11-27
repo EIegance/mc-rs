@@ -5,4 +5,4 @@
   persistent error would loop forever, so it counts as the end). `Interrupted` is retried, the partial line is kept.
 - rcon `save-all` while paused: `wait_paused` calls `Host::write_requested_save()` after the socket poll (`extra`), so the save is written at once and
   the server stays paused. Same code as the paused console `save-all` (`run_paused_command` now uses it). `host.rs` got that one small method.
-- Heartbeat (session.lock every 20 s while paused): see the commit message / report for whether SAVE-FIX had landed.
+- Heartbeat: SAVE-FIX landed on origin/main (waited ~1 h); `wait_paused` calls `host.heartbeat()` once per loop pass (the call rate-limits itself to 20 s).
