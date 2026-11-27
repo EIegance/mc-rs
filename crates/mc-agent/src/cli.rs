@@ -150,17 +150,17 @@ fn unit_path(o: &Opts, paths: &Paths) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn chmod(p: &Path, mode: u32) {
+pub(crate) fn chmod(p: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
     let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode));
 }
 
 #[cfg(not(unix))]
-fn chmod(_p: &Path, _mode: u32) {}
+pub(crate) fn chmod(_p: &Path, _mode: u32) {}
 
 /// `builds/current` -> `name`, swapped atomically (a new link renamed over the old one).
 #[cfg(unix)]
-fn point_current(paths: &Paths, name: &str) -> std::io::Result<()> {
+pub(crate) fn point_current(paths: &Paths, name: &str) -> std::io::Result<()> {
     let tmp = paths.builds().join("current.new");
     let _ = std::fs::remove_file(&tmp);
     std::os::unix::fs::symlink(name, &tmp)?;
@@ -168,7 +168,7 @@ fn point_current(paths: &Paths, name: &str) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn point_current(_paths: &Paths, _name: &str) -> std::io::Result<()> {
+pub(crate) fn point_current(_paths: &Paths, _name: &str) -> std::io::Result<()> {
     Err(std::io::Error::other("the agent only installs on Linux"))
 }
 

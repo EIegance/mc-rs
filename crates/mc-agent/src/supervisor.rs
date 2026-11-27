@@ -452,6 +452,11 @@ impl Supervisor {
         Ok(())
     }
 
+    /// A graceful stop that leaves `desired_running` as it is (an update stops the servers around a swap and starts them again).
+    pub fn stop_keep_desired(&self, name: &str) -> Result<(), SupErr> {
+        self.stop_inner(name, false)
+    }
+
     /// Stop, then start again.
     pub fn restart(&self, name: &str) -> Result<(), SupErr> {
         let s = self.server(name)?;
@@ -597,6 +602,12 @@ fn pump(s: &Server, g: &mut St) {
 
 fn spawn_process(inner: &Inner, s: &Arc<Server>, g: &mut St) -> Result<(), String> {
     let paths = &inner.paths;
+    if inner.serve_override.is_none() {
+        // RM-7: a build recorded by `update.apply {when: next_start}` becomes `current` now
+        if let Some(note) = crate::update::activate_pending(paths) {
+            s.ring.push_system(&note);
+        }
+    }
     let serve = inner.serve_override.clone().unwrap_or_else(|| paths.current().join("mc_serve"));
     if !serve.is_file() {
         return Err(format!("no server build is installed ({} is missing): run `mc-agent install` or push an update", serve.display()));

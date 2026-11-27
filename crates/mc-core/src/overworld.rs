@@ -115,6 +115,9 @@ pub struct OverworldGenerator {
     last_meta: Option<Vec<u8>>,
     /// Noise-biome windows of a config with a wide blend kernel (WG-F2), made once for 4 x 4 chunks: `(x, z, ids)` of the cell origin.
     noise_tiles: Vec<(i32, i32, Vec<i32>)>,
+    /// F2: [`lod_columns`](Self::lod_columns) cuts its biome windows from the 4 x 4 chunk tiles ([`wide_noise_window`](Self::wide_noise_window)) at every margin (the far
+    /// sampler sets it for the levels whose columns are close together); the ids are the same either way.
+    pub lod_tiles: bool,
     /// The interior distance field (WG-INTERIOR), built when a custom biome has an `interior_rise`. `None` = never computed.
     interior: Option<Box<interior::Interior>>,
     /// The deep generator of a config whose deep carvers give band biomes to the cells they make (WG-CAVES2): it runs the deep carvers again
@@ -280,6 +283,7 @@ impl OverworldGenerator {
             custom_features,
             last_meta: None,
             noise_tiles: Vec::new(),
+            lod_tiles: false,
             interior,
             deep_tags,
             full_ground_grids: false,
@@ -665,7 +669,7 @@ impl OverworldGenerator {
             for (k, job) in batch.iter().enumerate() {
                 let (ox, oz) = cells[k];
                 // (the window the grid's column `(i, j)` reads: `margin` cells each side, one more on the high side)
-                let noise_biomes = if margin > 2 {
+                let noise_biomes = if margin > 2 || self.lod_tiles {
                     self.wide_noise_window(job.chunk_x, job.chunk_z, job.i, job.j, margin, stride, stride)
                 } else {
                     self.biome_source.get_noise_biomes(ox.wrapping_sub(2), oz.wrapping_sub(2), 6, 6)
