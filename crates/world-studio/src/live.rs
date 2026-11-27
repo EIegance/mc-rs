@@ -391,7 +391,7 @@ fn run(file: &Path, commands: &Receiver<Cmd>, out: &Sender<Msg>, ctx: &egui::Con
 /// `client.publish`, with the sculpted stamps the config names sent along: a stamp new to the server would otherwise refuse the config
 /// ("the stamp X is not available: import it first"). A server that does not know the field ignores it.
 pub fn publish_with_stamps(client: &mut AdminClient, cfg: &WorldgenConfig) -> Result<mc_worldgen_config::admin::PublishResult, AdminError> {
-    let config: Value = serde_json::from_str(&cfg.pretty_json()).map_err(|e| AdminError::new("protocol", e.to_string()))?;
+    let config: Value = serde_json::from_str(&cfg.version_file_json()).map_err(|e| AdminError::new("protocol", e.to_string()))?;
     let mut stamps = serde_json::Map::new();
     for r in mc_worldgen_config::stamps::referenced(&cfg.gen) {
         if let Some(bytes) = mc_worldgen_config::stamps::raw(&r.sha) {

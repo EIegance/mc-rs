@@ -328,24 +328,36 @@ impl Host {
             Some(replace) => mc_content::world::add_pack_merging(&self.dir, bytes, replace)?,
             None => mc_content::world::add_pack(&self.dir, bytes)?,
         };
-        let mut c = mc_content::world::open(&self.dir)?.ok_or("the content folder vanished")?;
+        let mut c = match mc_content::world::open(&self.dir) {
+            Ok(Some(c)) => c,
+            Ok(None) => return Err(self.undo_publish(&report, "the content folder vanished".into())),
+            Err(e) => return Err(self.undo_publish(&report, e)),
+        };
         let mut notes = Vec::new();
         let mut worldgen_applied = None;
-        if let Some(src) = c.worldgen_pending() {
-            let (sha, pack) = (src.worldgen_key().unwrap_or_else(|| src.sha256.clone()), src.pack.clone());
-            match self.worldgen.as_ref().map(|w| mc_content::world::plan_worldgen(&pack, w.store.registry())) {
-                None => notes.push("the pack has a world gen part, but this world has no worldgen folder (restart the server: it turns custom world gen on for this world at its start, a backup first)".to_string()),
-                Some(Err(e)) => return Err(format!("the pack's world gen part does not fit this world: {e}")),
-                Some(Ok(None)) => {}
-                Some(Ok(Some(plan))) => {
-                    self.publish_worldgen(&plan.config)?;
-                    worldgen_applied = Some(plan.config.content_hash());
-                    c.mark_worldgen_applied(Some(&sha));
-                    if let Some(w) = &self.worldgen {
-                        notes.push(w.store.blend_status().line());
+        // (STUDIO-P13: a world gen part that does not fit, or does not apply, takes the pack back out: nothing is installed that the running
+        // server did not take, so the next start does not retry it)
+        let wg: Result<(), String> = (|| {
+            if let Some(src) = c.worldgen_pending() {
+                let (sha, pack) = (src.worldgen_key().unwrap_or_else(|| src.sha256.clone()), src.pack.clone());
+                match self.worldgen.as_ref().map(|w| mc_content::world::plan_worldgen(&pack, w.store.registry())) {
+                    None => notes.push("the pack has a world gen part, but this world has no worldgen folder (restart the server: it turns custom world gen on for this world at its start, a backup first)".to_string()),
+                    Some(Err(e)) => return Err(format!("the pack's world gen part does not fit this world: {e}")),
+                    Some(Ok(None)) => {}
+                    Some(Ok(Some(plan))) => {
+                        self.publish_worldgen(&plan.config)?;
+                        worldgen_applied = Some(plan.config.content_hash());
+                        c.mark_worldgen_applied(Some(&sha));
+                        if let Some(w) = &self.worldgen {
+                            notes.push(w.store.blend_status().line());
+                        }
                     }
                 }
             }
+            Ok(())
+        })();
+        if let Err(e) = wg {
+            return Err(self.undo_publish(&report, e));
         }
         c.save()?;
         let restart = report.pending_restart;
@@ -361,6 +373,14 @@ impl Host {
         self.apply_variants();
         self.apply_loot();
         Ok(ContentPublish { report, worldgen_applied, restart_needed: restart, notes })
+    }
+
+    /// STUDIO-P13: take back the pack a failed publish had put into the world's folder; the answer says what happened.
+    fn undo_publish(&self, report: &mc_content::world::AddReport, why: String) -> String {
+        match mc_content::world::undo_add(&self.dir, report) {
+            Ok(()) => format!("nothing was changed: {why}"),
+            Err(e) => format!("{why} (the pack could not be taken out again: {e}; \"Undo\" in the content list restores the backup)"),
+        }
     }
 
     /// The extension `content-packs`, admin socket: remove a pack file from the world (backup first). Joining clients are offered what is left.

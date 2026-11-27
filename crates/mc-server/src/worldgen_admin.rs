@@ -281,7 +281,7 @@ impl AdminServer {
                 let setup = host.worldgen.as_ref().expect("checked");
                 let info = setup.store.versions().iter().find(|v| v.number == n).ok_or_else(|| AdminError::new("no_such_version", format!("version {n} does not exist")))?;
                 let cfg = setup.store.config_for_hash(&info.hash).expect("listed").map_err(|e| AdminError::new("damaged_version", e.to_string()))?;
-                Ok((json!({"config": cfg.to_value(), "number": n, "hash": info.hash}), Vec::new()))
+                Ok((json!({"config": serde_json::from_str::<Value>(&cfg.version_file_json()).unwrap_or_else(|_| cfg.to_value()), "number": n, "hash": info.hash}), Vec::new()))
             }
             Request::Chunks(area) => chunks_answer(host, area),
             Request::Publish(text, stamps) => {

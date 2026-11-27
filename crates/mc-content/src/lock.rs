@@ -25,6 +25,9 @@ pub struct PackRecord {
     /// The pack changed something a client draws; it shows after a restart / rejoin (PLAN section 1).
     #[serde(default)]
     pub pending_restart: bool,
+    /// Why the file did not read at the last open (the record of its last good read stays, so the world still knows the pack); `None` when it reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<String>,
 }
 
 /// The ids of one kind.

@@ -1105,6 +1105,9 @@ impl Remote {
                             crate::content_entities::set_packs(&self.content_packs);
                             crate::atmos_client::set_packs(&self.content_packs);
                             self.note(format!("{}: {} pack{} received", wire::CHANNEL, self.content_packs.len(), if self.content_packs.len() == 1 { "" } else { "s" }));
+                            for n in session.notes.clone() {
+                                self.note(format!("{}: {n}", wire::CHANNEL));
+                            }
                             send(self, vec![r]);
                         }
                         self.content = Some(session);

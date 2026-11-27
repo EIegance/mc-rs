@@ -217,7 +217,7 @@ pub fn write_pack(cfg: &WorldgenConfig, meta: &PackMeta, created_by: &str, previ
     });
     let manifest_text = canonical::pretty(&manifest);
     let biomes_text = canonical::pretty(&json!({"format": 1, "biomes": biomes}));
-    let config_text = cfg.pretty_json();
+    let config_text = cfg.version_file_json();
 
     // sorted by entry name
     let mut entries: Vec<(&str, &[u8], bool)> = vec![
