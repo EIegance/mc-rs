@@ -152,7 +152,7 @@ pub fn offers(base: &Path) -> Vec<(PathBuf, Found)> {
             out.push((p, f));
         }
     }
-    out.sort_by(|a, b| b.1.saved_at.cmp(&a.1.saved_at));
+    out.sort_by_key(|(_, f)| std::cmp::Reverse(f.saved_at));
     out
 }
 
