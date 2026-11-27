@@ -103,14 +103,13 @@ impl Ctl {
             }
             Cmd::Text(s) => raw.events.push(egui::Event::Text(s)),
             Cmd::Key(key, modifiers) => {
-                raw.modifiers = modifiers;
                 raw.events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers });
                 raw.events.push(egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers });
                 self.wait_until = now + 0.06;
             }
             Cmd::Scroll(p, dy) => {
                 raw.events.push(egui::Event::PointerMoved(p));
-                raw.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), modifiers: mods });
+                raw.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), phase: egui::TouchPhase::Move, modifiers: mods });
                 self.wait_until = now + 0.1;
             }
             Cmd::Wait(s) => self.wait_until = now + s,

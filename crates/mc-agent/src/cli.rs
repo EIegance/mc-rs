@@ -213,6 +213,26 @@ fn addresses() -> Vec<String> {
 
 // ---- install ----
 
+/// Where `install` links the program so that `sudo mc-agent ...` finds it (sudo's secure_path has /usr/local/bin on Debian, Ubuntu, Fedora, ...).
+pub const PATH_LINK: &str = "/usr/local/bin/mc-agent";
+
+#[cfg(unix)]
+fn link_on_path(target: &Path) -> std::io::Result<()> {
+    let link = Path::new(PATH_LINK);
+    match std::fs::symlink_metadata(link) {
+        // (an older link of ours is replaced; a real file that someone else put there is left alone)
+        Ok(m) if m.file_type().is_symlink() => std::fs::remove_file(link)?,
+        Ok(_) => return Err(std::io::Error::other("a file of that name exists")),
+        Err(_) => {}
+    }
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(not(unix))]
+fn link_on_path(_target: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 fn install(o: &Opts, paths: &Paths, out: &mut dyn Write) -> Result<(), String> {
     let systemd = !o.no_systemd;
     if systemd {
@@ -242,6 +262,14 @@ fn install(o: &Opts, paths: &Paths, out: &mut dyn Write) -> Result<(), String> {
         std::fs::copy(&me, &tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
         chmod(&tmp, 0o755);
         std::fs::rename(&tmp, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    }
+
+    // `sudo mc-agent pair` / `status` / `unpair` are what the messages and the guide tell the user to type: put the program on root's PATH
+    if systemd {
+        match link_on_path(&dest) {
+            Ok(()) => say(out, &format!("linked {PATH_LINK} (so `sudo mc-agent status` works)")),
+            Err(e) => say(out, &format!("note: could not link {PATH_LINK} ({e}); run the program as {}", dest.display())),
+        }
     }
 
     // the server build the file carries
@@ -413,6 +441,9 @@ fn uninstall(o: &Opts, paths: &Paths, out: &mut dyn Write, input: &mut dyn BufRe
         let _ = sh("systemctl", &["daemon-reload"]);
     }
     let _ = std::fs::remove_dir_all(paths.bin());
+    if systemd && std::fs::read_link(PATH_LINK).is_ok_and(|t| t == paths.agent_exe()) {
+        let _ = std::fs::remove_file(PATH_LINK);
+    }
     say(out, "removed the service and the program");
     if o.purge {
         std::fs::remove_dir_all(&paths.root).map_err(|e| format!("{}: {e}", paths.root.display()))?;

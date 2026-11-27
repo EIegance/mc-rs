@@ -348,7 +348,7 @@ fn main() {
         let l = t.link()?;
         l.send_command(SRV, "list");
         l.send_command(SRV, "say rm9-hello");
-        t.wait("the command output", 20, || t.console_text().contains("players online") && t.console_text().contains("rm9-hello"))
+        t.wait("the command output", 20, || { let c = t.console_text(); (c.contains("players online") || c.contains("commands.players.list")) && c.contains("rm9-hello") })
             .map_err(|e| format!("{e}\n{}", t.console_text().lines().rev().take(8).collect::<Vec<_>>().join("\n")))?;
         Ok(String::new())
     });
@@ -431,7 +431,7 @@ fn main() {
         let zip = work.join("tree.zip");
         let n = files_ops::download_zip(&f, &[rp("rm9/tree")], &zip, &cx).map_err(|e| format!("zip: {e}"))?;
         let mut za = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).map_err(|e| format!("zip unreadable: {e}"))?;
-        let names: Vec<String> = (0..za.len()).map(|i| za.by_index(i).unwrap().name().to_string()).collect();
+        let names: Vec<String> = (0..za.len()).map(|i| za.by_index(i).map(|f| f.name().map(|n| n.to_string()).unwrap_or_default()).unwrap_or_default()).collect();
         if !names.iter().any(|n| n.ends_with("sub/two.txt")) {
             return Err(format!("zip entries {names:?} ({n})"));
         }
