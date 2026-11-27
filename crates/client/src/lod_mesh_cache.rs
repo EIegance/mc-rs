@@ -5,8 +5,8 @@
 //!
 //! **Format.** Append-only pack files `pack-<n>.msh` of at most [`PACK_MAX`] bytes: a record is a 56-byte header (magic, key, version, flags, mesher version, kind,
 //! payload length, payload checksum, the seven content versions the version was made from) and the payload (a zstd frame of: quads, skirt counts, surface, run-length coded
-//! occupancy and light plane; a kind-1 record is an *alias*: 20 bytes that point at the payload of an earlier record of the same mesh, so a section meshed again for another
-//! neighbourhood into the same mesh costs 76 bytes, not a copy). The index (key -> its newest [`MAX_PER_KEY`] records, one per version) is built at open by reading the
+//! occupancy and light plane; a kind-1 record is an *alias*: 16 bytes that point at the payload of an earlier record of the same mesh, so a section meshed again for another
+//! neighbourhood into the same mesh costs 72 bytes, not a copy). The index (key -> its newest [`MAX_PER_KEY`] records, one per version) is built at open by reading the
 //! headers only: a revisit finds the record of whichever state the section was in, not only the last one written. A torn tail ends the scan of its pack. **Budget**: when the
 //! packs are over it, the oldest pack file goes (its keys leave the index). The budget is a share of `lod_cache_mb` (the store gets the rest,
 //! `LodStore::reserve`). A hit never trusts the index alone: the payload checksum is checked, a bad record is a miss.
@@ -38,9 +38,9 @@ const MAGIC: u32 = 0x4D53_4832;
 const HEADER: usize = 56;
 /// Records kept per section key (one per content version of its neighbourhood; the oldest goes).
 pub const MAX_PER_KEY: usize = 4;
-/// A record whose payload is the 20-byte pointer to the payload of an earlier record.
+/// A record whose payload is the 16-byte pointer to the payload of an earlier record.
 const KIND_ALIAS: u8 = 1;
-const ALIAS_LEN: usize = 20;
+const ALIAS_LEN: usize = 16;
 /// The seven content versions a mesh was made from: the section's own, then its six neighbours' (0: absent).
 pub type Parts = [u32; 7];
 
@@ -341,7 +341,7 @@ impl MeshCache {
     }
 
     /// Keeps the mesh of `key` made for `version` and `flags`, next to the other kept versions of the key (the oldest of [`MAX_PER_KEY`] goes). A mesh equal to one the key
-    /// has already (a neighbour changed where the mesh does not read) is not stored again: a 76-byte alias record points at the payload.
+    /// has already (a neighbour changed where the mesh does not read) is not stored again: a 72-byte alias record points at the payload.
     pub fn put_with(&self, key: SectionKey, version: u32, flags: u8, parts: Parts, mesh: &SectionMesh) {
         if self.budget == 0 {
             return;
@@ -730,7 +730,7 @@ mod tests {
         let big = mesh(500);
         c.put(key(1), 1, 0, &big);
         let one = c.stats().bytes;
-        // (the neighbourhood changed, the mesh did not: 76 bytes, no copy; the same version again writes nothing)
+        // (the neighbourhood changed, the mesh did not: a 72-byte record, no copy; the same version again writes nothing)
         c.put(key(1), 2, 0, &big);
         c.put(key(1), 2, 0, &big);
         let s = c.stats();
