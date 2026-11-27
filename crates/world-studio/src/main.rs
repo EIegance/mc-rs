@@ -310,8 +310,6 @@ enum WorldOp {
     Enable,
 }
 
-/// The upgrade of an opened world folder (`mc_core::worldgen_upgrade`): asked, then running on a worker thread (the result is the message).
-#[derive(Default)]
 /// S5: what the upgrade worker has sent, if anything; a worker that ended without an answer (it panicked) is an error.
 fn upgrade_poll(rx: &std::sync::mpsc::Receiver<Result<String, String>>) -> Option<Result<String, String>> {
     match rx.try_recv() {
@@ -321,6 +319,8 @@ fn upgrade_poll(rx: &std::sync::mpsc::Receiver<Result<String, String>>) -> Optio
     }
 }
 
+/// The upgrade of an opened world folder (`mc_core::worldgen_upgrade`): asked, then running on a worker thread (the result is the message).
+#[derive(Default)]
 enum UpgradeUi {
     #[default]
     Idle,
