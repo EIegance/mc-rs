@@ -721,7 +721,25 @@ impl LodClient {
             if s.age.is_multiple_of(160) {
                 let st = d.stats();
                 let line: Vec<String> = fill.iter().map(|(h, n)| format!("{h}/{n}")).collect();
-                eprintln!("[lod-order] t {t:.0} s: rings {} | fallback leaves {} (in view {}) | resident {}", line.join(" "), st.fallback_leaves, st.fallback_view, st.resident);
+                eprintln!(
+                    "[lod-order] t {t:.0} s: rings {} | fallback leaves {} (in view {}) | resident {} | mesh jobs {} uploads {} disk hits {} misses {} (stale {}: own {} nb {}) deferred {} | results same {} unchanged {} dropped {} replaced {}",
+                    line.join(" "),
+                    st.fallback_leaves,
+                    st.fallback_view,
+                    st.resident,
+                    st.mesh_jobs,
+                    st.uploads,
+                    st.disk_hits,
+                    st.disk_misses,
+                    st.disk_stale,
+                    st.disk_stale_own,
+                    st.disk_stale_nb,
+                    st.deferred_total,
+                    st.res_same,
+                    st.res_unchanged,
+                    st.res_dropped,
+                    st.res_replaced
+                );
             }
         }
         let items = d.seed_asks(c, asks, two_phase.then_some(&s.quick_done));

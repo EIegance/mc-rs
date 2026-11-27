@@ -357,6 +357,7 @@ mod real {
         /// None without a running Vulkan terrain.
         pub fn start(store: StoreHandle) -> Option<LodDraw> {
             let renderer = crate::vk_backend::terrain_handle()?.lod()?;
+            crate::lod_render::set_retain_tier(crate::vk_backend::lod_retain_tier());
             let tint = TintWorker::spawn();
             Some(LodDraw {
                 target: VkTarget(renderer.clone(), tint.shared().clone()),
