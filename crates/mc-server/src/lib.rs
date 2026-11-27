@@ -2225,6 +2225,14 @@ impl Server {
         }
     }
 
+    /// The extension `drop-unloaded-ticks` (LOD-FLY-LEAK) on every dimension: see [`World::drop_unloaded_ticks`]. Call after the dimensions exist.
+    pub fn set_drop_unloaded_ticks(&mut self, on: bool) {
+        self.world.drop_unloaded_ticks = on;
+        for o in self.net().others.iter_mut() {
+            o.world.drop_unloaded_ticks = on;
+        }
+    }
+
     /// [`Server::set_tick_limit_to_view`] on.
     pub fn limit_ticking_to_view(&mut self) {
         self.set_tick_limit_to_view(true);

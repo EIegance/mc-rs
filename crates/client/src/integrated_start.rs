@@ -226,6 +226,7 @@ fn host_config(
 pub(crate) fn with_server_rules(mut cfg: HostConfig, ext: &crate::ext_options::ExtOptions) -> HostConfig {
     cfg.enderman_griefing = ext.enderman_griefing;
     cfg.tick_limit_to_view = ext.tick_limit_to_view;
+    cfg.drop_unloaded_ticks = ext.drop_unloaded_ticks;
     cfg.monster_spawn_block_light_limit = ext.monster_spawn_max_light as i32;
     cfg.server_relight = ext.server_relight;
     cfg.mob_perf = mc_core::world::MobPerf { dormant: ext.dormant_mobs, push_cap: ext.crowd_push_cap };
@@ -757,6 +758,7 @@ mod server_rules_tests {
             ("deep_no_portals", "deep-no-portals", "on"),
             ("enderman_griefing", "enderman-griefing", "on"),
             ("tick_limit_to_view", "tick-limit-to-view", "on"),
+            ("drop_unloaded_ticks", "drop-unloaded-ticks", "on"),
             ("monster_spawn_max_light", "monster-spawn-max-light", "7"),
             ("mob_cap_monsters", "mob-cap-monsters", "70"),
             ("mob_cap_split_monsters", "mob-cap-split-monsters", "off"),

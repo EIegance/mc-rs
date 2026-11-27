@@ -115,13 +115,21 @@ impl World {
         // unloading changes no pending tick: with several chunks to save, one index of the ticks serves them all
         let index = if self.ticks.wild_priority() && self.chunks_to_unload.len() >= 4 { self.tick_index() } else { None };
         let stamp = self.tick_set_stamp();
+        let mut unloaded: Vec<(i32, i32)> = Vec::new();
         for _ in 0..100 {
             let Some(&key) = self.chunks_to_unload.keys().next() else { break };
             let (cx, cz) = (key as i32, (key >> 32) as i32);
             self.unload_chunk_now(cx, cz, index.as_ref());
             self.chunks_to_unload.remove(&key);
+            if self.drop_unloaded_ticks {
+                unloaded.push((cx, cz));
+            }
         }
         debug_assert_eq!(stamp, self.tick_set_stamp(), "the pending ticks changed while unloading");
+        // (LOD-FLY-LEAK, `drop-unloaded-ticks`: the saved chunks' own ticks leave the set, after every save of this pass read them)
+        if !unloaded.is_empty() {
+            self.ticks.remove_chunks(&unloaded);
+        }
     }
 
     /// `WorldChunk.unload()` + `saveChunk` + `saveEntities`, then the chunk leaves the cache.

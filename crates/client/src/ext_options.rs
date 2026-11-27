@@ -71,6 +71,7 @@ pub const KEYS: &[&str] = &[
     "simulation_distance",
     "server_view_distance",
     "tick_limit_to_view",
+    "drop_unloaded_ticks",
     "chunk_send_rate",
     "local_chunks_raw",
     "net_decode_thread",
@@ -208,6 +209,9 @@ pub struct ExtOptions {
     pub server_view_distance: u32,
     /// The single-player server limits random ticks, lightning, snow / ice and the spawner to the chunks the player holds (`tick-limit-to-view`, default on; off is vanilla's radius 7 / 8 regardless of the view distance).
     pub tick_limit_to_view: bool,
+    /// The single-player server takes the pending ticks of a chunk that unloads out of its list (`drop-unloaded-ticks`, LOD-FLY-LEAK, default on; off is
+    /// vanilla, whose list grew by GBs an hour on a fast flight over new land).
+    pub drop_unloaded_ticks: bool,
     /// The single-player server's chunks sent per tick while the view fills in, 5 to 40 (`chunk-send-rate`, `MC_CHUNK_SEND_RATE`; default 12).
     pub chunk_send_rate: u32,
     /// HZ-4 (`local_chunks_raw`, not vanilla, default on): the integrated server sends the bulk chunk packets over the in-memory connection uncompressed
@@ -408,6 +412,7 @@ impl Default for ExtOptions {
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             server_view_distance: DEFAULT_SERVER_VIEW_DISTANCE,
             tick_limit_to_view: true,
+            drop_unloaded_ticks: true,
             chunk_send_rate: 0,
             local_chunks_raw: true,
             net_decode_thread: true,
@@ -530,6 +535,7 @@ impl ExtOptions {
             "simulation_distance" => self.simulation_distance.to_string(),
             "server_view_distance" => self.server_view_distance.to_string(),
             "tick_limit_to_view" => on_off(self.tick_limit_to_view),
+            "drop_unloaded_ticks" => on_off(self.drop_unloaded_ticks),
             "chunk_send_rate" => self.chunk_send_rate.to_string(),
             "local_chunks_raw" => on_off(self.local_chunks_raw),
             "net_decode_thread" => on_off(self.net_decode_thread),
@@ -646,6 +652,7 @@ impl ExtOptions {
             "simulation_distance" => parse_number(value, SIMULATION_DISTANCE_RANGE).map(|v| self.simulation_distance = v).is_some(),
             "server_view_distance" => parse_number(value, SERVER_VIEW_DISTANCE_RANGE).map(|v| self.server_view_distance = v).is_some(),
             "tick_limit_to_view" => parse_bool(value).map(|v| self.tick_limit_to_view = v).is_some(),
+            "drop_unloaded_ticks" => parse_bool(value).map(|v| self.drop_unloaded_ticks = v).is_some(),
             "chunk_send_rate" => parse_number(value, (CHUNK_SEND_RATE_AUTO, CHUNK_SEND_RATE_RANGE.1)).map(|v| self.chunk_send_rate = if v == 0 { 0 } else { v.max(CHUNK_SEND_RATE_RANGE.0) }).is_some(),
             "local_chunks_raw" => parse_bool(value).map(|v| self.local_chunks_raw = v).is_some(),
             "net_decode_thread" => parse_bool(value).map(|v| self.net_decode_thread = v).is_some(),
@@ -1223,6 +1230,7 @@ mod tests {
             simulation_distance: 12,
             server_view_distance: 5,
             tick_limit_to_view: false,
+            drop_unloaded_ticks: false,
             chunk_send_rate: 20,
             local_chunks_raw: false,
             net_decode_thread: false,
@@ -1615,6 +1623,7 @@ taau_sharpness=30");
             let d = ExtOptions::default();
             want.enderman_griefing = d.enderman_griefing;
             want.tick_limit_to_view = d.tick_limit_to_view;
+            want.drop_unloaded_ticks = d.drop_unloaded_ticks;
             want.monster_spawn_max_light = d.monster_spawn_max_light;
             want.deep_hunt = d.deep_hunt;
             want.deep_no_portals = d.deep_no_portals;

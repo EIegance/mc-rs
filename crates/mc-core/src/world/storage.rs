@@ -1709,7 +1709,7 @@ mod chunk_tick_tests {
     //! `World::chunk_ticks` takes a chunk's pending ticks from the per-chunk buckets: the same subsequence of the ordered set the
     //! plain filter would pick (D239: the bucket path was only cross-checked by a debug assertion).
     use super::*;
-    use crate::chunk::StoredTick;
+    use crate::chunk::{Chunk, StoredTick, TickEntry};
 
     fn world_with_ticks() -> World {
         let mut w = World::new(false);
@@ -1724,6 +1724,47 @@ mod chunk_tick_tests {
             }
         }
         w
+    }
+
+    /// LOD-FLY-LEAK (`drop-unloaded-ticks`): a flight of 2 000 chunks over land whose every chunk gets 50 pending ticks it never reaches. Vanilla (off) keeps
+    /// every unloaded chunk's ticks in the set (they are not due for an hour); on, the set holds only the loaded chunks' and a chunk that loads again gets
+    /// its ticks back from its save.
+    #[test]
+    fn unloaded_chunks_take_their_pending_ticks_along_when_the_extension_is_on() {
+        for on in [false, true] {
+            let mut w = World::new(false);
+            w.drop_unloaded_ticks = on;
+            w.spawn_point = (1 << 20, 64, 1 << 20);
+            let empty = |cx: i32, cz: i32| Chunk::empty(cx, cz).write_nbt(0, true, &[]);
+            let (len, width) = (400i32, 5i32);
+            for step in 0..len {
+                for cz in 0..width {
+                    w.saved_chunks.insert((step, cz), empty(step, cz));
+                    w.load_chunk(step, cz);
+                    for i in 0..50 {
+                        w.add_scheduled_tick(TickEntry { block: 8, x: step * 16 + i % 16, y: 40 + i / 16, z: cz * 16 + i % 13, time: 72_000, priority: 0 });
+                    }
+                }
+                // a window of 8 chunks: the column 8 behind goes
+                for cz in 0..width {
+                    if step >= 8 {
+                        w.queue_chunk_unload(step - 8, cz);
+                    }
+                }
+                w.chunk_cache_tick();
+                if on {
+                    assert!(w.ticks.len() <= (9 * width * 50) as usize, "step {step}: {} pending ticks", w.ticks.len());
+                }
+            }
+            if on {
+                assert_eq!(w.ticks.len(), (8 * width * 50) as usize, "the loaded chunks' ticks only");
+                // a chunk that comes back brings its ticks from its save
+                w.load_chunk(3, 2);
+                assert_eq!(w.chunk_ticks(3, 2, None).iter().filter(|t| t.x >> 4 == 3 && t.z >> 4 == 2).count(), 50);
+            } else {
+                assert_eq!(w.ticks.len(), (len * width * 50) as usize, "vanilla: every tick stays until it is due");
+            }
+        }
     }
 
     #[test]

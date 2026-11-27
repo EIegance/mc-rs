@@ -274,6 +274,7 @@ fn main() {
         backports: s.backports,
         enderman_griefing: s.enderman_griefing,
         tick_limit_to_view: s.tick_limit_to_view,
+        drop_unloaded_ticks: s.drop_unloaded_ticks,
         snow_golem_damage: s.snow_golem_damage,
         mob_perf: s.mob_perf,
         deep_rules: s.deep_rules,

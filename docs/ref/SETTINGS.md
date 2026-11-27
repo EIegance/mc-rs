@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry that a screen shows: 358 rows on 9 pages, in registry order, one table per page with its category rows. 9 hidden rows (`FileOnly`: the file still reads them, no screen lists them) are left out.
+Every key of the settings registry that a screen shows: 359 rows on 9 pages, in registry order, one table per page with its category rows. 9 hidden rows (`FileOnly`: the file still reads them, no screen lists them) are left out.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -354,6 +354,7 @@ Every key of the settings registry that a screen shows: 358 rows on 9 pages, in 
 | `simulation_distance` | Simulation | `7` | 1..15 step 1 | `MC_SIMULATION_DISTANCE` | Next world | - | Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7. |
 | `server_view_distance` | Server View | `20` | 3..80 step 1 | `MC_INTEGRATED_VIEW` | Live | - | Single-player: the most chunks around you the world loads, like a server's view distance; farther is drawn from saved chunks. |
 | `tick_limit_to_view` | Tick Only Held Chunks | `on` | on / off | - | Next world | - | Ticks, lightning and spawning stay inside the view distance; off ticks the whole Simulation radius (vanilla's 7). |
+| `drop_unloaded_ticks` | Forget Unloaded Ticks | `on` | on / off | - | Next world | - | A chunk that unloads takes its waiting block updates with it (they come back with it); off keeps them like vanilla, which grows memory while exploring fast. |
 | `dormant_mobs` | Dormant Mobs | `on` | on / off | - | Next world | - | Crammed zombies and creepers that cannot reach their target skip their goal work until something changes; off is vanilla. |
 | `crowd_push_cap` | Crowd Push Cap | `on` | on / off | - | Next world | - | Mobs crammed in a crowd push their neighbours every second or fourth tick, harder; off is vanilla. |
 | `mob_cap_monsters` | Monster Cap | `70` | 0..1000 step 1 | - | Next world | - | Hostile mobs per player area before natural spawning stops; 70 is vanilla. |
