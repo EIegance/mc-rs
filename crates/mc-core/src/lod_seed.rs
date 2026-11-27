@@ -39,7 +39,7 @@ use std::sync::Arc;
 pub const MAX_WIRE_CONFIG: usize = 16 << 20;
 
 /// Bumped when the sampler's output changes (it is part of the stamp of every section it makes).
-pub const SAMPLER_VERSION: u32 = 8;
+pub const SAMPLER_VERSION: u32 = 9;
 
 /// The sampler version the stamp is made from: [`SAMPLER_VERSION`], plus the number in `MC_LOD_SAMPLER_BUMP` when set (a test hook: it makes a build act like one with a
 /// newer sampler, to measure how a cache of the old stamp is replaced; unset in play).
@@ -83,6 +83,7 @@ const FILLER_DEPTH: i32 = 3;
 /// The first level whose forests are statistics (a voxel column is a chunk or more); below it the far levels rasterize the level-0 trees.
 pub const FOREST_STATS_LEVEL: u8 = 4;
 
+pub mod columns;
 pub mod forest;
 pub mod populate;
 
@@ -424,6 +425,11 @@ pub struct Sampler {
     pub freeze: bool,
     /// The biome's trees on the seed land ([`forest`]; on, off in this crate's unit tests, whose older cases compare the sampler with the generator's stages alone).
     pub forests: bool,
+    /// LOD F2: the column planes of the far nodes (level >= 3, [`columns`]): written beside the voxels from the surface sample (on in play; off: the voxels alone, as before).
+    pub columns: bool,
+    /// F2: far columns of the fine levels (<= 4) read their noise-biome windows from tiles shared by the columns round them instead of one window each (the ids are the
+    /// layers' either way; on in play, the bench turns it off for the A/B).
+    pub tile_biomes: bool,
     /// V2-7: levels 0 and 1 from the populated chunks of a scratch world ([`populate::PopWindow`]; on, off in this crate's unit tests, whose older cases
     /// compare the sampler with the generator's stages alone; [`Sampler::near_statistics`] in play). Off: the raw chunk with [`Sampler::forests`]' trees and grass, as before.
     pub populate: bool,
@@ -455,7 +461,7 @@ impl Sampler {
         gen.set_top(info.bounds.max_y);
         let beta = info.config.beta.as_ref().map(|_| Arc::new(crate::beta::BetaGenerator::new(info.seed)));
         let height = if beta.is_some() { BETA_HEIGHT } else { gen.column_height() };
-        Some(Sampler { info: info.clone(), gen, beta, stamp: info.stamp(), height, buf: Vec::new(), stats: SamplerStats::default(), freeze: true, forests: !cfg!(test), populate: !cfg!(test), near_stats: false, pop: None, forest_biomes: HashMap::new(), cells: None, scan_all_rows: false })
+        Some(Sampler { info: info.clone(), gen, beta, stamp: info.stamp(), height, buf: Vec::new(), stats: SamplerStats::default(), freeze: true, forests: !cfg!(test), columns: !cfg!(test), tile_biomes: true, populate: !cfg!(test), near_stats: false, pop: None, forest_biomes: HashMap::new(), cells: None, scan_all_rows: false })
     }
 
     pub fn stamp(&self) -> u32 {
@@ -733,6 +739,7 @@ impl Sampler {
                             let (lx, ly, lz) = (tx + dx as i64, base + dy as i64, tz + dz as i64);
                             if (0..span).contains(&lx) && (0..span).contains(&lz) {
                                 can.add((lx / size) as usize, ly.div_euclid(size), (lz / size) as usize, 1.0, t.leaf);
+                                can.note_span((lx / size) as usize, (lz / size) as usize, ly, ly + 1);
                             }
                         });
                     }
@@ -757,6 +764,7 @@ impl Sampler {
                     let top = c.g as i64 + st.tops[((h >> 8) % 32) as usize] as i64;
                     let (vg, vc) = ((c.g as i64).div_euclid(size), top.div_euclid(size));
                     let full = (size * size * size) as f32;
+                    can.note_span(vx, vz, c.g as i64 + 1, top + 1);
                     if vc > vg {
                         for vy in vg + 1..=vc {
                             can.add(vx, vy, vz, full, st.leaf);
@@ -1003,6 +1011,7 @@ impl Sampler {
             }
             pending.push((cx, cz, cols));
         }
+        self.gen.lod_tiles = self.tile_biomes && level <= LOD_TILE_MAX_LEVEL;
         let jobs: Vec<LodJob> = pending
             .iter()
             .flat_map(|(cx, cz, cols)| {
@@ -1053,6 +1062,7 @@ impl Sampler {
             }
         }
         let canopy = if self.forests { self.far_canopy(level, x, z, &cols) } else { None };
+        let leaves = (self.columns && level >= mc_lod::colplane::COLUMN_MIN_LEVEL).then(|| columns::leaves_of(canopy.as_ref(), level));
         let table = class_table();
         let row_span = size * 32;
         let mut max_s = cols.iter().map(|c| c.s).max().unwrap_or(0) as i64;
@@ -1086,7 +1096,10 @@ impl Sampler {
                     }
                 }
             }
-            let s = Section::from_voxels_fill(SectionKey::new(0, level, x, sy, z), Source::Seed, self.stamp, dense, fill, table);
+            let mut s = Section::from_voxels_fill(SectionKey::new(0, level, x, sy, z), Source::Seed, self.stamp, dense, fill, table);
+            if let Some(leaves) = &leaves {
+                s = s.with_seed_columns(columns::row_plane(level, sy, &cols, leaves));
+            }
             if !s.is_all_air() {
                 out.insert(sy, s);
             }
@@ -1136,6 +1149,9 @@ fn ground_fill(g: i32, lo: i64, size: i64) -> u8 {
     let part = (g as i64 + 1 - lo).clamp(0, size);
     ((part * 255 + size / 2) / size) as u8
 }
+
+/// The finest levels whose columns lie close enough (<= 4 cells apart) for a tile of noise-biome cells to be cheaper than a window each ([`Sampler::tile_biomes`]).
+const LOD_TILE_MAX_LEVEL: u8 = 4;
 
 /// The world block a voxel column of a level-2-or-more node is sampled at.
 fn sample_block(level: u8, x: i32, vx: i32, z: i32, vz: i32) -> (i32, i32) {
@@ -1188,6 +1204,7 @@ fn set_meta(meta: &mut Option<Box<[u8]>>, idx: usize, v: u8, blocks: usize) {
 }
 
 /// One voxel column of a level-2-or-more node.
+#[derive(Clone, Copy)]
 struct FarCol {
     /// Highest stone, and the highest block (the water surface over a sea).
     g: i32,

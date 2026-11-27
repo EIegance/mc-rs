@@ -418,11 +418,25 @@ pub struct Canopy {
     pub top_vy: i64,
     /// Levels 4 and up: the voxel columns (`vz * 32 + vx`) whose canopy lies inside their ground voxel: it is the leaves' voxel instead (the row holding the ground's top).
     pub ground: Vec<bool>,
+    /// F2: per voxel column (`vz * 32 + vx`) the surface of the highest leaf block in blocks (the block's y + 1), 0 = none: the column plane's leaf top, exact where the
+    /// voxels only know the row.
+    pub tops: Vec<i32>,
+    /// F2: per voxel column the underside of the lowest leaf block (`i32::MAX` = none).
+    pub bottoms: Vec<i32>,
 }
 
 impl Canopy {
     pub fn new(vy0: i64, ny: usize) -> Canopy {
-        Canopy { vy0, ny, blocks: vec![0.0; ny * 1024], leaf: vec![0; ny * 1024], top_vy: vy0 - 1, ground: vec![false; 1024] }
+        Canopy { vy0, ny, blocks: vec![0.0; ny * 1024], leaf: vec![0; ny * 1024], top_vy: vy0 - 1, ground: vec![false; 1024], tops: vec![0; 1024], bottoms: vec![i32::MAX; 1024] }
+    }
+
+    /// F2: leaf blocks over voxel column (`vx`, `vz`) spanning `bottom..top` blocks.
+    pub fn note_span(&mut self, vx: usize, vz: usize, bottom: i64, top: i64) {
+        if vx < 32 && vz < 32 {
+            let i = vz * 32 + vx;
+            self.tops[i] = self.tops[i].max(top as i32);
+            self.bottoms[i] = self.bottoms[i].min(bottom as i32);
+        }
     }
 
     pub fn add(&mut self, vx: usize, vy: i64, vz: usize, blocks: f32, leaf: u8) {
