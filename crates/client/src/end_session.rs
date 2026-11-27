@@ -3,6 +3,8 @@
 //! thread answers them: it gives Windows a reason to wait ("Saving the world"), saves the open single-player world ([`crate::exit_save::save_open_world`])
 //! and lets the session end. Other systems: nothing.
 
+#![cfg_attr(not(windows), allow(dead_code))] // (only the Windows window thread uses the handler; the tests run everywhere)
+
 const WM_QUERYENDSESSION: u32 = 0x0011;
 const WM_ENDSESSION: u32 = 0x0016;
 
