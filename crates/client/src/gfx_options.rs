@@ -1402,9 +1402,16 @@ pub fn clear_glass_water() -> bool {
     current().clear_glass_water
 }
 
-/// `translucent_sort` now: whether the translucent layer is sorted (the mesher reads it when it is made, the renderer every frame).
+/// `translucent_sort` now: whether the translucent layer is sorted (the mesher reads it when it is made, the renderer every frame). Stained glass
+/// (`bp_stained_glass`) is a translucent block 1.6.4 does not have, and only a sort draws it right with the water (PT22-B2): while the world has it,
+/// the layer is sorted whatever the option says; the option off keeps 1.6.4's depth-only pass for worlds without stained glass.
 pub fn translucent_sort() -> bool {
-    current().translucent_sort
+    translucent_sorted(current().translucent_sort, mc_core::bp_ext::render::is(mc_backports::Feature::StainedGlass))
+}
+
+/// The rule of [`translucent_sort`]: the option, or stained glass in the world.
+pub fn translucent_sorted(option: bool, stained_glass: bool) -> bool {
+    option || stained_glass
 }
 
 /// `entity_shadows` now (LOWEND-6): whether the shadows under the mobs and players are drawn.
@@ -1980,6 +1987,18 @@ mod store_tests;
 
 #[cfg(test)]
 mod tests {
+
+    /// PT22-B2: stained glass in the world sorts the translucent layer even with `translucent_sort` off (a stained glass frame without a sort drew the
+    /// glass over the water in front of it); without glass the option decides.
+    #[test]
+    fn stained_glass_in_the_world_sorts_the_translucent_layer_with_the_option_off() {
+        assert!(!translucent_sorted(false, false), "off without glass: 1.6.4's depth-only pass");
+        assert!(translucent_sorted(false, true), "off with glass: sorted");
+        assert!(translucent_sorted(true, false) && translucent_sorted(true, true));
+        let glass = mc_backports::Backports::none().with(mc_backports::Feature::StainedGlass, true);
+        assert!(mc_core::bp_ext::render::scoped(glass, || mc_core::bp_ext::render::is(mc_backports::Feature::StainedGlass)));
+        assert!(!mc_core::bp_ext::render::scoped(mc_backports::Backports::none(), || mc_core::bp_ext::render::is(mc_backports::Feature::StainedGlass)));
+    }
     use super::*;
 
     fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
