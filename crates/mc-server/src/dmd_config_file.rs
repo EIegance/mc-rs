@@ -56,7 +56,7 @@ pub fn load_or_create(path: &Path) -> Result<Loaded, Vec<String>> {
     let shown = path.display().to_string();
     let mut notes = Vec::new();
     if !path.exists() {
-        std::fs::write(path, default_file_text()).map_err(|e| vec![format!("{shown}: cannot write: {e}")])?;
+        mc_core::atomic_io::write_atomic_text(path, default_file_text()).map_err(|e| vec![format!("{shown}: cannot write: {e}")])?;
         notes.push(format!("{shown} did not exist: wrote it with the default parameters"));
         return Ok(Loaded { config: DmdConfig::default(), notes });
     }
@@ -65,7 +65,7 @@ pub fn load_or_create(path: &Path) -> Result<Loaded, Vec<String>> {
     // a value that still equals an old default moves to the new one (a user-changed value stays); checked after the parse above, so an
     // invalid file is refused with its own line numbers and left alone
     if let Some((new_text, changed)) = ext::migrate_defaults(&text, DEFAULTS_VERSION, OLD_DEFAULTS, &default_of) {
-        std::fs::write(path, &new_text).map_err(|e| vec![format!("{shown}: cannot write: {e}")])?;
+        mc_core::atomic_io::write_atomic_text(path, &new_text).map_err(|e| vec![format!("{shown}: cannot write: {e}")])?;
         notes.extend(changed.iter().map(|c| format!("{shown}: {c} (defaults version {DEFAULTS_VERSION})")));
         text = new_text;
         parsed = DmdConfig::parse_report(&text).map_err(|errs| errs.iter().map(|e| format!("{shown}: {e}")).collect::<Vec<_>>())?;
@@ -74,7 +74,7 @@ pub fn load_or_create(path: &Path) -> Result<Loaded, Vec<String>> {
         notes.push(format!("{shown}: line {line}: unknown key '{key}' ignored"));
     }
     if !parsed.missing.is_empty() {
-        std::fs::write(path, with_missing_keys(&text, &parsed.missing)).map_err(|e| vec![format!("{shown}: cannot write: {e}")])?;
+        mc_core::atomic_io::write_atomic_text(path, with_missing_keys(&text, &parsed.missing)).map_err(|e| vec![format!("{shown}: cannot write: {e}")])?;
         notes.push(format!("{shown}: added {} missing key(s) with their defaults", parsed.missing.len()));
     }
     Ok(Loaded { config: parsed.config, notes })
@@ -100,14 +100,7 @@ pub fn set_key_line(path: &Path, key: &str, value: &str) -> Result<(), String> {
     let shown = path.display().to_string();
     let text = read_text(path).map_err(|e| e.join("; "))?;
     let new_text = replace_key_line(&text, key, value);
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = std::path::PathBuf::from(tmp);
-    std::fs::write(&tmp, new_text).map_err(|e| format!("{shown}: cannot write: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("{shown}: cannot replace: {e}")
-    })
+    mc_core::atomic_io::write_atomic_text(path, new_text).map_err(|e| format!("{shown}: cannot write: {e}"))
 }
 
 /// The text with the line of `key` set to `value` (see [`set_key_line`]).

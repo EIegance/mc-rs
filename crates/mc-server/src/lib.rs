@@ -83,6 +83,20 @@ pub mod ids_net;
 pub mod easel_net;
 pub mod far_ring;
 pub mod lod_service;
+
+/// SAVE-FIX-D F10: keeps an unreadable `<name>.dat` as `<name>.dat.corrupt` (the next one as `.corrupt.1`, `.corrupt.2` ...: an earlier
+/// copy is never overwritten). Returns the file written.
+pub fn keep_unreadable_player_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
+    let mut bad = dir.join(format!("{name}.dat.corrupt"));
+    let mut n = 0;
+    while bad.exists() {
+        n += 1;
+        bad = dir.join(format!("{name}.dat.corrupt.{n}"));
+    }
+    std::fs::write(&bad, bytes)?;
+    Ok(bad)
+}
+
 #[cfg(test)]
 mod lod_service_tests;
 pub mod shared_chunks;
@@ -2322,9 +2336,12 @@ impl Server {
                     }
                 }
                 if let Ok(Some(bytes)) = file {
-                    match mc_core::nbt::read_compressed(&bytes) {
+                    let decoded = mc_core::nbt::read_compressed(&bytes).map_err(|e| format!("{e:?}")).and_then(|root| {
+                        // (SAVE-FIX-D F10: a gzip-valid file with a wrong tag type is as unreadable as a damaged one: the player starts fresh)
+                        mc_core::entity_nbt::read_player(&mut p, &root.compound).map(|()| root).ok_or_else(|| "the NBT has a wrong tag".to_string())
+                    });
+                    match decoded {
                         Ok(root) => {
-                            mc_core::entity_nbt::read_player(&mut p, &root.compound).expect("the player file reads");
                             // ServerPlayerEntity.readCustomNbt: with force-gamemode the saved mode gives way to the server's
                             if net.force_game_mode && root.compound.get("playerGameType").is_some() {
                                 p.game_mode = net.property_game_mode;
@@ -2337,11 +2354,12 @@ impl Server {
                             }
                         }
                         Err(e) => {
-                            crate::slog!("Failed to load player data for {name}: {e:?}");
+                            crate::slog!("Failed to load player data for {name}: {e}");
+                            // (a read that stopped half way left a half-filled player: a new one)
+                            p = world.new_server_player(name, spawn, net.spawn_protection, net.default_game_mode);
                             // SAVE-AUDIT 6: the player starts fresh and the next save replaces the file: the unreadable one is kept
-                            let bad = dir.join(format!("{name}.dat.corrupt"));
-                            match std::fs::write(&bad, &bytes) {
-                                Ok(()) => crate::slog!("(the unreadable file is kept as {})", bad.display()),
+                            match keep_unreadable_player_file(dir, name, &bytes) {
+                                Ok(bad) => crate::slog!("(the unreadable file is kept as {})", bad.display()),
                                 Err(e2) => crate::slog!("(the unreadable file could not be kept: {e2})"),
                             }
                         }

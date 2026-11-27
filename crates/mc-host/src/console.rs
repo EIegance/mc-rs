@@ -290,6 +290,26 @@ pub struct ServerProcess {
 /// the process (it never kills by itself: a kill during the save tears region files).
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(90);
 
+/// `wchar + write_bytes` of a `/proc/<pid>/io` text (bytes the process wrote, bytes its writes sent to the disk): grows while it saves.
+pub fn parse_proc_io_writes(text: &str) -> Option<u64> {
+    let field = |name: &str| text.lines().find_map(|l| l.strip_prefix(name)?.trim().parse::<u64>().ok());
+    Some(field("wchar:")?.wrapping_add(field("write_bytes:").unwrap_or(0)))
+}
+
+/// A counter that grows while the process writes files (Linux: `/proc/<pid>/io` of our own child); None where it is not known (the
+/// stop timer then looks at the console only, as before).
+pub fn process_write_activity(pid: u32) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        parse_proc_io_writes(&std::fs::read_to_string(format!("/proc/{pid}/io")).ok()?)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 impl ServerProcess {
     pub fn spawn(mut cmd: Command, on_output: impl Fn() + Send + Sync + 'static) -> Result<Self, String> {
         #[cfg(windows)]
@@ -355,7 +375,7 @@ impl ServerProcess {
     pub fn request_stop(&mut self) {
         if self.stopping_since.is_none() {
             self.stopping_since = Some(Instant::now());
-            self.stop_activity = (self.console.lock().unwrap().total, Instant::now());
+            self.stop_activity = (self.activity_token(), Instant::now());
             // a backup that is running has `save-off` on the world: a server that stops under it writes nothing (vanilla's rule), so saving is
             // switched on first (harmless when it is on already)
             self.sender.send("save-on");
@@ -375,16 +395,23 @@ impl ServerProcess {
         if self.stopping_since.is_none() {
             return false;
         }
-        let total = self.console.lock().unwrap().total;
+        // (SAVE-FIX-D F6: a save that prints nothing still writes: the process's write counters count as a sign of life, so a slow stop
+        // save on a slow disk is not killed after `limit` of console silence while it works)
+        let total = self.activity_token();
         if total != self.stop_activity.0 {
             self.stop_activity = (total, Instant::now());
         }
         self.stop_activity.1.elapsed() > limit && self.is_running()
     }
 
+    /// Changes whenever the server prints a line or (Linux) writes bytes.
+    fn activity_token(&self) -> u64 {
+        self.console.lock().unwrap().total.wrapping_add(process_write_activity(self.child.id()).unwrap_or(0))
+    }
+
     /// "Keep waiting": the silence timer starts again.
     pub fn keep_waiting(&mut self) {
-        self.stop_activity = (self.console.lock().unwrap().total, Instant::now());
+        self.stop_activity = (self.activity_token(), Instant::now());
     }
 
     pub fn kill(&mut self) {
@@ -573,6 +600,26 @@ mod tests {
         assert!(!p.stop_overdue_after(Duration::from_millis(250)));
         p.kill();
         let _ = p.child.wait();
+    }
+
+    /// F6: the counter of a process that writes files grows (Linux only: elsewhere it is None and the console alone counts).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_write_counter_of_a_process_grows_while_it_writes() {
+        let before = process_write_activity(std::process::id()).expect("/proc/<pid>/io is readable for our own process");
+        std::fs::write(std::env::temp_dir().join(format!("mcrs-wcount-{}", std::process::id())), vec![7u8; 100_000]).unwrap();
+        let after = process_write_activity(std::process::id()).unwrap();
+        let _ = std::fs::remove_file(std::env::temp_dir().join(format!("mcrs-wcount-{}", std::process::id())));
+        assert!(after >= before + 100_000, "{before} -> {after}");
+    }
+
+    #[test]
+    fn proc_io_text_gives_the_write_counters() {
+        let t = "rchar: 5\nwchar: 1000\nsyscr: 1\nsyscw: 2\nread_bytes: 0\nwrite_bytes: 4096\ncancelled_write_bytes: 0\n";
+        assert_eq!(parse_proc_io_writes(t), Some(5096));
+        assert_eq!(parse_proc_io_writes("wchar: 7\n"), Some(7));
+        assert_eq!(parse_proc_io_writes(""), None);
+        assert_eq!(parse_proc_io_writes("wchar: x\n"), None);
     }
 
     #[test]

@@ -241,7 +241,7 @@ impl PropsFile {
     }
 
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
-        std::fs::write(path, self.to_bytes())
+        mc_settings::file::write_atomic_bytes(path, &self.to_bytes())
     }
 
     /// The value of a key (the last one when it is repeated, as `Properties` keeps the last).
@@ -398,6 +398,23 @@ fn escape(s: &str, escape_space: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SAVE-FIX-D F12: a write that fails (the temporary file cannot be made) leaves the old properties whole.
+    #[test]
+    fn a_failing_save_leaves_the_old_properties_whole() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("server.properties");
+        std::fs::write(&path, b"level-name=mine\nmotd=keep\n").unwrap();
+        std::fs::create_dir(d.path().join("server.properties.tmp")).unwrap();
+        let mut p = PropsFile::load(&path).unwrap();
+        p.set("level-name", "other");
+        assert!(p.save(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"level-name=mine\nmotd=keep\n");
+        std::fs::remove_dir(d.path().join("server.properties.tmp")).unwrap();
+        p.save(&path).unwrap();
+        assert_eq!(PropsFile::load(&path).unwrap().get("level-name"), Some("other"));
+        assert!(!d.path().join("server.properties.tmp").exists());
+    }
 
     const SAMPLE: &str = "#Minecraft server properties\r\n#Mon Oct 19 10:00:00 UTC 2026\r\nspawn-protection=16\r\nmotd=Hello\\: world\r\n\r\n# my note\r\ncustom-key = kept as it is\r\ngenerator-settings=3;minecraft\\:bedrock\r\nlevel-name=world";
 
