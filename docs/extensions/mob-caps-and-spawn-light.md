@@ -70,3 +70,9 @@ Deep none above. The sky split (`mob-cap-split-monsters`) applies to the part ab
 Tests: `crates/mc-core/tests/mob_caps.rs` (cap math, caps 0 / low, the pools), `crates/mc-core/tests/monster_spawn_light.rs`
 (night surface, torches, draws), `crates/mc-server/src/settings.rs` (key reading and clamping), `crates/mc-core/src/world/spawner.rs`
 (`deep_cap_tests`: the Deep cap).
+
+## Light overlay default (user decision 2026-11-27)
+
+The light overlay (`light_overlay`, `light_overlay_red`, `light_overlay_source`) keeps its defaults: red at light 0 only, source Block.
+The user: "users can use the slider to set the light level higher if a server is that way" (the slider goes to 7, 1.6.4's own spawn limit,
+`monster-spawn-max-light`). No default change; the hint ("0 is the modern spawn rule, 7 is 1.6.4's") stays as it is.

@@ -18,14 +18,14 @@ pub struct Group {
 /// The groups, in the order they are shown.
 pub const GROUPS: &[Group] = &[
     Group { id: "gameplay", title: "Gameplay", blurb: "Rules of play: enchanting, stats, achievements, trapdoors, sorting, spectators." },
-    Group { id: "world", title: "World & Generation", blurb: "World generation, content packs, ruins, the Deep and the Nether / End." },
+    Group { id: "world", title: "World & Generation", blurb: "World generation, content packs, the Deep and the Nether / End." },
     Group { id: "mobs", title: "Mobs", blurb: "Mob rules, spawn caps, the Deep's hunt and the dormant mobs." },
     Group { id: "villagers", title: "Villagers", blurb: "The Balanced Villager Overhaul and its parts." },
     Group { id: "performance", title: "Performance", blurb: "View and simulation distance, the LOD groundwork, relight and network threads." },
     Group { id: "network", title: "Network & Hardening", blurb: "Join limits, login timeouts, hardening and the client update service." },
     Group { id: "media", title: "Media (voice, art, discs)", blurb: "Proximity voice chat and the Custom Art service." },
     Group { id: "backports", title: "Backports", blurb: "Modern features in 1.6.4 (fixes, building, gameplay, new blocks)." },
-    Group { id: "admin", title: "Admin & Diagnostics", blurb: "Logging, recorder and everything else." },
+    Group { id: "admin", title: "Admin & Diagnostics", blurb: "Logging and everything else." },
 ];
 
 /// The group a named key belongs to when its page would put it elsewhere. Keys with `_` and `-` match alike.
@@ -164,6 +164,14 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), GROUPS.len());
+    }
+
+    #[test]
+    fn no_blurb_names_a_removed_feature() {
+        for g in GROUPS {
+            let b = g.blurb.to_lowercase();
+            assert!(!b.contains("ruins") && !b.contains("recorder"), "{}: {}", g.id, g.blurb);
+        }
     }
 
     #[test]

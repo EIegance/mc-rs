@@ -315,6 +315,12 @@ class NotPorted(unittest.TestCase):
             self.assertFalse(ok)
 
 
+class SettingsDoc(unittest.TestCase):
+    def test_the_committed_settings_reference_matches_the_registry(self):
+        ok, text = pl.settings_doc_check()
+        self.assertTrue(ok, text)
+
+
 class SharedClippyPasses(unittest.TestCase):
     def test_perf_pass_has_every_feature_set_the_player_builds_use(self):
         label, args, _ = verify.CLIPPY_PASSES[1]

@@ -14,6 +14,9 @@ pub struct Options {
     pub pair_finish_timeout: Duration,
     /// Handshake budget (prelude to the first transport frame).
     pub handshake_timeout: Duration,
+    /// A new connection must send its 9-byte prelude within this time (the rest of `handshake_timeout` is for the Noise
+    /// messages): a silent connection holds a handshake slot for no longer.
+    pub prelude_timeout: Duration,
     /// At most one pairing handshake per this interval, globally.
     pub pair_interval: Duration,
     /// Open streams per connection (the 17th gets `busy`).
@@ -24,7 +27,9 @@ pub struct Options {
     /// Live sessions per address (IPv4) or per /64 (IPv6).
     pub max_per_ip: usize,
     /// Unauthenticated handshakes in flight at most. An address that has a live session or finished a handshake in the last
-    /// hour gets 2 more.
+    /// hour gets 2 more. When the pool is full, a newcomer from an address that holds fewer slots evicts the oldest handshake
+    /// of the busiest address (silent strangers cannot keep a paired PC out). A handshake whose Noise message 1 names a paired
+    /// key moves to a pool of its own of the same size (`max_handshakes` / `max_handshakes_per_ip`).
     pub max_handshakes: usize,
     /// Handshakes in flight per address (IPv4) or per /64 (IPv6).
     pub max_handshakes_per_ip: usize,
@@ -48,6 +53,7 @@ impl Default for Options {
             recheck_interval: Duration::from_secs(2),
             pair_finish_timeout: Duration::from_secs(10),
             handshake_timeout: Duration::from_secs(10),
+            prelude_timeout: Duration::from_secs(2),
             pair_interval: Duration::from_secs(2),
             max_streams: 16,
             max_connections: 8,

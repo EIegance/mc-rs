@@ -468,14 +468,14 @@ impl DedicatedSettings {
         let announce_sleep = if p.contains("announce-sleep") { p.get_bool("announce-sleep", true) } else { true };
         let spectator_mode = if p.contains("spectator-mode") { p.get_bool("spectator-mode", true) } else { true };
         let ragdoll_physics = if p.contains("ragdoll-physics") { p.get_bool("ragdoll-physics", true) } else { true };
-        let ragdoll_mob_death_odds = if p.contains("ragdoll-mob-death-odds") { p.get_int("ragdoll-mob-death-odds", 10_000).clamp(0, 1_000_000) as u32 } else { 10_000 };
+        let ragdoll_mob_death_odds = if p.contains("ragdoll-mob-death-odds") { p.get_int("ragdoll-mob-death-odds", 10_000).clamp(0, 10_000) as u32 } else { 10_000 };
         let server_hardening = if p.contains("server-hardening") { p.get_bool("server-hardening", true) } else { true };
         let network_io_threads = if p.contains("network-io-threads") { p.get_bool("network-io-threads", true) } else { true };
         let max_connections_per_ip = if p.contains("max-connections-per-ip") { p.get_int("max-connections-per-ip", crate::netio::DEFAULT_MAX_CONNECTIONS_PER_IP as i32).clamp(0, 10_000) } else { crate::netio::DEFAULT_MAX_CONNECTIONS_PER_IP as i32 };
         let pause_when_empty_seconds = if p.contains("pause-when-empty-seconds") { p.get_int("pause-when-empty-seconds", crate::pause_empty::DEFAULT_SECONDS).clamp(0, crate::pause_empty::MAX_SECONDS) } else { crate::pause_empty::DEFAULT_SECONDS };
         let login_timeout = if p.contains("login-timeout") { p.get_int("login-timeout", crate::netio::DEFAULT_LOGIN_TIMEOUT_SECS as i32).clamp(0, 3600) } else { crate::netio::DEFAULT_LOGIN_TIMEOUT_SECS as i32 };
         let max_pending_logins = if p.contains("max-pending-logins") { p.get_int("max-pending-logins", crate::netio::DEFAULT_MAX_PENDING_LOGINS as i32).clamp(0, 100_000) } else { crate::netio::DEFAULT_MAX_PENDING_LOGINS as i32 };
-        let max_pending_per_ip = if p.contains("max-pending-per-ip") { p.get_int("max-pending-per-ip", crate::netio::DEFAULT_MAX_PENDING_PER_ADDR as i32).clamp(0, 10_000) } else { crate::netio::DEFAULT_MAX_PENDING_PER_ADDR as i32 };
+        let max_pending_per_ip = if p.contains("max-pending-per-ip") { p.get_int("max-pending-per-ip", crate::netio::DEFAULT_MAX_PENDING_PER_ADDR as i32).clamp(0, 100) } else { crate::netio::DEFAULT_MAX_PENDING_PER_ADDR as i32 };
         let modern_commands = if p.contains("modern-commands") { p.get_bool("modern-commands", true) } else { true };
         let enchanting_rework = p.contains("enchanting-rework") && p.get_bool("enchanting-rework", false);
         let mob_difficulty = p.contains("mob-difficulty") && p.get_bool("mob-difficulty", false);
@@ -1035,6 +1035,18 @@ ca-trash-days=9999
     }
 
     #[test]
+    fn the_ragdoll_odds_clamp_to_the_registry_range() {
+        assert_eq!(read_text(b"ragdoll-mob-death-odds=50000
+").0.ragdoll_mob_death_odds, 10_000);
+        assert_eq!(read_text(b"ragdoll-mob-death-odds=-4
+").0.ragdoll_mob_death_odds, 0);
+        assert_eq!(read_text(b"ragdoll-mob-death-odds=250
+").0.ragdoll_mob_death_odds, 250);
+        assert_eq!(read_text(b"max-pending-per-ip=500
+").0.max_pending_per_ip, 100);
+    }
+
+    #[test]
     fn the_pending_login_caps_default_clamp_and_zero_means_off() {
         let (s, file) = read_text(b"");
         assert_eq!((s.max_pending_logins, s.max_pending_per_ip), (256, 16), "defaults");
@@ -1042,7 +1054,7 @@ ca-trash-days=9999
         let s = read_text(b"max-pending-logins=0\nmax-pending-per-ip=0\n").0;
         assert_eq!((s.max_pending_logins, s.max_pending_per_ip), (0, 0));
         let s = read_text(b"max-pending-logins=-5\nmax-pending-per-ip=999999\n").0;
-        assert_eq!((s.max_pending_logins, s.max_pending_per_ip), (0, 10_000), "limited to the range");
+        assert_eq!((s.max_pending_logins, s.max_pending_per_ip), (0, 100), "limited to the registry range 0..100");
         let s = read_text(b"max-pending-logins=lots\n").0;
         assert_eq!(s.max_pending_logins, 256, "a bad number is the default");
     }

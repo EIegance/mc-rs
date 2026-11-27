@@ -47,6 +47,8 @@ pub struct Remote {
     pub hosts: Vec<Arc<HostLink>>,
     /// The dialog's pairing attempt in flight (the handshake and `pair.finish` run on a thread).
     pairing: Option<Receiver<Result<HostEntry, String>>>,
+    /// "Unpair this PC" runs on a worker each (the host may take seconds to answer): the status text when done.
+    unpairing: Vec<Receiver<String>>,
     repaint: Arc<dyn Fn() + Send + Sync>,
     opts: Options,
     timing: Timing,
@@ -68,7 +70,7 @@ impl Remote {
 
     pub fn load_with(data_dir: &Path, repaint: Arc<dyn Fn() + Send + Sync>, opts: Options, timing: Timing) -> Self {
         let store = Store::new(data_dir);
-        let mut r = Remote { store, hosts: Vec::new(), pairing: None, repaint, opts, timing, pc_name: pc_name(), startup_notes: Vec::new() };
+        let mut r = Remote { store, hosts: Vec::new(), pairing: None, unpairing: Vec::new(), repaint, opts, timing, pc_name: pc_name(), startup_notes: Vec::new() };
         let entries = r.store.load_hosts();
         if !entries.is_empty() {
             match r.store.manager_key() {
@@ -138,25 +140,45 @@ impl Remote {
                 });
             }
         }
+        self.unpairing.retain(|rx| match rx.try_recv() {
+            Ok(text) => {
+                out.notes.push((true, text));
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(_) => false,
+        });
         for h in &self.hosts {
             out.notes.extend(h.take_notes());
         }
         out
     }
 
-    /// "Unpair this PC": asks the host to forget this PC (when it is reachable), then forgets the host here. `Ok(text)` says which of the two happened.
-    pub fn unpair(&mut self, id: u32) -> Result<String, String> {
+    /// "Unpair this PC": forgets the host here at once; a worker asks the host to forget this PC (when it is reachable), closes the link and
+    /// deletes the mirror. Which of the two happened comes back through [`Remote::poll`]'s notes (never blocks the UI thread, L6).
+    pub fn unpair(&mut self, id: u32) -> Result<(), String> {
         let Some(pos) = self.hosts.iter().position(|h| h.entry.id == id) else { return Err("That host is not in the list.".into()) };
         let link = self.hosts.remove(pos);
-        let told = link.unpair_self();
-        link.shutdown();
         let all: Vec<HostEntry> = self.hosts.iter().map(|h| h.entry.clone()).collect();
         self.store.save_hosts(&all)?;
-        let _ = std::fs::remove_dir_all(self.store.host_dir(id));
-        Ok(match told {
-            Ok(()) => format!("Unpaired from {}.", link.entry.name),
-            Err(_) => format!("Removed {} from this Manager. It was not reachable, so the machine keeps this PC's key until you run `mc-agent unpair` there.", link.entry.name),
-        })
+        let dir = self.store.host_dir(id);
+        let (tx, rx) = channel();
+        let repaint = self.repaint.clone();
+        std::thread::Builder::new()
+            .name("remote-unpair".into())
+            .spawn(move || {
+                let told = link.unpair_self();
+                link.shutdown();
+                let _ = std::fs::remove_dir_all(dir);
+                let _ = tx.send(match told {
+                    Ok(()) => format!("Unpaired from {}.", link.entry.name),
+                    Err(_) => format!("Removed {} from this Manager. It was not reachable, so the machine keeps this PC's key until you run `mc-agent unpair` there.", link.entry.name),
+                });
+                repaint();
+            })
+            .map_err(|e| e.to_string())?;
+        self.unpairing.push(rx);
+        Ok(())
     }
 
     /// The Manager closes: the links end (the hosts' servers keep running).

@@ -265,7 +265,7 @@ fn an_edit_of_server_properties_lands_on_the_agent_and_the_hosts_change_comes_ba
     // the files exist before the Manager looks: its first pull makes them the base
     make_server(&env, "s", &[("server.properties", "motd=hello\n")]);
     let link = env.pair(Duration::from_millis(200));
-    let dir = link.cache_dir("s");
+    let dir = link.cache_dir("s").unwrap();
     assert_eq!(read(&dir.join("server.properties")), "motd=hello\n");
     assert!(dir.join("manager.json").is_file(), "the agent's manager.json came across");
 
@@ -289,7 +289,7 @@ fn a_file_that_changed_on_the_host_wins_over_a_stale_edit() {
     make_server(&env, "s", &[("ops.txt", "alice\n")]);
     // (the host's copy is read at the first pull only: the conflict is the push's, not a pull's)
     let link = env.pair(Duration::from_secs(3600));
-    let dir = link.cache_dir("s");
+    let dir = link.cache_dir("s").unwrap();
     assert_eq!(read(&dir.join("ops.txt")), "alice\n");
 
     std::fs::write(env.server_dir("s").join("ops.txt"), "alice\nbob\n").unwrap();
@@ -348,10 +348,19 @@ fn unpair_forgets_the_host_on_both_sides_and_an_unpaired_pc_shows_failed() {
     {
         let remote = env.remote.as_mut().unwrap();
         assert_eq!(remote.store.load_hosts().len(), 1);
-        let text = remote.unpair(id).unwrap();
-        assert!(text.starts_with("Unpaired from vps1"), "{text}");
+        remote.unpair(id).unwrap();
+        // gone from the list at once; the worker's answer comes through poll
         assert!(remote.hosts.is_empty());
         assert!(remote.store.load_hosts().is_empty());
+        let mut text = String::new();
+        wait_for("the unpair note", || {
+            if let Some((_, t)) = remote.poll().notes.into_iter().find(|(_, t)| t.contains("vps1")) {
+                text = t;
+            }
+            !text.is_empty()
+        });
+        assert!(text.starts_with("Unpaired from vps1"), "{text}");
+        assert!(!remote.store.host_dir(id).exists(), "the mirror folder is deleted");
     }
     wait_for("the agent forgot this PC", || env.d.ctx.policy.paired.list().is_empty());
 
@@ -361,6 +370,28 @@ fn unpair_forgets_the_host_on_both_sides_and_an_unpaired_pc_shows_failed() {
     wait_for("failed", || matches!(link.state(), LinkState::Failed(_)));
     let LinkState::Failed(why) = link.state() else { unreachable!() };
     assert!(why.contains("paired"), "{why}");
+}
+
+#[test]
+fn server_names_from_the_agent_are_never_local_paths() {
+    let mut env = env();
+    let link = env.pair(Duration::from_secs(3600));
+    for bad in ["..\\x", "C:\\x", "../x", "..", "a/b", "", "/etc"] {
+        assert!(link.cache_dir(bad).is_none(), "{bad:?}");
+    }
+    assert!(link.cache_dir("ok").unwrap().starts_with(env.data.join("remote")));
+    // a fake agent's server.list: only "s" (a real, already pumped server) is taken; the bad names get no entry, no mirror, one note each
+    let list = json!([{"name": "..\\x", "status": "running"}, {"name": "C:\\x"}, {"name": "../x"}, {"name": "s"}, {"name": "..\\x"}]);
+    let conn = link.conn().expect("connected");
+    let mut pumped: std::collections::HashSet<String> = ["s".to_string()].into();
+    let mut mirrors = std::collections::BTreeMap::new();
+    link.sync_servers(&conn, &list, 0, &mut pumped, &mut mirrors);
+    assert_eq!(mirrors.keys().collect::<Vec<_>>(), ["s"]);
+    assert!(link.server("..\\x").is_none() && link.server("C:\\x").is_none() && link.server("../x").is_none());
+    assert!(link.server("s").is_some());
+    let refused: Vec<_> = link.take_notes().into_iter().filter(|(ok, t)| !ok && t.contains("not a plain name")).collect();
+    assert_eq!(refused.len(), 3, "{refused:?}");
+    assert!(!env.data.join("x").exists() && !env.data.join("remote").join("x").exists());
 }
 
 #[test]

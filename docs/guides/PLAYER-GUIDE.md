@@ -76,8 +76,6 @@ have it, the game starts on OpenGL and says so. A few options only exist on Vulk
 | Animated Textures | on | Off freezes water, lava, fire, portals, the compass and the clock on their first frame. | Low |
 | Name Tags | on | Off hides name tags above players and named mobs. | None |
 | Beacon Beams | on | Off hides the beam above a beacon. | None |
-| Chunk Fade-In | off | New terrain fades in from see-through to solid instead of popping in. Blocks you change never fade. | Low |
-| Fade Time | 0.6 s | How long that fade takes (0.2 to 2 s). | None |
 | Deep View | on | Looking down a hole through the bedrock shows the Deep below it (section 11). Off leaves a dark floor. | Low |
 | Dynamic Lights | off | Held, dropped and burning light sources (torches, lava, fire) light up what is around them. Fast moves them 20 times a second; Fancy moves them smoothly. | Low |
 | Dyn. Light Strength | 50% | How bright those lights are. | None |
@@ -109,7 +107,6 @@ It is **off by default**.
 | Distant Terrain | off | The main switch. | Medium |
 | Terrain Distance | 80 chunks | How far it reaches (16 to 256). A server may allow less. | Medium |
 | Detail | Balanced | Fast, Balanced or Fine: how small a block may get on screen before a finer level is used. Fine looks best and draws the most. | Medium |
-| Terrain Fade-In | on | Distant terrain fades in instead of popping. | Low |
 | Distant Fog | Far | Where fog starts when distant terrain is drawn. Far keeps nearby land clear and fogs the last quarter. | None |
 | Full Detail Ring / Full Detail Distance | off / 8 chunks | Draws real chunks only close to you and the finest distant level beyond; lighter on weak cards. | None |
 | Terrain Cache | 2048 MB | Disk space for the distant terrain you have seen; the oldest regions are dropped when full. | None |
@@ -151,7 +148,6 @@ Small corrections to vanilla drawing. Each has an off switch if you prefer the o
 | Far Chunks | on | Terrain past the server's view distance is drawn, up to your render distance, from your saved copy. It is never simulated. |
 | Max FPS | follows Video Settings | 10 to 260, or Unlimited. Same cap as the Max Framerate slider. |
 | Background FPS | off | While the window is unfocused, draw at most this many frames a second (1 to 60); the game still ticks 20 times a second. Good for a laptop on battery. |
-| Uncapped FPS | off | No vsync, no limit, for testing. Costs power and heat. |
 | Cull Leaves | off | Fancy leaves skip faces hidden inside the canopy (1 to 4 = how many leaf blocks in front). Saves time in forests. |
 | Fog Culling | exact | Skips terrain wholly past the fog's end: Exact only where the picture stays the same (the Nether); On everywhere (the sky shows). |
 | Non-Native Rendering | off | Off draws at the window's own size. On lets Render Scale and the upscaler apply. |
@@ -159,8 +155,6 @@ Small corrections to vanilla drawing. Each has an off switch if you prefer the o
 | Upscaler | bilinear | How the smaller picture is stretched: nearest, bilinear, sharp bilinear, FSR 1, or TAAU (uses past frames, replaces Anti-Aliasing). |
 | Sharpness / TAAU Sharpness | 50% / 70% | How much the sharp upscalers sharpen. |
 | Rain | fancy | Fast draws weather over 11x11 columns instead of 21x21; splashes and sounds stay. Saves time. |
-| Far Block Chips | on | Off drops block-break chips farther than 8 blocks away. Saves time. |
-| Potion Swirls | on | Off drops swirls on mobs and witches with a potion effect. Saves time. |
 | Particles (ten sliders) | 100% each | Block Break, Explosion, Smoke, Water and Rain, Potion Swirl, Crit, Portal, Redstone Dust, Flame and Lava, Other: the share of that kind of particle that is drawn. Lower them if fights or farms drop your frame rate. |
 | Client Relight | off | Your game repairs stale light itself on servers that do not (file only, no screen). |
 | Flight Recorder | on | Keeps the last seconds of the game in memory. F3 plus the capture key (default R), or a crash, writes them to a file you can send when reporting a problem. Low cost. |
@@ -217,7 +211,7 @@ All sliders go 0 to 100%, default 100%, and sit on top of Options' own Music and
 | Friendly Creatures | Animals, villagers, iron golems, bats, minecarts. |
 | Players | Damage, falls, eating and drinking, experience, bows, tool breaks. |
 | Ambient/Environment | Cave noises, fireworks, the nether portal. |
-| Voice Chat | Other players' voices. |
+| Voice Volume | Other players' voices. |
 | Directional Music (off) | Records sound as if they play from the jukebox: panned by its direction and quieter with distance. |
 
 ### Voice Chat options
@@ -676,7 +670,7 @@ ships yet (check).
 3. Turn Render Scale down (75%, then lower) with Non-Native Rendering on and the Sharp Bilinear upscaler.
 4. Leave Anti-Aliasing, Dynamic Lights, Shine bloom and Distant Terrain off. Turn on Cull Leaves and Fast Rain, and turn Entity
    Shadows off, if you still need frames.
-5. Lower the Particles sliders (Explosion, Smoke, Block Break) and turn off Far Block Chips and Potion Swirls.
+5. Lower the Particles sliders (Explosion, Smoke, Block Break).
 6. Set Background FPS (for example 15) so the game idles when you alt-tab.
 7. In Advanced Performance, try Early-Z Terrain on a weak or integrated card; leave the rest.
 8. Keep Performance Layer on.

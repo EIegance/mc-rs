@@ -94,6 +94,11 @@ impl ColumnPlane {
         &self.segs[i * MAX_SEGMENTS..i * MAX_SEGMENTS + self.counts[i] as usize]
     }
 
+    /// The highest `top` of any segment (0 for an empty plane).
+    pub fn max_top(&self) -> u16 {
+        (0..COLUMNS).flat_map(|i| self.column_at(i)).map(|s| s.top).max().unwrap_or(0)
+    }
+
     /// Replaces the segments of column (`x`, `z`) (at most [`MAX_SEGMENTS`], highest first, `top > bottom`; use [`normalize`] to get there from any list).
     pub fn set_column(&mut self, x: usize, z: usize, segs: &[Segment]) {
         assert!(segs.len() <= MAX_SEGMENTS, "a column holds at most {MAX_SEGMENTS} segments");

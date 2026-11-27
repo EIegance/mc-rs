@@ -94,7 +94,7 @@ impl Category {
             Category::Friendly => "Friendly Creatures",
             Category::Players => "Players",
             Category::Ambient => "Ambient/Environment",
-            Category::Voice => "Voice Chat",
+            Category::Voice => "Voice Volume",
         }
     }
 }

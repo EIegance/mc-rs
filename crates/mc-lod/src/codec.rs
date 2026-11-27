@@ -233,7 +233,12 @@ pub fn decode(key: SectionKey, bytes: &[u8]) -> Result<Section, CodecError> {
             return Err(CodecError::Truncated);
         }
         let (a, c) = rest.split_at(rest.len() - len);
-        (a, Some(Box::new(ColumnPlane::decode(c).ok_or(CodecError::BadColumns)?)))
+        let plane = ColumnPlane::decode(c).ok_or(CodecError::BadColumns)?;
+        // a top above the section's height would spill into the face bits when meshed (AUDIT-0723 F6)
+        if plane.max_top() as u32 > 32u32 << key.level() {
+            return Err(CodecError::BadColumns);
+        }
+        (a, Some(Box::new(plane)))
     } else {
         (payload, None)
     };
@@ -575,6 +580,25 @@ mod tests {
             // a section without a plane carries no flag
             assert_eq!(encode_with(&plain, false)[1] & FLAG_COLUMNS, 0);
         }
+    }
+
+    #[test]
+    fn a_column_top_past_the_sections_height_is_refused() {
+        use crate::colplane::{ColumnPlane, Segment};
+        let key = SectionKey::new(0, 3, 1, 0, -2);
+        let with_top = |top: u16| {
+            let mut p = ColumnPlane::empty();
+            p.set_column(0, 0, &[Segment { top, bottom: 0, state: 1, sky: 15 }]);
+            let mut cols = Vec::new();
+            p.encode_into(&mut cols);
+            let mut raw = vec![FORMAT, FLAG_COLUMNS, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0];
+            raw.extend_from_slice(&cols);
+            raw.extend_from_slice(&(cols.len() as u32).to_le_bytes());
+            raw
+        };
+        // level 3: 32 << 3 = 256 blocks
+        assert!(matches!(decode(key, &with_top(257)), Err(CodecError::BadColumns)));
+        assert!(decode(key, &with_top(256)).is_ok());
     }
 
     #[test]
