@@ -18,6 +18,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mc_lod::mesh::{SectionMesh, Surface, LIGHT_CELLS, OCC_WORDS};
@@ -30,6 +32,9 @@ pub const MESHER_VERSION: u8 = 2; // 2: F3 column meshes for levels >= 3 (an MC_
 const ZSTD_LEVEL: i32 = 1;
 /// The most an uncompressed payload can be (a section's quads cap plus its side data): a bigger frame is corrupt.
 const MAX_RAW: usize = 64 << 20;
+
+/// Open read handles kept (the oldest pack's goes past this; a handle is opened again on the next hit).
+const MAX_READERS: usize = 64;
 
 /// A pack file is closed at this size.
 pub const PACK_MAX: u64 = 16 << 20;
@@ -135,6 +140,8 @@ struct Inner {
     packs: BTreeMap<u32, u64>,
     cur: Option<(u32, File)>,
     total: u64,
+    /// A write (or the creation of a pack) failed: nothing more is written this session (a full disk would otherwise leave one empty pack file per put).
+    write_failed: bool,
 }
 
 /// Counters (debug line, tests).
@@ -157,7 +164,7 @@ pub struct MeshCacheStats {
 
 pub struct MeshCache {
     dir: PathBuf,
-    budget: u64,
+    budget: AtomicU64,
     inner: Mutex<Inner>,
     hits: AtomicU64,
     misses: AtomicU64,
@@ -167,6 +174,9 @@ pub struct MeshCache {
     stale_flags: AtomicU64,
     puts: AtomicU64,
     aliases: AtomicU64,
+    /// Tests: every pack write fails.
+    #[cfg(test)]
+    fail_writes: AtomicBool,
 }
 
 fn pack_path(dir: &Path, id: u32) -> PathBuf {
@@ -209,7 +219,37 @@ impl MeshCache {
     }
 
     fn empty(dir: &Path, budget: u64) -> MeshCache {
-        MeshCache { dir: dir.to_path_buf(), budget, inner: Mutex::new(Inner::default()), hits: 0.into(), misses: 0.into(), stale: 0.into(), stale_own: 0.into(), stale_nb: 0.into(), stale_flags: 0.into(), puts: 0.into(), aliases: 0.into() }
+        MeshCache { dir: dir.to_path_buf(), budget: budget.into(), inner: Mutex::new(Inner::default()), hits: 0.into(), misses: 0.into(), stale: 0.into(), stale_own: 0.into(), stale_nb: 0.into(), stale_flags: 0.into(), puts: 0.into(), aliases: 0.into(), #[cfg(test)] fail_writes: AtomicBool::new(false) }
+    }
+
+    fn budget(&self) -> u64 {
+        self.budget.load(Ordering::Relaxed)
+    }
+
+    /// A live change of the budget (the `lod_cache_mb` setting): the oldest packs go at once when the packs are over the new one.
+    pub fn set_budget(&self, bytes: u64) {
+        self.budget.store(bytes, Ordering::Relaxed);
+        let mut g = self.lock();
+        self.trim(&mut g);
+    }
+
+    fn write_rec(&self, f: &mut File, rec: &[u8]) -> io::Result<()> {
+        #[cfg(test)]
+        if self.fail_writes.load(Ordering::Relaxed) {
+            return Err(io::Error::other("injected"));
+        }
+        f.write_all(rec)
+    }
+
+    /// Takes the records that point at the payload `(pack, off)` of `key` out of the index (the payload did not read, checksum or decode: the next `put` writes it again).
+    fn forget(&self, key: SectionKey, pack: u32, off: u64) {
+        let mut g = self.lock();
+        if let Some(v) = g.index.get_mut(&key.raw()) {
+            v.retain(|x| !(x.pack == pack && x.off == off));
+            if v.is_empty() {
+                g.index.remove(&key.raw());
+            }
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -235,6 +275,11 @@ impl MeshCache {
             let Ok(file) = File::open(&path) else { continue };
             let len = file.metadata().map_or(0, |m| m.len());
             let valid = scan_pack(file, len, id, &mut g.index, &g.packs);
+            if valid == 0 {
+                // (an empty pack: a failed write of an older session left it; nothing in it)
+                let _ = fs::remove_file(&path);
+                continue;
+            }
             // (a pack with a torn tail is cut back to its valid records, so appending to it later keeps the file readable)
             if valid < len {
                 if let Ok(f) = OpenOptions::new().write(true).open(&path) {
@@ -244,12 +289,20 @@ impl MeshCache {
             g.packs.insert(id, valid);
             g.total += valid;
         }
+        // (this session appends to the newest pack while it has room: one pack per join would pile up hundreds of small files)
+        if let Some((&id, &len)) = g.packs.iter().next_back() {
+            if len < PACK_MAX {
+                if let Ok(f) = OpenOptions::new().append(true).open(pack_path(&self.dir, id)) {
+                    g.cur = Some((id, f));
+                }
+            }
+        }
         self.trim(g);
     }
 
     /// Deletes the oldest packs until the total is within the budget (the pack being written is kept).
     fn trim(&self, g: &mut Inner) {
-        while g.total > self.budget && g.packs.len() > 1 {
+        while g.total > self.budget() && g.packs.len() > 1 {
             let cur = g.cur.as_ref().map(|c| c.0);
             let Some((&oldest, &len)) = g.packs.iter().find(|(id, _)| Some(**id) != cur) else { break };
             g.readers.remove(&oldest);
@@ -261,7 +314,7 @@ impl MeshCache {
                 !v.is_empty()
             });
         }
-        if self.budget == 0 {
+        if self.budget() == 0 {
             // (nothing may be kept: the last pack goes too)
             let ids: Vec<u32> = g.packs.keys().copied().collect();
             for id in ids {
@@ -296,7 +349,7 @@ impl MeshCache {
                 self.misses.fetch_add(1, Ordering::Relaxed);
                 return None;
             };
-            let Some(e) = list.iter().rev().find(|e| e.version == version && e.flags == flags).copied() else {
+            let Some(e) = list.iter().rev().find(|e| e.version == version && e.flags == flags && e.parts == *parts).copied() else {
                 self.stale.fetch_add(1, Ordering::Relaxed);
                 let newest = list.last().expect("a listed key has a record");
                 let why = if newest.flags != flags && newest.parts == *parts {
@@ -314,6 +367,10 @@ impl MeshCache {
                 None => File::open(pack_path(&self.dir, e.pack)).ok().map(|f| {
                     let f = Arc::new(f);
                     g.readers.insert(e.pack, f.clone());
+                    while g.readers.len() > MAX_READERS {
+                        let Some(old) = g.readers.keys().copied().filter(|id| *id != e.pack).min() else { break };
+                        g.readers.remove(&old);
+                    }
                     f
                 }),
             };
@@ -321,12 +378,17 @@ impl MeshCache {
         };
         let mesh = (|| -> Option<SectionMesh> {
             let f = file?;
+            if e.len as usize > MAX_RAW {
+                return None;
+            }
             let mut buf = vec![0u8; e.len as usize];
             read_at(&f, &mut buf, e.off).ok()?;
             if fx(&buf) != e.sum {
                 return None;
             }
-            decode(&zstd::bulk::decompress(&buf, MAX_RAW).ok()?)
+            // (the frame header says how big the payload is: a buffer of that size, not MAX_RAW committed per hit; a frame without it, or a bigger one, is corrupt)
+            let raw = usize::try_from(zstd::zstd_safe::get_frame_content_size(&buf).ok().flatten()?).ok().filter(|n| *n <= MAX_RAW)?;
+            decode(&zstd::bulk::decompress(&buf, raw).ok()?)
         })();
         match mesh {
             Some(m) => {
@@ -335,6 +397,7 @@ impl MeshCache {
             }
             None => {
                 self.stale.fetch_add(1, Ordering::Relaxed);
+                self.forget(key, e.pack, e.off);
                 None
             }
         }
@@ -343,7 +406,7 @@ impl MeshCache {
     /// Keeps the mesh of `key` made for `version` and `flags`, next to the other kept versions of the key (the oldest of [`MAX_PER_KEY`] goes). A mesh equal to one the key
     /// has already (a neighbour changed where the mesh does not read) is not stored again: a 72-byte alias record points at the payload.
     pub fn put_with(&self, key: SectionKey, version: u32, flags: u8, parts: Parts, mesh: &SectionMesh) {
-        if self.budget == 0 {
+        if self.budget() == 0 {
             return;
         }
         let payload = match zstd::bulk::compress(&encode(mesh), ZSTD_LEVEL) {
@@ -352,6 +415,9 @@ impl MeshCache {
         };
         let sum = fx(&payload);
         let mut g = self.lock();
+        if g.write_failed {
+            return;
+        }
         let same = g.index.get(&key.raw()).and_then(|v| v.iter().rev().find(|e| e.sum == sum && e.len as usize == payload.len()).copied());
         let alias = match same {
             Some(e) if e.version == version && e.flags == flags => {
@@ -385,19 +451,28 @@ impl MeshCache {
         let full = g.cur.as_ref().is_none_or(|(id, _)| g.packs.get(id).copied().unwrap_or(0) >= PACK_MAX);
         if full {
             let id = g.packs.keys().next_back().map_or(0, |n| n + 1);
-            let Ok(f) = OpenOptions::new().create(true).append(true).open(pack_path(&self.dir, id)) else { return };
+            let Ok(f) = OpenOptions::new().create(true).append(true).open(pack_path(&self.dir, id)) else {
+                g.write_failed = true;
+                return;
+            };
             g.packs.insert(id, 0);
             g.cur = Some((id, f));
         }
-        let id = {
-            let (id, f) = g.cur.as_mut().expect("a pack is open");
-            let id = *id;
-            if f.write_all(&rec).is_err() {
-                g.cur = None;
-                return;
-            }
-            id
+        let id = g.cur.as_ref().map(|c| c.0).expect("a pack is open");
+        let wrote = {
+            let f = &mut g.cur.as_mut().expect("a pack is open").1;
+            self.write_rec(f, &rec).is_ok()
         };
+        if !wrote {
+            g.write_failed = true;
+            g.cur = None; // (the handle closes before the file goes)
+            if g.packs.get(&id).copied().unwrap_or(0) == 0 {
+                g.packs.remove(&id);
+                g.readers.remove(&id);
+                let _ = fs::remove_file(pack_path(&self.dir, id));
+            }
+            return;
+        }
         let start = g.packs.get(&id).copied().unwrap_or(0);
         g.packs.insert(id, start + rec.len() as u64);
         g.total += rec.len() as u64;
@@ -410,9 +485,37 @@ impl MeshCache {
             self.aliases.fetch_add(1, Ordering::Relaxed);
         }
         self.puts.fetch_add(1, Ordering::Relaxed);
-        if g.total > self.budget {
+        if g.total > self.budget() {
             self.trim(&mut g);
         }
+    }
+
+    /// Tests: stores `payload` as the (already compressed) record of `key` for `version`, flags 0.
+    #[cfg(test)]
+    fn put_raw_for_test(&self, key: SectionKey, version: u32, payload: &[u8]) {
+        let mut g = self.lock();
+        let mut rec = Vec::new();
+        rec.extend_from_slice(&MAGIC.to_le_bytes());
+        rec.extend_from_slice(&key.raw().to_le_bytes());
+        rec.extend_from_slice(&version.to_le_bytes());
+        rec.extend_from_slice(&[0, MESHER_VERSION, 0, 0]);
+        rec.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        rec.extend_from_slice(&fx(payload).to_le_bytes());
+        for _ in 0..7 {
+            rec.extend_from_slice(&version.to_le_bytes());
+        }
+        rec.extend_from_slice(payload);
+        let id = g.cur.as_ref().map(|c| c.0).unwrap_or_else(|| {
+            let f = OpenOptions::new().create(true).append(true).open(pack_path(&self.dir, 0)).unwrap();
+            g.cur = Some((0, f));
+            g.packs.entry(0).or_insert(0);
+            0
+        });
+        g.cur.as_mut().unwrap().1.write_all(&rec).unwrap();
+        let start = g.packs.get(&id).copied().unwrap_or(0);
+        g.packs.insert(id, start + rec.len() as u64);
+        let e = Entry { version, flags: 0, parts: [version; 7], pack: id, off: start + HEADER as u64, len: payload.len() as u32, sum: fx(payload) };
+        add_entry(&mut g.index, key.raw(), e);
     }
 
     pub fn stats(&self) -> MeshCacheStats {
@@ -849,5 +952,105 @@ mod tests {
         MeshCache::open_sync(d.path(), 1 << 30).put(key(1), 1, 0, &mesh(3));
         let c = MeshCache::open(d.path(), 1 << 30);
         assert_eq!(c.get(key(1), 1, 0).map(|m| m.solid.len()), Some(3));
+    }
+
+    fn pack_files(d: &Path) -> usize {
+        fs::read_dir(d).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("pack-")).count()
+    }
+
+    #[test]
+    fn a_failing_write_leaves_no_pile_of_empty_packs() {
+        let d = tempfile::tempdir().unwrap();
+        let c = MeshCache::open_sync(d.path(), 1 << 30);
+        c.fail_writes.store(true, Ordering::Relaxed);
+        for i in 0..50 {
+            c.put(key(i), 1, 0, &mesh(10));
+        }
+        assert!(pack_files(d.path()) <= 1, "{} pack files", pack_files(d.path()));
+        assert_eq!(c.stats().puts, 0);
+        assert_eq!(c.get(key(0), 1, 0), None);
+        // (an empty pack an older session left is deleted by the next open)
+        fs::write(pack_path(d.path(), 7), b"").unwrap();
+        let c = MeshCache::open_sync(d.path(), 1 << 30);
+        assert_eq!(pack_files(d.path()), 0);
+        c.put(key(1), 1, 0, &mesh(3));
+        assert!(c.get(key(1), 1, 0).is_some(), "writes work again in a new session");
+    }
+
+    #[test]
+    fn a_damaged_record_is_replaced_by_the_next_put() {
+        let d = tempfile::tempdir().unwrap();
+        let c = MeshCache::open_sync(d.path(), 1 << 30);
+        c.put(key(1), 1, 0, &mesh(10));
+        let p = pack_path(d.path(), 0);
+        let mut bytes = fs::read(&p).unwrap();
+        let n = bytes.len();
+        bytes[n - 3] ^= 0xFF;
+        fs::write(&p, bytes).unwrap();
+        assert_eq!(c.get(key(1), 1, 0), None);
+        assert_eq!(c.stats().entries, 0, "the bad record left the index");
+        c.put(key(1), 1, 0, &mesh(10));
+        assert_eq!(c.get(key(1), 1, 0).map(|m| m.solid.len()), Some(10));
+        // (and after a reopen the newer record wins over the damaged one)
+        drop(c);
+        let c = MeshCache::open_sync(d.path(), 1 << 30);
+        assert_eq!(c.get(key(1), 1, 0).map(|m| m.solid.len()), Some(10));
+    }
+
+    #[test]
+    fn reopening_appends_to_the_newest_pack() {
+        let d = tempfile::tempdir().unwrap();
+        for i in 0..3 {
+            let c = MeshCache::open_sync(d.path(), 1 << 30);
+            c.put(key(i), 1, 0, &mesh(10));
+        }
+        assert_eq!(pack_files(d.path()), 1);
+        let c = MeshCache::open_sync(d.path(), 1 << 30);
+        for i in 0..3 {
+            assert!(c.get(key(i), 1, 0).is_some());
+        }
+    }
+
+    #[test]
+    fn a_record_made_from_other_parts_is_a_miss_even_with_the_same_version() {
+        let d = tempfile::tempdir().unwrap();
+        let c = MeshCache::open_sync(d.path(), 1 << 30);
+        c.put_with(key(1), 5, 0, [1, 2, 3, 4, 5, 6, 7], &mesh(10));
+        assert!(c.get_with(key(1), 5, 0, &[1, 2, 3, 4, 5, 6, 7]).is_some());
+        assert_eq!(c.get_with(key(1), 5, 0, &[1, 2, 3, 4, 5, 6, 8]), None);
+    }
+
+    #[test]
+    fn a_smaller_budget_trims_at_once() {
+        let d = tempfile::tempdir().unwrap();
+        let big = noise(200_000);
+        let c = MeshCache::open_sync(d.path(), 1 << 30);
+        for i in 0..30 {
+            c.put(key(i), 1, 0, &big);
+        }
+        let before = c.stats().bytes;
+        c.set_budget(2 * PACK_MAX);
+        let s = c.stats();
+        assert!(s.bytes < before && s.bytes <= 2 * PACK_MAX + (2 << 20), "{} -> {}", before, s.bytes);
+        assert_eq!(c.get(key(0), 1, 0), None, "the oldest went");
+        assert!(c.get(key(29), 1, 0).is_some());
+        c.set_budget(0);
+        assert_eq!(pack_files(d.path()), 0);
+    }
+
+    #[test]
+    fn a_frame_without_a_size_or_a_huge_one_is_a_miss() {
+        let d = tempfile::tempdir().unwrap();
+        let c = MeshCache::open_sync(d.path(), 1 << 30);
+        c.put(key(1), 1, 0, &mesh(10));
+        assert_eq!(c.get(key(1), 1, 0).map(|m| m.solid.len()), Some(10));
+        // (a streamed frame has no content size: a record of one is corrupt, however good its checksum)
+        let mut enc = zstd::stream::write::Encoder::new(Vec::new(), 1).unwrap();
+        enc.include_contentsize(false).unwrap();
+        enc.write_all(&encode(&mesh(10))).unwrap();
+        let frame = enc.finish().unwrap();
+        assert_eq!(zstd::zstd_safe::get_frame_content_size(&frame).ok().flatten(), None);
+        c.put_raw_for_test(key(2), 2, &frame);
+        assert_eq!(c.get(key(2), 2, 0), None);
     }
 }

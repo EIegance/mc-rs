@@ -488,6 +488,9 @@ pub struct LodView {
     group_clock: u64,
     /// PT22 KEEP: the mesh disk cache (`MC_LOD_MESH_CACHE=0`: none).
     mesh_disk: Option<Arc<MeshCache>>,
+    /// The store budget the mesh cache's share was last made from, and when it was last compared (a live `lod_cache_mb` change moves the share within a second).
+    mesh_total: u64,
+    mesh_total_check: Option<Instant>,
     /// PT22 KEEP: wanted sections whose mesh waits until the nodes next to them have landed their data (when they were first held back); see [`LodView::neighbours_pending`].
     deferred: FxMap<SectionKey, Instant>,
     defer_check: Option<Instant>,
@@ -573,6 +576,8 @@ impl LodView {
             group_of: FxMap::default(),
             group_clock: 0,
             mesh_disk: open_mesh_disk(&store_for_disk),
+            mesh_total: store_for_disk.budget(),
+            mesh_total_check: None,
             deferred: FxMap::default(),
             defer_check: None,
         }
@@ -1043,6 +1048,12 @@ impl LodView {
     /// One tick of work. `cam` is the camera's block x and z; `changed` the cache's notes (`LodIngest::take_changed`).
     pub fn update(&mut self, now: Instant, cam: (f64, f64), p: &ViewParams, changed: &[SectionKey], target: &mut dyn LodTarget) {
         self.max_distance = p.max_distance;
+        if let Some(d) = &self.mesh_disk {
+            if self.mesh_total_check.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(1)) {
+                self.mesh_total_check = Some(now);
+                follow_store_budget(&self.store, d, &mut self.mesh_total);
+            }
+        }
         // 0. LOD memory audit M2: region files the store's budget deleted (a tiny lock; never waits on store I/O)
         let evicted = self.store.take_evicted_view();
         if !evicted.is_empty() {
@@ -1893,9 +1904,29 @@ fn open_mesh_disk(store: &StoreHandle) -> Option<Arc<MeshCache>> {
         return None;
     }
     let total = store.budget();
-    let share = if total == 0 { 256 << 20 } else { crate::lod_mesh_cache::share_of(total) };
+    let share = mesh_share(total);
     store.reserve(if total == 0 { 0 } else { share });
     Some(MeshCache::open(&store.root().join("meshes"), share))
+}
+
+/// PT22 KEEP: the mesh cache's bytes for a store budget of `total` (0: the store has no limit, the mesh cache gets a fixed 256 MB).
+fn mesh_share(total: u64) -> u64 {
+    if total == 0 {
+        256 << 20
+    } else {
+        crate::lod_mesh_cache::share_of(total)
+    }
+}
+
+/// PT22 KEEP: a changed store budget (the `lod_cache_mb` setting applied live) moves the mesh cache's share and the store's reserved share with it.
+fn follow_store_budget(store: &StoreHandle, disk: &MeshCache, seen: &mut u64) {
+    let total = store.budget();
+    if total == *seen {
+        return;
+    }
+    *seen = total;
+    disk.set_budget(mesh_share(total));
+    store.reserve(if total == 0 { 0 } else { mesh_share(total) });
 }
 
 /// PT22 KEEP: the content versions a mesh is made from: the section's, then the six neighbours' (`None`: absent, counts 0).

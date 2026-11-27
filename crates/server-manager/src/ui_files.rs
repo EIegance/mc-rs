@@ -12,7 +12,7 @@ use eframe::egui::{self, Color32, RichText};
 use mc_remote::RelPath;
 use mc_settings::logtime::LogStamp;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -98,6 +98,89 @@ enum Then {
     CloseEditor,
 }
 
+/// RM-8: the user's answer to "'x' exists already".
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum UploadAnswer {
+    Replace,
+    Skip,
+    ReplaceAll,
+    Cancel,
+}
+
+/// RM-8: uploads that would put a file or folder onto one that exists: nothing starts until every such name was answered (Cancel drops them all).
+struct UploadAsk {
+    /// What exists in the folder now (name as the file system compares it -> a folder?).
+    taken: HashMap<String, bool>,
+    /// The uploads that go ahead: new names, and the ones the user answered Replace to.
+    go: Vec<PathBuf>,
+    /// The ones still to be asked about; the first is on screen.
+    ask: Vec<PathBuf>,
+    /// Names a file or folder cannot replace (a folder for a file and the other way round).
+    refused: Vec<String>,
+}
+
+fn upload_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+}
+
+impl UploadAsk {
+    /// A local Windows folder compares names without case; the hosts' Linux folders do.
+    fn key(local: bool, name: &str) -> String {
+        if local && cfg!(windows) {
+            name.to_lowercase()
+        } else {
+            name.to_string()
+        }
+    }
+
+    fn new(entries: &[Entry], local: bool) -> Self {
+        UploadAsk { taken: entries.iter().map(|e| (Self::key(local, &e.name), e.kind == Kind::Dir)).collect(), go: Vec::new(), ask: Vec::new(), refused: Vec::new() }
+    }
+
+    /// Sorts the paths into the ones that start and the ones to ask about.
+    fn add(&mut self, local: bool, paths: Vec<PathBuf>) {
+        for p in paths {
+            if self.taken.contains_key(&Self::key(local, &upload_name(&p))) {
+                self.ask.push(p);
+            } else {
+                self.go.push(p);
+            }
+        }
+    }
+
+    /// Is the file or folder on screen a folder on the host (`Some(true)`) / a file, and is the upload of the other kind (it cannot replace it)?
+    fn mismatch(&self, local: bool, p: &Path) -> bool {
+        self.taken.get(&Self::key(local, &upload_name(p))).is_some_and(|dir| *dir != p.is_dir())
+    }
+
+    /// Applies the answer to the first name (or all). True when nothing is left to ask.
+    fn answer(&mut self, local: bool, a: UploadAnswer) -> bool {
+        match a {
+            UploadAnswer::Cancel => {
+                self.ask.clear();
+                self.go.clear();
+                self.refused.clear();
+            }
+            UploadAnswer::Skip => {
+                if !self.ask.is_empty() {
+                    self.ask.remove(0);
+                }
+            }
+            UploadAnswer::Replace | UploadAnswer::ReplaceAll => {
+                let n = if a == UploadAnswer::Replace { 1 } else { self.ask.len() };
+                for p in self.ask.drain(..n.min(self.ask.len())).collect::<Vec<_>>() {
+                    if self.mismatch(local, &p) {
+                        self.refused.push(upload_name(&p));
+                    } else {
+                        self.go.push(p);
+                    }
+                }
+            }
+        }
+        self.ask.is_empty()
+    }
+}
+
 #[derive(Clone)]
 struct Clip {
     root: Root,
@@ -154,6 +237,7 @@ pub struct FilesUi {
     prompt: Option<Prompt>,
     delete_ask: Option<Vec<String>>,
     discard_ask: Option<Then>,
+    upload_ask: Option<UploadAsk>,
     xfers: Vec<Xfer>,
     slots: Arc<Slots>,
     note: Option<(bool, String)>,
@@ -232,6 +316,7 @@ impl FilesUi {
             prompt: None,
             delete_ask: None,
             discard_ask: None,
+            upload_ask: None,
             xfers: Vec::new(),
             slots: Arc::new(Slots::new(MAX_TRANSFERS)),
             note: None,
@@ -550,8 +635,27 @@ impl FilesUi {
     }
 
     fn upload_paths(&mut self, paths: Vec<PathBuf>) {
-        for p in paths {
-            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let local = self.local_dirs.is_some();
+        // names that exist in the folder already are asked about first (Replace / Skip / Replace all / Cancel); the rest wait for the answers
+        let mut ask = match self.upload_ask.take() {
+            Some(a) => a,
+            None => UploadAsk::new(&self.entries, local),
+        };
+        ask.add(local, paths);
+        self.finish_upload_ask(ask);
+    }
+
+    /// Starts what was approved; keeps the ask open while a name is still waiting for its answer.
+    fn finish_upload_ask(&mut self, mut ask: UploadAsk) {
+        if !ask.ask.is_empty() {
+            self.upload_ask = Some(ask);
+            return;
+        }
+        if !ask.refused.is_empty() {
+            self.note = Some((false, format!("Not uploaded: {} (a folder and a file cannot replace each other).", ask.refused.join(", "))));
+        }
+        for p in std::mem::take(&mut ask.go) {
+            let name = upload_name(&p);
             let (root, dir) = (self.root, self.cwd.clone());
             let target = dir.clone();
             self.start_xfer(format!("Upload {name}"), 0, Some((root, dir)), None, move |ops, cx| files_ops::upload_tree(ops, &p, &target, cx));
@@ -1092,6 +1196,56 @@ impl FilesUi {
                 None => {}
             }
         }
+        // an upload onto a name that exists
+        if let Some(mut ask) = self.upload_ask.take() {
+            let local = self.local_dirs.is_some();
+            let first = ask.ask.first().cloned().unwrap_or_default();
+            let name = upload_name(&first);
+            let on_host_is_dir = ask.taken.get(&UploadAsk::key(local, &name)).copied().unwrap_or(false);
+            let mismatch = ask.mismatch(local, &first);
+            let more = ask.ask.len().saturating_sub(1);
+            let place = if self.cwd.is_root() { "this folder".to_string() } else { rel_text(&self.cwd) };
+            let mut answer = None;
+            let modal = egui::Modal::new(egui::Id::new("files-upload-ask")).show(ctx, |ui| {
+                ui.set_max_width(440.0);
+                ui.heading(if mismatch { "Cannot replace" } else { "Replace?" });
+                ui.label(RichText::new(&name).strong());
+                if mismatch {
+                    ui.label(if on_host_is_dir { "A folder of that name exists in " } else { "A file of that name exists in " }.to_string() + &place + ", and a " + if on_host_is_dir { "file" } else { "folder" } + " cannot replace it. Rename one of them first.");
+                } else if on_host_is_dir {
+                    ui.label(format!("A folder of that name exists already in {place}. The files of the uploaded folder replace the files with the same names; other files in it stay."));
+                } else {
+                    ui.label(format!("A file of that name exists already in {place}. The upload replaces it."));
+                }
+                if more > 0 {
+                    ui.weak(format!("{more} more upload{} to ask about.", if more == 1 { "" } else { "s" }));
+                }
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!mismatch, egui::Button::new("Replace")).clicked() {
+                        answer = Some(UploadAnswer::Replace);
+                    }
+                    if ui.button("Skip").clicked() {
+                        answer = Some(UploadAnswer::Skip);
+                    }
+                    if ui.button("Replace all").clicked() {
+                        answer = Some(UploadAnswer::ReplaceAll);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(UploadAnswer::Cancel);
+                    }
+                });
+            });
+            if modal.should_close() {
+                answer = answer.or(Some(UploadAnswer::Cancel));
+            }
+            match answer {
+                Some(a) => {
+                    ask.answer(local, a);
+                    self.finish_upload_ask(ask);
+                }
+                None => self.upload_ask = Some(ask),
+            }
+        }
         // unsaved text
         if let Some(then) = self.discard_ask.clone() {
             let mut answer = None;
@@ -1223,5 +1377,105 @@ mod tests {
         f.upload_paths(vec![src]);
         wait(&mut f, "the upload", &|f| f.xfers.iter().all(|x| x.result.is_some()) && f.entries.iter().any(|e| e.name == "up.txt"));
         assert!(matches!(f.xfers[0].result, Some(Ok(()))));
+    }
+
+    fn ent(name: &str, dir: bool) -> Entry {
+        Entry { name: name.into(), kind: if dir { Kind::Dir } else { Kind::File }, size: 1, mtime: 0 }
+    }
+
+    /// RM-8: the answers of the "exists already" question, without a window.
+    #[test]
+    fn an_upload_onto_an_existing_name_asks_and_each_answer_does_its_part() {
+        let d = tempfile::tempdir().unwrap();
+        let mk = |sub: &str, name: &str, dir: bool| {
+            let p = d.path().join(sub).join(name);
+            if dir {
+                std::fs::create_dir_all(&p).unwrap();
+            } else {
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(&p, "x").unwrap();
+            }
+            p
+        };
+        let entries = [ent("a.txt", false), ent("b.txt", false), ent("plugins", true)];
+        let (new, a, b, plugins, as_file, as_dir) = (mk("1", "new.txt", false), mk("2", "a.txt", false), mk("3", "b.txt", false), mk("4", "plugins", true), mk("5", "plugins", false), mk("6", "a.txt", true));
+        let sort = |ask: &UploadAsk| ask.go.iter().map(|p| upload_name(p)).collect::<Vec<_>>();
+        // new names go ahead at once; the others wait
+        let mut ask = UploadAsk::new(&entries, false);
+        ask.add(false, vec![new.clone(), a.clone(), b.clone(), plugins.clone()]);
+        assert_eq!((sort(&ask), ask.ask.len()), (vec!["new.txt".to_string()], 3));
+        // Replace takes the first, Skip drops the next, the last one is asked until it is answered
+        assert!(!ask.answer(false, UploadAnswer::Replace));
+        assert!(!ask.answer(false, UploadAnswer::Skip));
+        assert_eq!(ask.ask, std::slice::from_ref(&plugins));
+        assert!(ask.answer(false, UploadAnswer::Replace));
+        assert_eq!(sort(&ask), ["new.txt", "a.txt", "plugins"]);
+        // Replace all takes every one that is left
+        let mut ask = UploadAsk::new(&entries, false);
+        ask.add(false, vec![a.clone(), b.clone(), plugins.clone()]);
+        assert!(ask.answer(false, UploadAnswer::ReplaceAll));
+        assert_eq!(sort(&ask), ["a.txt", "b.txt", "plugins"]);
+        // Cancel drops everything, also the names that were fine
+        let mut ask = UploadAsk::new(&entries, false);
+        ask.add(false, vec![new.clone(), a.clone(), b.clone()]);
+        assert!(ask.answer(false, UploadAnswer::Cancel));
+        assert!(ask.go.is_empty() && ask.ask.is_empty());
+        // a folder cannot replace a file and a file cannot replace a folder: refused by name, never started
+        let mut ask = UploadAsk::new(&entries, false);
+        ask.add(false, vec![as_file.clone(), as_dir.clone(), a.clone()]);
+        assert!(ask.mismatch(false, &as_file) && ask.mismatch(false, &as_dir) && !ask.mismatch(false, &a));
+        assert!(ask.answer(false, UploadAnswer::ReplaceAll));
+        assert_eq!(sort(&ask), ["a.txt"]);
+        assert_eq!(ask.refused, ["plugins", "a.txt"]);
+        // names compare without case where the file system does (a Windows server folder)
+        let mut ask = UploadAsk::new(&entries, true);
+        ask.add(true, vec![mk("7", "A.TXT", false)]);
+        assert_eq!(ask.ask.len(), usize::from(cfg!(windows)));
+    }
+
+    /// RM-8: the page holds every upload back until the names that exist are answered; Replace overwrites, Cancel changes nothing.
+    #[test]
+    fn the_page_asks_before_it_overwrites_an_upload() {
+        let d = tempfile::tempdir().unwrap();
+        let (srv, bak) = (d.path().join("srv"), d.path().join("bak"));
+        std::fs::create_dir_all(srv.join("plugins")).unwrap();
+        std::fs::write(srv.join("a.txt"), "old").unwrap();
+        let mut f = FilesUi::new([Arc::new(LocalFiles::new(srv.clone())), Arc::new(LocalFiles::new(bak))], Some([srv.clone(), d.path().join("bak")]), egui::Context::default());
+        let wait = |f: &mut FilesUi, what: &str, ok: &dyn Fn(&FilesUi) -> bool| {
+            let end = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < end {
+                f.pump();
+                if ok(f) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("timed out: {what}");
+        };
+        wait(&mut f, "the listing", &|f| matches!(f.state, ListState::Ready));
+        let (up_a, up_new) = (d.path().join("up/a.txt"), d.path().join("up/new.txt"));
+        std::fs::create_dir_all(d.path().join("up")).unwrap();
+        std::fs::write(&up_a, "NEW CONTENT").unwrap();
+        std::fs::write(&up_new, "fresh").unwrap();
+        f.upload_paths(vec![up_a.clone(), up_new.clone()]);
+        // nothing started, not even the new name; the question is open
+        assert!(f.xfers.is_empty() && f.upload_ask.is_some());
+        assert_eq!(std::fs::read_to_string(srv.join("a.txt")).unwrap(), "old");
+        // Cancel: nothing is uploaded at all
+        let mut ask = f.upload_ask.take().unwrap();
+        ask.answer(true, UploadAnswer::Cancel);
+        f.finish_upload_ask(ask);
+        assert!(f.xfers.is_empty() && f.upload_ask.is_none());
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!srv.join("new.txt").exists() && std::fs::read_to_string(srv.join("a.txt")).unwrap() == "old");
+        // Replace: both go, the old file is overwritten
+        f.upload_paths(vec![up_a, up_new]);
+        let mut ask = f.upload_ask.take().unwrap();
+        ask.answer(true, UploadAnswer::Replace);
+        f.finish_upload_ask(ask);
+        wait(&mut f, "the uploads", &|f| f.xfers.len() == 2 && f.xfers.iter().all(|x| x.result.is_some()));
+        assert!(f.xfers.iter().all(|x| matches!(x.result, Some(Ok(())))));
+        assert_eq!(std::fs::read_to_string(srv.join("a.txt")).unwrap(), "NEW CONTENT");
+        assert_eq!(std::fs::read_to_string(srv.join("new.txt")).unwrap(), "fresh");
     }
 }
