@@ -139,19 +139,40 @@ impl World {
 
     /// The (loaded, adult, non-bandit) guards of village record `vi`, in entity id order.
     pub fn vox_guards_of(&self, vi: usize) -> Vec<GuardInfo> {
-        let Some(vox) = self.vox.as_ref() else { return Vec::new() };
-        let day = self.day_time / 24000;
         let mut out = Vec::new();
+        self.vox_guards_walk(Some(vi), |_, g| out.push(g));
+        out.sort_by_key(|g| g.eid);
+        out
+    }
+
+    /// (VOXA-2 F3) The guards of every village record from ONE entity pass: bucket `vi` equals `vox_guards_of(vi)` (the same filter, each guard's record found once).
+    pub(in crate::world) fn vox_guards_by_record(&self) -> std::collections::HashMap<usize, Vec<GuardInfo>> {
+        let mut out: std::collections::HashMap<usize, Vec<GuardInfo>> = std::collections::HashMap::new();
+        self.vox_guards_walk(None, |vi, g| out.entry(vi).or_default().push(g));
+        for b in out.values_mut() {
+            b.sort_by_key(|g| g.eid);
+        }
+        out
+    }
+
+    /// The walk of [`Self::vox_guards_of`] / [`Self::vox_guards_by_record`]: each loaded adult non-bandit guard with its record (`only`: just that record).
+    fn vox_guards_walk(&self, only: Option<usize>, mut push: impl FnMut(usize, GuardInfo)) {
+        let Some(vox) = self.vox.as_ref() else { return };
+        let day = self.day_time / 24000;
         for (&id, e) in self.entity_map.iter() {
             let Entity::PathMob(m) = e else { continue };
             if m.kind != MobKind::Villager || m.age < 0 {
                 continue;
             }
             let Some(v) = m.vil.vox.as_deref() else { continue };
-            if v.prof != Prof::Guard || v.bandit || self.vox_guard_village(m.base.x, m.base.z) != Some(vi) {
+            if v.prof != Prof::Guard || v.bandit {
                 continue;
             }
-            out.push(GuardInfo {
+            let Some(vi) = self.vox_guard_village(m.base.x, m.base.z) else { continue };
+            if only.is_some_and(|o| o != vi) {
+                continue;
+            }
+            push(vi, GuardInfo {
                 eid: id,
                 nid: m.base.network_id,
                 uuid: m.base.uuid,
@@ -163,8 +184,6 @@ impl World {
                 g: v.guard.clone().unwrap_or_else(|| new_guard(&vox.cfg, day)),
             });
         }
-        out.sort_by_key(|g| g.eid);
-        out
     }
 
     /// `vox_guards_of(vi).any(|g| g.g.patrol == patrol && g.g.rank == rank::OPTIO)` without building the list (SRV-TICK-PKG3 finding 10: a hunting spot pick asked
@@ -246,8 +265,44 @@ impl World {
 
     /// Called once per village when the time of day passes `patrol.muster-start` (12000): the patrols form (memberships persist, the ranks are filled) and the
     /// guards head for the bell. Only with `vox_patrols`.
+    #[cfg(test)]
     pub(in crate::world) fn vox_patrols_muster(&mut self, cfg: &std::sync::Arc<VoxConfig>, vi: usize) {
         let guards = self.vox_guards_of(vi);
+        self.vox_patrols_muster_with(cfg, vi, guards);
+    }
+
+    /// The muster of every village record (one entity pass for all of them), and the daily prune of the id maps ([`Self::vox_rt_prune_ids`]).
+    pub(in crate::world) fn vox_patrols_muster_all(&mut self, cfg: &std::sync::Arc<VoxConfig>) {
+        self.vox_rt_prune_ids();
+        let mut by = self.vox_guards_by_record();
+        let n = self.vox.as_ref().map_or(0, |v| v.villages.len());
+        for vi in 0..n {
+            let guards = by.remove(&vi).unwrap_or_default();
+            self.vox_patrols_muster_with(cfg, vi, guards);
+        }
+    }
+
+    /// The dusk of every village record (one entity pass for all of them).
+    pub(in crate::world) fn vox_patrols_dusk_all(&mut self, cfg: &std::sync::Arc<VoxConfig>) {
+        let mut by = self.vox_guards_by_record();
+        let n = self.vox.as_ref().map_or(0, |v| v.villages.len());
+        for vi in 0..n {
+            let guards = by.remove(&vi).unwrap_or_default();
+            self.vox_patrols_dusk_with(cfg, vi, guards);
+        }
+    }
+
+    /// (VOXA-2 F4) Once a day: the entity-id maps that only a gone entity's own end removed (`squad_home`, `next_goto`, the masons' `quota`) keep the ids still loaded.
+    pub(in crate::world) fn vox_rt_prune_ids(&mut self) {
+        let day = self.day_time / 24000;
+        let Self { vox, entity_map, .. } = self;
+        let Some(vox) = vox.as_mut() else { return };
+        vox.rt.squad_home.retain(|id, _| entity_map.contains_key(id));
+        vox.rt.next_goto.retain(|id, _| entity_map.contains_key(id));
+        vox.rt.threat.quota.retain(|id, (d, _)| *d == day && entity_map.contains_key(id));
+    }
+
+    fn vox_patrols_muster_with(&mut self, cfg: &std::sync::Arc<VoxConfig>, vi: usize, guards: Vec<GuardInfo>) {
         if guards.is_empty() {
             return;
         }
@@ -310,6 +365,10 @@ impl World {
     /// Called once per village when the time of day passes `guard.patrol-start` (13000): sectors are assigned, `coverage` set, the band's chunks flagged. Only with `vox_patrols`.
     pub(in crate::world) fn vox_patrols_dusk(&mut self, cfg: &std::sync::Arc<VoxConfig>, vi: usize) {
         let guards = self.vox_guards_of(vi);
+        self.vox_patrols_dusk_with(cfg, vi, guards);
+    }
+
+    fn vox_patrols_dusk_with(&mut self, cfg: &std::sync::Arc<VoxConfig>, vi: usize, guards: Vec<GuardInfo>) {
         let night = self.day_time / 24000;
         let Some(vox) = self.vox.as_mut() else { return };
         let Some(rec) = vox.villages.get_mut(vi) else { return };
@@ -1752,5 +1811,84 @@ mod tests {
         }
         let cell_pos = (hw::instructions().unwrap_or(0) - a) / 20_000;
         panic!("PKG3 finding 10 (instructions per question, 4040 entities, 40 guards): optio found {old_hit} -> {new_hit}, none {old_miss} -> {new_miss} ({sink}); finding 9: block-write hook {hook} instr (nothing listed), {hook_listed} (25 POI lists, new hasher); one chunk lookup {look_sip} (SipHash) -> {look_pos}; one cell lookup (stores) {cell_sip} -> {cell_pos}");
+    }
+
+    /// VOXA-2: three records (the third empty), three guards in the first and two in the second.
+    fn three_records() -> (World, Vec<u64>) {
+        let (mut w, ids) = town(5);
+        for &id in &ids[3..] {
+            if let Some(Entity::PathMob(m)) = w.entity_map.get_mut(&id) {
+                m.base.x += 200.0;
+            }
+        }
+        let vox = w.vox.as_mut().unwrap();
+        vox.villages[0].center = (0, 64, 0);
+        vox.villages.push(VoxVillage { id: 2, center: (203, 64, 2), radius: 20, ..Default::default() });
+        vox.villages.push(VoxVillage { id: 3, center: (-300, 64, 2), radius: 20, ..Default::default() });
+        (w, ids)
+    }
+
+    fn summary(w: &World, vi: usize) -> Vec<(u64, i32, [u8; 2])> {
+        w.vox_guards_of(vi).iter().map(|g| (g.eid, g.nid, [g.g.patrol, g.g.rank])).collect()
+    }
+
+    #[test]
+    fn voxa2_bucketed_guards_equal_the_per_record_lists() {
+        let (w, _) = three_records();
+        let by = w.vox_guards_by_record();
+        for vi in 0..3 {
+            let got: Vec<_> = by.get(&vi).map_or_else(Vec::new, |b| b.iter().map(|g| (g.eid, g.nid, [g.g.patrol, g.g.rank])).collect());
+            assert_eq!(got, summary(&w, vi), "record {vi}");
+        }
+        assert_eq!((by[&0].len(), by[&1].len(), by.get(&2).map_or(0, Vec::len)), (3, 2, 0));
+    }
+
+    #[test]
+    fn voxa2_the_muster_forms_the_same_patrols() {
+        let (mut w, ids) = three_records();
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        for vi in 0..3 {
+            w.vox_patrols_muster(&cfg, vi);
+        }
+        let old: Vec<_> = (0..3).map(|vi| summary(&w, vi)).collect();
+        let old_patrols: Vec<_> = w.vox.as_ref().unwrap().villages.iter().map(|r| r.patrols.iter().map(|q| q.id).collect::<Vec<_>>()).collect();
+        assert!(old[0].iter().any(|g| g.2[0] > 0) && old[1].iter().any(|g| g.2[0] > 0), "both villages form a patrol");
+        // back to the unmustered state, then the one-pass muster
+        for &id in &ids {
+            w.vox_with_guard(id, |v, _| {
+                let gs = v.guard.as_mut().unwrap();
+                (gs.patrol, gs.rank) = (0, rank::NONE);
+            });
+        }
+        for r in w.vox.as_mut().unwrap().villages.iter_mut() {
+            r.patrols.clear();
+        }
+        w.vox_patrols_muster_all(&cfg);
+        assert_eq!((0..3).map(|vi| summary(&w, vi)).collect::<Vec<_>>(), old);
+        let new_patrols: Vec<_> = w.vox.as_ref().unwrap().villages.iter().map(|r| r.patrols.iter().map(|q| q.id).collect::<Vec<_>>()).collect();
+        assert_eq!(new_patrols, old_patrols);
+    }
+
+    #[test]
+    fn voxa2_gone_guards_leave_the_id_maps() {
+        let (mut w, ids) = three_records();
+        let cfg = w.vox.as_ref().unwrap().cfg.clone();
+        {
+            let rt = &mut w.vox.as_mut().unwrap().rt;
+            for dead in [9_990u64, 9_991, 9_992] {
+                rt.squad_home.insert(dead, 1);
+                rt.next_goto.insert(dead, (0, (0, 0, 0)));
+                rt.threat.quota.insert(dead, (0, 1));
+            }
+            rt.next_goto.insert(ids[0], (0, (0, 0, 0)));
+            rt.threat.quota.insert(ids[0], (0, 1));
+            rt.threat.quota.insert(ids[1], (5, 1));
+        }
+        w.vox_patrols_muster_all(&cfg);
+        let rt = &w.vox.as_ref().unwrap().rt;
+        assert!([9_990u64, 9_991, 9_992].iter().all(|d| !rt.squad_home.contains_key(d) && !rt.next_goto.contains_key(d) && !rt.threat.quota.contains_key(d)));
+        assert!(rt.next_goto.contains_key(&ids[0]) && rt.threat.quota.contains_key(&ids[0]), "a loaded id keeps its entries");
+        assert!(!rt.threat.quota.contains_key(&ids[1]), "a quota of another day goes");
+        assert!(ids.iter().all(|i| rt.squad_home.contains_key(i)), "the muster names the guards' village");
     }
 }

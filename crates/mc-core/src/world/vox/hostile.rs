@@ -202,11 +202,10 @@ impl World {
 
     /// The VOX record of the village a cell is in (a stored centre within radius + 16), without making one.
     fn vox_hostile_record_at(&self, x: i32, z: i32) -> Option<usize> {
-        let vox = self.vox.as_ref()?;
-        vox.villages.iter().position(|v| {
+        self.vox_record_nearest(|v| {
             let lim = (v.radius + 16) as i64;
             let (dx, dz) = ((v.center.0 - x) as i64, (v.center.2 - z) as i64);
-            v.radius > 0 && dx * dx + dz * dz <= lim * lim
+            Some(dx * dx + dz * dz).filter(|d| v.radius > 0 && *d <= lim * lim)
         })
     }
 
