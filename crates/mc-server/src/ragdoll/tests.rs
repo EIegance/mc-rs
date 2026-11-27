@@ -663,3 +663,40 @@ fn a_body_dropped_into_a_pool_falls_into_the_water() {
     let last = *ys.last().expect("ticks");
     assert!(last < surface + 0.8 && last > surface - 4.0, "the torso is in the water: {last} (surface {surface}): {ys:?}");
 }
+
+/// A flood of undecodable messages fills the player's window like any other: a real collapse in the same tick is dropped, not decoded.
+#[test]
+fn undecodable_messages_count_against_the_rate_window() {
+    let (mut s, a, _b, _c, nid) = three();
+    let t = s.net().ticks + 1;
+    for _ in 0..1000 {
+        s.queue_incoming(a, t, raw(&CustomPayload { channel: JString::from(ch::CHANNEL), size: 1, data: Some(vec![9]) }));
+    }
+    s.queue_incoming(a, t, raw(&CustomPayload { channel: JString::from(ch::CHANNEL), size: 0, data: Some(ch::encode_up(ch::Up::Collapse)) }));
+    s.tick();
+    assert!(!s.net().ragdolls.contains_key(&nid), "the window was full before the collapse");
+    assert_eq!(s.net().ragdoll_rate[&nid].1, super::RATE_LIMIT);
+}
+
+/// A departed player's per-player records are dropped with its connection; the achievement record only when the player directory keeps it.
+#[test]
+fn forget_conn_drops_the_per_player_records() {
+    let mut s = server();
+    let a = s.login("Alice");
+    let (conn, nid) = (s.net().players[a].conn, s.net().players[a].network_id);
+    for dir in [Some(std::path::PathBuf::from("players-unused")), None] {
+        let n = s.net();
+        n.player_dir = dir.clone();
+        n.former_eids.insert(1001, conn);
+        n.former_eids.insert(1002, conn);
+        n.former_eids.insert(1003, conn + 1);
+        n.ragdoll_rate.insert(nid, (0, 1, false));
+        n.achievement_records.insert("Alice".into(), [5].into_iter().collect());
+        n.forget_conn(conn, nid, "Alice");
+        assert_eq!(n.former_eids.len(), 1, "only another connection's entry stays");
+        assert!(!n.ragdoll_rate.contains_key(&nid));
+        assert_eq!(n.achievement_records.contains_key("Alice"), dir.is_none(), "kept only without a player directory");
+        n.former_eids.clear();
+        n.achievement_records.clear();
+    }
+}

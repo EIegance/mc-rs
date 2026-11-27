@@ -29,6 +29,10 @@ pub const FLAG_ILLUMINATION: u8 = 8;
 /// ragdoll key is the client's own RD-1 collapse).
 pub const FLAG_RAGDOLL: u8 = 16;
 /// The payload format of the announcement that carries the backports' bits.
+///
+/// Forward compatibility: later versions only APPEND bytes after the v2 prefix and never reuse a bit. Builds from before this rule decode
+/// v2 exactly (6 bytes) and refuse a longer payload, so a server may send the longer form only to a client whose `MCRS|Ids` COMPAT is new
+/// enough to know it (`fb_announced`), and the v2 form to the rest.
 pub const VERSION_2: u8 = 2;
 /// A `REGISTER` over this is refused before it is looked at (the same limit as the other channels).
 pub const MAX_PAYLOAD: usize = 16 * 1024;
@@ -69,7 +73,9 @@ pub fn decode(data: &[u8]) -> Option<u8> {
 pub fn decode_all(data: &[u8]) -> Option<(u8, u32)> {
     match data {
         [VERSION, flags] => Some((*flags, 0)),
-        [VERSION_2, flags, a, b, c, d] => Some((*flags, u32::from_be_bytes([*a, *b, *c, *d]))),
+        // Append-only: a later version (or a longer v2) keeps this prefix and only adds bytes after it; an older build reads the prefix and
+        // ignores the tail instead of dropping the whole announcement.
+        [v, flags, a, b, c, d, ..] if *v >= VERSION_2 => Some((*flags, u32::from_be_bytes([*a, *b, *c, *d]))),
         _ => None,
     }
 }
@@ -122,6 +128,13 @@ mod tests {
         assert_eq!(decode(&bytes), Some(FLAG_MODERN_TRAPDOORS));
         assert_eq!(decode_all(&encode(1)), Some((1, 0)));
         assert_eq!(decode_all(&[2, 1, 0, 3]), None);
+        // a longer or later payload keeps the v2 prefix and the tail is ignored
+        assert_eq!(decode_all(&[3, 1, 0, 0, 0, 1, 7, 7]), Some((1, 1)));
+        assert_eq!(decode_all(&[2, 1, 0, 0, 0, 1, 9]), Some((1, 1)));
+        assert_eq!(decode_all(&[1, 1]), Some((1, 0)));
+        assert_eq!(decode_all(&[1, 1, 0]), None);
+        assert_eq!(decode_all(&[2, 1, 0]), None);
+        assert_eq!(decode_all(&[]), None);
         // a server with no backport on sends today's bytes (or nothing)
         assert_eq!(announcement(1, 0), Some(vec![1, 1]));
         assert_eq!(announcement(0, 0), None);

@@ -622,7 +622,12 @@ impl Listener {
                     let t = net.ticks;
                     server.lost_connection(idx, t);
                 }
-                server.net().departed.retain(|p| p.conn != eid);
+                let net = server.net();
+                let gone: Vec<(i32, String)> = net.departed.iter().filter(|p| p.conn == eid).map(|p| (p.network_id, p.name.clone())).collect();
+                net.departed.retain(|p| p.conn != eid);
+                for (nid, name) in gone {
+                    net.forget_conn(eid, nid, &name);
+                }
             }
         }
         conns.retain(|c| c.state != State::Closed);
@@ -921,6 +926,7 @@ impl Listener {
             } else if let Some(i) = net.departed.iter().position(|p| p.conn == eid) {
                 // the server let the player go (a kick): what it was sent last, then the connection closes
                 let mut p = net.departed.remove(i);
+                net.forget_conn(eid, p.network_id, &p.name);
                 c.player = None;
                 c.close_after_flush = true;
                 // (`NetworkManager.serverShutdown` after the 255: what the removal sends the kicked player later - the chunk unloads, its
