@@ -14,7 +14,7 @@ use mc_remote::{sha256_hex, Error};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::io::{Cursor, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 /// The files of a server folder the Manager edits: the five of `profiles::SERVER_FILES`, `manager.json` and the extension parameter files.
@@ -73,10 +73,6 @@ impl Mirror {
         let known = files.iter().map(|f| (*f, Known::Unknown)).collect();
         let _ = std::fs::create_dir_all(&dir);
         Mirror { server: server.to_string(), dir, files, known, refused: BTreeMap::new() }
-    }
-
-    pub fn dir(&self) -> &Path {
-        &self.dir
     }
 
     fn local(&self, f: &str) -> Option<Vec<u8>> {

@@ -74,11 +74,7 @@ impl Store {
         hosts.iter().map(|h| h.id).max().map_or(1, |m| m + 1)
     }
 
-    /// The mirror's cache folder of one remote server: `<data>/remote/<host id>/<server>/`.
-    pub fn cache_dir(&self, host: u32, server: &str) -> PathBuf {
-        self.dir.join(host.to_string()).join(server)
-    }
-
+    /// `<data>/remote/<host id>/`: the mirror's cache folders of the host's servers (one per server) live under it.
     pub fn host_dir(&self, host: u32) -> PathBuf {
         self.dir.join(host.to_string())
     }
@@ -183,6 +179,6 @@ mod tests {
         let k1 = s.manager_key().unwrap();
         let k2 = s.manager_key().unwrap();
         assert_eq!(k1.public(), k2.public(), "the key is made once");
-        assert_eq!(s.cache_dir(3, "main"), t.path().join("remote").join("3").join("main"));
+        assert_eq!(s.host_dir(3), t.path().join("remote").join("3"));
     }
 }

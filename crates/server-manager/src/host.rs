@@ -55,8 +55,8 @@ pub fn remote_of(key: &str) -> Option<(u32, &str)> {
 }
 
 /// The shown name of a key: the server's own name.
-pub fn display_name(key: &str) -> &str {
-    remote_of(key).map_or(key, |(_, n)| n)
+pub fn display_name(key: &str) -> String {
+    ProfileKey::parse(key).name
 }
 
 /// A server process of the Manager, or the Manager's handle on a server the host's agent runs.
@@ -190,6 +190,7 @@ mod tests {
         assert_eq!(remote_of("survival"), None);
         assert_eq!(remote_of("@x/y"), None);
         assert_eq!(display_name("@3/main world"), "main world");
+        assert_eq!(display_name("survival"), "survival");
         // valid local names never start with '@' or contain '/'
         assert!(mc_host::profiles::valid_name("@3/main").is_err());
         assert!(mc_host::profiles::valid_name("@a").is_err());

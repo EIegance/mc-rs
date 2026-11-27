@@ -266,10 +266,6 @@ impl App {
         self.history_pos = None;
     }
 
-    /// The selected server belongs to a remote host.
-    fn selected_is_remote(&self) -> bool {
-        self.selected.as_deref().is_some_and(|s| host::remote_of(s).is_some())
-    }
 
     /// A click on a server in the list: when the shown server has unsaved edits (server.properties, extension pages) the user is asked first.
     fn request_select(&mut self, name: &str) {
@@ -432,7 +428,7 @@ impl App {
                 }
                 self.finished.insert(n.clone(), p.console());
                 self.ports.remove(&n);
-                let shown = host::display_name(&n).to_string();
+                let shown = host::display_name(&n);
                 if clean {
                     self.note(true, format!("{shown} stopped."));
                 } else {
@@ -881,13 +877,13 @@ impl App {
                 }
             }
         });
-        if let Some((l, n)) = &remote_link {
-            let pending = l.pending_edits(n);
+        if let Some(r) = self.view.as_ref().and_then(|v| v.remote.as_ref()) {
+            let (l, pending) = (&r.link, r.link.pending_edits(&r.server));
             if pending > 0 {
                 let why = if l.connected() { "being saved" } else { "host offline" };
                 ui.colored_label(WARN, format!("{pending} file(s) not saved on {} yet ({why}).", l.entry.name));
             } else if !l.connected() {
-                ui.colored_label(WARN, format!("{} (settings shown are the last ones read).", ui_host::state_text(l).0));
+                ui.colored_label(WARN, format!("{} (the settings shown are the last ones read).", ui_host::state_text(l).0));
             }
         }
         if let Some(v) = &self.view {
