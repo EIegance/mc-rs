@@ -349,13 +349,11 @@ impl Core {
             eprintln!("java.lang.{}: the chunk {cx},{cz} is not saved: its region file does not take it", e.java_class());
             return None;
         }
-        if !oversize {
-            if was_stub {
-                // (deleted after the region file without the stub is on disk, see `stale_side`)
-                let side = self.side_path(cx, cz);
-                if !self.stale_side.iter().any(|(_, p)| *p == side) {
-                    self.stale_side.push((key, side));
-                }
+        if !oversize && was_stub {
+            // (deleted after the region file without the stub is on disk, see `stale_side`)
+            let side = self.side_path(cx, cz);
+            if !self.stale_side.iter().any(|(_, p)| *p == side) {
+                self.stale_side.push((key, side));
             }
         }
         let r = self.regions.get_mut(&key)?;
