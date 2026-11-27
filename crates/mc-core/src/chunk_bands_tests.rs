@@ -435,6 +435,10 @@ fn a_band_block_or_light_write_makes_the_chunk_dirty() {
     // a high-band section is stored with its light: a light write there is a change
     let _ = c.section_at_light_mut(300);
     assert!(c.should_save(5));
+    // so is a core section's light in a chunk with bands
+    c.saved(5, false);
+    let _ = c.section_at_light_mut(70);
+    assert!(c.should_save(6));
     // a chunk without bands: ext_mut is None
     let mut plain = core_chunk();
     plain.saved(0, false);

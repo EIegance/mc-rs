@@ -945,12 +945,13 @@ impl Chunk {
     /// [`Chunk::section_at_mut`] for a light write: a deep-band section is NOT marked changed (its light is computed when the band loads).
     #[inline]
     pub fn section_at_light_mut(&mut self, y: i32) -> Option<&mut Section> {
+        // (a core or high-band section of a chunk with bands is stored with its light, so a light write changes what is stored: the
+        // vanilla `setLight` marks the chunk too; a deep section's light is computed at load)
+        if y >= 0 && self.ext.is_some() {
+            self.dirty = true;
+        }
         if (y as u32) < 256 {
             return self.sections[(y >> 4) as usize].as_deref_mut();
-        }
-        // (a high-band section is stored with its light, so a light write changes what is stored; a deep one's light is computed at load)
-        if y >= 256 {
-            self.dirty = true;
         }
         self.ext.as_mut().and_then(|e| e.section_light_mut(y >> 4))
     }

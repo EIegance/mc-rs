@@ -5,7 +5,7 @@ entities at the last save; band entities count). The writes that change what is 
 (already did), the new `Chunk::ext_mut()` (sets `dirty`, used by every band_load site that changes persisted state: ruin tile
 section, wake, sleep, park entity, dormant tick, diverted tick / entity) and `World::set_metadata` of a band row (`mark_dirty`).
 Decision: I did NOT make `ext` private (about 30 test and reader sites; a rename only for them). The writes that are NOT marked on purpose:
-DEEP-band light writes (a deep band's light is recomputed at load); a HIGH-band light write (`section_at_light_mut`, y >= 256) does mark the chunk dirty, because a high section is stored with its light and the wg_d9 fuzzer showed stale stored light after a reload; the light engine already marked the chunks it changed. Also not marked: the `touched` /
+DEEP-band light writes (a deep band's light is recomputed at load); a core or HIGH-band light write in a chunk with bands (`section_at_light_mut`, y >= 0) does mark the chunk dirty, because a high section is stored with its light and the wg_d9 fuzzer showed stale stored light after a reload; the light engine already marked the chunks it changed. Also not marked: the `touched` /
 `wanted_at` bookkeeping (it runs every sweep), and band parsing / generation of pristine sections (deterministic: generated again).
 Consequence: a ruin chest in a freshly generated deep band is saved because its tile placement marks the chunk dirty.
 
