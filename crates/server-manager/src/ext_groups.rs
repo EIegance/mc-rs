@@ -32,6 +32,7 @@ pub const GROUPS: &[Group] = &[
 const OVERRIDES: &[(&str, &str)] = &[
     ("simulation-distance", "performance"),
     ("tick-limit-to-view", "performance"),
+    ("drop-unloaded-ticks", "performance"),
     ("entity-net-smooth", "performance"),
     ("server-relight", "performance"),
     ("network-io-threads", "performance"),

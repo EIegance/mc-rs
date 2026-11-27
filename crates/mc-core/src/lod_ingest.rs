@@ -18,7 +18,7 @@ use mc_lod::mip::update_pyramid_reach;
 use mc_lod::{voxel, JobPool, LodStore, Section, SectionKey, Source};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -545,6 +545,25 @@ pub struct LodIngest {
     flush_queued: Arc<AtomicBool>,
     /// Regions imported (or found current) in this run: a server autosave touching a file does not queue it again.
     session_done: Arc<Mutex<HashSet<(i8, i32, i32)>>>,
+    /// LOD-FLY-LEAK: the chunk snapshots handed to [`LodIngest::submit_chunks`] whose job has not started (each holds a whole chunk's sections, ~100-300 KB):
+    /// the caller keeps this under its cap ([`LodIngest::live_waiting`]), so a live worker slower than the chunks arriving cannot pile them up.
+    live_waiting: Arc<AtomicUsize>,
+}
+
+/// Counts a live job's snapshots out of [`LodIngest::live_waiting`] when the job starts, or when it is dropped unrun (the pool shut down).
+struct Waiting(Arc<AtomicUsize>, usize);
+
+impl Waiting {
+    fn new(counter: &Arc<AtomicUsize>, n: usize) -> Waiting {
+        counter.fetch_add(n, Ordering::AcqRel);
+        Waiting(counter.clone(), n)
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.fetch_sub(self.1, Ordering::AcqRel);
+    }
 }
 
 /// THREADS-AUDIT 6: the store roots whose [`LodIngest`] is being closed on its background thread (the mips are written to the files in place). A
@@ -750,6 +769,7 @@ impl LodIngest {
             root: root.to_path_buf(),
             flush_queued: Arc::new(AtomicBool::new(false)),
             session_done: Arc::new(Mutex::new(HashSet::new())),
+            live_waiting: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -812,7 +832,9 @@ impl LodIngest {
         }
         let core = self.core.clone();
         let stamp = now_secs();
+        let waiting = Waiting::new(&self.live_waiting, chunks.len());
         self.live.submit(prio, move || {
+            drop(waiting);
             core.note_worker();
             let t0 = Instant::now();
             let cols: Vec<ChunkColumn> = chunks.iter().map(|c| lod_vox::voxelize(c, dim, has_sky, stamp)).collect();
@@ -821,6 +843,17 @@ impl LodIngest {
             core.stats.live_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
             Outcome::Done
         });
+    }
+
+    /// LOD-FLY-LEAK: the snapshots handed to [`LodIngest::submit_chunks`] that wait for the live worker (not started yet).
+    pub fn live_waiting(&self) -> usize {
+        self.live_waiting.load(Ordering::Acquire)
+    }
+
+    /// Tests (a live worker slower than the chunks arriving): while `paused` the live worker starts no job.
+    #[doc(hidden)]
+    pub fn set_live_paused(&self, paused: bool) {
+        self.live.set_paused(paused);
     }
 
     /// Once a tick: runs the mip rebuild when it is due (as a job on the live worker) and drops finished job reports. A timer check and at most
@@ -1343,6 +1376,28 @@ mod tests {
         let again = LodIngest::open(&root, 0, DEFAULT_TOP_LEVEL).unwrap();
         assert_eq!(again.root, root);
         assert_eq!(slot_root(&root, 2), d.path().join("client-built-ab12-3"));
+    }
+
+    /// LOD-FLY-LEAK: the snapshots that wait for the live worker are counted until their job starts, and a job dropped unrun (the ingest closed) counts out.
+    #[test]
+    fn the_snapshots_waiting_for_the_live_worker_are_counted() {
+        let d = tempfile::tempdir().unwrap();
+        let ing = open(d.path());
+        ing.set_live_paused(true);
+        ing.submit_chunks(0, true, 1, vec![snap(&floor(0, 0)), snap(&floor(1, 1))]);
+        ing.submit_chunks(0, true, 2, vec![snap(&floor(2, 2))]);
+        assert_eq!(ing.live_waiting(), 3);
+        ing.set_live_paused(false);
+        let t = Instant::now();
+        while ing.live_waiting() > 0 && t.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(ing.live_waiting(), 0, "the jobs started");
+        // (a queued job the pool drops unrun gives its count back too)
+        ing.set_live_paused(true);
+        ing.submit_chunks(0, true, 1, vec![snap(&floor(3, 3))]);
+        assert_eq!(ing.live.cancel_queued(), 1);
+        assert_eq!(ing.live_waiting(), 0);
     }
 
     #[test]

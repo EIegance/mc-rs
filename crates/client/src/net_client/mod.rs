@@ -482,6 +482,12 @@ pub(crate) fn forget_earlier_connection() {
 }
 
 impl Remote {
+    /// `MC_MEMSTAT` (leak hunt): the connection's parsed packets (count, KB, decoder jobs out), the game's queue, its chunk columns, the chunk decoder's queue.
+    pub fn net_mem_counts(&self) -> Vec<(&'static str, usize)> {
+        let [ready, ready_kb, pending] = self.conn.mem_counts();
+        vec![("net_ready", ready), ("net_ready_KB", ready_kb), ("net_decode_out", pending), ("net_queue", self.queue.len()), ("net_queued_cols", self.queued_columns), ("net_chunk_decode_q", self.decoder.queued())]
+    }
+
     /// Opens the socket (`new Socket(InetAddress.getByName(address), port)`); `ConnectScreen` does this on a thread of its own.
     pub fn open(host: &str, port: u16) -> Result<Connection, OpenError> {
         Connection::open(host, port)
@@ -1099,6 +1105,9 @@ impl Remote {
                             crate::content_entities::set_packs(&self.content_packs);
                             crate::atmos_client::set_packs(&self.content_packs);
                             self.note(format!("{}: {} pack{} received", wire::CHANNEL, self.content_packs.len(), if self.content_packs.len() == 1 { "" } else { "s" }));
+                            for n in session.notes.clone() {
+                                self.note(format!("{}: {n}", wire::CHANNEL));
+                            }
                             send(self, vec![r]);
                         }
                         self.content = Some(session);
@@ -2763,6 +2772,7 @@ mod tests {
             backports: mc_backports::Backports::none(),
             enderman_griefing: true,
             tick_limit_to_view: true,
+            drop_unloaded_ticks: false,
             snow_golem_damage: 0,
             mob_perf: mc_core::world::MobPerf::OFF,
             deep_rules: mc_core::world::DeepRules::OFF,

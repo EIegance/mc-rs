@@ -706,6 +706,7 @@ fn live_rows_and_restart_rows_say_so() {
 fn a_row_sits_on_the_launcher_page_that_matches_its_header_in_the_game() {
     for (key, page_id, category) in [
         ("tick_limit_to_view", PageId::Simulation, "Simulation"),
+        ("drop_unloaded_ticks", PageId::Simulation, "Simulation"),
         ("server_relight", PageId::Simulation, "Simulation"),
         ("network_io_threads", PageId::Simulation, "Simulation"),
         ("entity_net_smooth", PageId::Multiplayer, "Multiplayer"),

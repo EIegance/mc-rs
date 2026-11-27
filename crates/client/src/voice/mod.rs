@@ -10,6 +10,7 @@
 mod engine;
 pub mod icons;
 mod mic;
+mod mic_hold;
 pub mod net;
 pub mod players;
 pub mod screen;

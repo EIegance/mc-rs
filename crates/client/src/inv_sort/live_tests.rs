@@ -42,6 +42,7 @@ pub(crate) fn host_config(dir: &std::path::Path) -> mc_server::host::HostConfig 
         backports: mc_backports::Backports::none(),
         enderman_griefing: true,
         tick_limit_to_view: true,
+        drop_unloaded_ticks: false,
         snow_golem_damage: 0,
         mob_perf: mc_core::world::MobPerf::OFF,
         deep_rules: mc_core::world::DeepRules::OFF,

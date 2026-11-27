@@ -747,6 +747,10 @@ pub struct World {
     /// player holds, so no unheld chunk is generated for them (such a chunk has no holder and never unloads). `None` (tests, the
     /// oracle, the client's world) leaves the radii as they are.
     pub held_view: Option<i32>,
+    /// LOD-FLY-LEAK, the extension `drop-unloaded-ticks` (not vanilla; off = vanilla): a chunk that unloads takes its pending ticks out of the
+    /// set (they are in its save and come back when it loads). Vanilla leaves them in (`getPendingBlockUpdates(chunk, false)`) and drops at most
+    /// 1000 a tick, so a fast flight over new land, whose population schedules hundreds of ticks a chunk, grew the set by millions (GBs) an hour.
+    pub drop_unloaded_ticks: bool,
     /// The extension `monster-spawn-max-light` (PT3; not a vanilla property): a hostile mob spawns only where the BLOCK light (torches,
     /// lava, glowstone; the sky excluded) is at most this, as well as under vanilla's rule, which keeps its two draws and compares the
     /// combined, sky-darkened brightness with `nextInt(8)`. So the sky at night (brightness 4 on the surface) no longer blocks the
@@ -1323,6 +1327,7 @@ impl World {
             spawn_animals: true,
             simulation_distance: VANILLA_SIMULATION_DISTANCE,
             held_view: None,
+            drop_unloaded_ticks: false,
             monster_spawn_block_light_limit: VANILLA_MONSTER_SPAWN_BLOCK_LIGHT_LIMIT,
             mob_caps: MobCaps::VANILLA,
             variants: None,

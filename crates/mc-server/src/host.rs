@@ -67,6 +67,9 @@ pub struct HostConfig {
     /// The extension `tick-limit-to-view`: random ticks, lightning, snow / ice and the spawner stay within the chunks the players hold (the view
     /// distance). True (the default) is the behaviour before the setting; false ticks the full simulation radius (7, the spawner 8) like vanilla.
     pub tick_limit_to_view: bool,
+    /// The extension `drop-unloaded-ticks` (LOD-FLY-LEAK): a chunk that unloads takes its pending ticks out of the set (they are in its save). False
+    /// is vanilla (they stay until due, at most 1000 dropped a tick: a fast flight over new land grew the set by GBs an hour). Applied to the three dimensions.
+    pub drop_unloaded_ticks: bool,
     /// The extension `snow-golem-damage`: the damage a snow golem's snowball does to a mob it hits (0 vanilla, 1 the registry's default for a
     /// dedicated server; the single-player server takes its Gameplay setting). Applied to the three dimensions.
     pub snow_golem_damage: i32,
@@ -325,24 +328,36 @@ impl Host {
             Some(replace) => mc_content::world::add_pack_merging(&self.dir, bytes, replace)?,
             None => mc_content::world::add_pack(&self.dir, bytes)?,
         };
-        let mut c = mc_content::world::open(&self.dir)?.ok_or("the content folder vanished")?;
+        let mut c = match mc_content::world::open(&self.dir) {
+            Ok(Some(c)) => c,
+            Ok(None) => return Err(self.undo_publish(&report, "the content folder vanished".into())),
+            Err(e) => return Err(self.undo_publish(&report, e)),
+        };
         let mut notes = Vec::new();
         let mut worldgen_applied = None;
-        if let Some(src) = c.worldgen_pending() {
-            let (sha, pack) = (src.worldgen_key().unwrap_or_else(|| src.sha256.clone()), src.pack.clone());
-            match self.worldgen.as_ref().map(|w| mc_content::world::plan_worldgen(&pack, w.store.registry())) {
-                None => notes.push("the pack has a world gen part, but this world has no worldgen folder (restart the server: it turns custom world gen on for this world at its start, a backup first)".to_string()),
-                Some(Err(e)) => return Err(format!("the pack's world gen part does not fit this world: {e}")),
-                Some(Ok(None)) => {}
-                Some(Ok(Some(plan))) => {
-                    self.publish_worldgen(&plan.config)?;
-                    worldgen_applied = Some(plan.config.content_hash());
-                    c.mark_worldgen_applied(Some(&sha));
-                    if let Some(w) = &self.worldgen {
-                        notes.push(w.store.blend_status().line());
+        // (STUDIO-P13: a world gen part that does not fit, or does not apply, takes the pack back out: nothing is installed that the running
+        // server did not take, so the next start does not retry it)
+        let wg: Result<(), String> = (|| {
+            if let Some(src) = c.worldgen_pending() {
+                let (sha, pack) = (src.worldgen_key().unwrap_or_else(|| src.sha256.clone()), src.pack.clone());
+                match self.worldgen.as_ref().map(|w| mc_content::world::plan_worldgen(&pack, w.store.registry())) {
+                    None => notes.push("the pack has a world gen part, but this world has no worldgen folder (restart the server: it turns custom world gen on for this world at its start, a backup first)".to_string()),
+                    Some(Err(e)) => return Err(format!("the pack's world gen part does not fit this world: {e}")),
+                    Some(Ok(None)) => {}
+                    Some(Ok(Some(plan))) => {
+                        self.publish_worldgen(&plan.config)?;
+                        worldgen_applied = Some(plan.config.content_hash());
+                        c.mark_worldgen_applied(Some(&sha));
+                        if let Some(w) = &self.worldgen {
+                            notes.push(w.store.blend_status().line());
+                        }
                     }
                 }
             }
+            Ok(())
+        })();
+        if let Err(e) = wg {
+            return Err(self.undo_publish(&report, e));
         }
         c.save()?;
         let restart = report.pending_restart;
@@ -358,6 +373,14 @@ impl Host {
         self.apply_variants();
         self.apply_loot();
         Ok(ContentPublish { report, worldgen_applied, restart_needed: restart, notes })
+    }
+
+    /// STUDIO-P13: take back the pack a failed publish had put into the world's folder; the answer says what happened.
+    fn undo_publish(&self, report: &mc_content::world::AddReport, why: String) -> String {
+        match mc_content::world::undo_add(&self.dir, report) {
+            Ok(()) => format!("nothing was changed: {why}"),
+            Err(e) => format!("{why} (the pack could not be taken out again: {e}; \"Undo\" in the content list restores the backup)"),
+        }
     }
 
     /// The extension `content-packs`, admin socket: remove a pack file from the world (backup first). Joining clients are offered what is left.
@@ -677,6 +700,7 @@ impl Host {
         });
         server.set_simulation_distance(cfg.simulation_distance);
         server.set_tick_limit_to_view(cfg.tick_limit_to_view);
+        server.set_drop_unloaded_ticks(cfg.drop_unloaded_ticks);
         server.set_monster_spawn_block_light_limit(cfg.monster_spawn_block_light_limit);
         server.set_mob_caps(cfg.mob_caps);
         server.set_variants(variants);
@@ -1557,6 +1581,7 @@ pub(crate) mod tests {
             backports: mc_backports::Backports::none(),
             enderman_griefing: true,
             tick_limit_to_view: true,
+            drop_unloaded_ticks: false,
             snow_golem_damage: 0,
             mob_perf: mc_core::world::MobPerf::OFF,
             deep_rules: mc_core::world::DeepRules::OFF,

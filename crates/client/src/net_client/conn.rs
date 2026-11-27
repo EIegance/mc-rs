@@ -425,6 +425,16 @@ impl Connection {
         self.skip = self.pending;
     }
 
+    /// `MC_MEMSTAT` (leak hunt): the parsed packets waiting for the game, their bytes, and the decoder jobs not yet taken back.
+    pub fn mem_counts(&self) -> [usize; 3] {
+        let bytes = self.ready.iter().map(|p| match p {
+            Parsed::Packet { size, .. } => *size,
+            Parsed::Chunk { body, .. } => body.capacity(),
+            _ => 0,
+        }).sum::<usize>();
+        [self.ready.len(), bytes >> 10, self.pending]
+    }
+
     /// Nothing is left of what was read: every packet was taken out. (A closed connection reports its end only then.)
     pub fn drained(&self) -> bool {
         self.ready.is_empty() && self.pending == 0

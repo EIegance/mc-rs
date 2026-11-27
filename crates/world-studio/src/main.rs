@@ -310,6 +310,15 @@ enum WorldOp {
     Enable,
 }
 
+/// S5: what the upgrade worker has sent, if anything; a worker that ended without an answer (it panicked) is an error.
+fn upgrade_poll(rx: &std::sync::mpsc::Receiver<Result<String, String>>) -> Option<Result<String, String>> {
+    match rx.try_recv() {
+        Ok(r) => Some(r),
+        Err(std::sync::mpsc::TryRecvError::Empty) => None,
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err("the upgrade stopped unexpectedly".to_string())),
+    }
+}
+
 /// The upgrade of an opened world folder (`mc_core::worldgen_upgrade`): asked, then running on a worker thread (the result is the message).
 #[derive(Default)]
 enum UpgradeUi {
@@ -1573,6 +1582,10 @@ const TOUR_KEY: &str = "studio-tour";
 const FLY_VIEW_KEY: &str = "studio-fly-view-distance";
 
 impl vkhost::StudioApp for App {
+    fn emergency_save(&mut self) -> bool {
+        self.emergency_save_draft()
+    }
+
     fn save(&mut self, storage: &mut vkhost::Storage) {
         storage.set_string(UI_STATE_KEY, self.ui_state());
         storage.set_string(DOCK_KEY, self.shell.dock.to_text());
@@ -2745,12 +2758,14 @@ impl App {
                         let (tx, rx) = std::sync::mpsc::channel();
                         let (dir, repaint) = (folder, ctx.clone());
                         std::thread::spawn(move || {
-                            let result = match op {
+                            // (S5: a panic in the worker is an error for the window, not a "Working" window that never ends)
+                            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match op {
                                 WorldOp::Tall => mc_core::worldgen_upgrade::upgrade_world(&dir, &mc_core::worldgen_upgrade::UpgradeOptions { deep_biome: true, ..Default::default() })
                                     .map(|report| format!("Upgraded to {}..{}. Backup: {}", report.bounds.min_y, report.bounds.max_y, report.backup.display())),
                                 WorldOp::Enable => mc_core::worldgen_upgrade::enable_worldgen(&dir, false)
                                     .map(|report| format!("Custom world gen is enabled. Edit the biome rarity, then press Apply to this world. Backup: {}", report.backup.display())),
-                            };
+                            }))
+                            .unwrap_or_else(|_| Err("the upgrade stopped unexpectedly".to_string()));
                             let _ = tx.send(result);
                             repaint.request_repaint();
                         });
@@ -2761,7 +2776,7 @@ impl App {
                 }
             }
             UpgradeUi::Working(rx) => {
-                let result = rx.try_recv().ok();
+                let result = upgrade_poll(rx);
                 egui::Window::new("Working").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                     ui.label("Making the backup and changing the world. This can take a while for a big world.");
                 });
@@ -3024,7 +3039,7 @@ impl App {
         let p = &self.pack_page;
         draft::Snapshot {
             title: self.editor.cfg().name.clone(),
-            cfg_json: self.editor.cfg().pretty_json(),
+            cfg_json: self.editor.cfg().version_file_json(),
             pack: serde_json::json!({"name": p.name, "id": p.id, "author": p.author, "version": p.version, "description": p.description, "include_worldgen": p.include_worldgen, "include_preview": p.include_preview}),
             pages,
             keep_pages,
@@ -3051,8 +3066,7 @@ impl App {
         }
         self.draft.last_write = now;
         let snap = self.draft_snapshot();
-        let Some(dir) = self.draft.dir.clone() else { return };
-        match draft::write(&dir, &snap) {
+        match self.draft.write(&snap) {
             Ok(()) => {
                 self.draft.written = true;
                 self.draft.error = None;
@@ -3090,34 +3104,33 @@ impl App {
                 self.draft.written = true;
                 self.draft.last_write = ctx.input(|i| i.time);
             }
-            Some(false) => {
-                self.draft.offer = None;
-                self.draft.clear();
-            }
+            Some(false) => self.draft.discard_offer(),
             None => {}
         }
     }
 
     fn draft_restore(&mut self, found: &draft::Found) {
         let s = &found.snapshot;
-        let cfg = match mc_worldgen_config::WorldgenConfig::from_json_str(&s.cfg_json) {
-            Ok(c) => c,
+        let mut notes = Vec::new();
+        // (M4: the pack texts and the pages come back even when the config does not read)
+        match mc_worldgen_config::WorldgenConfig::from_json_str(&s.cfg_json) {
+            Ok(cfg) => {
+                self.shell.start_open = false;
+                self.replace(cfg, Source::Untitled("recovered draft".into()));
+                self.editor.mark_unsaved();
+            }
             Err(e) => {
-                self.message = Some((false, format!("The draft's world gen could not be read: {e}")));
-                return;
+                notes.push(format!("the world gen could not be read: {e}"));
             }
         };
-        self.shell.start_open = false;
-        self.replace(cfg, Source::Untitled("recovered draft".into()));
-        self.editor.mark_unsaved();
         self.pack_page.restore_texts(&s.pack);
-        let mut notes = Vec::new();
         if let (Some(bytes), Some(dir)) = (&s.pages, self.draft.dir.clone()) {
             match draft::pages_world(&dir, bytes) {
                 Ok(world) => {
+                    self.shell.start_open = false;
                     for r in [self.structs.load_from_world(&world, draft::PAGES_ID), self.ents.load_from_world(&world, draft::PAGES_ID), self.loot.load_from_world(&world, draft::PAGES_ID), self.atmos.load_from_world(&world, draft::PAGES_ID)] {
                         if let Err(e) = r {
-                            notes.push(e);
+                            notes.push(format!("the pages could not be restored: {e}"));
                         }
                     }
                     let _ = std::fs::remove_dir_all(&world);
@@ -3126,13 +3139,37 @@ impl App {
                     self.loot.mark_unsaved();
                     self.atmos.mark_unsaved();
                 }
-                Err(e) => notes.push(e),
+                Err(e) => notes.push(format!("the pages could not be restored: {e}")),
             }
         }
         // M2: the pages hold what the draft has, but they own their whole section of a pack only when they did when it was written (an Apply /
         // Publish deletes what a page owning its section lacks: the pack's other structures, entities, spawns and atmosphere)
         [self.structs.from_pack, self.ents.from_pack, self.loot.from_pack, self.atmos.from_pack] = s.owns;
-        self.message = Some(if notes.is_empty() { (true, "Restored the unsaved work of the last run.".to_string()) } else { (false, format!("Restored the world gen; the pages could not be restored: {}", notes.join("; "))) });
+        let src = self.draft.offer_dir.take();
+        if notes.is_empty() {
+            // (the draft's folder stays until this window has written its own draft, or the work is saved)
+            self.draft.adopted = src;
+            self.message = Some((true, "Restored the unsaved work of the last run.".to_string()));
+        } else {
+            // M4: a draft that did not restore completely is never deleted: its files are moved to a folder of their own
+            let kept = match (&src, &self.draft.base) {
+                (Some(src), Some(base)) => match draft::quarantine(src, base) {
+                    Ok(p) => format!("The draft files were kept in {}", p.display()),
+                    Err(e) => format!("The draft files stay in {} ({e})", src.display()),
+                },
+                _ => "The draft files were not moved.".to_string(),
+            };
+            self.message = Some((false, format!("Restored what could be read; {}. {kept}", notes.join("; "))));
+        }
+    }
+
+    /// M-S2: the work is written as a recovery draft now (the GPU is gone and the window will close).
+    fn emergency_save_draft(&mut self) -> bool {
+        if !self.draft.active() || self.read_only() {
+            return false;
+        }
+        let snap = self.draft_snapshot();
+        self.draft.write(&snap).is_ok()
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {

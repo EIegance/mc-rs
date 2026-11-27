@@ -73,6 +73,9 @@ pub struct StructuresPage {
     base_fp: u64,
     /// Loaded from the pack with the Pack page's id: a publish takes the page's structures as the whole of the pack's.
     pub from_pack: bool,
+    /// Files of the world's pack that the page could not read (a structure of a newer format, a schematic that does not read): kept as they are and
+    /// written back, so the section replace of an apply / publish does not delete them.
+    kept: BTreeMap<String, Vec<u8>>,
     /// The pack id the placed set's keys carry (`<id>:<name>`, as the server names them: the decay and the grid are salted by the key).
     key_id: String,
     /// A region capture on a worker thread (up to thousands of chunks): the answer, and where the schematic goes.
@@ -98,6 +101,7 @@ impl Default for StructuresPage {
             bed: StructureBed::new(),
             base_fp: 0,
             from_pack: false,
+            kept: BTreeMap::new(),
             key_id: String::new(),
             capture: None,
         }
@@ -116,7 +120,7 @@ fn unique_name(items: &[Item], wanted: &str) -> String {
 impl StructuresPage {
     /// The entries to add to the pack: `structures/<name>.json` and `.schematic` of every structure. `Err`: the first structure that is not valid.
     pub fn pack_entries(&self) -> Result<BTreeMap<String, Vec<u8>>, String> {
-        let mut out = BTreeMap::new();
+        let mut out = self.kept.clone();
         for i in &self.items {
             i.def.validate(Some((i.schem.width, i.schem.height, i.schem.length))).map_err(|e| format!("structure {}: {e}", i.name))?;
             out.extend(st::pack_entries(&i.name, &i.def, &i.file).map_err(|e| format!("structure {}: {e}", i.name))?);
@@ -126,7 +130,7 @@ impl StructuresPage {
 
     /// What the recovery draft keeps: as [`Self::pack_entries`], but a structure that is not valid is left out alone (not the whole page).
     pub fn draft_entries(&self) -> BTreeMap<String, Vec<u8>> {
-        let mut out = BTreeMap::new();
+        let mut out = self.kept.clone();
         for i in &self.items {
             if i.def.validate(Some((i.schem.width, i.schem.height, i.schem.length))).is_ok() {
                 if let Ok(m) = st::pack_entries(&i.name, &i.def, &i.file) {
@@ -227,6 +231,10 @@ impl StructuresPage {
             self.items.push(Item { name, def: e.def, file: e.schematic, schem });
             added += 1;
         }
+        let mut unread = 0;
+        for lp in c.active().filter(|p| p.pack.manifest.id == pack_id) {
+            unread += self.keep_unread(&lp.pack.entries);
+        }
         self.touch();
         if self.sel.is_none() && !self.items.is_empty() {
             self.sel = Some(0);
@@ -235,7 +243,22 @@ impl StructuresPage {
         if clean {
             self.mark_saved();
         }
-        Ok(format!("Loaded {added} structure{} from the world's pack.{}", if added == 1 { "" } else { "s" }, if problems.is_empty() { String::new() } else { format!(" ({} problem{} - see the server log)", problems.len(), if problems.len() == 1 { "" } else { "s" }) }))
+        let kept_note = if unread == 0 { String::new() } else { format!(" {unread} structure{} could not be read and stay in the pack as {} {}.", if unread == 1 { "" } else { "s" }, if unread == 1 { "it" } else { "they" }, if unread == 1 { "is" } else { "are" }) };
+        Ok(format!("Loaded {added} structure{} from the world's pack.{kept_note}{}", if added == 1 { "" } else { "s" }, if problems.is_empty() { String::new() } else { format!(" ({} problem{} - see the server log)", problems.len(), if problems.len() == 1 { "" } else { "s" }) }))
+    }
+
+    /// Keeps the files of the structures of a loaded pack that the page holds no item for (the definition or the schematic did not read): an export
+    /// writes them back unchanged. How many structures are new.
+    fn keep_unread(&mut self, entries: &BTreeMap<String, Vec<u8>>) -> usize {
+        let mut names = std::collections::BTreeSet::new();
+        for (path, data) in entries {
+            let Some(rest) = path.strip_prefix("structures/") else { continue };
+            let Some(name) = rest.strip_suffix(".json").or_else(|| rest.strip_suffix(".schematic")) else { continue };
+            if !self.items.iter().any(|i| i.name == name) && self.kept.insert(path.clone(), data.clone()).is_none() {
+                names.insert(name.to_string());
+            }
+        }
+        names.len()
     }
 
     /// Parts import (`.mcpart`): add structures that were checked and renamed by the import plan. The problems of the ones that could not be added.
@@ -1295,5 +1318,39 @@ mod tests {
         assert!(page.take_want_3d() && !page.take_want_3d());
         page.export.open = false;
         assert!(page.pick_mut().is_none());
+    }
+
+    #[test]
+    fn a_structure_that_does_not_read_is_kept_and_written_back_unchanged() {
+        let mut page = StructuresPage::default();
+        page.add("Tall House", tiny());
+        let mut entries = page.pack_entries().unwrap();
+        // a definition of a newer format, and one whose schematic does not read
+        let future = br#"{"format": 99}"#.to_vec();
+        entries.insert("structures/future.json".into(), future.clone());
+        entries.insert("structures/future.schematic".into(), tiny_bytes(&page));
+        let good_def = entries["structures/tall_house.json"].clone();
+        entries.insert("structures/no_schem.json".into(), good_def.clone());
+        entries.insert("structures/no_schem.schematic".into(), b"garbage".to_vec());
+        let pack = mc_content::ContentPack::build(&mc_content::Meta { name: "Deep Mobs".into(), ..Default::default() }, "test", None, entries).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let world = tmp.path().join("w");
+        std::fs::create_dir_all(mc_content::world::packs_dir(&world)).unwrap();
+        mc_content::pack::write_file(&mc_content::world::packs_dir(&world).join("10-deep.mcsp"), &pack).unwrap();
+        let mut q = StructuresPage::default();
+        let text = q.load_from_world(&world, "deep_mobs").unwrap();
+        assert!(text.contains("2 structures could not be read"), "{text}");
+        assert_eq!(q.items.len(), 1);
+        assert!(!q.dirty());
+        let out = q.pack_entries().unwrap();
+        assert_eq!(out.get("structures/future.json"), Some(&future));
+        assert_eq!(out.get("structures/no_schem.schematic").map(Vec::as_slice), Some(&b"garbage"[..]));
+        assert_eq!(out.get("structures/no_schem.json"), Some(&good_def));
+        assert!(out.contains_key("structures/tall_house.schematic"));
+        assert!(q.draft_entries().contains_key("structures/future.json"));
+    }
+
+    fn tiny_bytes(page: &StructuresPage) -> Vec<u8> {
+        page.items[0].file.clone()
     }
 }

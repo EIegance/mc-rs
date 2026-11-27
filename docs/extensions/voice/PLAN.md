@@ -212,6 +212,14 @@ Extension lane (no oracle): unit tests + harnesses, `preland --quick` per slice;
 9. Recording: never, no code path.
 10. Server Manager: hint text + live transport per player + optional UPnP button.
 
+## User answers (2026-11-27, voice-sound-audit-1127 F6 / F7)
+- F7 Bluetooth: with push-to-talk the microphone (capture device and stream) is open only while the key is held, plus a 1.5 s hang time so quick repeated presses
+  do not reopen it; headsets stay in their high-quality profile between talks. A small delay on the first press is accepted. Open mic (voice activation) keeps the
+  microphone open as before. (Built as VOICE-MIC-PTT: `client/src/voice/mic_hold.rs`; the mic test keeps the microphone open in both modes.)
+- F6 Open mic keeps sending while a menu is open or the window is unfocused ("If you're on open mic then keep sending audio"). Push-to-talk cannot be used while
+  another app is focused ("if on push to talk then you can't ptt when on another app"): the keys come from this window only, a focus loss releases them
+  (`voice::release_keys`), and there is no global hotkey.
+
 ## Status
 - **V1 done (2026-11-03)**: crate `mc-voice` (codec, resampler, RNNoise, AGC, gate / PTT, capture chain, jitter buffer, speaker stream, distance model, one-pole low-pass,
   shared reverb, SPSC ring, network simulator, `voice_loopback` harness), streaming sources and the Voice category (`sound_voice`) in the client mixer, the PTT key `key.voice` (V),

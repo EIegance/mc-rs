@@ -1351,9 +1351,14 @@ impl Game {
         let mem = crate::debug_info::memory();
         v.extend([("ws_MB", (mem.used >> 20) as usize), ("private_MB", (mem.allocated >> 20) as usize), ("live_heap_MB", mc_core::memstat::live_bytes() >> 20)]);
         v.push(("pickups", self.pickups.len()));
+        // (LOD-FLY-LEAK: the snapshots at the live worker, the chunks waiting for their quiet time, the snapshots dropped at the cap)
+        if let Some(l) = self.lod.as_ref() {
+            v.extend([("lod_live_waiting", l.live_waiting()), ("lod_pending", l.waiting()), ("lod_dropped", l.dropped as usize)]);
+        }
         v.push(("particles", self.particles.counts().iter().sum()));
         if let Some(r) = self.remote.as_ref() {
             v.push(("net_entities", r.net.entities.map.len()));
+            v.extend(r.net.net_mem_counts());
             v.push(("net_log", r.net.log.len()));
             v.push(("net_online", r.net.online.len()));
         }

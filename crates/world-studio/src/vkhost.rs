@@ -94,6 +94,26 @@ impl Storage {
     }
 }
 
+// ------------------------------------------------------------------ frame errors
+
+/// What a failed frame leads to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameErrorAction {
+    /// Log it; the next frame may work.
+    Log,
+    /// The GPU is gone for good: keep the work as a draft, say so, and exit.
+    SaveAndExit,
+}
+
+/// S2: a lost device cannot draw again, so the Studio saves a draft and exits; every other error is only logged.
+pub fn frame_error_action(device_lost: bool) -> FrameErrorAction {
+    if device_lost {
+        FrameErrorAction::SaveAndExit
+    } else {
+        FrameErrorAction::Log
+    }
+}
+
 // ------------------------------------------------------------------ the app
 
 /// What the window runs.
@@ -102,6 +122,10 @@ pub trait StudioApp {
     fn ui(&mut self, ui: &mut egui::Ui);
     /// Called now and then and at the end: put what outlives the session into `storage`.
     fn save(&mut self, storage: &mut Storage);
+    /// S2: the GPU is lost and the window is about to close: write the work as a recovery draft; `true` when something was kept.
+    fn emergency_save(&mut self) -> bool {
+        false
+    }
     /// Input the hooks of the screenshot runs add.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, _raw_input: &mut egui::RawInput) {}
 }
@@ -280,6 +304,7 @@ impl Host {
         let mut actions = Vec::new();
         egui_winit::process_viewport_commands(&self.ctx, &mut r.viewport_info, commands.iter().cloned(), &r.window, &mut actions);
         let mut close = commands.contains(&ViewportCommand::Close);
+        let mut device_lost = false;
         if close_requested && !commands.contains(&ViewportCommand::CancelClose) {
             close = true;
         }
@@ -316,10 +341,25 @@ impl Host {
                 }
                 if let Err(e) = r.renderer.end_frame() {
                     eprintln!("present: {e}");
+                    device_lost |= frame_error_action(e.is_device_lost()) == FrameErrorAction::SaveAndExit;
                 }
             }
             Ok(false) => {}
-            Err(e) => eprintln!("frame: {e}"),
+            Err(e) => {
+                eprintln!("frame: {e}");
+                device_lost |= frame_error_action(e.is_device_lost()) == FrameErrorAction::SaveAndExit;
+            }
+        }
+        if device_lost {
+            let kept = r.app.emergency_save();
+            let text = if kept {
+                "The graphics card stopped answering, so World Studio has to close. Your unsaved work was kept as a recovery draft: start World Studio again and press Restore."
+            } else {
+                "The graphics card stopped answering, so World Studio has to close. There was no unsaved work to keep."
+            };
+            rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("World Studio").set_description(text).show();
+            self.finish(el);
+            return;
         }
         if let Some(e) = r.gpu.take_error() {
             eprintln!("studio renderer: {e}");
@@ -433,6 +473,13 @@ impl ApplicationHandler<UserEvent> for Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S2: a lost GPU saves and exits; other frame errors are logged.
+    #[test]
+    fn a_lost_device_saves_and_exits() {
+        assert_eq!(frame_error_action(true), FrameErrorAction::SaveAndExit);
+        assert_eq!(frame_error_action(false), FrameErrorAction::Log);
+    }
 
     #[test]
     fn the_session_file_round_trips_every_value() {

@@ -439,7 +439,7 @@ impl ContentPack {
             if stamp_count > mc_worldgen_config::stamps::MAX_PACK_STAMPS {
                 return Err(PackError::TooBig(format!("{stamp_count} stamps (a pack holds at most {})", mc_worldgen_config::stamps::MAX_PACK_STAMPS)));
             }
-            entries.insert(WORLDGEN_CONFIG.into(), cfg.pretty_json().into_bytes());
+            entries.insert(WORLDGEN_CONFIG.into(), cfg.version_file_json().into_bytes());
             entries.insert(WORLDGEN_BIOMES.into(), biome_json(cfg).into_bytes());
             wg_meta = Some(json!({"config_format": cfg.format(), "config_hash": cfg.content_hash_full()}));
         }
@@ -515,6 +515,11 @@ impl ContentPack {
         self.entries.keys().any(|n| classify(n).0.client_facing())
     }
 
+    /// The pack carries a world gen part that this build could not read (so [`worldgen`](Self::worldgen) is `None` and the raw entries stay).
+    pub fn worldgen_unreadable(&self) -> bool {
+        self.worldgen.is_none() && self.manifest.worldgen.is_some()
+    }
+
     /// The preview picture, if any.
     pub fn preview(&self) -> Option<&[u8]> {
         self.entries.get(PREVIEW).map(Vec::as_slice)
@@ -529,7 +534,12 @@ impl ContentPack {
             meta.id = self.manifest.id.clone();
         }
         let cfg = self.worldgen.as_ref().map(|w| &w.config);
-        ContentPack::build(&meta, created_by, cfg, extra)
+        let built = ContentPack::build(&meta, created_by, cfg, extra)?;
+        if self.worldgen_unreadable() {
+            // the world gen part is kept as it is (its raw entries and manifest line), over the rebuilt rest
+            return merge_over(self, &built, &[]);
+        }
+        Ok(built)
     }
 }
 
@@ -550,7 +560,9 @@ pub fn merge_over(old: &ContentPack, new: &ContentPack, replace: &[Section]) -> 
             entries.insert(k.clone(), v.clone());
         }
     }
-    let wg_from = if new.worldgen.is_some() || old.worldgen.is_none() { new } else { old };
+    // (an old part this build could not read, `worldgen_unreadable`, stays as raw entries too)
+    let has_wg = |p: &ContentPack| p.worldgen.is_some() || p.worldgen_unreadable();
+    let wg_from = if has_wg(new) || !has_wg(old) { new } else { old };
     for (k, v) in &wg_from.entries {
         if wg_entry(k) {
             entries.insert(k.clone(), v.clone());
@@ -690,9 +702,18 @@ pub fn read(bytes: &[u8]) -> Result<ContentPack, PackError> {
     let worldgen = match (entries.get(WORLDGEN_CONFIG), entries.get(WORLDGEN_BIOMES), &manifest.worldgen) {
         (None, None, None) => None,
         (Some(config), Some(biomes), Some(meta)) => {
-            let (config, biomes, migrated, more) = wg::load_parts(config, biomes, meta.config_format, &meta.config_hash, FIRST_FORMAT, MIGRATIONS)?;
-            warnings.extend(more);
-            Some(WorldgenPart { config, biomes, migrated })
+            // STUDIO-P13 (M1): a world gen part this build cannot read (a key a newer build added, a newer format) costs only the world gen:
+            // the rest of the pack is used, and the raw `worldgen/` entries stay in `entries` so a re-export keeps them
+            match wg::load_parts(config, biomes, meta.config_format, &meta.config_hash, FIRST_FORMAT, MIGRATIONS) {
+                Ok((config, biomes, migrated, more)) => {
+                    warnings.extend(more);
+                    Some(WorldgenPart { config, biomes, migrated })
+                }
+                Err(e) => {
+                    warnings.push(format!("the world gen part of this pack is not used: this version of the game cannot read it ({e}); the rest of the pack works"));
+                    None
+                }
+            }
         }
         (config, biomes, meta) => {
             return Err(PackError::Worldgen(format!(

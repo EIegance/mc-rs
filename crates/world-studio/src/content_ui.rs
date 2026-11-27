@@ -541,6 +541,24 @@ pub fn apply_pack_to_world(folder: &Path, bytes: &[u8], merge: Option<&[mc_conte
         None => mc_content::world::add_pack(folder, bytes)?,
     };
     let mut text = format!("{} {} ({}).", if report.replaced { "Updated" } else { "Added" }, report.name, report.summary.describe());
+    // STUDIO-P13: when taking over the world gen fails, the pack goes back out (nothing half done stays installed)
+    match take_over_worldgen(folder, &report, &mut text) {
+        Ok(()) => {}
+        Err(e) => {
+            return Err(match mc_content::world::undo_add(folder, &report) {
+                Ok(()) => format!("Nothing was changed: {e}"),
+                Err(u) => format!("{e} (the pack could not be taken out again: {u}; the backup is in the content folder)"),
+            })
+        }
+    }
+    if let Some(b) = &report.backup {
+        text.push_str(&format!(" Backup: {}", b.display()));
+    }
+    Ok(text)
+}
+
+/// The world gen half of [`apply_pack_to_world`], after the pack is in the folder.
+fn take_over_worldgen(folder: &Path, _report: &mc_content::world::AddReport, text: &mut String) -> Result<(), String> {
     let mut c = mc_content::world::open(folder)?.ok_or("the content folder vanished")?;
     if let Some(src) = c.worldgen_pending() {
         let (sha, pack) = (src.worldgen_key().unwrap_or_else(|| src.sha256.clone()), src.pack.clone());
@@ -558,10 +576,7 @@ pub fn apply_pack_to_world(folder: &Path, bytes: &[u8], merge: Option<&[mc_conte
         }
     }
     c.save()?;
-    if let Some(b) = &report.backup {
-        text.push_str(&format!(" Backup: {}", b.display()));
-    }
-    Ok(text)
+    Ok(())
 }
 
 /// The pack of an opened world with this id, or why there is none (the pages' "load from this world" take one pack's entries only: the entries of
