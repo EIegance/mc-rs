@@ -24,7 +24,7 @@ use mc_lod::mesh::{SectionMesh, Surface, LIGHT_CELLS, OCC_WORDS};
 use mc_lod::SectionKey;
 
 /// Bump with every change of the mesher (`mc_lod::mesh`), of the quad layout or of what `lod_render::mesh_job` puts into a mesh: older records are then ignored.
-pub const MESHER_VERSION: u8 = 1;
+pub const MESHER_VERSION: u8 = 2; // 2: F3 column meshes for levels >= 3 (an MC_LOD_COLUMNS=0 A/B needs a fresh cache folder)
 
 /// zstd level of the payloads (written by the mesh workers: the fast level; quads, the light plane and the occupancy shrink to a third or less).
 const ZSTD_LEVEL: i32 = 1;

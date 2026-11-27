@@ -173,7 +173,7 @@ impl ColumnPlane {
 }
 
 /// A segment with its kind, while a column is being built.
-type Work = (Segment, Kind);
+pub(crate) type Work = (Segment, Kind);
 
 /// The canonical column from any list of segments (the four child columns of a mip, a surface sampler's runs): see the module doc for the rules. `level` gives the
 /// column width (`1 << level` blocks). Segments with `top <= bottom` and of kinds the table does not know are dropped. The result is highest first.
@@ -243,41 +243,45 @@ fn flush_run(cur: &mut Option<Run>, runs: &mut Vec<Work>) {
 /// The plane of a section made from its own voxels and fill plane (what a section without a stored plane stands for): per column runs of one kind, with the heights
 /// of [`voxel_top`]. Meant for levels >= 1 (the mips read the level-2 children this way).
 pub fn derive(s: &Section, table: &ClassTable) -> ColumnPlane {
-    let level = s.key.level();
-    let h = 1u32 << level;
-    let width = h;
     let mut plane = ColumnPlane::empty();
     let mut runs: Vec<Work> = Vec::with_capacity(8);
     for z in 0..32usize {
         for x in 0..32usize {
-            runs.clear();
-            // (kind, top, bottom, state, sky) of the run being built
-            let mut cur: Option<Run> = None;
-            for vy in (0..32usize).rev() {
-                let i = voxel::index(x, vy, z);
-                let v = s.get_index(i);
-                let kind = kind_of(voxel::state(v), table);
-                match kind {
-                    Some(k) if cur.is_some_and(|c| c.0 == k) => {
-                        if let Some(c) = cur.as_mut() {
-                            c.2 = vy as u32 * h;
-                        }
-                    }
-                    Some(k) => {
-                        flush_run(&mut cur, &mut runs);
-                        let sky = if vy < 31 { voxel::sky_light(s.get_index(voxel::index(x, vy + 1, z))) } else { 15 };
-                        let bottom = vy as u32 * h;
-                        cur = Some((k, bottom + voxel_top(v, s.fill_at(i, table), level, k), bottom, voxel::state(v), sky));
-                    }
-                    None => flush_run(&mut cur, &mut runs),
-                }
-            }
-            flush_run(&mut cur, &mut runs);
-            let col = normalize_work(std::mem::take(&mut runs), width);
+            let col = derive_column(s, table, x, z, &mut runs);
             plane.set_column(x, z, &col);
         }
     }
     plane
+}
+
+/// One column of [`derive`] (`runs`: scratch space, reused between calls): what the column mesher reads of a neighbour section's border without deriving the whole plane.
+pub(crate) fn derive_column(s: &Section, table: &ClassTable, x: usize, z: usize, runs: &mut Vec<Work>) -> Vec<Segment> {
+    let level = s.key.level();
+    let h = 1u32 << level;
+    runs.clear();
+    // (kind, top, bottom, state, sky) of the run being built
+    let mut cur: Option<Run> = None;
+    for vy in (0..32usize).rev() {
+        let i = voxel::index(x, vy, z);
+        let v = s.get_index(i);
+        let kind = kind_of(voxel::state(v), table);
+        match kind {
+            Some(k) if cur.is_some_and(|c| c.0 == k) => {
+                if let Some(c) = cur.as_mut() {
+                    c.2 = vy as u32 * h;
+                }
+            }
+            Some(k) => {
+                flush_run(&mut cur, runs);
+                let sky = if vy < 31 { voxel::sky_light(s.get_index(voxel::index(x, vy + 1, z))) } else { 15 };
+                let bottom = vy as u32 * h;
+                cur = Some((k, bottom + voxel_top(v, s.fill_at(i, table), level, k), bottom, voxel::state(v), sky));
+            }
+            None => flush_run(&mut cur, runs),
+        }
+    }
+    flush_run(&mut cur, runs);
+    normalize_work(std::mem::take(runs), h)
 }
 
 /// The plane of `s`: the stored one, else the one derived from its voxels.

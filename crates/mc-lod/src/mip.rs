@@ -445,6 +445,34 @@ fn pyramid_reach(old: Option<&Section>, new: &Section, table: &ClassTable) -> u8
         let widen = |s: &Section| -> Vec<Voxel> { s.fill_dense(table).into_iter().map(Voxel::from).collect() };
         faces |= neighbor_reach(&widen(old), &widen(new));
     }
+    // (LOD F3: the column mesher of a far level reads the border columns of its neighbours: a plane that moved at a border reaches that neighbour)
+    if faces != ALL_FACES && new.key.level() >= crate::colplane::COLUMN_MIN_LEVEL {
+        faces |= plane_reach(old, new, table);
+    }
+    faces
+}
+
+/// The neighbours (bit per face) whose column mesh can differ because the column plane of a far section went from `old` to `new`: the neighbour across a side whose border
+/// row of columns changed, and the section below when a changed column reaches the section's bottom (it meshes its tops against the column above).
+pub(crate) fn plane_reach(old: &Section, new: &Section, table: &ClassTable) -> u8 {
+    use crate::colplane::plane_of;
+    use crate::mesh::{FACE_DOWN, FACE_EAST, FACE_NORTH, FACE_SOUTH, FACE_WEST};
+    let (a, b) = (plane_of(old, table), plane_of(new, table));
+    if a == b {
+        return 0;
+    }
+    let mut faces = 0u8;
+    for i in 0..32 {
+        for (x, z, face) in [(i, 0, FACE_NORTH), (i, 31, FACE_SOUTH), (0, i, FACE_WEST), (31, i, FACE_EAST)] {
+            if a.column(x, z) != b.column(x, z) {
+                faces |= 1 << face;
+            }
+        }
+    }
+    let low = |p: &crate::colplane::ColumnPlane, x: usize, z: usize| p.column(x, z).last().is_some_and(|s| s.bottom == 0);
+    if (0..32).any(|i| (0..32).any(|j| (a.column(i, j) != b.column(i, j)) && (low(&a, i, j) || low(&b, i, j)))) {
+        faces |= 1 << FACE_DOWN;
+    }
     faces
 }
 
