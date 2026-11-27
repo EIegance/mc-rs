@@ -245,7 +245,7 @@ impl HostLink {
     /// The agent unpairs this PC. `Err` = offline or refused (the caller then only forgets the host locally).
     pub fn unpair_self(&self) -> Result<(), String> {
         let conn = self.conn().ok_or("not connected")?;
-        conn.request("pair.remove", json!({"name": "self"})).wait(self.timing.request_timeout).map(|_| ()).map_err(|e| e.to_string())
+        conn.request("pair.remove", json!({"name": "self"})).wait(self.timing.request_timeout.min(Duration::from_secs(5))).map(|_| ()).map_err(|e| e.to_string())
     }
 
     // ---- the link thread ----
