@@ -70,6 +70,10 @@ pub fn class_table() -> &'static ClassTable {
             if block::by_id(id as i32).is_some_and(|b| matches!(b.material, Material::Leaves)) {
                 t.set_leaves(id, true);
             }
+            // (PT22-WATER: ice keeps its surface in the mips like water does)
+            if block::by_id(id as i32).is_some_and(|b| matches!(b.material, Material::Ice)) {
+                t.set_ice(id, true);
+            }
             // (LOD-SHAPES: the slabs and stairs keep their tops lower than a cube at level 0)
             let shape = shape_of(id);
             if shape != Shape::None && t.class(mc_lod::voxel::pack(id << 4, 0, 0)) == Class::Opaque {

@@ -338,7 +338,7 @@ mod tests {
     use super::*;
     use crate::mip::{downsample, downsample_over};
     use crate::section::Source;
-    use crate::testutil::{table, v, GRASS, LEAVES, STONE, WATER};
+    use crate::testutil::{table, v, GRASS, ICE, LEAVES, STONE, WATER};
     use crate::voxel::{pack, Voxel};
     use crate::SECTION_VOLUME;
 
@@ -394,6 +394,21 @@ mod tests {
         assert!(derive(&make(SectionKey::new(0, 3, 0, 0, 0), Source::Real, |_, _, _| (AIR, 0)), &t).is_empty());
         let full = make(SectionKey::new(0, 4, 0, 0, 0), Source::Real, |_, _, _| (v(STONE), 255));
         assert_eq!(derive(&full, &t).column(0, 0), &[Segment { top: 512, bottom: 0, state: STONE << 4, sky: 15 }]);
+    }
+
+    #[test]
+    fn a_frozen_lake_keeps_its_ice_top_over_the_floor() {
+        // PT22-WATER: the ice surface is a segment of its own over the water and the floor, at its exact top
+        let t = table();
+        let s = make(SectionKey::new(0, 3, 0, 0, 0), Source::Real, |_, y, _| match y {
+            0..=2 => (v(STONE), 255),
+            3 => (v(WATER), 255),
+            4 => (v(ICE), 255),
+            _ => (AIR, 0),
+        });
+        let col = derive(&s, &t).column(3, 3).to_vec();
+        assert_eq!(col.first().map(|c| (c.top, c.state >> 4)), Some((40, ICE)), "{col:?}");
+        assert_eq!(col.last().map(|c| c.state >> 4), Some(STONE));
     }
 
     #[test]

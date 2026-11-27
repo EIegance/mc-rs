@@ -80,7 +80,7 @@ struct Pc {
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
-// per tile: x = layer of the tile array, y = the sprite's edge in texels (0: only the mean colour), z = mean colour (RGBA8), w = flags (bit 0 cut-out, bit 1 animated)
+// per tile: x = layer of the tile array, y = the sprite's edge in texels (0: only the mean colour), z = mean colour (RGBA8), w = flags (bit 0 cut-out, bit 1 animated, bit 3 world-tiled water / ice, bits 8.. the still copy's layer + 1)
 @group(0) @binding(1) var<storage, read> tiles: array<vec4<u32>>;
 // per (state * 6 + face): tile index | tint kind << 16
 @group(0) @binding(2) var<storage, read> faces: array<u32>;
@@ -1022,9 +1022,16 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     var open_cov = 1.0;
     var leaf_a = 1.0;
     if (edge_texels > 0.5) {
-        let layer = i32(tile.x);
+        // PT22-WATER (user 2026-11-26, "16x16 water tiled at every distance but still far away"): the tiles of water and ice (flag bit 3) repeat once per BLOCK at every level (UV in
+        // blocks, the gradients in blocks: the mips average the tile by themselves far away, so a coarse stand-in beside level 0 shows the same tile), never stretched over a voxel
+        // and never the flat mean; from level 3 on (FLAT_SCALE) the water's still copy (the tile index + 1 in the flag bits 8..) stands in for the animated layer.
+        let world_tile = (tile.w & 8u) != 0u;
+        var layer = i32(tile.x);
+        if (world_tile && in.qd.z >= FLAT_SCALE && (tile.w >> 8u) != 0u) {
+            layer = i32(tile.w >> 8u) - 1;
+        }
         // far-look slice: from level 1 on the tile is stretched once over each voxel face (UV in voxels), its gradients scale with it (the mip matches the screen size)
-        let far = in.qd.z > FAR_SCALE;
+        let far = in.qd.z > FAR_SCALE && !world_tile;
         let vs = select(1.0, 1.0 / in.qd.z, far);
         var uvw = in.uvb * vs;
         var gx = dx * vs;
@@ -1062,7 +1069,7 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
         }
         // (user 2026-11-25, LOD like Distant Horizons / Voxy: a big voxel never shows the block's texture stretched over its face: the tile's mean colour, the per-face variation
         // of `far_variation` on top; the same colour the far mips of the tile give, so the voxel does not change when it shrinks)
-        if (in.qd.z >= FLAT_SCALE) {
+        if (in.qd.z >= FLAT_SCALE && !world_tile) {
             col = avg;
             if (has_ov) {
                 // (a grass side's overlay: its smallest mip, the mean of the tile)
