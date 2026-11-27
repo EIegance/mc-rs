@@ -39,7 +39,7 @@ fn thread_switches(dir: &str) -> Vec<(String, String, u64)> {
 /// The threads that woke most between two [`thread_switches`] samples, as "name x switches" for the report.
 fn busiest(before: &[(String, String, u64)], after: &[(String, String, u64)]) -> String {
     let mut d: Vec<(u64, String)> = after.iter().map(|(id, name, n)| (n.saturating_sub(before.iter().find(|b| &b.0 == id).map_or(0, |b| b.2)), name.clone())).collect();
-    d.sort_by(|a, b| b.0.cmp(&a.0));
+    d.sort_by_key(|x| std::cmp::Reverse(x.0));
     d.iter().take(6).map(|(n, name)| format!("{name} x{n}")).collect::<Vec<_>>().join(", ")
 }
 
