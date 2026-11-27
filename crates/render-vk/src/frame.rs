@@ -1944,7 +1944,7 @@ mod tests {
         l.tried(t0);
         assert!(!l.due(t0 + Duration::from_millis(100)));
         assert!(l.due(t0 + SURFACE_RETRY));
-        // the wait doubles: 250, 250, 500, 1000, 2000 ms, then stays at 2 s
+        // the wait doubles: 250, 500, 1000, 2000 ms, then stays at 2 s
         let mut now = t0;
         let mut waits = Vec::new();
         for _ in 0..8 {
@@ -1954,7 +1954,7 @@ mod tests {
             assert!(l.due(now) && !l.due(now - Duration::from_millis(1)));
             l.tried(now);
         }
-        assert_eq!(waits, [250, 250, 500, 1000, 2000, 2000, 2000, 2000]);
+        assert_eq!(waits, [250, 500, 1000, 2000, 2000, 2000, 2000, 2000]);
         // a second loss before the surface came back keeps the first time; days later it is still retried
         l.lose(now + Duration::from_secs(20));
         let days = now + Duration::from_secs(3 * 24 * 3600);
