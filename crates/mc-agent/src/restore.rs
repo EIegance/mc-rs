@@ -18,10 +18,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Limits of a restorable zip (the files of a backup come from `backup.now`, but the backups folder is also writable through `fs.write`, so a zip is
-/// never trusted): bytes of one entry, of all entries, entries, and the largest ratio of an entry over 16 MiB (a zip bomb).
+/// never trusted): bytes of one entry, of all entries, entries, and the largest ratio of an entry over 16 MiB (a zip bomb; deflate cannot pass about 1000, a real world file is far below 250).
 pub static MAX_ENTRY_BYTES: AtomicU64 = AtomicU64::new(4 << 30);
 pub static MAX_TOTAL_BYTES: AtomicU64 = AtomicU64::new(64 << 30);
-pub static MAX_RATIO: AtomicU64 = AtomicU64::new(2000);
+pub static MAX_RATIO: AtomicU64 = AtomicU64::new(250);
 const MAX_ENTRIES: usize = 1_000_000;
 const RATIO_FROM: u64 = 16 << 20;
 
