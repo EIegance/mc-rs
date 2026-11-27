@@ -35,9 +35,18 @@ fn window(title: &str, size: [f32; 2], make: impl FnOnce(&egui::Context) -> Box<
     eframe::run_native("mc-installer", options, Box::new(move |cc| Ok(make(&cc.egui_ctx))))
 }
 
-fn main() -> eframe::Result {
+fn main() {
     // (an elevated setup runs from Downloads: no DLL from there or from the current folder at run time; update audit 2026-11-11)
     mc_update::sysutil::harden_dll_search();
+    if let Err(e) = run() {
+        // (a windows-subsystem exe has no stderr: without a graphics driver the user would see nothing; audit 2026-11-27 #3)
+        let text = mc_update::sysutil::start_failure_text(mc_update::sysutil::GpuKind::OpenGl, &e.to_string());
+        mc_update::sysutil::show_error_box(&format!("{NAME} Setup"), &text);
+        std::process::exit(1);
+    }
+}
+
+fn run() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let os: SharedOs = Arc::new(os::WinOs);
     match cli::parse(&args) {

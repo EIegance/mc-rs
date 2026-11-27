@@ -53,7 +53,16 @@ const OK: Color32 = Color32::from_rgb(110, 200, 110);
 const WARN: Color32 = Color32::from_rgb(230, 180, 60);
 const ERR: Color32 = Color32::LIGHT_RED;
 
-fn main() -> eframe::Result {
+fn main() {
+    if let Err(e) = run() {
+        // (a windows-subsystem exe has no stderr: without a graphics driver the user would see nothing; audit 2026-11-27 #3)
+        let text = mc_update::sysutil::start_failure_text(mc_update::sysutil::GpuKind::OpenGl, &e.to_string());
+        mc_update::sysutil::show_error_box("Minecraft 1.6.4 Remake - Server Manager", &text);
+        std::process::exit(1);
+    }
+}
+
+fn run() -> eframe::Result {
     let viewport = egui::ViewportBuilder::default()
         .with_title("Minecraft 1.6.4 Remake - Server Manager")
         .with_inner_size([1040.0, 680.0])
