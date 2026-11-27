@@ -127,11 +127,47 @@ pub fn touch(world: &Path) {
     }
 }
 
+/// SAVE-FIX F5: how often [`heartbeat`] refreshes the lock; well inside [`crate::worldgen_upgrade::FRESH_LOCK`] (60 s).
+pub const HEARTBEAT_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
+
+static BEATS: Mutex<Vec<(PathBuf, std::time::Instant)>> = Mutex::new(Vec::new());
+
+/// SAVE-FIX F5: keeps `session.lock` fresh while a world is open, whether it ticks, is paused (the integrated server's pause, Pause When
+/// Empty) or has saving switched off: [`touch`] at most every [`HEARTBEAT_EVERY`]. Without it the lock was refreshed only by saves, so the
+/// tools (`world_in_use`: Studio's pack apply, the worldgen upgrade) took a world open for over a minute without a save for a free one. A world
+/// whose lock another process took is left alone. Cheap to call every tick. Returns whether it touched.
+pub fn heartbeat(world: &Path) -> bool {
+    heartbeat_at(world, std::time::Instant::now())
+}
+
+/// [`heartbeat`] with the clock given (tests).
+pub fn heartbeat_at(world: &Path, now: std::time::Instant) -> bool {
+    // (only a world this process opened and still owns)
+    if !owned().iter().any(|(d, _)| d == world) || check(world).is_err() {
+        return false;
+    }
+    {
+        let mut beats = BEATS.lock().unwrap_or_else(|e| e.into_inner());
+        match beats.iter_mut().find(|(d, _)| d == world) {
+            Some((_, last)) => {
+                if now.saturating_duration_since(*last) < HEARTBEAT_EVERY {
+                    return false;
+                }
+                *last = now;
+            }
+            None => beats.push((world.to_path_buf(), now)),
+        }
+    }
+    touch(world);
+    true
+}
+
 /// The world was closed cleanly: backdate the file so the next tool need not wait out the fresh-lock age, and give the world up. The
 /// file of a newer owner is left alone.
 pub fn release(world: &Path) {
     let lost = check(world).is_err();
     owned().retain(|(d, _)| d != world);
+    BEATS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(d, _)| d != world);
     if lost {
         return;
     }
@@ -149,6 +185,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("region")).unwrap();
         d
+    }
+
+    /// SAVE-FIX F5: a world open for 70 s (paused, no save) stays "in use" for the tools because the heartbeat refreshes the lock every 20 s.
+    #[test]
+    fn the_heartbeat_keeps_an_open_world_in_use_through_a_long_pause() {
+        let w = temp("beat");
+        let lock = w.join("session.lock");
+        let age = |secs: u64| {
+            let f = std::fs::OpenOptions::new().write(true).open(&lock).unwrap();
+            f.set_modified(SystemTime::now() - std::time::Duration::from_secs(secs)).unwrap();
+        };
+        // a world this process never opened is not touched
+        assert!(!heartbeat(&w));
+        acquire(&w);
+        let t0 = std::time::Instant::now();
+        // (first call after the open: the open itself just wrote the lock, the first beat is due at +20 s)
+        let secs = std::time::Duration::from_secs;
+        age(70);
+        assert!(crate::worldgen_upgrade::world_in_use(&w, SystemTime::now()).is_none(), "an unrefreshed lock goes stale after 60 s");
+        assert!(heartbeat_at(&w, t0), "the first call beats");
+        assert!(crate::worldgen_upgrade::world_in_use(&w, SystemTime::now()).is_some());
+        age(70);
+        assert!(!heartbeat_at(&w, t0 + secs(10)), "not again within 20 s");
+        assert!(crate::worldgen_upgrade::world_in_use(&w, SystemTime::now()).is_none());
+        assert!(heartbeat_at(&w, t0 + secs(21)));
+        assert!(crate::worldgen_upgrade::world_in_use(&w, SystemTime::now()).is_some());
+        // another process took the world: no beat from the old owner
+        age(70);
+        let mine = read_token(&w).unwrap();
+        std::fs::write(&lock, (mine + 5).to_be_bytes()).unwrap();
+        age(70);
+        assert!(!heartbeat_at(&w, t0 + secs(60)));
+        assert!(crate::worldgen_upgrade::world_in_use(&w, SystemTime::now()).is_none(), "its lock was not refreshed by us");
+        release(&w);
     }
 
     #[test]

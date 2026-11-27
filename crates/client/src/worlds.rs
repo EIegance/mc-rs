@@ -432,6 +432,8 @@ pub struct SelectWorldScreen {
     deleting: bool,
     /// WORLD-STAMP: the confirm screen on top asks whether to open a world a newer build saved.
     asking_newer: bool,
+    /// SAVE-FIX F4: the confirm screen on top asks whether to open a world another program seems to have open.
+    asking_in_use: bool,
 }
 
 /// WORLD-STAMP: the question before opening a world that a newer build saved (the extension `world-newer-warning`): the title names that build, the
@@ -439,6 +441,21 @@ pub struct SelectWorldScreen {
 pub fn newer_world_screen(version: &str, index: i32) -> ConfirmScreen {
     let (head, tail) = newer_world_text(version);
     ConfirmScreen::new(head, tail, "Open".into(), "Back".into(), index)
+}
+
+/// SAVE-FIX F4: the question before opening a world that another program seems to have open (a second game, a server, Studio): the one that opens
+/// last is the only one that saves, the other one stops saving without telling its player until it is closed. Open starts the world, Back returns.
+pub fn in_use_world_screen(reason: &str, index: i32) -> ConfirmScreen {
+    let (head, tail) = in_use_world_text(reason);
+    ConfirmScreen::new(head, tail, "Open anyway".into(), "Back".into(), index)
+}
+
+/// The two lines of [`in_use_world_screen`].
+pub fn in_use_world_text(reason: &str) -> (String, String) {
+    (
+        "This world seems to be open in another program.".into(),
+        format!("({reason}.) If you open it here, the other one stops saving its changes. Close it there first."),
+    )
 }
 
 /// The two lines of [`newer_world_screen`].
@@ -466,6 +483,7 @@ impl SelectWorldScreen {
             list: ListWidget::new(0, 0, 0, 0, 36),
             deleting: false,
             asking_newer: false,
+            asking_in_use: false,
         }
     }
 
@@ -483,8 +501,19 @@ impl SelectWorldScreen {
         Action::StartWorld(WorldStart::Load { folder: s.folder.clone(), name: s.name.clone() })
     }
 
-    /// Opens the world, or asks first when a newer build saved it (WORLD-STAMP; the setting off never asks).
+    /// Opens the world, or asks first when another program seems to have it open (SAVE-FIX F4: data safety, no setting) or a newer build saved it
+    /// (WORLD-STAMP; the setting off never asks).
     fn select(&mut self, ctx: &Ctx, i: usize) -> Action {
+        let dir = saves_dir(ctx).join(&self.saves[i].folder);
+        if let Some(reason) = mc_core::worldgen_upgrade::world_in_use(&dir, std::time::SystemTime::now()) {
+            self.asking_in_use = true;
+            return Action::Open(Box::new(in_use_world_screen(&reason, i as i32)));
+        }
+        self.select_checked(ctx, i)
+    }
+
+    /// [`SelectWorldScreen::select`] after the in-use question.
+    fn select_checked(&mut self, ctx: &Ctx, i: usize) -> Action {
         let dir = saves_dir(ctx).join(&self.saves[i].folder);
         match newer_world_version(&dir, crate::ext_options::current().world_newer_warning) {
             Some(version) => {
@@ -602,6 +631,10 @@ impl Screen for SelectWorldScreen {
     }
 
     fn confirm_result(&mut self, ctx: &mut Ctx, result: bool, id: i32) -> Action {
+        if self.asking_in_use {
+            self.asking_in_use = false;
+            return if result && id >= 0 && (id as usize) < self.saves.len() { self.select_checked(ctx, id as usize) } else { Action::None };
+        }
         if self.asking_newer {
             self.asking_newer = false;
             return if result && id >= 0 && (id as usize) < self.saves.len() { self.start(id as usize) } else { Action::None };
@@ -1175,6 +1208,23 @@ mod tests {
         for d in [newer, same, old] {
             let _ = std::fs::remove_dir_all(d);
         }
+    }
+
+    /// SAVE-FIX F4: a world whose lock is fresh (another program has it open) is asked about; a released or absent lock is not.
+    #[test]
+    fn a_world_open_in_another_program_is_asked_about() {
+        let dir = std::env::temp_dir().join(format!("mcr-inuse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = std::time::SystemTime::now();
+        assert!(mc_core::worldgen_upgrade::world_in_use(&dir, now).is_none(), "no lock: opens silently");
+        mc_core::worldgen_upgrade::touch_session_lock(&dir);
+        let reason = mc_core::worldgen_upgrade::world_in_use(&dir, now).expect("a fresh lock is in use");
+        let (head, tail) = in_use_world_text(&reason);
+        assert!(head.contains("open in another program") && tail.contains("stops saving"), "{head} / {tail}");
+        mc_core::worldgen_upgrade::release_session_lock(&dir);
+        assert!(mc_core::worldgen_upgrade::world_in_use(&dir, now).is_none(), "released at a clean close: opens silently");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

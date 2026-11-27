@@ -6,6 +6,7 @@
 //! `World.tickEntities`, the chunk map's inside `ServerWorld.tick`); [`Server`] is the handle.
 
 pub mod chunk_map;
+pub mod save_notice;
 pub mod save_writer;
 pub mod crash;
 pub mod crash_watch;

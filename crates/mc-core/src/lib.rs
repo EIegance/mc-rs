@@ -29,6 +29,7 @@ pub mod gen_draw;
 pub mod worldgen_ext;
 pub mod worldgen_upgrade;
 pub mod atomic_io;
+pub mod save_health;
 pub mod session_lock;
 pub mod blend;
 pub mod far_read;

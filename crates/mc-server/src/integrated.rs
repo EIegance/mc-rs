@@ -846,6 +846,8 @@ impl IntegratedServer {
             self.pause_saves += 1;
         }
         if self.paused {
+            // (SAVE-FIX F5: a paused game still owns its world: the lock stays fresh for the tools)
+            self.host.heartbeat();
             return;
         }
         let Self { host, link, .. } = self;
@@ -901,11 +903,22 @@ impl IntegratedServer {
     /// reads as closed.
     pub fn shutdown(&mut self) {
         crate::slog!("Stopping server");
+        let started = std::time::SystemTime::now();
         self.host.server.close_connections("Server closed");
         let Self { host, link, .. } = self;
         link.flush(&mut host.server);
         crate::slog!("Saving worlds");
         host.shutdown();
+        // (SAVE-FIX F4: a final save that started failing - a disk that was full for a moment, a file a scanner held - is tried again twice before the
+        // world is given up; what still fails is shown to the player by the client, see `save_warning`)
+        for attempt in 1..=2 {
+            if !mc_core::save_health::all().iter().any(|h| h.since >= started) {
+                break;
+            }
+            crate::slog!("The world could not be saved: trying again ({attempt}/2)");
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            host.shutdown();
+        }
         // (`shutdown`: the connection listener closes, then the pinger is interrupted)
         if let Some(lan) = host.server.net().lan.clone() {
             lan.borrow_mut().close();
