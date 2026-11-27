@@ -36,10 +36,13 @@ const ACQUIRE_TIMEOUT_NS: u64 = 500_000_000;
 pub(crate) const FENCE_TIMEOUT_NS: u64 = 10_000_000_000;
 /// How long a skipped frame waits for the other slots' fences while it frees what is retired (a busy GPU gives up the attempt).
 const IDLE_WAIT_NS: u64 = 200_000_000;
-/// A lost window surface is made again at most this often, and given up on after [`SURFACE_GIVE_UP`] (a display that is switched off or
-/// a remote session that is away comes back by itself; a destroyed window does not).
+/// A lost window surface (or a failing swapchain rebuild) is tried again after [`SURFACE_RETRY`], the wait doubling up to
+/// [`SURFACE_RETRY_MAX`], and never given up while frames are asked for (a display that is switched off, an RDP session that is away or a
+/// KVM on another input comes back by itself; a destroyed window ends the event loop, so it cannot get here).
 const SURFACE_RETRY: std::time::Duration = std::time::Duration::from_millis(250);
-const SURFACE_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(30);
+const SURFACE_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(2);
+/// One log line per this long while a loss lasts.
+const SURFACE_LOG_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The window system handles the surface is made from, kept to make it again after `ERROR_SURFACE_LOST_KHR`.
 #[derive(Clone, Copy)]
@@ -49,11 +52,13 @@ struct WindowHandles(RawDisplayHandle, RawWindowHandle);
 unsafe impl Send for WindowHandles {}
 unsafe impl Sync for WindowHandles {}
 
-/// When a lost surface is made again and when that is given up (pure: the renderer asks it with the time).
+/// When a lost surface is made again (pure: the renderer asks it with the time): backoff 250 ms doubling to 2 s, never given up.
 #[derive(Default, Debug)]
 struct SurfaceLoss {
     since: Option<std::time::Instant>,
     last_try: Option<std::time::Instant>,
+    last_log: Option<std::time::Instant>,
+    tries: u32,
 }
 
 impl SurfaceLoss {
@@ -62,26 +67,94 @@ impl SurfaceLoss {
         self.last_try = None;
     }
 
+    /// The wait after the last try: [`SURFACE_RETRY`] doubled per earlier failed try, at most [`SURFACE_RETRY_MAX`].
+    fn backoff(&self) -> std::time::Duration {
+        let doublings = self.tries.saturating_sub(1).min(6);
+        (SURFACE_RETRY * (1u32 << doublings)).min(SURFACE_RETRY_MAX)
+    }
+
     fn due(&self, now: std::time::Instant) -> bool {
-        self.last_try.is_none_or(|t| now.saturating_duration_since(t) >= SURFACE_RETRY)
+        self.last_try.is_none_or(|t| now.saturating_duration_since(t) >= self.backoff())
     }
 
     fn tried(&mut self, now: std::time::Instant) {
         self.last_try = Some(now);
+        self.tries = self.tries.saturating_add(1);
     }
 
     fn recovered(&mut self) {
         *self = SurfaceLoss::default();
     }
 
-    fn gave_up(&self, now: std::time::Instant) -> bool {
-        self.since.is_some_and(|t| now.saturating_duration_since(t) >= SURFACE_GIVE_UP)
+    /// Whether this loss may print its line now (the first one, then one per [`SURFACE_LOG_EVERY`]).
+    fn should_log(&mut self, now: std::time::Instant) -> bool {
+        if self.last_log.is_none_or(|t| now.saturating_duration_since(t) >= SURFACE_LOG_EVERY) {
+            self.last_log = Some(now);
+            return true;
+        }
+        false
+    }
+}
+
+/// What happens to the old swapchain when `vkCreateSwapchainKHR` failed with it as `oldSwapchain`: the spec retires it even on failure
+/// and forbids passing a retired one again (VUID-VkSwapchainCreateInfoKHR-oldSwapchain-01933), so it is destroyed with its images and the
+/// retry starts from a null handle.
+#[derive(Debug, PartialEq, Eq)]
+enum OldAction {
+    Keep,
+    DestroyAndReset,
+}
+
+fn old_after_create_failure(old_non_null: bool) -> OldAction {
+    if old_non_null {
+        OldAction::DestroyAndReset
+    } else {
+        OldAction::Keep
+    }
+}
+
+/// A driver that reports SUBOPTIMAL at every acquire would rebuild the swapchain (device idle) every frame. After
+/// [`SUBOPTIMAL_REBUILDS`] suboptimal-driven rebuilds with the same surface caps (extent, transform) it is ignored until a resize, an
+/// out-of-date result or a present-mode change.
+const SUBOPTIMAL_REBUILDS: u8 = 3;
+
+#[derive(Default, Debug)]
+struct SuboptimalGate {
+    same_caps_rebuilds: u8,
+    caps: Option<(u32, u32, u32)>,
+    pending: bool,
+}
+
+impl SuboptimalGate {
+    /// A suboptimal acquire / present: whether it should make the swapchain dirty.
+    fn suboptimal(&mut self) -> bool {
+        if self.same_caps_rebuilds >= SUBOPTIMAL_REBUILDS {
+            return false;
+        }
+        self.pending = true;
+        true
+    }
+
+    /// A swapchain was made against these surface caps.
+    fn rebuilt(&mut self, caps: (u32, u32, u32)) {
+        if self.caps != Some(caps) {
+            self.same_caps_rebuilds = 0;
+        } else if self.pending {
+            self.same_caps_rebuilds = self.same_caps_rebuilds.saturating_add(1);
+        }
+        self.pending = false;
+        self.caps = Some(caps);
+    }
+
+    /// A real change (resize, out of date, present mode): suboptimal counts again.
+    fn reset(&mut self) {
+        self.same_caps_rebuilds = 0;
+        self.pending = false;
     }
 }
 
 /// What a swapchain rebuild's result means for the frame: `Ok(true)` it worked; `Ok(false)` it failed for a reason that may pass (skip the
-/// frame, retry after the backoff in `loss`); `Err` the surface was lost (the caller drops it), the device is gone, or the failure lasted
-/// too long.
+/// frame, retry after the backoff in `loss`, never given up); `Err` the surface was lost (the caller drops it) or the device is gone.
 fn rebuild_outcome(loss: &mut SurfaceLoss, result: Result<(), VkError>, now: std::time::Instant) -> Result<bool, VkError> {
     match result {
         Ok(()) => {
@@ -92,10 +165,9 @@ fn rebuild_outcome(loss: &mut SurfaceLoss, result: Result<(), VkError>, now: std
         Err(e) => {
             loss.lose(now);
             loss.tried(now);
-            if loss.gave_up(now) {
-                return Err(e);
+            if loss.should_log(now) {
+                eprintln!("[render-vk] the swapchain could not be rebuilt ({e}): skipping the frames, trying again");
             }
-            eprintln!("[render-vk] the swapchain could not be rebuilt ({e}): skipping the frame, trying again");
             Ok(false)
         }
     }
@@ -304,8 +376,9 @@ pub struct Renderer {
     /// The window handles (windowed): the surface is made again from them.
     handles: Option<WindowHandles>,
     surface_loss: SurfaceLoss,
-    /// Failed swapchain rebuilds that are not a lost surface or device: retried with [`SURFACE_RETRY`] backoff, given up after [`SURFACE_GIVE_UP`].
+    /// Failed swapchain rebuilds that are not a lost surface or device: retried with [`SURFACE_RETRY`] backoff, never given up.
     rebuild_fail: SurfaceLoss,
+    suboptimal_gate: SuboptimalGate,
     /// The device was lost (or a fence wait timed out): nothing is submitted any more, every `begin_frame` says so.
     lost: bool,
     /// `(serial, frames in flight)` of a skipped frame's idle release the detached caller must hand to the client ([`Renderer::take_idle_release`]).
@@ -406,6 +479,7 @@ impl Renderer {
             handles: None,
             surface_loss: SurfaceLoss::default(),
             rebuild_fail: SurfaceLoss::default(),
+            suboptimal_gate: SuboptimalGate::default(),
             lost: false,
             idle_pending: None,
             fake_surface_lost_at: std::env::var("MC_VK_FAKE_SURFACE_LOST").ok().and_then(|v| v.parse().ok()),
@@ -633,6 +707,7 @@ impl Renderer {
     pub fn resize(&mut self, width: u32, height: u32) {
         if self.window_size != (width, height) {
             self.window_size = (width, height);
+            self.suboptimal_gate.reset();
             self.dirty = true;
         }
     }
@@ -641,6 +716,7 @@ impl Renderer {
     pub fn set_present(&mut self, want: PresentWant) {
         if self.want != want {
             self.want = want;
+            self.suboptimal_gate.reset();
             self.dirty = true;
         }
     }
@@ -803,7 +879,18 @@ impl Renderer {
             .present_mode(mode)
             .clipped(true)
             .old_swapchain(old);
-        let handle = unsafe { sc_fn.create_swapchain(&info, None) }.ctx("vkCreateSwapchainKHR")?;
+        let handle = match unsafe { sc_fn.create_swapchain(&info, None) }.ctx("vkCreateSwapchainKHR") {
+            Ok(h) => h,
+            Err(e) => {
+                if old_after_create_failure(old != vk::SwapchainKHR::null()) == OldAction::DestroyAndReset {
+                    // the device is idle (`rebuild`): the retired old swapchain must not be the next attempt's `oldSwapchain`
+                    self.destroy_swapchain_images();
+                    unsafe { sc_fn.destroy_swapchain(old, None) };
+                    self.swapchain = None;
+                }
+                return Err(e);
+            }
+        };
         self.destroy_swapchain_images();
         if old != vk::SwapchainKHR::null() {
             unsafe { sc_fn.destroy_swapchain(old, None) };
@@ -855,6 +942,7 @@ impl Renderer {
         self.extent = extent;
         self.format = if self.hdr_frame { crate::hdr::FRAME_FORMAT } else { format.format };
         self.stats.swapchains += 1;
+        self.suboptimal_gate.rebuilt((caps.current_extent.width, caps.current_extent.height, caps.current_transform.as_raw()));
         self.rebuild_depth()?;
         self.set_hdr_metadata();
         self.dirty = false;
@@ -1055,18 +1143,17 @@ impl Renderer {
         self.surface = vk::SurfaceKHR::null();
         self.dirty = true;
         self.surface_loss.lose(std::time::Instant::now());
-        eprintln!("[render-vk] the window surface was lost: making it and the swapchain again");
+        if self.surface_loss.should_log(std::time::Instant::now()) {
+            eprintln!("[render-vk] the window surface was lost: making it and the swapchain again");
+        }
     }
 
-    /// Makes the window surface again after a loss. `Ok(true)`: there is a surface; `Ok(false)`: not yet (retried later); `Err`: given up.
+    /// Makes the window surface again after a loss. `Ok(true)`: there is a surface; `Ok(false)`: not yet (retried later, never given up).
     fn recreate_surface(&mut self) -> Result<bool, VkError> {
         if self.surface != vk::SurfaceKHR::null() {
             return Ok(true);
         }
         let now = std::time::Instant::now();
-        if self.surface_loss.gave_up(now) {
-            return Err(VkError::Vk("vkCreateSurfaceKHR", vk::Result::ERROR_SURFACE_LOST_KHR));
-        }
         if !self.surface_loss.due(now) {
             return Ok(false);
         }
@@ -1091,7 +1178,7 @@ impl Renderer {
 
     /// `rebuild`, with a lost surface turned into the state "no surface" (`Ok(false)`: skip the frame). Any other failure that is not a
     /// lost / hung device (`NATIVE_WINDOW_IN_USE`, `INITIALIZATION_FAILED`, out of memory during a resize ...) also skips the frame; `dirty`
-    /// stays set, so the rebuild is tried again after a short backoff, and only a failure that lasts [`SURFACE_GIVE_UP`] is given up.
+    /// stays set, so the rebuild is tried again after a short backoff, and a failure that lasts is never given up.
     fn rebuild_or_lose_surface(&mut self) -> Result<bool, VkError> {
         let now = std::time::Instant::now();
         if self.rebuild_fail.since.is_some() && !self.rebuild_fail.due(now) {
@@ -1141,7 +1228,7 @@ impl Renderer {
             crate::frame_times::add(crate::frame_times::Kind::Acquire, t_acquire);
             match acquired {
                 Ok((image, suboptimal)) => {
-                    if suboptimal {
+                    if suboptimal && self.suboptimal_gate.suboptimal() {
                         // drawn this frame, made again for the next
                         self.dirty = true;
                     }
@@ -1149,7 +1236,10 @@ impl Renderer {
                     d.frame_begun();
                     return Ok((true, self.client_begin(image as usize, tell)?));
                 }
-                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) if attempt == 0 => self.dirty = true,
+                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) if attempt == 0 => {
+                    self.suboptimal_gate.reset();
+                    self.dirty = true;
+                }
                 Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
                     self.drop_surface();
                     return self.skip_frame(tell);
@@ -1229,7 +1319,14 @@ impl Renderer {
         match result {
             Ok(false) => Ok(()),
             // suboptimal or out of date: made again before the next frame
-            Ok(true) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
+            Ok(true) => {
+                if self.suboptimal_gate.suboptimal() {
+                    self.dirty = true;
+                }
+                Ok(())
+            }
+            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
+                self.suboptimal_gate.reset();
                 self.dirty = true;
                 Ok(())
             }
@@ -1837,7 +1934,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_lost_surface_is_retried_every_quarter_second_and_given_up_after_thirty() {
+    fn a_lost_surface_is_retried_with_backoff_and_never_given_up() {
         use std::time::{Duration, Instant};
         let t0 = Instant::now();
         let mut l = SurfaceLoss::default();
@@ -1847,13 +1944,59 @@ mod tests {
         l.tried(t0);
         assert!(!l.due(t0 + Duration::from_millis(100)));
         assert!(l.due(t0 + SURFACE_RETRY));
-        assert!(!l.gave_up(t0 + Duration::from_secs(29)));
-        assert!(l.gave_up(t0 + SURFACE_GIVE_UP));
-        // a second loss before the surface came back keeps the first time: the give-up clock does not restart
-        l.lose(t0 + Duration::from_secs(20));
-        assert!(l.gave_up(t0 + SURFACE_GIVE_UP));
+        // the wait doubles: 250, 250, 500, 1000, 2000 ms, then stays at 2 s
+        let mut now = t0;
+        let mut waits = Vec::new();
+        for _ in 0..8 {
+            let w = l.backoff();
+            waits.push(w.as_millis());
+            now += w;
+            assert!(l.due(now) && !l.due(now - Duration::from_millis(1)));
+            l.tried(now);
+        }
+        assert_eq!(waits, [250, 250, 500, 1000, 2000, 2000, 2000, 2000]);
+        // a second loss before the surface came back keeps the first time; days later it is still retried
+        l.lose(now + Duration::from_secs(20));
+        let days = now + Duration::from_secs(3 * 24 * 3600);
+        assert!(l.due(days), "never given up");
+        // one log line per minute
+        assert!(l.should_log(t0) && !l.should_log(t0 + Duration::from_secs(59)) && l.should_log(t0 + SURFACE_LOG_EVERY));
         l.recovered();
-        assert!(l.since.is_none() && !l.gave_up(t0 + Duration::from_secs(3600)));
+        assert!(l.since.is_none() && l.tries == 0 && l.due(t0));
+    }
+
+    #[test]
+    fn a_failed_create_drops_the_retired_swapchain() {
+        assert_eq!(old_after_create_failure(true), OldAction::DestroyAndReset);
+        assert_eq!(old_after_create_failure(false), OldAction::Keep);
+    }
+
+    #[test]
+    fn a_permanently_suboptimal_surface_stops_rebuilding_after_three() {
+        let caps = (800, 600, 1);
+        let mut g = SuboptimalGate::default();
+        g.rebuilt(caps); // the first swapchain
+        let mut rebuilds = 0;
+        for _ in 0..20 {
+            if g.suboptimal() {
+                rebuilds += 1;
+                g.rebuilt(caps);
+            }
+        }
+        assert_eq!(rebuilds, 3);
+        // a resize counts again
+        g.reset();
+        assert!(g.suboptimal());
+        // so does a change of the caps
+        let mut g2 = SuboptimalGate::default();
+        g2.rebuilt(caps);
+        for _ in 0..3 {
+            assert!(g2.suboptimal());
+            g2.rebuilt(caps);
+        }
+        assert!(!g2.suboptimal());
+        g2.rebuilt((1024, 768, 1));
+        assert!(g2.suboptimal(), "new caps: counted again");
     }
 
     #[test]
@@ -1870,9 +2013,9 @@ mod tests {
         assert!(rebuild_outcome(&mut l, lost, t0).is_err_and(|e| e.is_device_lost()));
         let sl = Err(VkError::Vk("vkCreateSwapchainKHR", vk::Result::ERROR_SURFACE_LOST_KHR));
         assert!(rebuild_outcome(&mut l, sl, t0).is_err_and(|e| e.is_surface_lost()));
-        // a failure that never passes is given up after the give-up time
+        // a failure that never passes is never given up
         assert!(matches!(rebuild_outcome(&mut l, in_use(), t0), Ok(false)));
-        assert!(rebuild_outcome(&mut l, in_use(), t0 + SURFACE_GIVE_UP).is_err());
+        assert!(matches!(rebuild_outcome(&mut l, in_use(), t0 + Duration::from_secs(3600)), Ok(false)));
     }
 
     #[test]

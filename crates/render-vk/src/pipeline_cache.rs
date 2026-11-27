@@ -151,7 +151,29 @@ pub fn save(dir: &Path, id: &Ident, tag: u64, blob: &[u8]) -> std::io::Result<()
     if blob.len() <= VK_HEADER {
         return Ok(());
     }
-    save_atomic(&dir.join(file_name(id)), &encode(blob, tag))
+    save_atomic(&dir.join(file_name(id)), &encode(blob, tag))?;
+    prune(dir, id);
+    Ok(())
+}
+
+/// Whether `name` is a cache file of the same card as `id` made by another driver version (`vk-pipeline-<vendor>-<device>-<8 hex>.bin`).
+pub fn is_stale_file_of(name: &str, id: &Ident) -> bool {
+    let prefix = format!("vk-pipeline-{:04x}-{:04x}-", id.vendor_id, id.device_id);
+    let Some(rest) = name.strip_prefix(&prefix).and_then(|r| r.strip_suffix(".bin")) else { return false };
+    rest.len() == 8 && rest.bytes().all(|b| b.is_ascii_hexdigit()) && name != file_name(id)
+}
+
+/// Deletes the cache files of this card that other driver versions left (a driver update starts a new file; the old ones are never read
+/// again). Other cards' files stay. Best effort.
+pub fn prune(dir: &Path, id: &Ident) -> usize {
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    let mut n = 0;
+    for e in rd.flatten() {
+        if e.file_name().to_str().is_some_and(|name| is_stale_file_of(name, id)) && std::fs::remove_file(e.path()).is_ok() {
+            n += 1;
+        }
+    }
+    n
 }
 
 #[cfg(test)]
@@ -234,6 +256,27 @@ mod tests {
         assert_eq!(load(&dir.join("sub"), &id(), 5), Some(bigger), "the second save replaced the first");
         let names: Vec<_> = std::fs::read_dir(dir.join("sub")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(names, [file_name(&id())], "no temp file stays");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_prunes_this_cards_files_of_other_drivers_only() {
+        let dir = tmp_dir("prune");
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = file_name(&Ident { driver_version: 3, ..id() });
+        let other_card = file_name(&Ident { device_id: 0x1234, ..id() });
+        for n in [&old, &other_card, "vk-pipeline-8086-46a6-notahexid.bin", "readme.txt"] {
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        save(&dir, &id(), 5, &blob()).unwrap();
+        let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        let mut want = vec![file_name(&id()), other_card, "vk-pipeline-8086-46a6-notahexid.bin".to_string(), "readme.txt".to_string()];
+        want.sort();
+        assert_eq!(names, want, "the old driver's file is gone, this one's, other cards' and foreign files stay");
+        assert!(!is_stale_file_of(&file_name(&id()), &id()));
+        // a missing directory is not an error
+        assert_eq!(prune(&dir.join("nope"), &id()), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

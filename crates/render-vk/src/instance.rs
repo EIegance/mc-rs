@@ -92,6 +92,25 @@ pub fn choose_device(
     (0..types.len()).find(|&i| usable[i]).ok_or(VkError::NoDevice)
 }
 
+/// Which devices `choose_device` may take. Per device: has a graphics queue, meets the baseline (`Caps::missing` is empty: Vulkan 1.2,
+/// dynamic rendering, extended dynamic state ...), is a CPU rasteriser (lavapipe / SwiftShader). Tiers: graphics + baseline + not CPU (a
+/// laptop with an old dGPU below the baseline and a capable iGPU gets the iGPU, not GL); else graphics + baseline (a software device);
+/// else graphics only (the device creation then names what is missing). An explicit `MC_VK_DEVICE` request sees every graphics device.
+pub fn usable_devices(graphics: &[bool], baseline: &[bool], cpu: &[bool], requested: bool) -> Vec<bool> {
+    if requested {
+        return graphics.to_vec();
+    }
+    let strict: Vec<bool> = (0..graphics.len()).map(|i| graphics[i] && baseline[i] && !cpu[i]).collect();
+    if strict.iter().any(|&u| u) {
+        return strict;
+    }
+    let soft: Vec<bool> = (0..graphics.len()).map(|i| graphics[i] && baseline[i]).collect();
+    if soft.iter().any(|&u| u) {
+        return soft;
+    }
+    graphics.to_vec()
+}
+
 pub struct Instance {
     // Field order is drop order is irrelevant: `Drop` below destroys explicitly.
     entry: ash::Entry,
@@ -225,14 +244,17 @@ impl Instance {
     fn pick_device(&mut self) -> Result<(), VkError> {
         let devices = unsafe { self.instance.enumerate_physical_devices() }.ctx("vkEnumeratePhysicalDevices")?;
         let mut types = Vec::new();
-        let mut usable = Vec::new();
+        let (mut graphics, mut baseline, mut cpu) = (Vec::new(), Vec::new(), Vec::new());
         for &d in &devices {
             let p = unsafe { self.instance.get_physical_device_properties(d) };
             let q = unsafe { self.instance.get_physical_device_queue_family_properties(d) };
             types.push(p.device_type);
-            usable.push(q.iter().any(|f| f.queue_flags.contains(vk::QueueFlags::GRAPHICS)));
+            graphics.push(q.iter().any(|f| f.queue_flags.contains(vk::QueueFlags::GRAPHICS)));
+            baseline.push(Caps::probe(&self.instance, d).is_ok_and(|c| c.missing().is_empty()));
+            cpu.push(p.device_type == vk::PhysicalDeviceType::CPU);
         }
         let requested = std::env::var("MC_VK_DEVICE").ok();
+        let usable = usable_devices(&graphics, &baseline, &cpu, requested.is_some());
         let i = choose_device(&types, &usable, requested.as_deref())?;
         self.caps = Caps::probe(&self.instance, devices[i])?;
         self.devices = devices;
@@ -324,6 +346,26 @@ mod tests {
         assert_eq!(choose_device(&[T::CPU, T::INTEGRATED_GPU], &[true; 2], None).unwrap(), 1);
         assert_eq!(choose_device(&[T::CPU, T::VIRTUAL_GPU], &[true; 2], None).unwrap(), 1);
         assert_eq!(choose_device(&[T::CPU, T::OTHER], &[true; 2], None).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_capable_integrated_gpu_beats_a_discrete_one_below_the_baseline() {
+        let types = [T::DISCRETE_GPU, T::INTEGRATED_GPU];
+        let usable = usable_devices(&[true, true], &[false, true], &[false, false], false);
+        assert_eq!(choose_device(&types, &usable, None).unwrap(), 1);
+        // both capable: the discrete one still wins
+        let usable = usable_devices(&[true, true], &[true, true], &[false, false], false);
+        assert_eq!(choose_device(&types, &usable, None).unwrap(), 0);
+        // a CPU rasteriser is taken only when nothing else meets the baseline, or when asked for
+        let types = [T::CPU, T::INTEGRATED_GPU];
+        let usable = usable_devices(&[true, true], &[true, true], &[true, false], false);
+        assert_eq!(choose_device(&types, &usable, None).unwrap(), 1);
+        let usable = usable_devices(&[true, true], &[true, false], &[true, false], false);
+        assert_eq!(choose_device(&types, &usable, None).unwrap(), 0);
+        let usable = usable_devices(&[true, true], &[true, true], &[true, false], true);
+        assert_eq!(choose_device(&types, &usable, Some("0")).unwrap(), 0);
+        // nothing meets the baseline: the old graphics-only list (device creation then names what is missing)
+        assert_eq!(usable_devices(&[true, false], &[false, false], &[false, false], false), vec![true, false]);
     }
 
     #[test]
