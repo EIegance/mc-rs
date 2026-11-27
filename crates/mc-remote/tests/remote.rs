@@ -886,6 +886,7 @@ fn a_refused_source_gets_a_readable_text_before_any_handshake_work() {
     }
     // a flood of silent refused sockets (each would wait for its prelude) costs the accept loop nothing: the policy opened again, a pairing works at once
     let flood: Vec<std::net::TcpStream> = (0..40).map(|_| std::net::TcpStream::connect(fx.addr).unwrap()).collect();
+    std::thread::sleep(Duration::from_millis(500)); // the accept loop has judged them all
     *fx.state.refuse.lock().unwrap() = None;
     let (c, _) = Conn::pair_with(fx.addr, CODE, &mgr, &fx.opts).ok().expect("accepted after the policy opened");
     drop(c);
