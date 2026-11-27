@@ -8,7 +8,7 @@
 //!   skipped when `only_if_played` and nobody played since the last backup. A backup and a world delete / copy never run at once
 //!   per server ([`try_task_lock`] -> `busy`).
 
-use crate::fs_api::{answer, str_arg};
+use crate::fs_api::{answer, check_space, str_arg};
 use crate::ops::{Ctx, Table};
 use crate::state::{now_unix, Paths, ServerConfig};
 use crate::supervisor::SupErr;
@@ -90,13 +90,24 @@ pub fn world_of_backup(file: &str) -> Option<&str> {
 
 /// Deletes the oldest backups of `world` beyond `keep`; the names of the deleted ones.
 pub fn apply_retention(backups_dir: &Path, world: &str, keep: usize) -> Vec<String> {
+    apply_retention_at(backups_dir, world, keep, now_unix())
+}
+
+/// How far ahead of the clock a stamp or a schedule time may lie before it counts as written under a wrong clock (L4).
+const FUTURE_SLACK: u64 = 86_400;
+
+/// [`apply_retention`] at the time `now`: a zip stamped more than a day ahead of `now` (made while the clock was wrong) counts as the
+/// oldest, so it cannot fill all `keep` slots and get every new backup deleted right after it is made.
+pub fn apply_retention_at(backups_dir: &Path, world: &str, keep: usize, now: u64) -> Vec<String> {
+    let future = worlds::stamp(now.saturating_add(FUTURE_SLACK));
+    let is_future = |n: &str| n.len() >= 20 && n[n.len() - 19..n.len() - 4] > *future.as_str();
     let mut mine: Vec<String> = worlds::list_backups(backups_dir)
         .into_iter()
         .filter_map(|(p, _)| p.file_name().and_then(|n| n.to_str()).map(str::to_string))
         .filter(|n| world_of_backup(n) == Some(world))
         .collect();
-    // newest first (the stamp sorts like the time)
-    mine.sort_by(|a, b| b.cmp(a));
+    // newest first (the stamp sorts like the time); the stamps from the future last
+    mine.sort_by(|a, b| is_future(a).cmp(&is_future(b)).then_with(|| b.cmp(a)));
     let mut deleted = Vec::new();
     for old in mine.into_iter().skip(keep.max(1)) {
         if std::fs::remove_file(backups_dir.join(&old)).is_ok() {
@@ -126,6 +137,11 @@ pub fn make_backup(ctx: &Ctx, server: &str, world: &str) -> Result<Made, SupErr>
     }
     let backups = ctx.paths.backups().join(server);
     std::fs::create_dir_all(&backups).map_err(|e| SupErr::new("io", e.to_string()))?;
+    // M2: no room, no backup (and no `save-off`): a disk that ends at 0 bytes free makes the server fail its saves
+    if let Err(e) = check_space(&backups, worlds::tree_size(&profile.join(world)).1) {
+        srv.ring.push_system(&format!("not enough free space for a backup of '{world}'"));
+        return Err(e);
+    }
     let mut unix = now_unix();
     let stamp = loop {
         let s = worlds::stamp(unix);
@@ -328,6 +344,11 @@ pub fn tick(ctx: &Ctx, now: u64, utc_offset: i64) -> Vec<(String, Outcome)> {
         };
         if (grew || online) && !st.played {
             st.played = true;
+            save_state(&ctx.paths, &name, &st);
+        }
+        if st.last_unix > now.saturating_add(FUTURE_SLACK) {
+            // L4: written under a clock that was ahead: the schedule would wait for that time; start over from now
+            st.last_unix = now;
             save_state(&ctx.paths, &name, &st);
         }
         let slot = latest_slot(now, utc_offset, &b.at, b.every_hours);

@@ -39,6 +39,51 @@ impl DaemonOptions {
     }
 }
 
+/// L3: how often the sweep runs, and how old (mtime) a leftover must be.
+pub const SWEEP_EVERY: Duration = Duration::from_secs(24 * 3600);
+pub const STALE_AFTER: Duration = Duration::from_secs(7 * 86_400);
+
+/// Deletes the `*.mcpart` files of cancelled uploads under `servers/` and `backups/` and every file of `state/incoming/` that was not
+/// written for `older_than` (an upload that is still going keeps its mtime fresh). Links are not followed. Returns how many it deleted.
+pub fn sweep_stale(paths: &Paths, older_than: Duration) -> usize {
+    fn old(m: &std::fs::Metadata, older_than: Duration) -> bool {
+        m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d > older_than)
+    }
+    fn walk(dir: &std::path::Path, parts_only: bool, older_than: Duration, n: &mut usize) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let Ok(t) = e.file_type() else { continue };
+            let path = e.path();
+            if t.is_dir() {
+                walk(&path, parts_only, older_than, n);
+            } else if t.is_file() && (!parts_only || path.extension().is_some_and(|x| x == "mcpart")) && e.metadata().is_ok_and(|m| old(&m, older_than)) && std::fs::remove_file(&path).is_ok() {
+                *n += 1;
+            }
+        }
+    }
+    let mut n = 0;
+    walk(&paths.servers(), true, older_than, &mut n);
+    walk(&paths.backups(), true, older_than, &mut n);
+    walk(&paths.incoming(), false, older_than, &mut n);
+    n
+}
+
+/// M4: a status EVENT to every paired connection. The list is copied first, so `ctx.conns` is not held while sending, and a peer whose queue
+/// is full (it does not read) misses the event instead of holding up the status thread and with it every other PC (`hello` / `server.status`
+/// bring a PC back in step).
+pub fn broadcast_status(ctx: &Ctx, ev: &serde_json::Value) {
+    let list: Vec<mc_remote::ConnHandle> = {
+        let mut conns = ctx.conns.lock().unwrap_or_else(|e| e.into_inner());
+        conns.retain(|c| !c.is_closed());
+        conns.clone()
+    };
+    for c in list {
+        if c.mode() == mc_remote::Mode::Session || ctx.policy.paired.is_paired(c.peer_key()) {
+            let _ = c.try_event(ev);
+        }
+    }
+}
+
 pub struct Daemon {
     pub addr: SocketAddr,
     pub fingerprint: String,
@@ -102,13 +147,7 @@ impl Daemon {
         threads.push(std::thread::Builder::new().name("mc-agent-status".into()).spawn(move || {
             while !s2.load(Ordering::Relaxed) {
                 if let Ok(ev) = rx.recv_timeout(Duration::from_millis(100)) {
-                    let mut conns = c2.conns.lock().unwrap_or_else(|e| e.into_inner());
-                    conns.retain(|c| !c.is_closed());
-                    for c in conns.iter() {
-                        if c.mode() == mc_remote::Mode::Session || c2.policy.paired.is_paired(c.peer_key()) {
-                            let _ = c.event(&ev);
-                        }
-                    }
+                    broadcast_status(&c2, &ev);
                 }
             }
         }).map_err(|e| e.to_string())?);
@@ -122,6 +161,20 @@ impl Daemon {
                     let end = std::time::Instant::now() + crate::backup::TICK;
                     while std::time::Instant::now() < end && !s2.load(Ordering::Relaxed) {
                         std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            }).map_err(|e| e.to_string())?);
+        }
+
+        if opts.schedule {
+            // L3: leftovers of cancelled uploads go once a day (and at the start)
+            let (p2, s2) = (paths.clone(), stop.clone());
+            threads.push(std::thread::Builder::new().name("mc-agent-sweep".into()).spawn(move || {
+                while !s2.load(Ordering::Relaxed) {
+                    sweep_stale(&p2, STALE_AFTER);
+                    let end = std::time::Instant::now() + SWEEP_EVERY;
+                    while std::time::Instant::now() < end && !s2.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(200));
                     }
                 }
             }).map_err(|e| e.to_string())?);

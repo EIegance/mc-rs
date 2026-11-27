@@ -184,6 +184,18 @@ impl Core {
         self.out_cv.notify_one();
     }
 
+    /// Like [`Core::push_bulk`] but never waits: `false` (the frame is dropped) when the queue is full.
+    fn try_push_bulk(&self, f: Frame) -> bool {
+        let mut q = lock(&self.out);
+        if self.is_closed() || q.ctl.len() >= self.opts.max_ctl_frames {
+            return false;
+        }
+        q.ctl.push_back(f);
+        drop(q);
+        self.out_cv.notify_one();
+        true
+    }
+
     /// An answer to something the peer sent (busy, denied): a peer that never reads must not grow the queue, so it is cut
     /// off when the queue is far over its limit.
     fn push_reactive(&self, f: Frame) -> Result<()> {
@@ -603,6 +615,15 @@ impl ConnHandle {
         }
         self.0.push_bulk(Frame::json(kind::EVENT, 0, v)?);
         Ok(())
+    }
+
+    /// [`ConnHandle::event`] that never waits for room: `Ok(false)` when the peer's queue is full and the event was dropped (for events a
+    /// later one or a re-sync repairs, like status changes: one peer that does not read must not hold up the others).
+    pub fn try_event(&self, v: &Value) -> Result<bool> {
+        if self.0.is_closed() {
+            return Err(Error::Closed);
+        }
+        Ok(self.0.try_push_bulk(Frame::json(kind::EVENT, 0, v)?))
     }
 
     pub fn same_conn(&self, other: &ConnHandle) -> bool {
@@ -1265,6 +1286,24 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         core.close();
         t.join().unwrap();
+    }
+
+    #[test]
+    fn try_event_drops_instead_of_waiting_when_the_queue_is_full() {
+        let opts = Options { max_ctl_frames: 4, ..Options::default() };
+        let (core, _e) = core(Role::Server, Mode::Session, opts);
+        let h = ConnHandle(core.clone());
+        for i in 0..4 {
+            assert!(h.try_event(&json!(i)).unwrap());
+        }
+        let t = Instant::now();
+        assert!(!h.try_event(&json!(4)).unwrap(), "the fifth is dropped");
+        assert!(t.elapsed() < Duration::from_millis(200), "and never waits");
+        assert_eq!(ctl_len(&core), 4);
+        lock(&core.out).pop();
+        assert!(h.try_event(&json!(5)).unwrap(), "room again");
+        core.close();
+        assert!(h.try_event(&json!(6)).is_err());
     }
 
     #[test]
