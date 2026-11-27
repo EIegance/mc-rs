@@ -164,6 +164,11 @@ impl PendingTicks {
         self.len
     }
 
+    /// `MC_MEMSTAT`: the node slots the arena holds (its high-water mark: freed slots are reused, never given back).
+    pub(crate) fn slots(&self) -> usize {
+        self.nodes.capacity()
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.len == 0
     }

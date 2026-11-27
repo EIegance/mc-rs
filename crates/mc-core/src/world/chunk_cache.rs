@@ -9,6 +9,8 @@ impl World {
         let (regions, region_bytes) = self.storage.as_ref().map_or((0, 0), |s| s.mem_stats());
         vec![
             ("chunks", self.chunks.len()),
+            ("pending_ticks", self.ticks.len()),
+            ("tick_slots", self.ticks.slots()),
             ("chunk_list", self.chunk_list.len()),
             ("to_unload", self.chunks_to_unload.len()),
             ("saved_chunks", self.saved_chunks.len()),

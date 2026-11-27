@@ -1953,8 +1953,8 @@ impl Server {
         v.push(("net_tracked", net.entity_map.entities.len()));
         v.push(("net_others", net.others.len()));
         v.push(("net_others_chunks", net.others.iter().map(|o| o.world.mem_counts()[0].1).sum()));
-        v.push(("net_others_regions", net.others.iter().map(|o| o.world.mem_counts()[6].1).sum()));
-        v.push(("net_others_region_MB", net.others.iter().map(|o| o.world.mem_counts()[7].1).sum()));
+        v.push(("net_others_regions", net.others.iter().map(|o| o.world.mem_counts()[8].1).sum()));
+        v.push(("net_others_region_MB", net.others.iter().map(|o| o.world.mem_counts()[9].1).sum()));
         v
     }
 
