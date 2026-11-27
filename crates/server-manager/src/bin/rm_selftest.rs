@@ -7,6 +7,8 @@
 //!             [--steps pair,files,...] [--big-mb 64] [--game-port 25565]
 //! ```
 #![allow(dead_code)]
+// (the Manager's own unit tests of the included modules run in the main program; a test build of this file is empty)
+#![cfg(not(test))]
 
 #[path = "../files_ops.rs"]
 mod files_ops;
