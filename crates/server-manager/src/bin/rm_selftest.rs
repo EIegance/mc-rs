@@ -358,7 +358,7 @@ fn main() {
     // ---------------------------------------------------------------- 5: properties + extension switch
     t.run("props", "properties: motd edit lands on the host and is served after a restart", |t| {
         let l = t.link()?;
-        let cache = l.cache_dir(SRV).join("server.properties");
+        let cache = l.cache_dir(SRV).ok_or("bad server name")?.join("server.properties");
         t.wait("the mirror's server.properties", 30, || cache.exists())?;
         let text = std::fs::read_to_string(&cache).map_err(|e| e.to_string())?;
         let mut out = String::new();
@@ -394,7 +394,7 @@ fn main() {
     t.run("ext", "extensions: an extension parameter file written through the mirror reaches the host", |t| {
         let l = t.link()?;
         let spec = mc_settings::ext_files::SPECS.first().ok_or("no extension files")?;
-        let cache = l.cache_dir(SRV).join(spec.file);
+        let cache = l.cache_dir(SRV).ok_or("bad server name")?.join(spec.file);
         let body = format!("# rm9 test\n{}\n", "rm9-key=1");
         std::fs::write(&cache, &body).map_err(|e| e.to_string())?;
         let f = t.files("server")?;
@@ -729,7 +729,8 @@ fn main() {
     // ---------------------------------------------------------------- 12: unpair both ways
     t.run("unpair_self", "unpair: this PC unpairs itself; re-adding needs a new code", |t| {
         let id = t.link()?.entry.id;
-        let msg = t.remote.unpair(id)?;
+        t.remote.unpair(id)?; // the host is told on a worker (RM-FIX-E); the list changes at once
+        let msg = "unpaired".to_string();
         if !t.remote.hosts.is_empty() {
             return Err("host still listed".into());
         }
