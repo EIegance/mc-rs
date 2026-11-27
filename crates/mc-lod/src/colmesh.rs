@@ -181,8 +181,9 @@ pub fn mesh_columns(s: &Section, n: &Neighbors<'_>, table: &ClassTable, cut: boo
         return out;
     }
     let unit = height_unit(level);
-    let q = |h: u16| -> u16 { ((h as u32 + unit / 2) / unit) as u16 };
     let full = (32u32 << level) as u16;
+    // (AUDIT-0723 F6: a height past the section is clamped to its top, so it never spills into the face bits of pack_up / pack_side)
+    let q = |h: u16| -> u16 { ((h.min(full) as u32 + unit / 2) / unit) as u16 };
     let borders: [Option<Vec<Vec<Segment>>>; 4] = std::array::from_fn(|i| n.sides[i + 2].map(|nb| border(nb, (i + 2) as u8, table)));
     let up = n.sides[FACE_UP as usize];
     let mut runs: Vec<Work> = Vec::with_capacity(8);
@@ -566,6 +567,18 @@ mod tests {
         let mut wt = crate::mesh::pack_quad(1, 2, 3, 4, 5, FACE_UP, 7, 0xF0, 0);
         wt[0] |= crate::mesh::FLAG_WATER_TOP;
         assert!(!is_column(&wt));
+    }
+
+    #[test]
+    fn a_height_past_the_section_is_clamped_to_its_top() {
+        // a stored top of 4000 at level 3 (the section is 256 blocks high): every quad stays a column quad inside the 10-bit units
+        let s = section(3, |x, _| if x == 0 { vec![seg(0, 4000, GROUND)] } else { vec![seg(0, 50, GROUND)] });
+        let m = mesh(&s, [None; 6], false);
+        assert!(!m.solid.is_empty());
+        for &q in m.solid.iter().chain(m.water.iter()) {
+            let c = unpack(q);
+            assert!(is_column(&q) && c.face <= 5 && c.top <= 512, "{c:?}");
+        }
     }
 
     #[test]
