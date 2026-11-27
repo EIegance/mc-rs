@@ -83,9 +83,14 @@ fn restore_text(file: &str, date: &str, server: &str, host: &str, running: bool)
     t
 }
 
+/// A backup file name from the host's list: a bare `*.zip` name (it becomes the save dialog's default and a request argument).
+fn plain_backup_file(file: &str) -> bool {
+    file.len() > 4 && file.ends_with(".zip") && !file.contains(['/', '\\', '\0', ':']) && !file.starts_with("..")
+}
+
 /// `level-name` of the mirrored `server.properties` (the host gets the change through the config mirror within a second).
 fn set_level_name(link: &HostLink, server: &str, name: &str) -> Result<(), String> {
-    let path = link.cache_dir(server).join("server.properties");
+    let path = link.cache_dir(server).ok_or("not a plain server name")?.join("server.properties");
     let mut p = mc_host::props::PropsFile::load(&path).unwrap_or_default();
     p.set("level-name", name);
     p.save(&path).map_err(|e| e.to_string())
@@ -191,6 +196,9 @@ fn show(ui: &mut egui::Ui, link: &Arc<HostLink>, server: &str, st: &mut WorldsUi
         egui::Grid::new("remote-backups").num_columns(6).spacing([14.0, 6.0]).striped(true).show(ui, |ui| {
             for b in &backups {
                 let file = b["file"].as_str().unwrap_or("").to_string();
+                if !plain_backup_file(&file) {
+                    continue;
+                }
                 let size = b["size"].as_u64().unwrap_or(0);
                 ui.label(&file);
                 ui.label(human(size));
@@ -287,6 +295,17 @@ fn show(ui: &mut egui::Ui, link: &Arc<HostLink>, server: &str, st: &mut WorldsUi
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn backup_file_names_from_the_host_are_bare_zip_names() {
+        assert!(super::plain_backup_file("world-20261126-120000.zip"));
+        for bad in ["..\\x.zip", "../x.zip", "a/b.zip", "C:x.zip", "x.txt", ".zip", "", "a\0.zip"] {
+            assert!(!super::plain_backup_file(bad), "{bad:?}");
         }
     }
 }

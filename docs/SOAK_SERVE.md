@@ -64,3 +64,31 @@
 
 ## Rerun
 `mc_serve --world W --port P --seed S --op Bot1 ... --op BotN`, console `difficulty 3`, `gamerule doDaylightCycle false`, `time set 13000`, then `mc_bot --port P --bots N --seed S --minutes 45`; grep the server log for `panicked`.
+
+# Overnight soak (SOAK-NIGHT, `tools/scripts/soak_night.py`)
+
+One command runs three lanes side by side for N hours on the FINAL build and writes `U:/mcwt/reports/soak-night-<date>/SUMMARY.md` (a PASS / WARN / FAIL per job, the first error lines, the
+memory slope per hour, an hourly table, screenshots) next to the raw logs.
+
+```
+python -I tools/scripts/cross_build.py --extra-exe mc_bot.exe              # once, on the final commit: target/cross/dist/{mc-client,mc_serve,mc_bot}.exe
+python -I tools/scripts/soak_night.py run --hours 14                       # the real run (PC lane 14 h; the VM lane builds first, then runs the same time)
+python -I tools/scripts/soak_night.py run --smoke --smoke-minutes 4        # the dry run: every job 4 minutes (about 15 min in all)
+python -I tools/scripts/soak_night.py plan --hours 14                      # the schedule only
+python -I tools/scripts/soak_night.py summarize --out DIR                  # SUMMARY.md again from the raw results
+```
+
+| lane | where | jobs |
+|---|---|---|
+| pc | the PC GPU, 3 game sessions at once through bgproc / pc_gate (background windows, same half of the cores, below normal; the gate's LOW POWER mode applies, so the frame times are those of a weak machine) | `lod-fly-32`, `lod-fly-16` (bench-spec flights over new land, distant terrain on), `sp-defaults`, `sp-heavy` (integrated server, scripted player + console + LAN bots), `village`, `dims` (P7 portal save: walk in, die in the Nether, respawn), `deep` (tall world, surface <-> y -100), `mp-defaults` (mc_serve on 127.0.0.1 + bots), `hdr` (sp-heavy with HDR on). Weights: `KINDS` in the script. |
+| vm | one VM (`--vm auto`; built there: `cargo build --release -p mc-server -p mc-agent --bins`) | `longhaul`: 12 / 16 / 20 / 24 bots with churn, portals and admin noise in cycles (`--cycle-min`), a restart each cycle (every 4th a kill -9), `check_world` after each stop (level.dat, every region header, a sample of chunks, player files, the chunk count never shrinks), tick time / memory per window; `presets`: every `WORLDGEN_PRESETS` entry as a new world with 6 bots (`--preset-minutes`) plus the integrity check |
+| agent | the same VM | a real `mc-agent` in user mode (`install --no-systemd`; the server build is `mc_serve` copied to `builds/soak-1`), driven by `agent_soak` (crates/mc-agent/src/bin): file ops, uploads / downloads with sha256, uploads cut by closing the connection or cancelling and resumed from the `.mcpart`, backups (list, download, validate, delete), start / stop / restart with console traffic, worlds copy / delete, reconnects; sampled: agent RSS, fds, threads, disk of the root, log size, server RSS |
+
+Tracked per PC job every `--sample` s (`pc/<slot>-<kind>/series.jsonl`): RSS, VRAM (the Windows `GPU Process Memory` counter of the client's pid), handles, frame time p50 / p99 and hitches
+(> 100 ms / > 250 ms / > 1 s; the first 90 s of a run do not count) from `MC_PHASE_LOG`, the `[lod-ttd]` numbers (resident, queued, `view_waiting` = nodes in view that are not ready = holes), the
+LOD cache folder size against its budget (`lod_cache_mb`, 2048), problem lines (panic, crash, not ported, Vulkan errors, `[lod-*]` lines with error / failed / could not / `errors: N`), exit codes.
+A client that dies is restarted on the same world (up to 8 runs); every death is a FAIL line. RSS / VRAM growth over `--rss-slope-limit` / `--vram-slope-limit` MB/h (default 400, judged after 30 min) is a FAIL.
+Screenshots: `pc/<job>/shots/` (4 per run: `shot:` script steps, `MC_SHOT_AGES` for the flights).
+
+Limits of the first version: no End visit (no console command crosses dimensions; the Nether comes from the portal walk), no `--systemd` agent (user-mode agent only; on a dedicated VM run
+`sudo mc-agent install` by hand and point `agent_soak --addr` at it), the PC bots need `mc_bot.exe` (cross_build `--extra-exe`), HDR needs an HDR display for the real swap chain.

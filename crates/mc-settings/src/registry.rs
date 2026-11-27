@@ -801,7 +801,7 @@ pub static SETTINGS: &[Setting] = &[
         .at(U::Sounds, "Sound"),
     pct("sound_ambient", Sounds, "Ambient/Environment").env(&["MC_GFX_SOUND_AMBIENT"]).hint("Cave noises, fireworks and the nether portal.")
         .at(U::Sounds, "Sound"),
-    pct("sound_voice", Sounds, "Voice Chat").env(&["MC_GFX_SOUND_VOICE"]).hint("The voices of other players (proximity voice chat), on top of Master Volume.")
+    pct("sound_voice", Sounds, "Voice Volume").env(&["MC_GFX_SOUND_VOICE"]).hint("The voices of other players (proximity voice chat), on top of Master Volume.")
         .at(U::Sounds, "Sound"),
     // ---- Music & Sounds > Villager Sounds (VOX-SND: client sound options, a share on top of Master Volume and the sound's own category) ----
     slider("sound_villager_voices", VillagerSounds, "Villager Voices", 0, 100, 1, "%", "100", Live)
@@ -1315,7 +1315,7 @@ pub static SETTINGS: &[Setting] = &[
     tog("tick_limit_to_view", Simulation, "Tick Only Held Chunks", "on", NextWorld)
         .ext()
         .integrated("tick-limit-to-view")
-        .hint("Ticks, lightning and spawning stay inside the view distance; off ticks vanilla's full radius of 7.")
+        .hint("Ticks, lightning and spawning stay inside the view distance; off ticks the whole Simulation radius (vanilla's 7).")
         .at(U::World, "Simulation"),
     tog("announce_achievements", Gameplay, "Announce Achievements", "off", NextWorld)
         .ext()
@@ -1789,7 +1789,7 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_GUI_PATH"])
         .hint("Native hands glyphs and GUI batches to the Vulkan renderer whole; Emulated sends every GL call.")
         .at(U::PerfAdvanced, "Render Paths"),
-    choice("sky_path", Advanced, "Sky", PATHS, "native", Live)
+    choice("sky_path", Advanced, "Sky Path", PATHS, "native", Live)
         .vk()
         .env(&["MC_GFX_SKY_PATH"])
         .hint("Native draws the sky's display lists as a few draws; Emulated draws one per tile.")

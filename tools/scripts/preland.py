@@ -496,6 +496,16 @@ def np_check(root):
     return True, "ok" + (" (docs/NOT_PORTED.md is stale: the coordinator regenerates it at the land)" if stale else "")
 
 
+def settings_doc_check():
+    """`gen_settings_doc.py --check` (pure Python, well under a second): docs/ref/SETTINGS.md matches the registry. (ok, text)."""
+    p = subprocess.run([sys.executable, "-I", str(Path(SCRIPTS, "gen_settings_doc.py")), "--check"], cwd=ROOT, capture_output=True,
+                       text=True, encoding="utf-8", errors="replace")
+    out = (p.stdout + p.stderr).strip().splitlines()
+    if p.returncode == 0:
+        return True, "ok"
+    return False, (out[-1] if out else f"exit {p.returncode}") + " (run python -I tools/scripts/gen_settings_doc.py and commit the file)"
+
+
 def run_python_tests(names, scripts_dir):
     """Runs each tools/scripts test locally; [(name, ok, tail)]."""
     out = []
@@ -715,6 +725,8 @@ def main(argv):
                 print(tail(log, 40), flush=True)
     results["np"] = np_check(ROOT)
     print(f"[preland] np-triage: {results['np'][1]}", flush=True)
+    results["settings-doc"] = settings_doc_check()
+    print(f"[preland] settings-doc: {results['settings-doc'][1]}", flush=True)
     py = run_python_tests(p["python"], SCRIPTS)
     results["python"] = (all(ok for _, ok, _ in py), f"{sum(ok for _, ok, _ in py)}/{len(py)} ok")
     for n, ok, out in py:

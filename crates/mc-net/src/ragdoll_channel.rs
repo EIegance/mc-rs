@@ -92,7 +92,9 @@ pub fn decode_up(d: &[u8]) -> Option<Up> {
             let vel = [f(1), f(2), f(3)];
             let angles: [[f32; 3]; PARTS] = std::array::from_fn(|i| [f(4 + i * 3), f(5 + i * 3), f(6 + i * 3)]);
             let ok = yaw.is_finite() && vel.iter().all(|c| c.is_finite() && c.abs() < 8.0) && angles.iter().flatten().all(|c| c.is_finite() && c.abs() < 7.0);
-            ok.then_some(Up::CollapseFrom(Seed { yaw, vel, angles }))
+            // an out-of-range seed (a teleport / respawn / pearl in the same tick makes the client's `pos - prev` jump) still collapses:
+            // the plain collapse, and the server uses its own speed (AUDIT-0723 F7)
+            Some(if ok { Up::CollapseFrom(Seed { yaw, vel, angles }) } else { Up::Collapse })
         }
         _ => None,
     }
@@ -196,10 +198,13 @@ mod tests {
         assert_eq!(encode_up(Up::CollapseFrom(seed)).len(), LEN_COLLAPSE_SEED);
         let mut nan = encode_up(Up::CollapseFrom(seed));
         nan[6..10].copy_from_slice(&f32::NAN.to_be_bytes());
-        assert_eq!(decode_up(&nan), None, "a NaN speed");
+        assert_eq!(decode_up(&nan), Some(Up::Collapse), "a NaN speed: still a collapse");
         let mut fast = encode_up(Up::CollapseFrom(seed));
         fast[6..10].copy_from_slice(&50.0f32.to_be_bytes());
-        assert_eq!(decode_up(&fast), None, "a speed no player has");
+        assert_eq!(decode_up(&fast), Some(Up::Collapse), "a speed no player has: still a collapse");
+        let mut bad_len = encode_up(Up::CollapseFrom(seed));
+        bad_len.pop();
+        assert_eq!(decode_up(&bad_len), None, "a wrong length stays refused");
         let parts: Vec<PartPose> = (0..PARTS).map(|k| {
             let a = k as f32 * 0.4;
             PartPose { pos: [k as f32 * 0.25, -0.5, 1.0 / (k as f32 + 1.0)], rot: [0.0, (a / 2.0).sin(), 0.0, (a / 2.0).cos()] }

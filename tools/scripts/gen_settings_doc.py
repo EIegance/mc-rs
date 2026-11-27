@@ -293,6 +293,12 @@ def apply_method(row, name, a):
         return dict(row, shown=pn(a[0]))
     if name == "needs":
         return dict(row, needs=text(a[0]))
+    if name == "parent":
+        return dict(row, needs=text(a[0]), parent=text(a[0]))
+    if name == "part_of":
+        return dict(row, parent=text(a[0]))
+    if name in ("ext", "store"):
+        return dict(row, view=name)
     if name == "apply":
         return dict(row, apply=pn(a[0]))
     fail(f"unknown row method .{name}()")
@@ -358,11 +364,14 @@ def cell(s):
 
 def render(settings, titles, cats, costs, ends):
     pages = OrderedDict()
+    hidden = [r for r in settings if r["shown"] == "FileOnly"]
+    settings = [r for r in settings if r["shown"] != "FileOnly"]
     for row in settings:
         pages.setdefault(row["ui"], OrderedDict()).setdefault(row["category"], []).append(row)
     lines = [NOTE, "", "# Settings reference", "",
-             f"Every key of the settings registry: {len(settings)} rows on {len(pages)} pages, in registry order, "
-             "one table per page with its category rows.", "",
+             f"Every key of the settings registry that a screen shows: {len(settings)} rows on {len(pages)} pages, in registry order, "
+             "one table per page with its category rows. "
+             f"{len(hidden)} hidden rows (`FileOnly`: the file still reads them, no screen lists them) are left out.", "",
              "- **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; "
              "`Restart` after the next start of the game (or of the server).",
              "- **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.",
