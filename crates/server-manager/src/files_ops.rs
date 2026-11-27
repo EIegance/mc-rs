@@ -1083,7 +1083,7 @@ mod tests {
         let mem = MemSink::default();
         let n = ops.zip(&[rp("t/sub"), rp("t/c.txt")], Box::new(mem.clone()), &cx).unwrap();
         let mut z = zip::ZipArchive::new(io::Cursor::new(mem.take())).unwrap();
-        let mut got: Vec<String> = (0..z.len()).map(|i| z.by_index(i).unwrap().name().to_string()).collect();
+        let mut got: Vec<String> = (0..z.len()).map(|i| z.by_index(i).unwrap().name().unwrap().to_string()).collect();
         got.sort();
         assert_eq!(got, ["c.txt", "sub/", "sub/b.bin", "sub/moved.txt"]);
         assert_eq!(n, 4);
@@ -1335,7 +1335,7 @@ mod tests {
         let dest = t.path().join("pack.zip");
         download_zip(&ops, &[rp("pack")], &dest, &XCtx::new(0)).unwrap();
         let z = zip::ZipArchive::new(std::fs::File::open(&dest).unwrap()).unwrap();
-        assert!(z.file_names().any(|n| n == "pack/inner/two.txt"));
+        assert!(z.file_names().any(|n| n.is_ok_and(|n| n == "pack/inner/two.txt")));
         let one = t.path().join("one.txt");
         download_file(&ops, &rp("pack/one.txt"), &one, 1, &XCtx::new(0)).unwrap();
         assert_eq!(std::fs::read_to_string(one).unwrap(), "1");

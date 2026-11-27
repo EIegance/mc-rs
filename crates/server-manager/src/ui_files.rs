@@ -669,7 +669,7 @@ impl FilesUi {
         let ctx = ui.ctx().clone();
         self.pump();
         // files dropped onto the window are uploaded into the open folder
-        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if !dropped.is_empty() {
             self.upload_paths(dropped);
         }
