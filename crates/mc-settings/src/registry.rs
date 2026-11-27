@@ -1320,7 +1320,7 @@ pub static SETTINGS: &[Setting] = &[
     tog("drop_unloaded_ticks", Simulation, "Forget Unloaded Ticks", "on", NextWorld)
         .ext()
         .integrated("drop-unloaded-ticks")
-        .hint("A chunk that unloads takes its waiting block updates with it (they come back with it); off keeps them like vanilla, which grows memory while exploring fast.")
+        .hint("A chunk that unloads takes its waiting block updates along; off keeps them like vanilla, and memory grows on fast trips.")
         .at(U::World, "Simulation"),
     tog("announce_achievements", Gameplay, "Announce Achievements", "off", NextWorld)
         .ext()

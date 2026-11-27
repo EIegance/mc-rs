@@ -1735,7 +1735,12 @@ mod chunk_tick_tests {
             let mut w = World::new(false);
             w.drop_unloaded_ticks = on;
             w.spawn_point = (1 << 20, 64, 1 << 20);
-            let empty = |cx: i32, cz: i32| Chunk::empty(cx, cz).write_nbt(0, true, &[]);
+            // (populated already: no chunk source here)
+            let empty = |cx: i32, cz: i32| {
+                let mut c = Chunk::empty(cx, cz);
+                c.terrain_populated = true;
+                c.write_nbt(0, true, &[])
+            };
             let (len, width) = (400i32, 5i32);
             for step in 0..len {
                 for cz in 0..width {
