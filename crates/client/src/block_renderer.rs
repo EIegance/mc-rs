@@ -80,6 +80,18 @@ pub trait BlockView {
     }
 }
 
+/// The sky light of a section the mesher reads in a world with sky light. A section without a sky array never exists there (1.6.4 would throw);
+/// DIMS-PANIC: it showed up when a copy of a world without sky was meshed as one with, so this is a backstop that reads dark and says so once,
+/// not a reason to stop the mesh worker.
+fn sky_of(s: &mc_core::chunk::Section, x: i32, y: i32, z: i32) -> i32 {
+    if s.sky_light.is_none() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| eprintln!("[mesh] a section without sky light in a world with sky light (read as dark); another world's data reached the mesher"));
+        return 0;
+    }
+    s.get_sky_light(x, y, z)
+}
+
 /// The chunk map as a `WorldRegion` whose missing chunks are `EmptyChunk`s (block 0, light 0).
 pub struct ChunkMapView<'a> {
     pub chunks: &'a mc_core::pos_hash::ChunkMap<Chunk>,
@@ -223,7 +235,7 @@ impl<'a> ChunkMapView<'a> {
             }
             Some(s) => {
                 if sky {
-                    if self.has_sky { s.get_sky_light(x & 15, y & 15, z & 15) } else { 0 }
+                    if self.has_sky { sky_of(s, x & 15, y & 15, z & 15) } else { 0 }
                 } else {
                     s.get_block_light(x & 15, y & 15, z & 15)
                 }
@@ -288,7 +300,7 @@ impl ChunkMapView<'_> {
                 if self.has_sky && y >= 0 { 15 } else { 0 }
             }
             Some(s) => {
-                let sky = if self.has_sky { s.get_sky_light(x & 15, y & 15, z & 15) } else { 0 };
+                let sky = if self.has_sky { sky_of(s, x & 15, y & 15, z & 15) } else { 0 };
                 sky.max(s.get_block_light(x & 15, y & 15, z & 15))
             }
         }
@@ -4780,5 +4792,23 @@ mod slab_shading_tests {
         assert!(f.height_index(0, 0, 0) == Some(0) && f.height_index(16, 15, 16).is_some() && f.height_index(16, 16, 0).is_none() && f.height_index(17, 0, 0).is_none());
         assert!(f.height_index(-1, 0, 0).is_none() && f.height_index(0, -1, 0).is_none() && f.height_index(0, 0, -1).is_none());
         assert!(f.light_index(-1, -1, -1) == Some(0) && f.light_index(16, 16, 16).is_some() && f.light_index(17, 0, 0).is_none() && f.light_index(0, -2, 0).is_none());
+    }
+
+    /// DIMS-PANIC: a section without a sky array read by a view of a world with sky light is dark (and says so once), not a panic of the mesh worker;
+    /// one with the array reads as before.
+    #[test]
+    fn a_section_without_sky_light_reads_dark_in_a_world_with_sky() {
+        let mut map = mc_core::pos_hash::ChunkMap::default();
+        let mut nether = Chunk::empty(0, 0);
+        nether.set_block(1, 5, 1, 1, 0, false);
+        assert!(nether.section_at(5).unwrap().sky_light.is_none(), "a chunk of a world without sky has no sky arrays");
+        map.insert((0, 0), nether);
+        let v = ChunkMapView::new(&map, true);
+        assert_eq!(v.raw_brightness(1, 5, 1), 0);
+        let mut lit = Chunk::empty(1, 0);
+        lit.set_block(1, 5, 1, 1, 0, true);
+        let sec = lit.sections[0].as_mut().unwrap();
+        sec.set_sky_light(1, 5, 1, 9);
+        assert_eq!(sky_of(sec, 1, 5, 1), 9);
     }
 }
