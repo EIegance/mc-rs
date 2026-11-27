@@ -62,7 +62,23 @@ impl Daemon {
             config.bind = b.clone();
         }
         let addr = (config.bind.as_str(), config.port).to_socket_addrs().map_err(|e| format!("bad address {}:{}: {e}", config.bind, config.port))?.next().ok_or("bad address")?;
-        let listener = TcpListener::bind(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
+        // The default bind (every address): IPv6 as well as IPv4, so a host that is only reachable over IPv6 (or a user who types the IPv6 address
+        // `install` prints) connects too. `::` takes IPv4 as well on a normal Linux; with net.ipv6.bindv6only=1 IPv4 needs a socket of its own; a
+        // machine without IPv6 gets the plain IPv4 socket.
+        let mut extra: Vec<TcpListener> = Vec::new();
+        let listener = if config.bind == "0.0.0.0" && config.port != 0 {
+            match TcpListener::bind(("::", config.port)) {
+                Ok(l6) => {
+                    if let Ok(l4) = TcpListener::bind(("0.0.0.0", config.port)) {
+                        extra.push(l4);
+                    }
+                    l6
+                }
+                Err(_) => TcpListener::bind(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?,
+            }
+        } else {
+            TcpListener::bind(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?
+        };
         let addr = listener.local_addr().map_err(|e| e.to_string())?;
         let public_key = *key.public();
 
@@ -82,6 +98,12 @@ impl Daemon {
         let stop = Arc::new(AtomicBool::new(false));
         let mut threads = Vec::new();
 
+        for l in extra {
+            let (a, s2, h) = (acceptor.clone(), stop.clone(), handler.clone());
+            threads.push(std::thread::Builder::new().name("mc-agent-accept4".into()).spawn(move || {
+                let _ = a.serve(&l, h, &s2);
+            }).map_err(|e| e.to_string())?);
+        }
         let (a, s2, h) = (acceptor, stop.clone(), handler);
         threads.push(std::thread::Builder::new().name("mc-agent-accept".into()).spawn(move || {
             let _ = a.serve(&listener, h, &s2);
