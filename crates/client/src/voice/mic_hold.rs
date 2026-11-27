@@ -63,7 +63,7 @@ mod tests {
     fn run(steps: &[(u64, Mode, bool, bool)]) -> Vec<Hold> {
         let t0 = Instant::now();
         let mut h = MicHold::default();
-        steps.iter().map(|&(ms, m, t, k)| h.step(m, t, k, t0 + ms * MS)).collect()
+        steps.iter().map(|&(ms, m, t, k)| h.step(m, t, k, t0 + MS * ms as u32)).collect()
     }
 
     fn opens(h: &[Hold]) -> Vec<bool> {
