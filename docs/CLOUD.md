@@ -307,7 +307,7 @@ Set-up, as done: the Civo steps 1, 3, 4, 5 (no step 2: the root disk is big): th
 |---|---|
 | Machine | Akamai/Linode, 4 vCPU, 15 GB RAM + 8 GB swapfile (`vm.swappiness=10`), 161 GB root disk (no data volume), Ubuntu 24.04 |
 | Login | `ssh -i ~/.ssh/akamai_build mcrs@172.232.171.164` (user `mcrs`, passwordless sudo; root login and password SSH off; ufw allows ssh only); `remote.py` name `akamai`: 1 heavy slot x 3 jobs, floor 10 GB (151 GB free minus 52 GB goldens leaves room for ONE 75 GB target dir only), weight 4, `small` class, in `AUTO_VMS` and `GOLDENS_VMS` |
-| Auto order | `AUTO_TIER`: civo (0), oracle (1), akamai (2). A higher tier is picked only when every qualifying VM of the lower tiers has its heavy slot taken; with all taken the queues are ranked by jobs per slot x `weight` (akamai is about 4x slower than civo). An overflow VM that holds a checkout's target dir yields to a free civo |
+| Auto order | `AUTO_TIER`: civo (0), ovh (0, since 2026-11-27), oracle (2), akamai (3). A higher tier is picked only when every qualifying VM of the lower tiers has its heavy slot taken; with all taken the queues are ranked by jobs per slot x `weight` (akamai is about 4x slower than civo). An overflow VM that holds a checkout's target dir yields to a free civo |
 
 Set-up, as done: the Civo steps 1, 3, 4, 5 (no bind mounts: one disk), plus the user (`adduser mcrs`, the akamai_build PUBLIC key in `authorized_keys`, `/etc/ssh/sshd_config.d/00-mcrs.conf`), the 8 GB swapfile, the apt list incl. clang lld, `git init ~/mc-rs`, `remote.py sync HEAD --vm akamai`, `cloud_setup.sh -j 4` (80 s). . Goldens: VM-to-VM rsync pulled on akamai from `oracle` (idle; civo was too loaded: 3.5 MB/s under `ionice`, oracle gave 77 MB/s) with a temporary key pair, removed from both VMs afterwards. The cross build self-installs llvm-mingw on its first use.
 
@@ -316,14 +316,14 @@ Set-up, as done: the Civo steps 1, 3, 4, 5 (no bind mounts: one disk), plus the 
 | | |
 |---|---|
 | Machine | OVH instance, 32 vCPU, 61 GB RAM, Ubuntu 24.04, 400 GB root (`sda`) + 500 GB second disk (`sdb`, ext4, label `mcrsdata`, fstab `/data` by LABEL `nofail,noatime`; `/home` and `/tmp` are bind mounts of it, like civo) + 8 GB swapfile |
-| Login | `ssh -i ~/.ssh/ovh_build ubuntu@40.160.15.198` (root login and password SSH off, ufw ssh-only); `remote.py` name `ovh`: `OVH_SLOTS` = 2 heavy slots x 12 jobs, floor 40 GB, in `AUTO_VMS` (tier 1, after civo) and `GOLDENS_VMS` |
+| Login | `ssh -i ~/.ssh/ovh_build ubuntu@40.160.15.198` (root login and password SSH off, ufw ssh-only); `remote.py` name `ovh`: `OVH_SLOTS` = 2 heavy slots x 8 jobs (12 until 2026-11-23), floor 40 GB, in `AUTO_VMS` (tier 0 since 2026-11-27, level with civo; it was tier 1) and `GOLDENS_VMS` |
 | History | the first instance (16 vCPU, 135.148.170.55) was replaced by this one the same day after the user's resize; its host key changed and was removed from known_hosts |
 
 Set-up: the Civo steps 1-5 with user `ubuntu`; goldens rsynced from oracle with a temporary key pair (removed again; 1165 entries, same names as civo). `OVH_SLOTS` is the one number to change if the VM is resized.
 
 ## Oracle as overflow (2026-11-23)
 
-`oracle` (20 vCPU / 47 GB, 193 GB disk, floor 25 GB) is auto tier 1 again: 1 heavy slot x 10 jobs (was 2 x 10 and out of auto since 2026-11-12). Its disk is the limit (goldens 52 GB + sccache 14 GB); `remote.py gc --vm oracle` is lease-aware and found nothing idle to remove on 2026-11-23. The perf PMU jobs stay on it.
+`oracle` (20 vCPU / 47 GB, 193 GB disk, floor 25 GB) is auto tier 2 (after civo and ovh, before akamai): 1 heavy slot x 10 jobs (was 2 x 10 and out of auto since 2026-11-12). Its disk is the limit (goldens 52 GB + sccache 14 GB); `remote.py gc --vm oracle` is lease-aware and found nothing idle to remove on 2026-11-23. The perf PMU jobs stay on it.
 
 ## Rust version (one pin, 2026-11-20)
 The project compiles with ONE Rust version: `channel` in the repo's `rust-toolchain.toml` (now 1.99.1, minimal profile +
