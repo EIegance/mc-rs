@@ -296,7 +296,12 @@ fn a_file_that_changed_on_the_host_wins_over_a_stale_edit() {
     mc_settings::file::write_atomic_bytes(&dir.join("ops.txt"), b"carol\n").unwrap();
     wait_for("the host's copy replaces the stale edit", || read(&dir.join("ops.txt")) == "alice\nbob\n");
     assert_eq!(read(&env.server_dir("s").join("ops.txt")), "alice\nbob\n", "the edit did not overwrite the host");
-    let notes = link.take_notes();
+    // (the message is handed over at the end of the same link step: wait for it)
+    let mut notes = Vec::new();
+    wait_for("the message", || {
+        notes.extend(link.take_notes());
+        !notes.is_empty()
+    });
     assert!(notes.iter().any(|(ok, t)| !ok && t.contains("changed on the server") && t.contains("ops.txt")), "{notes:?}");
     assert_eq!(link.pending_edits("s"), 0);
 }
