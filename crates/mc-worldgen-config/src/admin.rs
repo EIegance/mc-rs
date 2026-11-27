@@ -399,7 +399,7 @@ impl AdminClient {
 
     /// Stores `cfg` as a version (not activated).
     pub fn publish(&mut self, cfg: &WorldgenConfig) -> Result<PublishResult, AdminError> {
-        let config: Value = serde_json::from_str(&cfg.pretty_json()).map_err(|e| AdminError::new("protocol", e.to_string()))?;
+        let config: Value = serde_json::from_str(&cfg.version_file_json()).map_err(|e| AdminError::new("protocol", e.to_string()))?;
         let reply = self.call("publish", json!({"config": config}))?;
         serde_json::from_value(reply.json).map_err(|e| AdminError::new("protocol", e.to_string()))
     }

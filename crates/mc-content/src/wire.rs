@@ -363,11 +363,14 @@ pub struct ClientSession {
     pub ready_sent: bool,
     /// The most bytes the cache folder keeps ([`CACHE_CAP_BYTES`]).
     pub cache_cap: u64,
+    /// Notes about offered packs this build cannot read (STUDIO-P13): such a pack is held (so the join completes and `Ready` goes out) but
+    /// [`packs`](Self::packs) leaves it out; only the content that needs it is missing.
+    pub notes: Vec<String>,
 }
 
 impl ClientSession {
     pub fn new(cache: PathBuf) -> Self {
-        Self { cache, offer: Vec::new(), have: Vec::new(), partial: Vec::new(), from_cache: 0, downloaded: 0, ready_sent: false, cache_cap: CACHE_CAP_BYTES }
+        Self { cache, offer: Vec::new(), have: Vec::new(), partial: Vec::new(), from_cache: 0, downloaded: 0, ready_sent: false, cache_cap: CACHE_CAP_BYTES, notes: Vec::new() }
     }
 
     fn cache_file(&self, item: &OfferItem) -> PathBuf {
@@ -392,6 +395,7 @@ impl ClientSession {
         self.from_cache = 0;
         self.downloaded = 0;
         self.ready_sent = false;
+        self.notes.clear();
         self.offer = items;
         let mut need = Vec::new();
         for i in 0..self.offer.len() {
@@ -442,9 +446,17 @@ impl ClientSession {
             if sha256_hex(&bytes) != self.offer[i].sha_hex() {
                 return Err(format!("pack {index} does not match its hash"));
             }
-            pack::read(&bytes).map_err(|e| format!("pack {index}: {e}"))?;
+            // a pack this build cannot read is held without being used (no kick, no refused join: the pack's content that this build does not
+            // know is the only loss), and not cached
+            let readable = match pack::read(&bytes) {
+                Ok(_) => true,
+                Err(e) => {
+                    self.notes.push(format!("pack {} ({}) is not used: {e}", index, self.offer[i].name));
+                    false
+                }
+            };
             // (a cache that cannot be written only costs the next join a download)
-            if std::fs::create_dir_all(&self.cache).is_ok() {
+            if readable && std::fs::create_dir_all(&self.cache).is_ok() {
                 let _ = pack::write_bytes_file(&self.cache_file(&self.offer[i]), &bytes);
                 let keep: Vec<PathBuf> = self.offer.iter().map(|o| self.cache_file(o)).collect();
                 evict_cache(&self.cache, self.cache_cap, &keep);

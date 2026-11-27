@@ -80,6 +80,9 @@ pub struct WorldContent {
     pub packs: Vec<LoadedPack>,
     /// Files that were skipped and other things worth telling (a pack that does not read, the same id twice, a need that is missing).
     pub warnings: Vec<String>,
+    /// Pack files that did not read (named, with the reason) and that the world would still use (enabled or never recorded): while any
+    /// exists, an older pack's world gen must not become the active one by the gap ([`worldgen_pending`](Self::worldgen_pending), STUDIO-P13).
+    pub unreadable: Vec<(String, String)>,
     /// `lock` differs from the file on disk ([`save`](Self::save) writes it).
     dirty: bool,
 }
@@ -141,6 +144,8 @@ pub fn open(world: &Path) -> Result<Option<WorldContent>, String> {
     let mut lock = old_lock.clone().unwrap_or_default();
     let mut warnings = Vec::new();
     let mut loaded: Vec<LoadedPack> = Vec::new();
+    // files that did not read: (file, reason); their lock records stay (STUDIO-P13)
+    let mut skipped: Vec<(String, String)> = Vec::new();
     for file in pack_files(&packs_dir(world)) {
         if loaded.len() >= MAX_PACKS {
             warnings.push(format!("{file}: skipped, a world uses at most {MAX_PACKS} packs"));
@@ -149,18 +154,22 @@ pub fn open(world: &Path) -> Result<Option<WorldContent>, String> {
         let path = packs_dir(world).join(&file);
         let bytes = match std::fs::metadata(&path) {
             Ok(m) if m.len() > pack::MAX_PACK_BYTES => {
-                warnings.push(format!("{file}: skipped, it is {} bytes (the limit is {})", m.len(), pack::MAX_PACK_BYTES));
+                let why = format!("it is {} bytes (the limit is {})", m.len(), pack::MAX_PACK_BYTES);
+                warnings.push(format!("{file}: skipped, {why}"));
+                skipped.push((file, why));
                 continue;
             }
             Ok(_) => match std::fs::read(&path) {
                 Ok(b) => b,
                 Err(e) => {
                     warnings.push(format!("{file}: skipped, {e}"));
+                    skipped.push((file, e.to_string()));
                     continue;
                 }
             },
             Err(e) => {
                 warnings.push(format!("{file}: skipped, {e}"));
+                skipped.push((file, e.to_string()));
                 continue;
             }
         };
@@ -168,6 +177,7 @@ pub fn open(world: &Path) -> Result<Option<WorldContent>, String> {
             Ok(p) => p,
             Err(e) => {
                 warnings.push(format!("{file}: skipped, {e}"));
+                skipped.push((file, e.to_string()));
                 continue;
             }
         };
@@ -203,6 +213,7 @@ pub fn open(world: &Path) -> Result<Option<WorldContent>, String> {
             sha256: l.sha256.clone(),
             enabled: l.enabled,
             pending_restart: l.pending_restart,
+            unreadable: None,
         })
         .collect();
     for l in &loaded {
@@ -210,8 +221,31 @@ pub fn open(world: &Path) -> Result<Option<WorldContent>, String> {
             lock.id_for(kind, &format!("{}:{name}", l.pack.manifest.id));
         }
     }
+    // a pack that does not read keeps its record (enabled, id, sha of the last good read) with the reason, so a rollback or a damaged file does
+    // not make the world forget it; a file the lock never knew only blocks the world gen switch
+    let mut unreadable = Vec::new();
+    for (file, why) in &skipped {
+        match old_lock.as_ref().and_then(|l| l.record(file)) {
+            Some(r) => {
+                let mut r = r.clone();
+                r.unreadable = Some(why.clone());
+                if r.enabled {
+                    unreadable.push((file.clone(), why.clone()));
+                }
+                lock.packs.push(r);
+            }
+            None => unreadable.push((file.clone(), why.clone())),
+        }
+    }
+    lock.packs.sort_by(|a, b| a.file.cmp(&b.file));
+    if !unreadable.is_empty() {
+        warnings.push(format!(
+            "the world gen of the packs is not switched while {} does not read (it would activate an older pack's config)",
+            unreadable.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>().join(", ")
+        ));
+    }
     let dirty = old_lock.as_ref() != Some(&lock);
-    Ok(Some(WorldContent { world: world.to_path_buf(), lock, packs: loaded, warnings, dirty }))
+    Ok(Some(WorldContent { world: world.to_path_buf(), lock, packs: loaded, warnings, unreadable, dirty }))
 }
 
 impl WorldContent {
@@ -235,8 +269,17 @@ impl WorldContent {
         self.active().filter(|p| p.pack.worldgen.is_some()).last()
     }
 
+    /// A pack that would take part in the world gen choice cannot be read (the file, or its world gen part alone): the choice is not
+    /// made, so the earlier pack's config does not take over by the gap.
+    pub fn worldgen_blocked(&self) -> bool {
+        !self.unreadable.is_empty() || self.active().any(|p| p.pack.worldgen.is_none() && p.pack.manifest.worldgen.is_some())
+    }
+
     /// [`worldgen_source`](Self::worldgen_source) when the world's `worldgen/` folder has not taken it over yet.
     pub fn worldgen_pending(&self) -> Option<&LoadedPack> {
+        if self.worldgen_blocked() {
+            return None;
+        }
         // (the lock holds the config hash; a lock of an older build holds the pack file's sha, still accepted)
         self.worldgen_source().filter(|p| {
             let applied = self.lock.applied_worldgen.as_deref();
@@ -337,6 +380,8 @@ pub struct AddReport {
     pub summary: Summary,
     pub warnings: Vec<String>,
     pub backup: Option<PathBuf>,
+    /// The text of `lock.json` before the add (`None`: there was none), for [`undo_add`].
+    pub prior_lock: Option<String>,
     /// It changes something a client draws: that shows after a restart / rejoin.
     pub pending_restart: bool,
 }
@@ -365,9 +410,14 @@ pub fn add_pack(world: &Path, bytes: &[u8]) -> Result<AddReport, String> {
     let pack = pack::read(bytes).map_err(|e| e.to_string())?;
     let stored: Vec<u8> = if pack.source_format == 1 { pack.to_bytes().map_err(|e| e.to_string())? } else { bytes.to_vec() };
     let existing = open(world)?;
+    let prior_lock = std::fs::read_to_string(lock_path(world)).ok();
     let had_content = existing.as_ref().is_some_and(|c| !c.packs.is_empty());
-    let (file, replaced) = match existing.as_ref().and_then(|c| c.packs.iter().find(|p| p.pack.manifest.id == pack.manifest.id)) {
-        Some(p) => (p.file.clone(), true),
+    // (the file whose recorded id matches also counts when it does not read now: the new pack takes its place)
+    let same_id = existing
+        .as_ref()
+        .and_then(|c| c.packs.iter().find(|p| p.pack.manifest.id == pack.manifest.id).map(|p| p.file.clone()).or_else(|| c.lock.packs.iter().find(|r| r.unreadable.is_some() && r.id == pack.manifest.id).map(|r| r.file.clone())));
+    let (file, replaced) = match same_id {
+        Some(f) => (f, true),
         None => {
             let next = existing.as_ref().map_or(0, |c| c.packs.iter().filter_map(|p| leading_number(&p.file)).max().unwrap_or(0)) + 10;
             if existing.as_ref().is_some_and(|c| c.packs.len() >= MAX_PACKS) {
@@ -400,8 +450,37 @@ pub fn add_pack(world: &Path, bytes: &[u8]) -> Result<AddReport, String> {
         summary: pack.summary(),
         warnings: pack.warnings.iter().chain(content.warnings.iter()).cloned().collect(),
         backup,
+        prior_lock,
         pending_restart: rec.pending_restart,
     })
+}
+
+/// Take an [`add_pack`] back (STUDIO-P13: a publish whose world gen part did not fit must not leave the pack installed): the packs and the lock
+/// are put back as they were before the add, byte for byte, and the add's backup folder goes (it is moot now). With no backup (the world had no
+/// packs) the added file goes and the lock is written as it was.
+pub fn undo_add(world: &Path, report: &AddReport) -> Result<(), String> {
+    let dir = packs_dir(world);
+    match &report.backup {
+        Some(b) => {
+            for f in pack_files(&dir) {
+                io(&dir, std::fs::remove_file(dir.join(f)))?;
+            }
+            for f in pack_files(&b.join("packs")) {
+                io(&dir, std::fs::copy(b.join("packs").join(&f), dir.join(&f)).map(|_| ()))?;
+            }
+            let _ = std::fs::remove_dir_all(b);
+        }
+        None => {
+            let _ = std::fs::remove_file(dir.join(&report.file));
+        }
+    }
+    match &report.prior_lock {
+        Some(text) => write_text(&lock_path(world), text),
+        None => {
+            let _ = std::fs::remove_file(lock_path(world));
+            Ok(())
+        }
+    }
 }
 
 /// [`add_pack`] for a pack that may be an update of one the world has: with the same id, the new pack is laid over the old one
