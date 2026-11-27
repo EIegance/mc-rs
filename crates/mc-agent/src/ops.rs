@@ -83,6 +83,8 @@ fn register(t: &mut Table) {
     t.op("pair.finish", pair_finish);
     t.op("pair.list", pair_list);
     t.op("pair.remove", pair_remove);
+    t.op("agent.access.get", access_get);
+    t.op("agent.access.set", access_set);
     t.op("server.list", server_list);
     t.op("server.create", server_create);
     t.op("server.status", server_status);
@@ -173,6 +175,33 @@ fn pair_finish(ctx: &Ctx, req: Request) {
     }
     let name = req.args.get("pc_name").and_then(Value::as_str).unwrap_or("PC");
     let r = ctx.policy.finish_pairing(name, req.conn.peer_key()).map(|stored| json!({"agent_name": ctx.config.name, "fingerprint": ctx.fingerprint(), "name": stored})).map_err(|m| SupErr::new("io", m));
+    answer(req, r);
+}
+
+/// `agent.access.get` -> `{mode: "lan" | "any"}`: who may manage this host (the Host tab's "Manage from the internet" switch).
+fn access_get(ctx: &Ctx, req: Request) {
+    let mode = if ctx.policy.remote_any() { state::ACCESS_ANY } else { state::ACCESS_LAN };
+    answer(req, Ok(json!({"mode": mode})));
+}
+
+/// `agent.access.set {mode}`: live (the next connection is judged by it) and saved to `config.json`. A Manager on a public address cannot switch
+/// the internet off: that would be the PC locking itself out. The firewall is not touched (the agent is not root): `sudo mc-agent install` does that.
+fn access_set(ctx: &Ctx, req: Request) {
+    let r = (|| {
+        let any = match str_arg(&req.args, "mode")? {
+            state::ACCESS_ANY => true,
+            state::ACCESS_LAN => false,
+            _ => return Err(SupErr::new("bad_args", "'mode' is \"lan\" or \"any\"")),
+        };
+        if !any && req.conn.peer_addr().is_some_and(|a| !state::is_private_ip(a.ip())) {
+            return Err(SupErr::new("denied", "This PC reaches the host over the internet; switching the internet off would lock it out. Do it from a PC on the host's network, or on the Linux PC run `sudo mc-agent install --lan-only`."));
+        }
+        let mut cfg = AgentConfig::load(&ctx.paths);
+        cfg.remote_access = (if any { state::ACCESS_ANY } else { state::ACCESS_LAN }).into();
+        cfg.save(&ctx.paths).map_err(|m| SupErr::new("io", m))?;
+        ctx.policy.set_remote_any(any);
+        Ok(json!({"mode": cfg.remote_access}))
+    })();
     answer(req, r);
 }
 

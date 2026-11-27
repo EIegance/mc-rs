@@ -585,7 +585,7 @@ fn apply_impl(ctx: &Ctx, req: &Request) -> Result<Value, SupErr> {
     }
     if let Some(c) = &cur {
         if !allow_older && mc_update::server::version_tuple(&manifest.version) < mc_update::server::version_tuple(build_version(c)) {
-            return Err(SupErr::new("conflict", format!("{} is older than the installed {}: push it with 'allow older' to downgrade", manifest.version, build_version(c))));
+            return Err(SupErr::new("conflict", format!("{} is older than the installed {}: tick \"Allow an older build\" in the Host tab (allow_older) to downgrade", manifest.version, build_version(c))));
         }
     }
     // a client update sent along is checked before anything is unpacked
