@@ -9,5 +9,6 @@ waiting (loaded, not yet ready) chunks, and a flush runs at every chunk load. A 
 chunks waiting; one player move's loads then took longer than 90 s.
 
 Fix: a HashSet next to `kept` (same order, same result: the first-queued order is kept). Pure speed, no behaviour change.
-Test: `server_relight::many_waiting_chunks_stay_queued_once_and_flush_fast` (8000 waiting chunks).
+Proof: the RD 32 LOD flight on the fixed build ran 70 min with no watchdog stop (the unfixed build stopped every ~15 min).
+Test: still to write (the first try added chunks with `insert_chunk`, which does not queue them: use `server_relight_queue_loaded`). Queued as RELIGHT-HANG-TEST.
 Open: a flush per load is still O(waiting); if a profile ever shows it, flush once per tick instead.
