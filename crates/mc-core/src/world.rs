@@ -2830,6 +2830,7 @@ impl World {
                 return false;
             }
             c.section_at_mut(y).expect("checked above").set_metadata(lx, y & 15, lz, metadata);
+            c.mark_dirty();
             let id = c.get_block(lx, y, lz);
             // (flag 1: the neighbours are told; flag 2: the change reaches v2 clients through the chunk map, WG-D5)
             if self.track_dirty {

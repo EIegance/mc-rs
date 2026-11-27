@@ -177,3 +177,86 @@ impl World {
         self.chunks_unloaded_total += 1;
     }
 }
+
+/// How many entries each oracle-observation log of the world keeps (LONGRUN-FIX-13: they are read by tests only, and a server that runs
+/// for weeks logged every block drop and every item entity for ever).
+pub const OBSERVATION_LOG_CAP: usize = 1 << 16;
+
+/// `player_names` is pruned only past this many names (a name stays while its player is loaded or a ghost: an arrow in flight still needs
+/// its owner's name).
+const PLAYER_NAMES_PRUNE_AT: usize = 1024;
+
+/// Keeps the newest entries: past `cap` the oldest ones go, down to half the cap (as `ENTITY_ADD_LOG_CAP`).
+fn trim_log<T>(v: &mut Vec<T>, cap: usize) {
+    if v.len() > cap {
+        let drop = v.len() - cap / 2;
+        v.drain(..drop);
+    }
+}
+
+impl World {
+    /// Bounds the logs only tests read (`dropped_items`, `item_spawns`, `portal_log`, ...), once per world tick. Under the cap nothing
+    /// changes, so a test that reads a log sees all of it.
+    pub fn trim_observation_logs(&mut self) {
+        let cap = OBSERVATION_LOG_CAP;
+        trim_log(&mut self.dropped_items, cap);
+        trim_log(&mut self.item_spawns, cap);
+        trim_log(&mut self.spawned_falling_blocks, cap);
+        trim_log(&mut self.torch_burnout_log, cap);
+        trim_log(&mut self.portal_log, cap);
+        trim_log(&mut self.spawned_animals, cap);
+        trim_log(&mut self.spawned_villagers, cap);
+        trim_log(&mut self.spawned_witches, cap);
+        trim_log(&mut self.spawned_chest_minecarts, cap);
+        trim_log(&mut self.end_entities, cap);
+    }
+
+    /// Forgets the names of players that are gone for good (loaded players and ghosts keep theirs), once the map holds more than
+    /// `PLAYER_NAMES_PRUNE_AT`. A login or a respawn adds an entry, so a server that runs for weeks would keep every one.
+    pub fn prune_player_names(&mut self) {
+        if self.player_names.len() > PLAYER_NAMES_PRUNE_AT {
+            let (entities, ghosts) = (&self.entity_map, &self.ghosts);
+            self.player_names.retain(|id, _| entities.contains_key(id) || ghosts.contains_key(id));
+        }
+    }
+}
+
+#[cfg(test)]
+mod observation_log_tests {
+    use super::*;
+
+    #[test]
+    fn observation_logs_are_bounded_and_keep_the_newest() {
+        let mut w = World::new(true);
+        for i in 0..200_000 {
+            w.dropped_items.push((i, 0, 0, crate::item::ItemStack::new(1, 1, 0)));
+            w.item_spawns.push((i, 0, 0));
+            w.portal_log.push("cached");
+        }
+        w.trim_observation_logs();
+        assert!(w.dropped_items.len() <= OBSERVATION_LOG_CAP && w.item_spawns.len() <= OBSERVATION_LOG_CAP && w.portal_log.len() <= OBSERVATION_LOG_CAP);
+        assert_eq!(w.dropped_items.last().unwrap().0, 199_999, "the newest entry is kept");
+        assert_eq!(w.item_spawns.last().unwrap().0, 199_999);
+        // under the cap nothing changes
+        let n = w.item_spawns.len();
+        w.trim_observation_logs();
+        assert_eq!(w.item_spawns.len(), n);
+        let mut small = World::new(true);
+        small.item_spawns.extend((0..100).map(|i| (i, 0, 0)));
+        small.trim_observation_logs();
+        assert_eq!(small.item_spawns.len(), 100);
+    }
+
+    #[test]
+    fn player_names_are_pruned_to_the_players_that_still_exist() {
+        let mut w = World::new(true);
+        w.player_names.insert(7, "a".into());
+        w.prune_player_names();
+        assert_eq!(w.player_names.len(), 1, "a small map is left alone");
+        for id in 0..(PLAYER_NAMES_PRUNE_AT as u64 + 10) {
+            w.player_names.insert(id, format!("p{id}"));
+        }
+        w.prune_player_names();
+        assert!(w.player_names.is_empty(), "nobody is loaded: every name goes");
+    }
+}

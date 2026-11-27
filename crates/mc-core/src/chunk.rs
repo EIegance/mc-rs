@@ -686,10 +686,18 @@ impl Chunk {
     }
 
     /// `WorldChunk.shouldSave(true)` (every save the server makes passes `saveEntities` true): a chunk with entities at its last save is
-    /// written again once the time moved on, a dirty chunk always. Not vanilla: a chunk of a world with bands is always written (their
-    /// writes are not all tracked).
+    /// written again once the time moved on, a dirty chunk always. A chunk of a world with bands follows the same rule: the writes that change
+    /// what is stored of a band (blocks, tiles, dormant entities / ticks, wake / sleep) mark the chunk dirty (`ext_mut`, `mark_dirty`).
     pub fn should_save(&self, world_time: i64) -> bool {
-        (self.last_save_had_entities && world_time != self.last_save_time) || self.dirty || self.ext.is_some()
+        (self.last_save_had_entities && world_time != self.last_save_time) || self.dirty
+    }
+
+    /// The band container for a write that changes what is stored of the chunk: the chunk counts as modified. (Not for light or bookkeeping
+    /// writes: those go through `ext` directly.)
+    #[inline]
+    pub fn ext_mut(&mut self) -> Option<&mut ExtBands> {
+        self.dirty = true;
+        self.ext.as_deref_mut()
     }
 
     /// `ServerChunkCache.saveChunk` + `AnvilChunkStorage.writeChunkToNbt`: the save happened at `world_time`; `wrote_entities`: it wrote one.
