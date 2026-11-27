@@ -137,5 +137,61 @@ class MissingAssets(unittest.TestCase):
             self.assertIn("REFUSED", err.getvalue())
 
 
+class LinuxServerFolder(unittest.TestCase):
+    """RM-10: dist/linux-server-<version>/ and the guide files of the zip."""
+
+    def _make(self, d, with_bundle=True):
+        d = Path(d)
+        agent, mcl = d / "mc-agent-1.2", d / "server-linux-1.2-abcd1234.mcl"
+        agent.write_bytes(b"\x7fELF agent")
+        mcl.write_bytes(b"PK mcl")
+        guide = d / "LINUX-SERVER.md"
+        guide.write_text("# Guide\n\n1. Step `x`\n\n<!-- TODO(coordinator): hidden -->\n", encoding="utf-8")
+        return pp.linux_server_folder(d / "dist", "1.2", agent, mcl if with_bundle else None, guide)
+
+    def test_the_folder_has_the_install_file_the_build_both_guides_and_a_five_line_readme(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            folder, zfiles = self._make(d)
+            self.assertEqual(folder.name, "linux-server-1.2")
+            self.assertEqual(sorted(p.name for p in folder.iterdir()),
+                             ["LINUX-SERVER.html", "LINUX-SERVER.md", "README.txt", "mc-agent-1.2", "server-linux-1.2-abcd1234.mcl"])
+            self.assertEqual((folder / "mc-agent-1.2").read_bytes(), b"\x7fELF agent")
+            html = (folder / "LINUX-SERVER.html").read_text(encoding="utf-8")
+            self.assertIn("<code>x</code>", html)
+            self.assertNotIn("TODO", html)
+            self.assertIn("TODO(coordinator)", (folder / "LINUX-SERVER.md").read_text(encoding="utf-8"), "the .md keeps the maintainer notes")
+            readme = (folder / "README.txt").read_bytes().decode("utf-8")
+            self.assertEqual(len(readme.strip().split("\r\n")), 5, readme)
+            self.assertIn("LINUX-SERVER.html", readme)
+            self.assertIn("mc-agent-1.2", readme)
+
+    def test_the_zip_gets_the_guide_files_next_to_linux_mc_agent_without_a_second_copy_of_the_build(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            _, zfiles = self._make(d)
+            self.assertEqual(sorted(zfiles), ["MC-RS/linux/LINUX-SERVER.html", "MC-RS/linux/LINUX-SERVER.md", "MC-RS/linux/README.txt"])
+            self.assertIsInstance(zfiles["MC-RS/linux/README.txt"], bytes)
+            self.assertIn(b"mc-agent (in this folder)", zfiles["MC-RS/linux/README.txt"])
+            # the suite manifest accepts every one of those paths (an installed build gets them through the update)
+            for a in zfiles:
+                self.assertTrue(pp.update_sign.suite_valid_path(a[len("MC-RS/"):]), a)
+
+    def test_a_rerun_replaces_the_folder_and_no_install_file_or_no_guide_makes_none(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            folder, _ = self._make(d)
+            (folder / "stale.txt").write_text("old")
+            folder, _ = self._make(d, with_bundle=False)
+            self.assertFalse((folder / "stale.txt").exists())
+            self.assertFalse(any(p.suffix == ".mcl" for p in folder.iterdir()))
+            self.assertEqual(pp.linux_server_folder(Path(d) / "dist2", "1.2", None, None, Path(d) / "LINUX-SERVER.md"), (None, {}))
+            self.assertEqual(pp.linux_server_folder(Path(d) / "dist3", "1.2", Path(d) / "mc-agent-1.2", None, Path(d) / "gone.md"), (None, {}))
+            self.assertFalse((Path(d) / "dist3").exists())
+
+    def test_the_real_guide_is_where_the_packager_looks(self):
+        self.assertTrue(pp.LINUX_GUIDE_MD.is_file(), pp.LINUX_GUIDE_MD)
+
+
 if __name__ == "__main__":
     unittest.main()
