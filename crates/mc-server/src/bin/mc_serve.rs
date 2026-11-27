@@ -747,7 +747,7 @@ mod tests {
     }
 
     #[test]
-    fn an_invalid_utf8_line_is_read_lossy_and_the_console_goes_on() {
+    fn console_an_invalid_utf8_line_is_read_lossy_and_the_console_goes_on() {
         let (lines, rings) = run(&b"list\nsay h\xffi\n  stop  \r\nlast"[..]);
         assert_eq!(lines, ["list", "say h\u{fffd}i", "stop", "last"]);
         assert_eq!(rings, 4);
@@ -785,13 +785,13 @@ mod tests {
     }
 
     #[test]
-    fn an_interrupted_read_is_retried_and_keeps_the_partial_line() {
+    fn console_an_interrupted_read_is_retried_and_keeps_the_partial_line() {
         let (lines, _) = run(Flaky { data: b"say hello\nlist\n", pos: 0, fail: false });
         assert_eq!(lines, ["say hello", "list"]);
     }
 
     #[test]
-    fn a_closed_receiver_ends_the_reader() {
+    fn console_a_closed_receiver_ends_the_reader() {
         let (tx, rx) = mpsc::channel();
         drop(rx);
         console_lines(&b"a\nb\n"[..], &tx, &|| {});
