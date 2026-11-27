@@ -224,6 +224,7 @@ pub fn gpu() -> (String, String, String) {
 }
 
 /// The F3 line of the device memory budget (PKG-E): `VRAM: 1234/4096 MB (30%)`; `used` and `budget` in bytes (a budget of 0 reads as 1).
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))] // read by vk_backend only
 pub fn vram_text(used: u64, budget: u64) -> String {
     let budget = budget.max(1);
     format!("VRAM: {}/{} MB ({}%)", used >> 20, budget >> 20, (used as u128 * 100 / budget as u128).min(999))
