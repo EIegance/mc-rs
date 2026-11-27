@@ -174,7 +174,7 @@ fn backup_now(ctx: &Ctx, req: Request) {
     answer(req, r);
 }
 
-fn valid_backup_file(file: &str) -> bool {
+pub(crate) fn valid_backup_file(file: &str) -> bool {
     !file.contains(['/', '\\', '\0']) && world_of_backup(file).is_some()
 }
 

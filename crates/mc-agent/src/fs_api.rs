@@ -34,9 +34,9 @@ pub const LIST_PAGE: usize = 200;
 pub const TEXT_MAX: u64 = 2 * 1024 * 1024;
 /// `fs.watch` poll interval.
 pub const WATCH_POLL: Duration = Duration::from_secs(2);
-const PART: &str = ".mcpart";
+pub(crate) const PART: &str = ".mcpart";
 const MAX_WATCHED: usize = 64;
-const CHUNK: usize = 60_000;
+pub(crate) const CHUNK: usize = 60_000;
 
 pub fn register(t: &mut Table) {
     t.cap("files");
@@ -110,11 +110,11 @@ pub(crate) fn map_io(e: &io::Error) -> SupErr {
     }
 }
 
-fn io_err(e: io::Error) -> SupErr {
+pub(crate) fn io_err(e: io::Error) -> SupErr {
     map_io(&e)
 }
 
-fn stream_err(e: impl std::fmt::Display) -> SupErr {
+pub(crate) fn stream_err(e: impl std::fmt::Display) -> SupErr {
     SupErr::new("io", format!("the connection is gone: {e}"))
 }
 
@@ -165,7 +165,7 @@ fn exists(dir: &Dir, path: &str) -> Result<bool, SupErr> {
 }
 
 /// The names in a folder (not UTF-8 names left out); the first read error is the error (a failing iterator must not be spun on).
-fn entry_names(dir: &Dir) -> Result<Vec<String>, SupErr> {
+pub(crate) fn entry_names(dir: &Dir) -> Result<Vec<String>, SupErr> {
     let mut v = Vec::new();
     for e in dir.entries().map_err(io_err)? {
         let e = e.map_err(io_err)?;
@@ -625,7 +625,7 @@ impl<'a> Progress<'a> {
 }
 
 /// Files, links and folders under `name` (the unit of delete progress) and their bytes (the unit of copy progress).
-fn measure(dir: &Dir, name: &str, depth: usize) -> (u64, u64) {
+pub(crate) fn measure(dir: &Dir, name: &str, depth: usize) -> (u64, u64) {
     let Ok(md) = dir.symlink_metadata(name) else { return (0, 0) };
     if !md.file_type().is_dir() {
         return (1, md.len());
@@ -790,7 +790,7 @@ impl Write for DataWriter<'_, '_> {
 
 type ZipOut<'a, 'b> = zip::ZipWriter<zip::write::StreamWriter<DataWriter<'a, 'b>>>;
 
-fn zip_node(z: &mut ZipOut, dir: &Dir, name: &str, entry: &str, count: &mut u64, cancelled: &dyn Fn() -> bool, depth: usize) -> Result<(), SupErr> {
+pub(crate) fn zip_node<W: Write>(z: &mut zip::ZipWriter<zip::write::StreamWriter<W>>, dir: &Dir, name: &str, entry: &str, count: &mut u64, cancelled: &dyn Fn() -> bool, depth: usize) -> Result<(), SupErr> {
     let zerr = |e: zip::result::ZipError| SupErr::new("io", e.to_string());
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).large_file(true);
     let md = dir.symlink_metadata(name).map_err(io_err)?;
@@ -836,6 +836,26 @@ fn zip_node(z: &mut ZipOut, dir: &Dir, name: &str, entry: &str, count: &mut u64,
     Ok(())
 }
 
+/// The `paths` of an `fs.zip` / `fs.zip_build` request as (folder handle, name, name in the zip); the root itself is its content without a folder name.
+pub(crate) fn zip_targets(root: &Root, list: &[Value]) -> Result<Vec<(Dir, String, String)>, SupErr> {
+    let mut targets: Vec<(Dir, String, String)> = Vec::new();
+    for v in list {
+        let s = v.as_str().ok_or_else(|| SupErr::new("bad_args", "'paths' holds a non-string"))?;
+        let rel = RelPath::parse(s).map_err(|e| SupErr::new("bad_path", e.to_string()))?;
+        if rel.is_root() {
+            // the whole root: its content, without a folder name around it
+            targets.push((root.dir.try_clone().map_err(io_err)?, ".".into(), String::new()));
+            continue;
+        }
+        let (parent, name) = split(&root.dir, &rel)?;
+        if !exists(&parent, &name)? {
+            return Err(SupErr::new("not_found", format!("'{s}' does not exist")));
+        }
+        targets.push((parent, name.clone(), name));
+    }
+    Ok(targets)
+}
+
 fn zip(ctx: &Ctx, req: Request) {
     match zip_impl(ctx, &req) {
         Ok(()) => {}
@@ -852,21 +872,7 @@ fn zip_impl(ctx: &Ctx, req: &Request) -> Result<(), SupErr> {
     if list.is_empty() {
         return Err(SupErr::new("bad_args", "'paths' is empty"));
     }
-    let mut targets: Vec<(Dir, String, String)> = Vec::new();
-    for v in list {
-        let s = v.as_str().ok_or_else(|| SupErr::new("bad_args", "'paths' holds a non-string"))?;
-        let rel = RelPath::parse(s).map_err(|e| SupErr::new("bad_path", e.to_string()))?;
-        if rel.is_root() {
-            // the whole root: its content, without a folder name around it
-            targets.push((root.dir.try_clone().map_err(io_err)?, ".".into(), String::new()));
-            continue;
-        }
-        let (parent, name) = split(&root.dir, &rel)?;
-        if !exists(&parent, &name)? {
-            return Err(SupErr::new("not_found", format!("'{s}' does not exist")));
-        }
-        targets.push((parent, name.clone(), name));
-    }
+    let targets = zip_targets(&root, list)?;
     let sink = RefCell::new(Sink { stream: &req.stream, buf: Vec::with_capacity(CHUNK + 4096) });
     let mut z: ZipOut = zip::ZipWriter::new_stream(DataWriter(&sink));
     let mut count = 0u64;

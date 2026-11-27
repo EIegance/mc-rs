@@ -1039,6 +1039,13 @@ pub struct Pending {
 }
 
 impl Pending {
+    /// Tells the agent to stop working on the request (a long `fs.zip_build`); the answer then never comes.
+    pub fn cancel(&self) {
+        if let Some(st) = &self.stream {
+            st.cancel();
+        }
+    }
+
     /// `None` while the answer is outstanding (and again after it was taken).
     pub fn try_get(&mut self) -> Option<Result<Value>> {
         if let Some(e) = self.failed.take() {

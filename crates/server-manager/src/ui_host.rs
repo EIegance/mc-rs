@@ -178,6 +178,8 @@ struct HostUi {
     pcs: Fetch,
     cfg: Fetch,
     /// The server the schedule form belongs to (it is reloaded when this changes).
+    /// The name typed for a new server on this host.
+    new_server: String,
     server: String,
     form_loaded: bool,
     every: u32,
@@ -207,6 +209,7 @@ impl HostUi {
             pcs: Fetch::default(),
             cfg: Fetch::default(),
             server: String::new(),
+            new_server: String::new(),
             form_loaded: false,
             every: 24,
             at: "04:00".into(),
@@ -244,6 +247,7 @@ pub fn host_page(ui: &mut egui::Ui, link: &Arc<HostLink>, confirm: &mut bool) ->
         let st = all.entry(link.entry.id).or_insert_with(HostUi::new);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             action = overview(ui, link, confirm);
+            new_server_row(ui, link, st);
             ui.separator();
             update_section(ui, link, st);
             ui.separator();
@@ -310,6 +314,21 @@ fn overview(ui: &mut egui::Ui, link: &Arc<HostLink>, confirm: &mut bool) -> Host
         }
     });
     action
+}
+
+/// RM-8: "New server" on this host (`server.create`: a server folder with a `server.properties`; it appears in the list within seconds).
+fn new_server_row(ui: &mut egui::Ui, link: &Arc<HostLink>, st: &mut HostUi) {
+    ui.horizontal(|ui| {
+        ui.label("New server:");
+        ui.add(egui::TextEdit::singleline(&mut st.new_server).hint_text("name").desired_width(160.0));
+        let name = st.new_server.trim().to_string();
+        let valid = mc_host::profiles::valid_name(&name).is_ok() && !link.servers().iter().any(|s| s.name == name);
+        let tip = "Makes another server folder on this host. Its own game port is set on its Properties tab (server-port); the host's firewall needs that port open.";
+        if ui.add_enabled(valid && link.connected(), egui::Button::new("Create")).on_hover_text(tip).clicked() {
+            link.call("server.create", json!({"name": name}), "create the server");
+            st.new_server.clear();
+        }
+    });
 }
 
 // ------------------------------------------------------------------------------------------------ updates

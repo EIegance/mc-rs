@@ -53,6 +53,12 @@ pub fn players_tab(ui: &mut egui::Ui, view: &mut ProfileView, online: Option<(Ve
     });
     ui.separator();
     if view.uploads_page {
+        // (RM-8) the art store is on the host: a stopped host server has nothing this page could read or change
+        if let (Some(r), false) = (&view.remote, running) {
+            ui.add_space(8.0);
+            ui.label(format!("The art uploaded to this world is stored on {}. Start the server to manage it here: the page then works through the server's console (art commands).", r.link.entry.name));
+            return actions;
+        }
         let names: Vec<String> = online.as_ref().map(|(n, _)| n.clone()).unwrap_or_default();
         return crate::ui_art::uploads_page(ui, view, if running { console } else { None }, &names, now);
     }
