@@ -530,23 +530,24 @@ impl Acceptor {
     /// minute), the loop waits ([`accept_retry`]) and goes on. Only an error that says the listener itself is dead returns.
     pub fn serve(self: &Arc<Self>, listener: &TcpListener, handler: Arc<dyn Handler>, stop: &AtomicBool) -> io::Result<()> {
         listener.set_nonblocking(true)?;
-<<<<<<< HEAD
-        // (the wait grows while nobody connects, 20 ms to 200 ms: a socket polled at 50 Hz all day keeps an idle machine's CPU awake)
-        let mut idle = 0u32;
-        while !stop.load(Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((s, _)) => {
-                    idle = 0;
-                    self.handle(s, handler.clone());
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    idle = (idle + 1).min(10);
-                    std::thread::sleep(Duration::from_millis(20 * u64::from(idle)));
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
-=======
-        self.serve_with(|| listener.accept().map(|(s, _)| s), handler, stop, std::thread::sleep)
+        // (the idle wait grows while nobody connects, 20 ms to 200 ms: a socket polled at 50 Hz all day keeps an idle machine's CPU awake)
+        let idle = std::cell::Cell::new(0u32);
+        let accept = || {
+            let r = listener.accept().map(|(s, _)| s);
+            if r.is_ok() {
+                idle.set(0);
+            }
+            r
+        };
+        let sleep = |d: Duration| {
+            if d == Duration::from_millis(20) {
+                idle.set((idle.get() + 1).min(10));
+                std::thread::sleep(d * idle.get());
+            } else {
+                std::thread::sleep(d);
+            }
+        };
+        self.serve_with(accept, handler, stop, sleep)
     }
 
     /// `serve` over any source of sockets (a test feeds errors) and any way of waiting.
@@ -565,7 +566,6 @@ impl Acceptor {
                         sleep(wait);
                     }
                 }
->>>>>>> origin/main
             }
         }
         Ok(())
