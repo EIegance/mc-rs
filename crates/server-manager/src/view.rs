@@ -91,13 +91,10 @@ pub fn pack_choices(server_dir: &std::path::Path, app_dir: &std::path::Path) -> 
 
 #[derive(Default)]
 pub struct FilesState {
-    /// The folder shown, relative to the profile folder.
-    pub rel: PathBuf,
-    /// `(name, is_dir, size)`.
-    pub entries: Vec<(String, bool, u64)>,
-    pub open: Option<(PathBuf, String)>,
     /// The result of the last "Add client update..." (SRV-UPDATE).
     pub update_note: Option<Result<String, String>>,
+    /// RM-6: the Files tab (built when the tab is first shown; local and remote servers alike).
+    pub ui: Option<Box<crate::ui_files::FilesUi>>,
 }
 
 impl ProfileView {
@@ -148,7 +145,6 @@ impl ProfileView {
         v.refresh_ext_pages();
         v.reload_lists(0.0);
         v.reload_worlds();
-        v.reload_files();
         v.refresh_update_card(0.0);
         v
     }
@@ -316,15 +312,6 @@ impl ProfileView {
             p.save()?;
         }
         Ok(())
-    }
-
-    pub fn reload_files(&mut self) {
-        let dir = self.dir.join(&self.files.rel);
-        let mut v: Vec<(String, bool, u64)> = std::fs::read_dir(&dir)
-            .map(|d| d.flatten().map(|e| (e.file_name().to_string_lossy().to_string(), e.path().is_dir(), e.metadata().map(|m| m.len()).unwrap_or(0))).collect())
-            .unwrap_or_default();
-        v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.to_lowercase().cmp(&b.0.to_lowercase())));
-        self.files.entries = v;
     }
 
     /// The `level-name` of the properties (the world the server runs).
