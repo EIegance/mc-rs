@@ -1407,7 +1407,7 @@ mod tests {
         // Replace takes the first, Skip drops the next, the last one is asked until it is answered
         assert!(!ask.answer(false, UploadAnswer::Replace));
         assert!(!ask.answer(false, UploadAnswer::Skip));
-        assert_eq!(ask.ask, [plugins.clone()]);
+        assert_eq!(ask.ask, std::slice::from_ref(&plugins));
         assert!(ask.answer(false, UploadAnswer::Replace));
         assert_eq!(sort(&ask), ["new.txt", "a.txt", "plugins"]);
         // Replace all takes every one that is left
