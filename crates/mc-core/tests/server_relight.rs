@@ -4,6 +4,7 @@
 
 use mc_core::biome_layer::WorldGeneratorType;
 use mc_core::relight::{Dense, Kind};
+use mc_core::chunk::Chunk;
 use mc_core::world::{ChunkSource, LightType, World};
 
 /// A seed-3 overworld with the option as asked, `radius` chunks loaded around the origin through the real generator (population
@@ -318,4 +319,26 @@ fn the_engine_costs_little() {
     assert_eq!(total_wrong(&w).0, 0);
     // (a runner that hides passing tests' output shows the numbers with SRL_COST=1)
     assert!(std::env::var("SRL_COST").is_err(), "initial lighting {init_ms:.3} ms per chunk; block change vanilla {:.4} ms, engine {:.4} ms", ms[0], ms[1]);
+}
+
+/// RELIGHT-HANG: thousands of loaded chunks that are not ready (unpopulated: what a fast flight at render distance 32 leaves behind)
+/// stay queued once each, in the order they came, and every load's flush stays linear in them (it was quadratic: one player move's loads
+/// ran past the 90 s server watchdog).
+#[test]
+fn many_waiting_chunks_stay_queued_once_and_flush_fast() {
+    let mut w = World::new(true);
+    w.server_relight = true;
+    const N: i32 = 4000;
+    // a strip of chunks two apart: none has its -x neighbour, so none is ever ready
+    for i in 0..N {
+        w.insert_chunk(Chunk::empty(i * 2, 0));
+    }
+    assert_eq!(w.server_relight_pending(), N as usize, "each waiting chunk once");
+    let t0 = std::time::Instant::now();
+    for i in 0..N {
+        w.insert_chunk(Chunk::empty(i * 2, 10));
+    }
+    assert_eq!(w.server_relight_pending(), 2 * N as usize);
+    // (generous: the quadratic flush took minutes here)
+    assert!(t0.elapsed().as_secs() < 30, "the flushes took {:?}", t0.elapsed());
 }
