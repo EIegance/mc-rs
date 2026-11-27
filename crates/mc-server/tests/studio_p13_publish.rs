@@ -47,20 +47,26 @@ fn snapshot(world: &Path) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
-/// A pack whose band biome carries the name of a vanilla biome: it reads, and does not fit any world.
-fn clashing_pack() -> Vec<u8> {
+/// A pack with one band biome (id 40, "deep_caverns"): it reads, and fits a world unless the world's biome registry is full.
+fn band_pack() -> Vec<u8> {
     let mut gen = mc_worldgen_config::GenConfig::vanilla(mc_core::gen_config::BaseKind::VanillaDefault);
     gen.band_biomes = vec![BandBiome::deep_caverns()];
-    let cfg = WorldgenConfig::new("clash", mc_core::gen_config::BaseKind::VanillaDefault, gen);
-    let mut pack = ContentPack::build(&Meta { name: "Clash".into(), ..Meta::default() }, "test", Some(&cfg), BTreeMap::new()).unwrap();
-    for key in ["worldgen/config.json", "worldgen/biomes.json"] {
-        let text = String::from_utf8(pack.entries[key].clone()).unwrap().replace("\"deep_caverns\"", "\"plains\"");
-        pack.entries.insert(key.into(), text.into_bytes());
-    }
+    let cfg = WorldgenConfig::new("band", mc_core::gen_config::BaseKind::VanillaDefault, gen);
+    let pack = ContentPack::build(&Meta { name: "Band".into(), ..Meta::default() }, "test", Some(&cfg), BTreeMap::new()).unwrap();
     let bytes = pack.to_bytes().unwrap();
-    let back = mc_content::read(&bytes).unwrap();
-    assert!(back.worldgen.is_some(), "the clashing pack still reads: {:?}", back.warnings);
+    assert!(mc_content::read(&bytes).unwrap().worldgen.is_some());
     bytes
+}
+
+/// The world's biome registry with every custom id taken (40..=254), so a pack biome with a new name has no id left.
+fn fill_registry(world: &Path) {
+    let path = world.join("worldgen").join("biome_ids.json");
+    let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("the registry file")).unwrap();
+    let biomes = v["biomes"].as_object_mut().unwrap();
+    for id in 40..=254 {
+        biomes.insert(format!("fill-{id}"), serde_json::Value::from(id));
+    }
+    std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
 }
 
 #[test]
@@ -72,11 +78,14 @@ fn a_publish_whose_world_gen_part_does_not_fit_leaves_nothing_installed() {
         mc_content::world::add_pack(&world, &plain.to_bytes().unwrap()).unwrap();
         let mut host = Host::open(config(&tmp.0), |_, _| {}).expect("the world opens");
         assert!(host.worldgen.is_some(), "worldgen is on");
+        host.shutdown();
+        drop(host);
+        fill_registry(&world);
+        let mut host = Host::open(config(&tmp.0), |_, _| {}).expect("the world opens again");
         let before = snapshot(&world);
-        let err = host.publish_content(&clashing_pack()).expect_err("the world gen part does not fit");
+        let err = host.publish_content(&band_pack()).expect_err("the world gen part does not fit");
         assert!(err.contains("nothing was changed"), "{err}");
         assert_eq!(snapshot(&world), before, "the packs folder and the lock are as they were");
-        // a world with no packs yet: the folder stays without the pack and the lock
         host.shutdown();
     });
 }
