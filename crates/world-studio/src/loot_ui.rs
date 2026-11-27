@@ -160,11 +160,14 @@ pub struct LootPage {
     base_fp: u64,
     /// Loaded from the pack with the Pack page's id: a publish takes the page's tables as the whole loot of the pack.
     pub from_pack: bool,
+    /// Tables of the world's pack that the page could not read (a newer format, a broken file): kept as they are and written back, so the section
+    /// replace of an apply / publish does not delete them.
+    kept: BTreeMap<String, Vec<u8>>,
 }
 
 impl Default for LootPage {
     fn default() -> Self {
-        LootPage { items: Vec::new(), sel: None, msg: None, new_name: String::new(), vanilla_pick: 0, rolls: 1000, looting: 0, by_player: true, on_fire: false, luck: 0, open_water: true, as_chest: true, equipped: false, by_skeleton: false, seed: 1, states: [1, 1, 0, 0, 0, 0], result: None, base_fp: 0, from_pack: false }
+        LootPage { items: Vec::new(), sel: None, msg: None, new_name: String::new(), vanilla_pick: 0, rolls: 1000, looting: 0, by_player: true, on_fire: false, luck: 0, open_water: true, as_chest: true, equipped: false, by_skeleton: false, seed: 1, states: [1, 1, 0, 0, 0, 0], result: None, base_fp: 0, from_pack: false, kept: BTreeMap::new() }
     }
 }
 
@@ -186,7 +189,7 @@ fn plural(n: usize) -> &'static str {
 impl LootPage {
     /// The entries to add to the pack: every table. `Err`: the first thing that is wrong.
     pub fn pack_entries(&self) -> Result<BTreeMap<String, Vec<u8>>, String> {
-        let mut out = BTreeMap::new();
+        let mut out = self.kept.clone();
         for it in &self.items {
             out.extend(cl::pack_entries(&it.name, &it.table).map_err(|e| format!("loot {}: {e}", it.name))?);
         }
@@ -195,7 +198,7 @@ impl LootPage {
 
     /// What the recovery draft keeps: as [`Self::pack_entries`], but a table that is wrong is left out alone, not the page.
     pub fn draft_entries(&self) -> BTreeMap<String, Vec<u8>> {
-        let mut out = BTreeMap::new();
+        let mut out = self.kept.clone();
         for it in &self.items {
             if let Ok(m) = cl::pack_entries(&it.name, &it.table) {
                 out.extend(m);
@@ -253,6 +256,7 @@ impl LootPage {
         crate::content_ui::pack_in(&c, pack_id)?;
         let clean = !self.dirty();
         let mut n = 0;
+        let mut unread = 0;
         for lp in c.active().filter(|p| p.pack.manifest.id == pack_id) {
             let (list, _) = cl::read_pack(&lp.pack);
             for (name, table) in list {
@@ -261,6 +265,7 @@ impl LootPage {
                     n += 1;
                 }
             }
+            unread += self.keep_unread(&lp.pack.entries);
         }
         if self.sel.is_none() && !self.items.is_empty() {
             self.sel = Some(0);
@@ -269,7 +274,23 @@ impl LootPage {
         if clean {
             self.mark_saved();
         }
-        Ok(format!("Loaded {n} loot table{} from the world's pack.", plural(n)))
+        let mut text = format!("Loaded {n} loot table{} from the world's pack.", plural(n));
+        if unread > 0 {
+            text.push_str(&format!(" {unread} table{} could not be read and stay in the pack as {} {}.", plural(unread), if unread == 1 { "it" } else { "they" }, if unread == 1 { "is" } else { "are" }));
+        }
+        Ok(text)
+    }
+
+    /// Keeps the tables of a loaded pack that the page holds no item for (they did not read): an export writes them back unchanged. How many are new.
+    fn keep_unread(&mut self, entries: &BTreeMap<String, Vec<u8>>) -> usize {
+        let mut n = 0;
+        for (path, data) in entries {
+            let Some(name) = path.strip_prefix("loot/").and_then(|r| r.strip_suffix(".json")) else { continue };
+            if !self.items.iter().any(|i| i.name == name) && self.kept.insert(path.clone(), data.clone()).is_none() {
+                n += 1;
+            }
+        }
+        n
     }
 
     /// A new table that replaces vanilla table `which` ([`VANILLA`]) and starts as a copy of it.
@@ -1156,5 +1177,31 @@ mod tests {
         assert!(p.dirty());
         p.mark_saved();
         assert!(!p.dirty());
+    }
+
+    #[test]
+    fn a_table_that_does_not_read_is_kept_and_written_back_unchanged() {
+        let p = page_with_vanilla(0);
+        let mut entries = p.pack_entries().unwrap();
+        let broken = br#"{"format": 99, "pools": "?"}"#.to_vec();
+        entries.insert("loot/broken.json".into(), broken.clone());
+        let pack = mc_content::ContentPack::build(&mc_content::Meta { name: "Deep Mobs".into(), ..Default::default() }, "test", None, entries).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let world = tmp.path().join("w");
+        std::fs::create_dir_all(mc_content::world::packs_dir(&world)).unwrap();
+        mc_content::pack::write_file(&mc_content::world::packs_dir(&world).join("10-deep.mcsp"), &pack).unwrap();
+        let mut q = LootPage::default();
+        let text = q.load_from_world(&world, "deep_mobs").unwrap();
+        assert!(text.contains("Loaded 1 loot table") && text.contains("1 table could not be read"), "{text}");
+        assert!(!q.dirty());
+        let out = q.pack_entries().unwrap();
+        assert_eq!(out.get("loot/broken.json"), Some(&broken));
+        assert!(out.contains_key("loot/simple_dungeon.json"));
+        assert!(q.draft_entries().contains_key("loot/broken.json"));
+        // an item of the same name wins over the kept entry
+        let mut r = LootPage::default();
+        r.kept.insert("loot/simple_dungeon.json".into(), b"old".to_vec());
+        r.copy_vanilla(0).unwrap();
+        assert_ne!(r.pack_entries().unwrap().get("loot/simple_dungeon.json").map(Vec::as_slice), Some(&b"old"[..]));
     }
 }
