@@ -1036,7 +1036,8 @@ def vm_lane(a, base, verdicts):
     try:
         sha = remote.snapshot_commit()
         name = remote.snapname_for_cwd()
-        vm = remote.resolve_vm(a.vm, name, "test", 40, False)
+        import vm_disk
+        vm = remote.resolve_vm(a.vm, name, "test", 15, False, False, False, vm_disk.wait_s())  # (the soak itself needs little: the build target dir is the bulk)
         remote.sync(vm, [sha])
         tag = base.name
         tgt = f"$HOME/mcwt/target-{name}-soaknight"
