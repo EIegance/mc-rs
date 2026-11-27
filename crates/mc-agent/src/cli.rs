@@ -162,27 +162,53 @@ fn unit_word(w: &str, exec: bool) -> String {
     q
 }
 
-/// The systemd unit (plan section 5, "Unit" + section 2 hardening; RM-FIX-C adds the sandboxing lines). The game server shares the unit, so
-/// everything here is what both the agent and `mc_serve` (TCP / UDP sockets, files under the root) still work with.
+pub const ROLLBACK_UNIT_NAME: &str = "mc-agent-rollback.service";
+
+/// The sandboxing lines both units share (the game server shares the agent's unit, so everything here is what the agent and `mc_serve` still work with).
+const HARDENING: &str = "NoNewPrivileges=yes\nProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\nPrivateDevices=yes\n\
+     ProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectKernelLogs=yes\nProtectControlGroups=yes\nProtectClock=yes\nProtectHostname=yes\n\
+     RestrictSUIDSGID=yes\nRestrictNamespaces=yes\nRestrictRealtime=yes\nLockPersonality=yes\n\
+     CapabilityBoundingSet=\nAmbientCapabilities=\nRestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX\nSystemCallArchitectures=native\n";
+
+/// The systemd unit (plan section 5, "Unit" + section 2 hardening; RM-FIX-C adds the sandboxing lines and the rollback fallback). Five starts within two
+/// minutes (a new agent program that dies before it can run its own trial logic) put the unit in the failed state and start
+/// [`ROLLBACK_UNIT_NAME`], which needs nothing from the new program.
 pub fn unit_text(root: &Path) -> String {
     let r = unit_word(&root.display().to_string(), false);
     let exe = unit_word(&format!("{}/bin/mc-agent", root.display()), true);
     let exec = if root == Path::new(DEFAULT_ROOT) { format!("{exe} run") } else { format!("{exe} run --root {}", unit_word(&root.display().to_string(), true)) };
     format!(
-        "[Unit]\nDescription=Minecraft RS remote host agent\nAfter=network-online.target\nWants=network-online.target\n\n\
+        "[Unit]\nDescription=Minecraft RS remote host agent\nAfter=network-online.target\nWants=network-online.target\n\
+         StartLimitIntervalSec=120\nStartLimitBurst=5\nOnFailure={ROLLBACK_UNIT_NAME}\n\n\
          [Service]\nType=simple\nUser={SERVICE_USER}\nGroup={SERVICE_USER}\nWorkingDirectory={r}\nExecStart={exec}\nRestart=always\nRestartSec=3\n\
-         KillMode=mixed\nTimeoutStopSec=300\nLimitNOFILE=65536\nUMask=0027\n\
-         NoNewPrivileges=yes\nProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\nPrivateDevices=yes\n\
-         ProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectKernelLogs=yes\nProtectControlGroups=yes\nProtectClock=yes\nProtectHostname=yes\n\
-         RestrictSUIDSGID=yes\nRestrictNamespaces=yes\nRestrictRealtime=yes\nLockPersonality=yes\n\
-         CapabilityBoundingSet=\nAmbientCapabilities=\nRestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX\nSystemCallArchitectures=native\n\
+         KillMode=mixed\nTimeoutStopSec=300\nLimitNOFILE=65536\nUMask=0027\n{HARDENING}\
          ReadWritePaths={r}\n\n\
          [Install]\nWantedBy=multi-user.target\n"
     )
 }
 
+/// The one-shot behind `OnFailure=`: when an update is on trial (`state/update-trial.json`, not marked unarmed) and the old program is still there
+/// (`bin/mc-agent.prev`), puts the old program back with plain `mv`, clears the trial, and restarts the agent. It runs as the service user, in the
+/// same sandbox (root never walks a tree the game server controls); only the two fixed `systemctl` calls, marked `+`, have privileges. A second
+/// failure with nothing to roll back exits 1 and restarts nothing (no loop).
+pub fn rollback_unit_text(root: &Path) -> String {
+    let r = unit_word(&root.display().to_string(), false);
+    let arg = unit_word(&root.display().to_string(), true);
+    let script = "cd \"$$1\" || exit 1; if [ -f state/update-trial.json ] && [ -f bin/mc-agent.prev ] && ! grep -q false state/update-trial.json; then mv -f bin/mc-agent.prev bin/mc-agent && rm -f state/update-trial.json && echo rolled back to the previous mc-agent; else echo nothing to roll back; exit 1; fi";
+    format!(
+        "[Unit]\nDescription=Roll the Minecraft RS agent back to its previous program after a failed update\n\n\
+         [Service]\nType=oneshot\nUser={SERVICE_USER}\nGroup={SERVICE_USER}\nExecStart=/bin/sh -c '{script}' sh {arg}\n\
+         ExecStartPost=+/usr/bin/systemctl reset-failed {UNIT_NAME}\nExecStartPost=+/usr/bin/systemctl --no-block restart {UNIT_NAME}\n\
+         UMask=0027\n{HARDENING}ReadWritePaths={r}\n"
+    )
+}
+
 fn unit_path(o: &Opts, paths: &Paths) -> PathBuf {
     if o.no_systemd { paths.root.join(UNIT_NAME) } else { Path::new(UNIT_DIR).join(UNIT_NAME) }
+}
+
+fn rollback_unit_path(o: &Opts, paths: &Paths) -> PathBuf {
+    if o.no_systemd { paths.root.join(ROLLBACK_UNIT_NAME) } else { Path::new(UNIT_DIR).join(ROLLBACK_UNIT_NAME) }
 }
 
 #[cfg(unix)]
@@ -458,6 +484,8 @@ fn install(o: &Opts, paths: &Paths, out: &mut dyn Write) -> Result<(), String> {
     let unit = unit_path(o, paths);
     std::fs::write(&unit, unit_text(&paths.root)).map_err(|e| format!("{}: {e}", unit.display()))?;
     say(out, &format!("wrote {}", unit.display()));
+    let rb = rollback_unit_path(o, paths);
+    std::fs::write(&rb, rollback_unit_text(&paths.root)).map_err(|e| format!("{}: {e}", rb.display()))?;
 
     let code = state::write_new_code(paths)?;
 
@@ -592,6 +620,7 @@ fn uninstall(o: &Opts, paths: &Paths, out: &mut dyn Write, input: &mut dyn BufRe
         let _ = sh("systemctl", &["disable", UNIT_NAME]);
     }
     let _ = std::fs::remove_file(unit_path(o, paths));
+    let _ = std::fs::remove_file(rollback_unit_path(o, paths));
     if systemd {
         let _ = sh("systemctl", &["daemon-reload"]);
     }

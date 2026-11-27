@@ -683,3 +683,84 @@ fn a_daemon_on_a_config_with_remote_access_any_starts_open_and_the_default_start
     assert!(d.ctx.policy.remote_any());
     d.shutdown();
 }
+
+#[test]
+fn the_unit_falls_back_to_a_rollback_unit_that_needs_nothing_from_the_new_program() {
+    let u = mc_agent::cli::unit_text(Path::new(state::DEFAULT_ROOT));
+    for want in ["StartLimitIntervalSec=120\n", "StartLimitBurst=5\n", "OnFailure=mc-agent-rollback.service\n"] {
+        assert!(u.contains(want), "{want}\n{u}");
+    }
+    assert!(u.find("OnFailure=").unwrap() < u.find("[Service]").unwrap(), "the start limit lines belong to [Unit]");
+    let r = mc_agent::cli::rollback_unit_text(Path::new(state::DEFAULT_ROOT));
+    for want in [
+        "Type=oneshot\n",
+        "User=mc-agent\n",
+        "ExecStart=/bin/sh -c '",
+        "state/update-trial.json",
+        "bin/mc-agent.prev",
+        "mv -f bin/mc-agent.prev bin/mc-agent",
+        "rm -f state/update-trial.json",
+        "' sh /var/lib/mc-agent\n",
+        "ExecStartPost=+/usr/bin/systemctl reset-failed mc-agent.service\n",
+        "ExecStartPost=+/usr/bin/systemctl --no-block restart mc-agent.service\n",
+        "NoNewPrivileges=yes\n",
+        "ProtectSystem=strict\n",
+        "ReadWritePaths=/var/lib/mc-agent\n",
+    ] {
+        assert!(r.contains(want), "{want}\n{r}");
+    }
+    assert!(!r.contains("mc-agent run") && !r.contains("bin/mc-agent \""), "it never runs the agent program");
+    // the root goes in as an argument: a path with spaces needs no quoting inside the script
+    assert!(mc_agent::cli::rollback_unit_text(Path::new("/srv/my mc")).contains("' sh \"/srv/my mc\"\n"));
+    // install writes both units and uninstall removes both
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("agent");
+    let rs = root.to_str().unwrap();
+    assert_eq!(out_of(&["install", "--root", rs, "--no-systemd"]).0, 0);
+    assert!(std::fs::read_to_string(root.join("mc-agent.service")).unwrap().contains("OnFailure=mc-agent-rollback.service"));
+    assert!(std::fs::read_to_string(root.join("mc-agent-rollback.service")).unwrap().contains("Type=oneshot"));
+    assert_eq!(out_of(&["uninstall", "--root", rs, "--no-systemd"]).0, 0);
+    assert!(!root.join("mc-agent.service").exists() && !root.join("mc-agent-rollback.service").exists());
+}
+
+#[test]
+fn the_rollback_script_swaps_the_old_program_back_only_for_a_trial_and_never_twice() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("my agent");
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::create_dir_all(root.join("state")).unwrap();
+    let unit = mc_agent::cli::rollback_unit_text(&root);
+    // the ExecStart line as systemd would hand it to the shell: /bin/sh -c '<script>' sh <root>
+    let line = unit.lines().find(|l| l.starts_with("ExecStart=")).unwrap();
+    let script = &line[line.find('\'').unwrap() + 1..line.rfind("' sh ").unwrap()];
+    let script = script.replace("$$", "$");
+    let run = || std::process::Command::new("/bin/sh").arg("-c").arg(&script).arg("sh").arg(&root).output().unwrap();
+    let bin = root.join("bin");
+    let put = |name: &str, text: &str| {
+        std::fs::write(bin.join(name), text).unwrap();
+        std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    // no trial: nothing happens, exit 1
+    put("mc-agent", "new");
+    put("mc-agent.prev", "old");
+    assert!(!run().status.success());
+    assert_eq!(std::fs::read_to_string(bin.join("mc-agent")).unwrap(), "new");
+    // a trial that is not armed (the next-start update still waits): nothing happens
+    std::fs::write(root.join("state/update-trial.json"), r#"{"from_build":"a","to_build":"b","attempts":0,"armed":false}"#).unwrap();
+    assert!(!run().status.success());
+    assert_eq!(std::fs::read_to_string(bin.join("mc-agent")).unwrap(), "new");
+    // an armed trial with the old program kept: rolled back, trial cleared, program keeps its mode
+    std::fs::write(root.join("state/update-trial.json"), r#"{"from_build":"a","to_build":"b","attempts":3,"armed":true}"#).unwrap();
+    let out = run();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(std::fs::read_to_string(bin.join("mc-agent")).unwrap(), "old");
+    assert!(!bin.join("mc-agent.prev").exists() && !root.join("state/update-trial.json").exists());
+    assert_eq!(std::fs::metadata(bin.join("mc-agent")).unwrap().permissions().mode() & 0o777, 0o755);
+    // a second failure has nothing left to roll back: exit 1 (so the unit restarts nothing), the program is untouched
+    assert!(!run().status.success());
+    assert_eq!(std::fs::read_to_string(bin.join("mc-agent")).unwrap(), "old");
+    // a trial file without the kept program (the first start after an install): nothing
+    std::fs::write(root.join("state/update-trial.json"), r#"{"attempts":1}"#).unwrap();
+    assert!(!run().status.success());
+}
