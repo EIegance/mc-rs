@@ -120,6 +120,12 @@ fn download(c: &Conn, op: &str, args: Value) -> Result<(Vec<u8>, Value), Error> 
     Ok((buf.bytes(), end))
 }
 
+fn sorted_names<R: Read + std::io::Seek>(z: &zip::ZipArchive<R>) -> Vec<String> {
+    let mut v: Vec<String> = z.file_names().map(|n| n.unwrap().into_owned()).collect();
+    v.sort();
+    v
+}
+
 fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
     let end = Instant::now() + WAIT;
     while Instant::now() < end {
@@ -207,8 +213,7 @@ fn upload_resume_download_and_zip_round_trip() {
     let (zipped, end) = download(c, "fs.zip", json!({"server": "s1", "root": "server", "paths": ["data"]})).unwrap();
     assert_eq!(end["entries"], 4); // data/, data/sub/, a.bin, b.bin
     let mut z = zip::ZipArchive::new(Cursor::new(zipped)).unwrap();
-    let mut entries: Vec<String> = z.file_names().map(str::to_string).collect();
-    entries.sort();
+    let entries = sorted_names(&z);
     assert_eq!(entries, ["data/", "data/a.bin", "data/b.bin", "data/sub/"]);
     let mut body = Vec::new();
     z.by_name("data/a.bin").unwrap().read_to_end(&mut body).unwrap();
@@ -216,7 +221,7 @@ fn upload_resume_download_and_zip_round_trip() {
     // the whole root: no folder name around the content
     let (zipped, _) = download(c, "fs.zip", json!({"server": "s1", "root": "server", "paths": [""]})).unwrap();
     let z = zip::ZipArchive::new(Cursor::new(zipped)).unwrap();
-    assert!(z.file_names().any(|n| n == "data/a.bin"), "{:?}", z.file_names().collect::<Vec<_>>());
+    assert!(sorted_names(&z).contains(&"data/a.bin".to_string()), "{:?}", sorted_names(&z));
     assert_eq!(code_of(download(c, "fs.zip", json!({"server": "s1", "root": "server", "paths": ["nope"]}))), "not_found");
     let _ = e.root();
 }
@@ -500,8 +505,7 @@ fn a_backup_of_a_running_server_saves_in_order_and_retention_keeps_n() {
     {
         let f = std::fs::File::open(e.d.paths().backups().join("s1").join(&file)).unwrap();
         let z = zip::ZipArchive::new(f).unwrap();
-        let mut n: Vec<&str> = z.file_names().collect();
-        n.sort();
+        let n = sorted_names(&z);
         assert_eq!(n, ["world/", "world/level.dat", "world/region/", "world/region/r.0.0.mca"]); // session.lock left out
     }
 
