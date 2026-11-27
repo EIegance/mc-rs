@@ -49,8 +49,14 @@ pub fn system_tool(name: &str) -> PathBuf {
 /// folder first, so a `Downloads\explorer.exe` would run as administrator).
 pub fn windows_tool(name: &str) -> PathBuf {
     debug_assert!(!name.contains(['\\', '/', ':']), "a bare file name: {name}");
-    let sys = system_dir();
-    sys.parent().map(PathBuf::from).unwrap_or(sys).join(name)
+    // (off Windows `system_dir()` is only a string without a parent: name the usual folder, the tests compare strings)
+    #[cfg(not(windows))]
+    return PathBuf::from(format!(r"C:\Windows\{name}"));
+    #[cfg(windows)]
+    {
+        let sys = system_dir();
+        sys.parent().map(PathBuf::from).unwrap_or(sys).join(name)
+    }
 }
 
 /// Which graphics API a GUI app needs, for the message of [`start_failure_text`].
@@ -151,9 +157,14 @@ mod tests {
         let e = windows_tool("explorer.exe");
         assert!(e.is_absolute() || cfg!(not(windows)), "{e:?}");
         assert_eq!(e.file_name().unwrap(), "explorer.exe");
-        assert_eq!(e.parent(), system_dir().parent());
         assert_ne!(e, Path::new("explorer.exe"));
-        assert!(e.parent().is_some_and(|p| !p.as_os_str().is_empty()));
+        #[cfg(windows)]
+        {
+            assert_eq!(e.parent(), system_dir().parent());
+            assert!(e.parent().is_some_and(|p| !p.as_os_str().is_empty()));
+        }
+        #[cfg(not(windows))]
+        assert!(e.to_string_lossy().ends_with(r"Windows\explorer.exe"), "{e:?}");
     }
 
     #[test]
