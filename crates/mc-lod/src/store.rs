@@ -71,6 +71,8 @@ struct Inner {
     files: HashMap<RegionId, FileInfo>,
     total: u64,
     budget: u64,
+    /// PT22 KEEP: bytes of the budget another cache in the folder uses (the client's mesh cache); the region files get the rest.
+    reserved: u64,
     clock: u64,
     open_clock: u64,
     max_open: usize,
@@ -392,13 +394,19 @@ impl Inner {
 
     /// Picks the least recently used files (never `keep`) until the total is within the budget, takes them out of the store and renames them out of the
     /// way; the caller deletes the returned paths after it let go of the lock (the rename is metadata only, the delete of a big file is not).
+    /// The bytes the region files may take: the budget less the reserved share (never under half of it).
+    fn limit(&self) -> u64 {
+        self.budget.saturating_sub(self.reserved).max(self.budget / 2)
+    }
+
     fn enforce_budget(&mut self, small: &Mutex<Small>, keep: Option<RegionId>) -> Vec<PathBuf> {
         let mut doomed = Vec::new();
-        if self.budget == 0 || self.total <= self.budget {
+        let limit = self.limit();
+        if self.budget == 0 || self.total <= limit {
             return doomed;
         }
         let mut sm = small.lock().unwrap_or_else(|e| e.into_inner());
-        while self.total > self.budget {
+        while self.total > limit {
             // (the files around the player go late, the coarse ancestors over the player last: only when nothing else is left does the least
             // recently used of the next tier go)
             let rank = |id: RegionId| -> u8 {
@@ -484,7 +492,7 @@ impl LodStore {
             }
         }
         found.sort_by_key(|(_, _, t)| *t);
-        let mut inner = Inner { root: root.to_path_buf(), regions: HashMap::new(), files: HashMap::new(), total: 0, budget: budget_bytes, clock: 0, open_clock: 0, max_open: MAX_OPEN_REGIONS, epoch_clock: 0, compacting: HashSet::new(), dirty: HashSet::new() };
+        let mut inner = Inner { root: root.to_path_buf(), regions: HashMap::new(), files: HashMap::new(), total: 0, budget: budget_bytes, reserved: 0, clock: 0, open_clock: 0, max_open: MAX_OPEN_REGIONS, epoch_clock: 0, compacting: HashSet::new(), dirty: HashSet::new() };
         for (id, len, _) in found {
             inner.clock += 1;
             inner.total += len;
@@ -571,6 +579,21 @@ impl LodStore {
                 Ok(())
             }
         }
+    }
+
+    /// The budget the store was given (0 = none).
+    pub fn budget(&self) -> u64 {
+        self.lock().budget
+    }
+
+    /// PT22 KEEP: `bytes` of the budget belong to another cache in the folder (the mesh cache); the region files are held to the rest (at least half the budget).
+    pub fn reserve(&self, bytes: u64) {
+        let doomed = {
+            let mut g = self.lock();
+            g.reserved = bytes;
+            g.enforce_budget(&self.small, None)
+        };
+        delete_all(doomed);
     }
 
     pub fn set_budget(&self, bytes: u64) {
@@ -1168,6 +1191,29 @@ mod tests {
         assert_eq!(st.file_count(), 1);
         drop(st);
         assert_eq!(LodStore::open(dir.path(), 0).unwrap().file_count(), 1);
+    }
+
+    /// PT22 KEEP: a reserved share (the client's mesh cache) shrinks what the region files may take, never under half of the budget.
+    #[test]
+    fn a_reserved_share_lowers_the_limit_of_the_region_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = table();
+        let keys: Vec<SectionKey> = (0..4).map(|i| SectionKey::new(0, 4, i, 0, 0)).collect();
+        let secs: Vec<Section> = keys.iter().map(|&k| sect(k, 1, k.x() as usize, &t)).collect();
+        let one = (codec::encode(&secs[0]).len() + 12 + 8) as u64;
+        let st = LodStore::open(dir.path(), one * 4 + one / 2).unwrap();
+        for s in &secs {
+            st.put(s).unwrap();
+        }
+        assert_eq!((st.file_count(), st.budget()), (4, one * 4 + one / 2));
+        st.reserve(one * 2);
+        assert_eq!(st.file_count(), 2, "4.5 less 2 files of budget: two files stay");
+        st.reserve(one * 100);
+        assert!(st.file_count() >= 2, "never under half of the budget");
+        st.reserve(0);
+        st.put(&secs[0]).unwrap();
+        st.put(&secs[1]).unwrap();
+        assert_eq!(st.file_count(), 4, "released: the budget holds four again");
     }
 
     /// LOD keep-cache: the files around the player go last, however old they are; with nothing else left the oldest protected one goes.

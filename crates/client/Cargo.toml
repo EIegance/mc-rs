@@ -61,6 +61,8 @@ mimalloc = { version = "=0.1.43", optional = true, default-features = false }
 mc-settings = { version = "0.1.0", path = "../mc-settings" }
 # SRV-UPDATE: the signed update bundle, the download on the game port and the file swap
 mc-update = { path = "../mc-update" }
+# PT22 KEEP: the LOD mesh disk cache compresses its records (the same zstd the LOD store links)
+zstd = { version = "0.13.3", default-features = false }
 
 [build-dependencies]
 png = "0.18.1"

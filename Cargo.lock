@@ -603,6 +603,7 @@ dependencies = [
  "winit",
  "winresource",
  "zip",
+ "zstd",
 ]
 
 [[package]]
