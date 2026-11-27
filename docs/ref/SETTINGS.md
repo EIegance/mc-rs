@@ -446,6 +446,7 @@ Every key of the settings registry that a screen shows: 357 rows on 9 pages, in 
 | key | label | default | values/range | env var | Live/restart | cost | description |
 |---|---|---|---|---|---|---|---|
 | **Server** | | | | | | | |
+| `pause-when-empty-seconds` | Pause When Empty | `300` | 0..3600 s step 30 | - | Restart | - | After this many seconds with no player the server saves and stops ticking until the next join; 0 is off. |
 | `max-lod-render-distance` | Max LOD Distance | `0` | 0..80 step 1 | - | Restart | - | Past view-distance, up to this many chunks, clients are sent saved chunks that are never ticked; 0 is off. |
 | `far-upload-limit` | Far Upload Limit | `8` | 0..1000 Mbit/s step 1 | - | Restart | - | The most distant saved-chunk data all players together are sent each second (Max LOD Distance); 0 is no limit. |
 | `lod-server-cache` | LOD Server Cache | `false` | on / off | - | Restart | - | With Max LOD Distance above 0 the server keeps a distant-terrain store and sends it to Rust clients that ask. |
