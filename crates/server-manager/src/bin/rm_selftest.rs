@@ -563,6 +563,54 @@ fn main() {
         Ok(format!("new pid after {:.1}s; console mentions it: {says}", back.as_secs_f32()))
     });
 
+
+    // ---------------------------------------------------------------- 7b: a server that cannot start (port in use), then fixed
+    t.run("crashloop", "crash loop: a game port in use ends in `crashed` with the reason in the console; fixing the port and Start works", |t| {
+        if t.cfg.ssh.is_empty() {
+            return Ok("skipped".into());
+        }
+        t.stop_server_and_wait()?;
+        let f = t.files("server")?;
+        let props = f.text_get(&rp("server.properties")).map_err(|e| e.to_string())?;
+        let broken: String = props.text.lines().map(|l| if l.starts_with("server-port=") { "server-port=22".to_string() } else { l.to_string() }).collect::<Vec<_>>().join("\n") + "\n";
+        f.text_put(&rp("server.properties"), &broken, Some(&props.sha256)).map_err(|e| e.to_string())?;
+        t.link()?.call("server.start", json!({"server": SRV}), "start");
+        t.wait_status("crashed", 400)?;
+        let c = t.console_text();
+        let tail: Vec<&str> = c.lines().rev().take(6).collect();
+        let cur = f.text_get(&rp("server.properties")).map_err(|e| e.to_string())?;
+        f.text_put(&rp("server.properties"), &props.text, Some(&cur.sha256)).map_err(|e| e.to_string())?;
+        t.start_server_and_wait()?;
+        Ok(format!("last console lines: {tail:?}"))
+    });
+    t.run("multi", "second server: create, own port, runs beside the first, answers a ping", |t| {
+        if t.cfg.ssh.is_empty() {
+            return Ok("skipped".into());
+        }
+        t.req("server.create", json!({"name": "second"}))?;
+        t.wait("the second server in the list", 20, || t.link().ok().and_then(|l| l.server("second")).is_some())?;
+        t.sh("sudo ufw allow 25566/tcp >/dev/null 2>&1; true")?;
+        let port_line = t.sh("sudo grep server-port /var/lib/mc-agent/servers/second/server.properties")?;
+        if !port_line.contains("25566") {
+            return Err(format!("the second server got '{}'", port_line.trim()));
+        }
+        t.req("server.start", json!({"server": "second"}))?;
+        t.wait("second running", 240, || t.link().ok().and_then(|l| l.server("second")).is_some_and(|s| s.status().status == "running"))?;
+        let mut last = String::new();
+        for _ in 0..10 {
+            match ping(&t.cfg.host, 25566) {
+                Ok(s) => {
+                    t.req("server.stop", json!({"server": "second"}))?;
+                    t.wait("second stopped", 150, || t.link().ok().and_then(|l| l.server("second")).is_some_and(|s| s.status().status == "stopped"))?;
+                    return Ok(s);
+                }
+                Err(e) => last = e,
+            }
+            sleep(1500);
+        }
+        Err(last)
+    });
+
     // ---------------------------------------------------------------- 9: worlds + backups
     t.run("worlds", "worlds: list, copy refused while running, backup now / list / download / delete, world delete refused", |t| {
         let w = t.req("worlds.list", json!({"server": SRV}))?;

@@ -237,6 +237,25 @@ fn overview(ui: &mut egui::Ui, link: &Arc<HostLink>, confirm: &mut bool) -> Host
         let st = s.status();
         ui.label(format!("{}  -  {}", s.name, if st.status.is_empty() { "unknown" } else { st.status.as_str() }));
     }
+    // a second (third ...) server on the machine: an empty server folder with its own game port; "default" is made by the install
+    if link.connected() {
+        let id = ui.id().with(("new-server", link.entry.id));
+        let mut name = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_default();
+        let mut create = false;
+        ui.horizontal(|ui| {
+            ui.label("New server:");
+            let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text("folder name").desired_width(140.0));
+            let valid = mc_host::profiles::valid_name(name.trim()).is_ok();
+            let go = ui.add_enabled(valid, egui::Button::new("Create")).on_hover_text("Makes an empty server on the host (change its server-port in Properties before starting a second one).").clicked();
+            create = go || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && valid);
+        });
+        ui.weak("It gets the next free game port (see server-port in its Properties). Open that port in the host's firewall: sudo ufw allow PORT/tcp.");
+        if create {
+            link.call("server.create", json!({"name": name.trim()}), "create the server");
+            name.clear();
+        }
+        ui.data_mut(|d| d.insert_temp(id, name));
+    }
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         if ui.button("Reconnect now").clicked() {
