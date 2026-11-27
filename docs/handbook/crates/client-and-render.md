@@ -425,6 +425,20 @@ draw with `gui::` helpers/`ctx.font`. For a settings-type screen prefer a regist
 Define boxes/parts in `crates/mc-model/src/defs.rs` (+ neutral pose in `pose.rs` if World Studio should show it), build the animated model in `crates/client/src/entity_model.rs`/`mob_models.rs`,
 render it from `entity_render.rs`. Keep the sink path (`entity_sink.rs`) in mind: a part is compiled once per (geometry, scale).
 
+## 11b. Changes after this file was written (2026-11-27, commit `b2b1c6d3b`)
+
+- **Mouse-button bindings** (`client/src/mouse_bind.rs`, `main.rs` `App::game_key`): every binding may be a mouse button (code = button - 100); with
+  no screen the button is held in `ctx.keys_down` and dispatched as a key press; attack / use / pick follow `options.keys[0]` / `[1]`
+  (`keybind-mouse.md`).
+- **GPU loss and init**: a lost Vulkan device saves the world and relaunches the client into the same world or server (`relaunch_after_gpu_reset`,
+  `MC_VK_LOST=<n>;<first unix s>`; 3 losses in 10 minutes = OpenGL for that run); `vk_init_guard.rs` writes `vk-init.guard` before
+  `vk_backend::init` and removes it after; a leftover marker with the same key (version, exe mtime, `vulkan-1.dll` mtime) makes the start use the
+  GL fallback. render-vk: swapchain retry from a null old swapchain, surface loss retried forever (250 ms to 2 s backoff), `SuboptimalGate`,
+  baseline-first device pick, idle `Ring::trim`, `VK_EXT_memory_budget` with LOD arena growth refused past 90 % of the budget and a `VRAM:` line
+  in the modern F3 (`render-fix-acf.md`, `render-fix-bd.md`, `render-fix-e.md`, `install-fix-c.md`).
+- **Dimension change**: `Game::drop_mesh_jobs()` clears the mesh-ahead jobs and column cache; `ColumnCache::column` reuses a copy only when its
+  revision equals the live column's; `block_renderer::sky_of` reads a section without a sky array in a sky world as dark (`dims-panic.md`).
+
 ## 12. Further reading
 
 - `docs/CLIENT_PERF_VULKAN.md` - the Vulkan track's source of truth: spirit, hard rules, design decisions D1-D6, slice plan (VK0-VK12).

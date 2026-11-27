@@ -410,6 +410,16 @@ setting is server-side add a single-player twin (`.integrated(..)`, rule `sp-swi
 them, as `Unwant` did), handle it in `lod_service.rs` (first line returns when off) and in `client/src/lod_remote.rs::Session`, add a test in
 `lod_service_tests.rs`.
 
+## 11b. Changes after this file was written (2026-11-27, commit `b2b1c6d3b`)
+
+- **PT22-WATER (slice 4)**: water and ice sprites are *world tiles* (`FLAG_WORLD_TILE`, ids 8, 9, 79 in `lod_tables.rs`): tiled once per block at every
+  level, in voxel and column quads alike; far water (voxels >= 8 blocks, levels >= 3) samples a *still copy* of the animated sprite (one extra layer
+  per animated water sprite), levels 0-2 keep the animation; ice counts as the group's "surface" in the mip rule (`ClassTable` ice bit), so a frozen lake
+  keeps its ice. No format change, no COMPAT bump. `lod-pt22-water.md`.
+- **Robustness** (`audit-0723-*.md`): the codec rejects a column plane with `top > 32 << level` (`BadColumns`) and `mesh_columns` clamps heights to the
+  section; the mesh disk cache replaces damaged records, bounds its decompress buffer and keeps one pack per session; a collapse message whose seed
+  fails its range check still decodes as `Up::Collapse` (the server uses its own speed).
+
 ## 12. Plan documents and open work
 
 `docs/extensions/lod/` (read in this order; the later ones override the earlier on conflicts):

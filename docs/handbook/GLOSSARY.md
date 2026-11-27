@@ -7,6 +7,7 @@ ids (like `PT22-LOD`, `ATM-4`, `RM-8`) are explained by their prefix under "Row 
 |---|---|
 | **1.6.4** | Minecraft Java Edition 1.6.4 (2013), network protocol 78: the version this project ports and builds on. |
 | **A/B** | A measurement of two builds or two settings on the same scene, interleaved (`*_bench.py`, `perf_ab.py`). Server A/Bs are judged by tick-thread instruction counts, client ones by GPU ms / CPU ms. |
+| **Agent (`mc-agent`)** | The one-file Linux daemon that supervises `mc_serve`, backs up, serves files / worlds / updates and is controlled over a paired, Noise-encrypted TCP 25590 link by the Windows Server Manager (`crates/mc-agent`). By default it accepts managers only from private addresses (**LAN-only mode**; `install --allow-internet` or the Host-tab switch "Manage from the internet" opens it). |
 | **Advanced Performance** | The settings pages that hold every lossless ("same picture, faster") option, default on (owner 2026-11-09). |
 | **Alpha** | A code-first first version of a big feature built with light tests for the owner to play (skill `alpha`). |
 | **Apply** | When a setting change takes effect: `Live`, `NextWorld`, `Restart` (registry field). |
@@ -62,7 +63,9 @@ ids (like `PT22-LOD`, `ATM-4`, `RM-8`) are explained by their prefix under "Row 
 | **Offline account** | The chosen username is the identity; no Mojang / Microsoft login, ever. |
 | **Oracle** | The original 1.6.4 jars run headlessly by Java probes to record goldens (`oracle/`, `tools/scripts/oracle.py`). Also "the screenshot oracle" (`screens.py`). |
 | **Owner (user)** | The person the project belongs to, who decides features, defaults and looks, and playtests builds. |
+| **Pair code / fingerprint** | The 30-minute, single-use code `mc-agent install` or `mc-agent pair` prints and the Manager types to pair; the fingerprint is a short hash of the agent's key, shown after pairing and by `mc-agent status`. |
 | **Parity / parity bug / parity lane** | Behaving exactly like vanilla; a mismatch with every extension off; the lane that fixes it against the oracle ([PARITY.md](PARITY.md)). |
+| **Pause When Empty** | Server extension (`pause-when-empty-seconds`, default 300): an empty dedicated server saves and stops ticking until the next login; the Manager shows "Paused (no players)". |
 | **Perf layer** | Cargo feature `perf-layer` (on in shipped builds): pure work precomputed on worker threads and committed in vanilla order. |
 | **PGO** | Profile-guided optimisation of the `dist` build (`pgo_collect.py`, profile `vendor-private/pgo/mc.profdata`). |
 | **Phase 1 / phase 2** | Phase 1 (2026-10-09 .. 10-26): the bug-for-bug port. Phase 2 (since 10-26): the owner's game through extensions. |
@@ -74,6 +77,7 @@ ids (like `PT22-LOD`, `ATM-4`, `RM-8`) are explained by their prefix under "Row 
 | **Protocol v2 (proto2)** | The connection mode for tall / deep worlds, switched by `MCRS|Proto2`; adds packets 240..247, 249. |
 | **Real vs Seed (LOD)** | LOD data voxelised from real chunks ("Real") always wins over data generated from the world seed ("Seed", seedgen). |
 | **Reference** | The decompiled, remapped 1.6.4 source in `reference/` (gitignored, read-only, never copied). |
+| **Relaunch on GPU Reset** | Client setting `relaunch_after_gpu_reset` (default on): after a lost Vulkan device the game saves and restarts in the same world; 3 losses in 10 minutes use OpenGL for that run. |
 | **Registry** | `crates/mc-settings/src/registry.rs`: the one table of every non-vanilla setting. |
 | **remote.py** | The driver that sends heavy jobs to the Linux VMs (`sync`, `test`, `clippy`, `verify`, `capture`, `status`, `gc` ...). |
 | **reviewer** | The read-only Fable agent for workflow / tooling reviews. |

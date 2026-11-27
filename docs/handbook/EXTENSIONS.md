@@ -1,12 +1,12 @@
 # Extensions
 
 Part of the project handbook (`docs/handbook/README.md`). Checked against `crates/mc-settings/src/registry.rs`, the
-generated `docs/ref/SETTINGS.md` and `docs/extensions/` at commit `ed83f181a` (2026-11-27).
+generated `docs/ref/SETTINGS.md` and `docs/extensions/` at commit `ed83f181a` (2026-11-27); the rows for work landed later that day (Pause When Empty, mouse-button bindings, GPU-reset relaunch, LOD water, remote manager fixes) were added at `b2b1c6d3b`.
 
 An **extension** is any behaviour that differs from vanilla 1.6.4. Each one sits behind its own setting; with the
 setting off the code runs the ported vanilla path. This file lists every extension family: what it does, its main keys
 and defaults, where the code is, its design doc and its state. It does not repeat every key: the complete table of the
-356 visible keys (labels, ranges, env names, live/restart, GPU cost) is the generated `docs/ref/SETTINGS.md`
+358 visible keys (labels, ranges, env names, live/restart, GPU cost) is the generated `docs/ref/SETTINGS.md`
 (`python -I tools/scripts/gen_settings_doc.py` rewrites it from the registry; never edit it by hand). Nine more rows are
 `Shown::FileOnly` (read from the file, on no screen), for example `sonar_block`.
 
@@ -44,6 +44,7 @@ To find every reader of a key: `grep -rn '"<key>"' crates` (client key, `snake_c
 | **Sonar block** | A craftable block that pings and shows dark spawnable pockets through the ground | `sonar_block` (off, FileOnly) / `sonar-block` | `crates/mc-core/src/sonar/`, `sonar.rs`, `mc-server/src/sonar.rs`; channel `MCRS|Sonar`; block 240 | `docs/extensions/spawn-sonar/PLAN.md` | SN-1/2 landed; hidden until SN-3 (client view) is built |
 | **Small rules** | Fix traveller position, dry Nether / End, sleep announcements, modern trapdoors, snow golem damage, enderman griefing switch, stats per world / survival only, chat achievements | `fix_traveller_position`, `dry_nether_end`, `announce_sleep`, `modern_trapdoors` (on); `snow_golem_damage` (1); `enderman_griefing` (on = vanilla); `stats_per_world`, `stats_survival_only` (on); `announce_achievements` (off) | grep the key | QUEUE history (`grep -n KEY docs/history/queue-*.md`) | landed |
 | **Server-side lossless / perf rules** | Simulation distance, ticking limited to view, dormant mobs, crowd push cap, server relight, threaded net I/O, server hardening (packet caps) | `simulation_distance` (7), `tick_limit_to_view`, `dormant_mobs`, `crowd_push_cap`, `server_relight`, `network_io_threads`, `server_hardening` (on) | `world/dormant.rs`, `World::set_mob_perf`, `world/relight_ext.rs`, `mc-server/src/netio/`, `hardening.rs` | `docs/SERVER_PERF.md`, `docs/extensions/perf/SERVER-PLAN-3.md` | landed |
+| **Pause When Empty** | A dedicated server with nobody on saves the world and stops ticking until the next login; it still answers the server list, the first login resumes at once, console lines that need no world (`list`, `say`, `save-all`, `stop`, `op`, `ban` ...) run without waking it. The log says `[pause] paused: ...` / `[pause] resumed: ...`; the Server Manager shows "Paused (no players)". Measured on an empty server: 4.7 s to 0.03 s of CPU per 5 minutes, 930 to 3 wakeups a second | server `pause-when-empty-seconds` (300 = on, 0 = off; Server page, restart; dedicated only, no single-player switch because the integrated server always has its local player) | `mc-server/src/pause_empty.rs`, `bin/mc_serve.rs`; `mc_host::Console::paused`; the agent's idle loops | `docs/extensions/server-pause/ANSWERS.md`, `docs/decisions/pending/server-pause.md` | landed (2026-11-27) |
 
 ## 3. Backports (modern features in 1.6.4)
 
@@ -84,9 +85,10 @@ mostly launcher / world settings).
 | Modern F3, F3 day counter, modern stats screen, Tab ping number, bed chat history | `bp_modern_f3`, `f3_day_counter`, `modern_stats_screen`, `tab_ping_number`, `bed_chat_history` (on) | `modern_f3.rs`, `modern_stats.rs` | - | landed |
 | Light overlay (F9; deliberately different from the Sonar) | `light_overlay` (off), `light_overlay_*` | `light_overlay.rs` | - | landed |
 | Controls: Ctrl sprint, survival pick block, command suggestions, shift-craft into grid | `ctrl_sprint` (off), `survival_pick_block`, `command_suggestions`, `craft_shift_into_grid` (on) | `ctrl_sprint.rs`, `pick_block.rs`, `chat_suggest.rs` | - | landed |
+| Mouse-button bindings: every key binding (movement, sneak, sprint, zoom, push-to-talk, attack / use / pick, sort / deposit in containers, hi-res screenshot) can be bound to any mouse button 0-15 on the Controls screen (shown "Button N"); a press on a screen is the screen's; vanilla container keys (drop, hotbar numbers) stay keyboard-only | no setting (the code is the 1.6.4 rule `button - 100`) | `mouse_bind.rs`, `main.rs` (`App::game_key`) | `docs/decisions/pending/keybind-mouse.md` | landed (2026-11-27) |
 | Hi-res screenshots | `screenshot_scale` (2) | `hires_shot.rs` | - | landed |
 | Option hints | `option_hints` (off) | settings screens | `docs/extensions/settings-ui/PLAN.md` | landed |
-| Sound sliders per category, villager sound sliders, directional music | `sound_*` (100), `sound_villager_doors` (25), `directional_music` (off) | `sound_mixer.rs` and sound files | `docs/SOUNDS.md` | landed |
+| Sound sliders per category (the voice slider is labelled "Voice Volume", the sky option "Sky Path"; priority sound effects such as explosions and thunder are capped at 28 at once), villager sound sliders, directional music | `sound_*` (100), `sound_villager_doors` (25), `directional_music` (off) | `sound_mixer.rs` and sound files | `docs/SOUNDS.md` | landed |
 | The settings UI itself (few long pages, category rows, description beside each control, cost tags) | - | `settings_screens.rs`, `settings_model.rs`, `settings_layout.rs` | `docs/extensions/settings-ui/PLAN.md` | landed |
 
 ## 6. Graphics (client, Vulkan unless noted)
@@ -108,13 +110,16 @@ All look-changing rows default off; the GL renderer keeps the vanilla picture.
 | **Shine** (emissive glow; coloured light and bloom planned) | `shine_emissive` (off), `shine_glow` (100) | `shine.rs`, render-vk terrain | `docs/extensions/shine/PLAN.md`, `IMPL.md` | slice 1 landed |
 | **HDR** (HDR10 / scRGB output, emissive highlights, paper white, max nits, SDR gamma, calibration screen) | `hdr` (off), `hdr_paper_white` (200), `hdr_max_nits` (0 = auto), `hdr_gamma` (2.2), `hdr_calibrate` | `hdr.rs`, `hdr_screen.rs`, render-vk | `docs/extensions/hdr/PLAN.md` | landed (0.7.23); needs the owner's HDR-screen test |
 | **Distant terrain (LOD)** | `lod` (off), `lod_distance` (80), `lod_quality`, `lod_fog` (far), `lod_haze` (off), `lod_ring` (off), `lod_plants` (on), `lod_fade_band` (10), `lod_seed` (on), `lod_seed_threads`, `lod_seed_populate` (on), `lod_cache_mb` (2048); multiplayer `lod_share_worldgen` (on); server `max-lod-render-distance` (0), `lod-server-cache` (false) | `crates/mc-lod`, client `lod_*.rs`, render-vk `lod.wgsl`, `mc-server/src/lod_service.rs`, `mc-core/src/lod_seed*`; `MCRS|Lod`, `MCRS|Gen` | `docs/extensions/lod/` (PLAN, V2-PLAN, PT22-PLAN, LOD-TECH-HARDENED ...) | Big, ongoing. [crates/lod.md](crates/lod.md) |
+| LOD water and ice | Water and ice sprites are drawn as world tiles (tiled once per block at every level, never stretched over a voxel); far water (voxels of 8 blocks and up, the column levels) uses a still copy of the sprite, near LOD keeps the animation; ice keeps its surface in the coarse mips | part of `lod` (no key; no format change) | `mc-lod` `lod_tables.rs` (`FLAG_WORLD_TILE`), `lod_vox.rs`, render-vk `lod.wgsl` | `docs/decisions/pending/lod-pt22-water.md`, `docs/extensions/lod/PT22-PLAN.md` | landed (PT22 slice 4, after 0.7.23) |
 | Far chunks (a ring of real chunks past the view distance) | `far_chunks` (on), server `far-upload-limit` (8) | `mc-server/src/far_ring.rs`, `MCRS|Far` | - | landed |
 
 ## 7. Performance (lossless: same picture, faster)
 
 Main page: `perf_layer` (on), `chunk_audit`, `fill_order` (vanilla), `chunk_send_rate`, `fps_limit`, `background_fps`,
 `cull_leaves` (off: changes the look), `fog_cull` (exact), particle amounts (`particle_amount_*`, 100 = vanilla),
-`rain_radius` (fancy), diagnostics (`flight_recorder` on, `flight_seconds` 30, `client_relight` off).
+`rain_radius` (fancy), diagnostics (`flight_recorder` on, `flight_seconds` 30, `client_relight` off, `relaunch_after_gpu_reset` on: after a lost Vulkan device the game saves and restarts in the same world or server, 3 losses in 10 minutes make that one run use OpenGL; label "Relaunch on GPU Reset"; `docs/decisions/pending/render-fix-bd.md`).
+
+**Robustness without a setting** (behaviour changes only when something fails; added by the 2026-11-27 audits): the Vulkan renderer retries a failed swapchain and a lost surface forever with backoff, picks a device that has the baseline capabilities, trims idle ring buffers, and caps LOD arena growth at 90 % of the VRAM budget (`VK_EXT_memory_budget`; the modern F3 shows `VRAM: used/budget MB`); a Vulkan start that crashed the driver leaves a `vk-init.guard` marker and the next starts use OpenGL until the build or the driver changes; hi-res screenshots check free memory; failed region / player file writes are retried and a corrupt player file is kept as `NAME.dat.corrupt`; Duplicate and backup refuse when the disk is too small; mesh-ahead state is dropped at a dimension change (a Nether death used to panic the mesh workers). Details: `render-fix-acf.md`, `render-fix-e.md`, `install-fix-c.md`, `save-fix-d.md`, `dims-panic.md`.
 
 **Advanced Performance** (everything that keeps the picture identical; user 2026-11-09 moved them off the main page):
 chunk loading (`local_chunks_raw`, `toroidal_window`, `chunk_prep_thread`, `mesh_inline_cap`, `chunk_apply_cap`),
@@ -148,7 +153,7 @@ Detail: [crates/worldgen-and-studio.md](crates/worldgen-and-studio.md).
 
 Installer and web setup, suite delta updates hosted by the Server Manager, the Server Manager itself (profiles, console,
 properties and extension editors, groups, log times `server-log-times`), the remote Linux manager (agent, pairing,
-remote files / backups / Content tab). Docs: `docs/extensions/installer/PLAN.md`, `HOW-TO.md`,
+remote files / backups / restore / Content tab; LAN-only by default with `install --allow-internet` and a Host-tab switch; Pause When Empty shown as "Paused (no players)"; hourly retry of a crashed server; New server on the Host tab). Docs: `docs/extensions/installer/PLAN.md`, `HOW-TO.md`,
 `docs/extensions/server-manager/LOG-TIMES.md`, `docs/extensions/remote-manager/PLAN.md`, `ANSWERS.md`. Code and state:
 [crates/launcher-installer-update.md](crates/launcher-installer-update.md),
 [crates/hosting-and-remote.md](crates/hosting-and-remote.md).
