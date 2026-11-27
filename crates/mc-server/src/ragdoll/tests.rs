@@ -714,7 +714,8 @@ fn respawns_then_a_disconnect_leave_no_former_eids() {
     }
     assert_eq!(s.net().former_eids.len(), 3);
     let i = s.net().players.iter().position(|p| p.conn == conn).expect("still online");
-    s.lost_connection(i, s.net().ticks);
+    let t = s.net().ticks;
+    s.lost_connection(i, t);
     assert_eq!(s.net().former_eids.len(), 3, "the departed player's packets may still need the old ids");
     s.net().drop_departed(conn);
     assert!(s.net().former_eids.is_empty());
