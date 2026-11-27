@@ -17,6 +17,14 @@ pub enum RelPathError {
     EmptyComponent,
     DotComponent,
     DotDotComponent,
+    /// A `:` (drive letter `C:x`, NTFS stream `a:b`).
+    Colon,
+    /// A character Windows refuses in a file name: control characters and `<>"|?*`.
+    WindowsChar,
+    /// A Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, ...), with or without an extension.
+    ReservedName,
+    /// A component that ends in `.` or a space (Windows drops it: `.. ` becomes `..`).
+    TrailingDotOrSpace,
 }
 
 impl fmt::Display for RelPathError {
@@ -30,6 +38,10 @@ impl fmt::Display for RelPathError {
             RelPathError::EmptyComponent => "path has an empty component",
             RelPathError::DotComponent => "path has a . component",
             RelPathError::DotDotComponent => "path has a .. component",
+            RelPathError::Colon => "path component contains a colon (drive letter or stream name on Windows)",
+            RelPathError::WindowsChar => "path contains a character Windows does not allow in file names",
+            RelPathError::ReservedName => "path component is a Windows device name",
+            RelPathError::TrailingDotOrSpace => "path component ends in a dot or a space",
         })
     }
 }
@@ -37,9 +49,31 @@ impl fmt::Display for RelPathError {
 impl std::error::Error for RelPathError {}
 
 /// A validated relative path: `/`-separated, no empty / `.` / `..` component, no NUL, no `\`, not absolute, at most 32
-/// components and 1024 bytes. The empty string is the root.
+/// components and 1024 bytes. The empty string is the root. It is also safe to turn into a Windows path (the Manager does,
+/// for downloads and backups): no `:` (drive-relative `C:x`, NTFS streams), no control character or `<>"|?*`, no device
+/// name (`CON`, `NUL.txt`, `COM1`, ...), no component ending in `.` or a space.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct RelPath(String);
+
+/// The Windows rules of one component (it is not empty, `.` or `..` here).
+fn check_windows_component(c: &str) -> Result<(), RelPathError> {
+    if c.contains(':') {
+        return Err(RelPathError::Colon);
+    }
+    if c.chars().any(|ch| ch.is_control() || matches!(ch, '<' | '>' | '"' | '|' | '?' | '*')) {
+        return Err(RelPathError::WindowsChar);
+    }
+    if c.ends_with('.') || c.ends_with(' ') {
+        return Err(RelPathError::TrailingDotOrSpace);
+    }
+    // The device name is what comes before the first dot, ignoring trailing spaces (`CON .txt` is CON).
+    let stem = c.split('.').next().unwrap_or(c).trim_end_matches(' ').to_uppercase();
+    let numbered = |prefix: &str| stem.strip_prefix(prefix).is_some_and(|n| matches!(n.chars().collect::<Vec<_>>().as_slice(), ['1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}']));
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") || numbered("COM") || numbered("LPT") {
+        return Err(RelPathError::ReservedName);
+    }
+    Ok(())
+}
 
 impl RelPath {
     pub fn root() -> RelPath {
@@ -68,7 +102,7 @@ impl RelPath {
                 "" => return Err(RelPathError::EmptyComponent),
                 "." => return Err(RelPathError::DotComponent),
                 ".." => return Err(RelPathError::DotDotComponent),
-                _ => {}
+                _ => check_windows_component(c)?,
             }
             n += 1;
         }
@@ -140,7 +174,8 @@ mod tests {
         assert!(RelPath::parse("").unwrap().is_root());
         assert_eq!(RelPath::parse("world/region/r.0.0.mca").unwrap().components().count(), 3);
         assert_eq!(RelPath::parse("a b/c\u{e9}").unwrap().as_str(), "a b/c\u{e9}");
-        assert_eq!(RelPath::parse("..a/b..").unwrap().as_str(), "..a/b..", "only a whole .. component is refused");
+        assert_eq!(RelPath::parse("..a/b").unwrap().as_str(), "..a/b", "only a whole .. component is refused");
+        assert!(RelPath::parse("comx/lpt10/console/nul_x/a.b.c/CON-1.txt/.hidden/COM0").is_ok(), "near misses are fine");
     }
 
     #[test]
@@ -158,6 +193,45 @@ mod tests {
         assert_eq!(RelPath::parse("a/./b"), Err(RelPathError::DotComponent));
         assert_eq!(RelPath::parse("a//b"), Err(RelPathError::EmptyComponent));
         assert_eq!(RelPath::parse("a/"), Err(RelPathError::EmptyComponent));
+    }
+
+    #[test]
+    fn rejects_what_a_windows_manager_cannot_map_safely() {
+        for (p, want) in [
+            ("C:x", RelPathError::Colon),
+            ("a/C:/b", RelPathError::Colon),
+            ("c:", RelPathError::Colon),
+            ("file.txt:stream", RelPathError::Colon),
+            ("a:b", RelPathError::Colon),
+            ("CON", RelPathError::ReservedName),
+            ("con", RelPathError::ReservedName),
+            ("a/NUL.txt", RelPathError::ReservedName),
+            ("PRN.tar.gz", RelPathError::ReservedName),
+            ("AUX", RelPathError::ReservedName),
+            ("COM1", RelPathError::ReservedName),
+            ("x/com9.log", RelPathError::ReservedName),
+            ("LPT1", RelPathError::ReservedName),
+            ("lpt9.txt", RelPathError::ReservedName),
+            ("CON .txt", RelPathError::ReservedName),
+            ("COM\u{b9}", RelPathError::ReservedName),
+            ("a.", RelPathError::TrailingDotOrSpace),
+            ("a/b ", RelPathError::TrailingDotOrSpace),
+            ("a/... ", RelPathError::TrailingDotOrSpace),
+            ("a/b../c", RelPathError::TrailingDotOrSpace),
+            ("a/b*", RelPathError::WindowsChar),
+            ("a?b", RelPathError::WindowsChar),
+            ("a|b", RelPathError::WindowsChar),
+            ("a\"b", RelPathError::WindowsChar),
+            ("a<b>", RelPathError::WindowsChar),
+            ("a\nb", RelPathError::WindowsChar),
+        ] {
+            assert_eq!(RelPath::parse(p), Err(want), "{p:?}");
+        }
+        assert!(serde_json::from_str::<RelPath>("\"C:x\"").is_err(), "deserialising refuses them too");
+        assert!(RelPath::root().join("NUL").is_err(), "join validates the whole path");
+        for ok in ["world/region/r.0.0.mca", "server.properties", "logs/latest.log", "mods/a b.jar", "w/level (1).dat", "COM", "LPT", "a.b", "CONSOLE", "NULL", "AUXILIARY.txt"] {
+            assert!(RelPath::parse(ok).is_ok(), "{ok:?}");
+        }
     }
 
     #[test]

@@ -12,10 +12,11 @@ use crate::wire::{self, kind, Opener, Prelude, Sealer, MAGIC, MAX_NOISE_MSG, MAX
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 const ID_MANAGER: &[u8] = b"mc-rs manager";
 const ID_AGENT: &[u8] = b"mc-rs agent";
@@ -50,47 +51,148 @@ pub trait AgentPolicy: Send + Sync {
 
 // ---- connection limits ----
 
-/// At most N connections in total and M per IP; a `Permit` is held for the life of a connection.
+/// How long an address that proved itself (a live session, a finished handshake) keeps its handshake reserve.
+const KNOWN_TTL: Duration = Duration::from_secs(3600);
+/// Extra handshake slots for such addresses: strangers filling `max_handshakes` cannot lock a paired PC out.
+const KNOWN_RESERVE: usize = 2;
+const KNOWN_MAX: usize = 64;
+
+/// The limit key of an address: IPv4 per address, IPv6 per /64 (one customer holds a whole /64), v4-mapped v6 as v4.
+fn ip_key(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => {
+            let mut o = v6.octets();
+            o[8..].fill(0);
+            IpAddr::V6(Ipv6Addr::from(o))
+        }
+        v4 => v4,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Handshake,
+    Session,
+}
+
+#[derive(Default)]
+struct Slots {
+    total: usize,
+    per_ip: HashMap<IpAddr, usize>,
+}
+
+#[derive(Default)]
+struct GateState {
+    handshakes: Slots,
+    sessions: Slots,
+    known: HashMap<IpAddr, Instant>,
+}
+
+/// Two separate pools of slots: handshakes in flight (nobody is authenticated yet: short-lived, few) and live sessions
+/// (authenticated only). A permit starts as a handshake permit ([`ConnGate::admit_handshake`]) and becomes a session permit
+/// when the peer proved itself ([`Permit::into_session`]). Strangers can fill the handshake pool, never the session pool, and
+/// an address that has a live session or authenticated lately has a small handshake reserve on top.
 pub struct ConnGate {
     max_total: usize,
     max_per_ip: usize,
-    state: Mutex<(usize, HashMap<IpAddr, usize>)>,
+    max_handshakes: usize,
+    max_handshakes_per_ip: usize,
+    state: Mutex<GateState>,
 }
 
 pub struct Permit {
     gate: Arc<ConnGate>,
-    ip: IpAddr,
+    key: IpAddr,
+    kind: Kind,
 }
 
 impl ConnGate {
+    /// `max_total` live sessions, `max_per_ip` per address / IPv6 /64; handshakes in flight: 4, two per address / /64.
     pub fn new(max_total: usize, max_per_ip: usize) -> Arc<ConnGate> {
-        Arc::new(ConnGate { max_total, max_per_ip, state: Mutex::new((0, HashMap::new())) })
+        ConnGate::with_handshake_limits(max_total, max_per_ip, 4, 2)
     }
 
+    pub fn with_handshake_limits(max_total: usize, max_per_ip: usize, max_handshakes: usize, max_handshakes_per_ip: usize) -> Arc<ConnGate> {
+        Arc::new(ConnGate { max_total, max_per_ip, max_handshakes, max_handshakes_per_ip, state: Mutex::default() })
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, GateState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A live-session slot (no handshake first).
     pub fn admit(self: &Arc<Self>, ip: IpAddr) -> Option<Permit> {
-        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let per = g.1.get(&ip).copied().unwrap_or(0);
-        if g.0 >= self.max_total || per >= self.max_per_ip {
+        self.take(ip_key(ip), Kind::Session)
+    }
+
+    /// A handshake slot for a new, still unauthenticated connection.
+    pub fn admit_handshake(self: &Arc<Self>, ip: IpAddr) -> Option<Permit> {
+        self.take(ip_key(ip), Kind::Handshake)
+    }
+
+    fn take(self: &Arc<Self>, key: IpAddr, kind: Kind) -> Option<Permit> {
+        let mut g = self.state();
+        let (limit_total, limit_ip) = match kind {
+            Kind::Session => (self.max_total, self.max_per_ip),
+            Kind::Handshake => {
+                let known = g.known.get(&key).is_some_and(|t| t.elapsed() < KNOWN_TTL) || g.sessions.per_ip.contains_key(&key);
+                (self.max_handshakes + if known { KNOWN_RESERVE } else { 0 }, self.max_handshakes_per_ip)
+            }
+        };
+        let slots = if kind == Kind::Session { &mut g.sessions } else { &mut g.handshakes };
+        if slots.total >= limit_total || slots.per_ip.get(&key).copied().unwrap_or(0) >= limit_ip {
             return None;
         }
-        g.0 += 1;
-        *g.1.entry(ip).or_insert(0) += 1;
-        Some(Permit { gate: self.clone(), ip })
+        slots.total += 1;
+        *slots.per_ip.entry(key).or_insert(0) += 1;
+        Some(Permit { gate: self.clone(), key, kind })
     }
 
+    /// Live sessions.
     pub fn count(&self) -> usize {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).0
+        self.state().sessions.total
+    }
+
+    /// Handshakes in flight.
+    pub fn handshakes(&self) -> usize {
+        self.state().handshakes.total
+    }
+}
+
+impl Permit {
+    /// The peer authenticated: swaps this handshake permit for a session slot (`None` when sessions are full; the handshake
+    /// slot is released either way). A session permit stays as it is.
+    pub fn into_session(self) -> Option<Permit> {
+        if self.kind == Kind::Session {
+            return Some(self);
+        }
+        let (gate, key) = (self.gate.clone(), self.key);
+        drop(self);
+        let p = gate.take(key, Kind::Session)?;
+        let mut g = gate.state();
+        if g.known.len() >= KNOWN_MAX {
+            g.known.retain(|_, t| t.elapsed() < KNOWN_TTL);
+            if g.known.len() >= KNOWN_MAX {
+                if let Some(oldest) = g.known.iter().min_by_key(|(_, t)| **t).map(|(k, _)| *k) {
+                    g.known.remove(&oldest);
+                }
+            }
+        }
+        g.known.insert(key, Instant::now());
+        drop(g);
+        Some(p)
     }
 }
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        let mut g = self.gate.state.lock().unwrap_or_else(|e| e.into_inner());
-        g.0 = g.0.saturating_sub(1);
-        if let Some(n) = g.1.get_mut(&self.ip) {
+        let mut g = self.gate.state();
+        let slots = if self.kind == Kind::Session { &mut g.sessions } else { &mut g.handshakes };
+        slots.total = slots.total.saturating_sub(1);
+        if let Some(n) = slots.per_ip.get_mut(&self.key) {
             *n = n.saturating_sub(1);
             if *n == 0 {
-                g.1.remove(&self.ip);
+                slots.per_ip.remove(&self.key);
             }
         }
     }
@@ -161,9 +263,10 @@ fn key32(v: Option<&[u8]>) -> Result<[u8; 32]> {
     v.and_then(|b| <[u8; 32]>::try_from(b).ok()).ok_or_else(|| Error::Crypto("no remote static key".into()))
 }
 
-fn spake_key(r: std::result::Result<Vec<u8>, spake2::Error>) -> Result<[u8; 32]> {
-    let k = r.map_err(|e| Error::Crypto(format!("spake2: {e:?}")))?;
-    <[u8; 32]>::try_from(k.as_slice()).map_err(|_| Error::Crypto("spake2 key is not 32 bytes".into()))
+/// The SPAKE2 key is the Noise psk: wiped when dropped.
+fn spake_key(r: std::result::Result<Vec<u8>, spake2::Error>) -> Result<Zeroizing<[u8; 32]>> {
+    let k = Zeroizing::new(r.map_err(|e| Error::Crypto(format!("spake2: {e:?}")))?);
+    Ok(Zeroizing::new(<[u8; 32]>::try_from(k.as_slice()).map_err(|_| Error::Crypto("spake2 key is not 32 bytes".into()))?))
 }
 
 // ---- client ----
@@ -177,7 +280,7 @@ pub(crate) fn client_handshake(addr: SocketAddr, mode: ClientMode<'_>, key: &Key
     let deadline = Instant::now() + timeout;
     // A malformed code never leaves the PC.
     let norm_code = match &mode {
-        ClientMode::Pair { code } => Some(normalise_code(code).ok_or_else(|| Error::Protocol("invalid pair code".into()))?),
+        ClientMode::Pair { code } => Some(Zeroizing::new(normalise_code(code).ok_or_else(|| Error::Protocol("invalid pair code".into()))?)),
         ClientMode::Session { .. } => None,
     };
     let s = TcpStream::connect_timeout(&addr, timeout)?;
@@ -210,7 +313,7 @@ pub(crate) fn client_handshake(addr: SocketAddr, mode: ClientMode<'_>, key: &Key
             let theirs = hs(wire::read_msg(&mut io))?;
             let k = spake_key(sp.finish(&theirs))?;
             let params = NOISE_XX_PSK3.parse().map_err(|e: snow::Error| Error::Crypto(e.to_string()))?;
-            let mut h = snow::Builder::new(params).local_private_key(key.secret()).psk(3, &k).prologue(&pro).build_initiator()?;
+            let mut h = snow::Builder::new(params).local_private_key(key.secret()).psk(3, &k[..]).prologue(&pro).build_initiator()?;
             hs_write(&mut h, &mut io)?;
             hs_read(&mut h, &mut io)?;
             let peer = key32(h.get_remote_static())?;
@@ -249,7 +352,7 @@ pub struct Acceptor {
 
 impl Acceptor {
     pub fn new(key: Keypair, policy: Arc<dyn AgentPolicy>, opts: Options) -> Arc<Acceptor> {
-        let gate = ConnGate::new(opts.max_connections, opts.max_per_ip);
+        let gate = ConnGate::with_handshake_limits(opts.max_connections, opts.max_per_ip, opts.max_handshakes, opts.max_handshakes_per_ip);
         Arc::new(Acceptor { key, policy, gate, opts, pair_last: Mutex::new(None) })
     }
 
@@ -266,7 +369,8 @@ impl Acceptor {
     pub fn handle(self: &Arc<Self>, stream: TcpStream, handler: Arc<dyn Handler>) {
         let _ = stream.set_nonblocking(false);
         let Ok(peer_addr) = stream.peer_addr() else { return };
-        let Some(permit) = self.gate.admit(peer_addr.ip()) else { return };
+        // A handshake slot: it becomes a session slot only when the peer's first frame decrypts (see `conn::start`).
+        let Some(permit) = self.gate.admit_handshake(peer_addr.ip()) else { return };
         let me = self.clone();
         let _ = std::thread::Builder::new().name("mc-remote-handshake".into()).spawn(move || {
             let Ok(est) = me.handshake(stream) else { return };
@@ -319,7 +423,7 @@ impl Acceptor {
         };
         // Pairing gates run before the agent says anything and before any crypto.
         let code = if p.mode == MODE_PAIR {
-            let c = self.policy.pair_code().ok_or(Error::Rejected)?;
+            let c = Zeroizing::new(self.policy.pair_code().ok_or(Error::Rejected)?);
             if !self.pair_rate_ok() {
                 return Err(Error::Rejected);
             }
@@ -339,7 +443,7 @@ impl Acceptor {
             wire::write_msg(&mut io, &msg)?;
             let k = spake_key(sp.finish(&theirs))?;
             let params = NOISE_XX_PSK3.parse().map_err(|e: snow::Error| Error::Crypto(e.to_string()))?;
-            let mut h = snow::Builder::new(params).local_private_key(self.key.secret()).psk(3, &k).prologue(&pro).build_responder()?;
+            let mut h = snow::Builder::new(params).local_private_key(self.key.secret()).psk(3, &k[..]).prologue(&pro).build_responder()?;
             hs_read(&mut h, &mut io)?;
             hs_write(&mut h, &mut io)?;
             // The proof of the code: with a wrong code this message does not authenticate.
