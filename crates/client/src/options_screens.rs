@@ -557,10 +557,8 @@ impl Screen for ControlsScreen {
 
     fn mouse_clicked(&mut self, ctx: &mut Ctx, mouse_x: i32, mouse_y: i32, button: i32) -> Action {
         if self.selected >= 0 {
-            // (the High-Res Screenshot key is a keyboard key, with Shift or without: a mouse button leaves the row waiting)
-            if ctx.options.keys[self.selected as usize].name != crate::hires_shot::KEY_NAME {
-                self.bind(ctx, -100 + button);
-            }
+            // (KEYBIND-MOUSE: every binding takes a mouse button, `button - 100`, the High-Res Screenshot key too)
+            self.bind(ctx, crate::mouse_bind::code_of(button));
             return Action::None;
         }
         for id in self.base.clicked(ctx, mouse_x, mouse_y, button) {
