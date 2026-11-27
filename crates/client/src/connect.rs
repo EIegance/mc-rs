@@ -92,6 +92,8 @@ impl ConnectScreen {
     pub fn new(ctx: &Ctx, address: &str) -> Self {
         let (host, port) = parse_address(address);
         eprintln!("Connecting to {host}, {port}");
+        // (RENDER-FIX-BD: a lost graphics device relaunches into this server)
+        crate::exit_save::register_server(address);
         let (tx, rx) = mpsc::channel();
         let (h, p) = (host.clone(), port);
         // SRV-UPDATE: with the setting on (and an update key in this build) the server is asked first whether it offers an update this build needs

@@ -43,6 +43,67 @@ pub const NO_KEY: i32 = 0;
 pub const BYTES_PER_PIXEL: u64 = 48;
 /// The share of the device-local memory a picture may plan on.
 pub const MEMORY_SHARE_PERCENT: u64 = 60;
+/// Host memory one pixel of the picture needs: the 3-byte copy handed to the writer, the readback copy (4 bytes) and the conversion of an HDR
+/// frame, with some slack (RENDER-FIX-BD, F6: these are infallible allocations, a failed one aborts the process and loses the unsaved world).
+pub const HOST_BYTES_PER_PIXEL: u64 = 12;
+/// The share of the free physical memory a picture may plan on.
+pub const HOST_SHARE_PERCENT: u64 = 50;
+
+/// The free physical memory in bytes (0 = unknown: no host memory test).
+#[cfg(windows)]
+pub fn host_available() -> u64 {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        length: u32,
+        memory_load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
+    }
+    // SAFETY: a plain Win32 call with a correctly sized, zeroed out-parameter
+    unsafe {
+        let mut ms: MemoryStatusEx = std::mem::zeroed();
+        ms.length = std::mem::size_of::<MemoryStatusEx>() as u32;
+        if GlobalMemoryStatusEx(&mut ms) != 0 {
+            ms.avail_phys
+        } else {
+            0
+        }
+    }
+}
+
+/// The free physical memory in bytes (`MemAvailable` of `/proc/meminfo`; 0 = unknown: no host memory test).
+#[cfg(not(windows))]
+pub fn host_available() -> u64 {
+    std::fs::read_to_string("/proc/meminfo").map(|t| mem_available_of(&t)).unwrap_or(0)
+}
+
+/// `MemAvailable` of a `/proc/meminfo` text, bytes (0 when absent).
+#[cfg_attr(windows, allow(dead_code))]
+fn mem_available_of(meminfo: &str) -> u64 {
+    meminfo
+        .lines()
+        .find_map(|l| l.strip_prefix("MemAvailable:"))
+        .and_then(|v| v.split_whitespace().next())
+        .and_then(|n| n.parse::<u64>().ok())
+        .map_or(0, |kb| kb.saturating_mul(1024))
+}
+
+/// A zeroed buffer of `len` bytes, or `None` when the memory is not there (instead of the abort `vec![0; len]` ends in).
+pub fn try_zeroed(len: usize) -> Option<Vec<u8>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(len).ok()?;
+    v.resize(len, 0);
+    Some(v)
+}
 
 /// `(left, right) Shift` and `(left, right) Control` (LWJGL codes): a key that is only a modifier cannot be bound as the key of a combination.
 pub fn is_modifier(code: i32) -> bool {
@@ -100,22 +161,23 @@ pub fn target_size(base: (u32, u32), percent: u32) -> (u32, u32) {
 }
 
 /// Whether a picture of `size` is within the device's limits: each side up to `max_dim`, and the memory it plans on within the budget
-/// (`vram` is the largest device-local heap; 0 = unknown, no memory test).
-pub fn fits(size: (u32, u32), max_dim: u32, vram: u64) -> bool {
+/// (`vram` is the largest device-local heap, `host_free` the free physical memory; 0 = unknown, no memory test).
+pub fn fits(size: (u32, u32), max_dim: u32, vram: u64, host_free: u64) -> bool {
     if size.0 > max_dim || size.1 > max_dim {
         return false;
     }
-    vram == 0 || u64::from(size.0) * u64::from(size.1) * BYTES_PER_PIXEL <= vram / 100 * MEMORY_SHARE_PERCENT
+    let px = u64::from(size.0) * u64::from(size.1);
+    (vram == 0 || px * BYTES_PER_PIXEL <= vram / 100 * MEMORY_SHARE_PERCENT) && (host_free == 0 || px * HOST_BYTES_PER_PIXEL <= host_free / 100 * HOST_SHARE_PERCENT)
 }
 
 /// What the key will make: the step (`wanted`, or the largest step below it that fits) and the size. The 1x picture is always planned, even when it
 /// does not fit: it is the window's own size.
-pub fn plan(base: (u32, u32), wanted: u32, max_dim: u32, vram: u64) -> (u32, (u32, u32)) {
+pub fn plan(base: (u32, u32), wanted: u32, max_dim: u32, vram: u64, host_free: u64) -> (u32, (u32, u32)) {
     let mut p = wanted;
     loop {
         let size = target_size(base, p);
         match lower(p) {
-            Some(next) if !fits(size, max_dim, vram) => p = next,
+            Some(next) if !fits(size, max_dim, vram, host_free) => p = next,
             _ => return (p, size),
         }
     }
@@ -405,19 +467,42 @@ mod tests {
     fn a_size_beyond_the_limits_goes_down_the_steps() {
         let vram = 8 << 30;
         // fits
-        assert_eq!(plan((1920, 1080), 400, 16384, vram), (400, (7680, 4320)));
+        assert_eq!(plan((1920, 1080), 400, 16384, vram, 0), (400, (7680, 4320)));
         // 4x of 4K is 15360 wide: over a 8192 limit; 2x is 7680 (fits), 2.5x 9600 (does not)
-        assert_eq!(plan((3840, 2160), 400, 8192, vram), (200, (7680, 4320)));
-        assert_eq!(plan((3840, 2160), 200, 8192, vram), (200, (7680, 4320)));
+        assert_eq!(plan((3840, 2160), 400, 8192, vram, 0), (200, (7680, 4320)));
+        assert_eq!(plan((3840, 2160), 200, 8192, vram, 0), (200, (7680, 4320)));
         // memory: 4x of 1080p is 33 M pixels, 1.6 GB planned; a 2 GB card (60 %: 1.2 GB) takes 3x (18.7 M pixels, 0.9 GB)
-        assert_eq!(plan((1920, 1080), 400, 16384, 2 << 30), (300, (5760, 3240)));
+        assert_eq!(plan((1920, 1080), 400, 16384, 2 << 30, 0), (300, (5760, 3240)));
         // unknown memory: only the side counts
-        assert_eq!(plan((1920, 1080), 400, 16384, 0), (400, (7680, 4320)));
+        assert_eq!(plan((1920, 1080), 400, 16384, 0, 0), (400, (7680, 4320)));
         // nothing fits: the window's own size
-        assert_eq!(plan((1920, 1080), 400, 1000, vram), (100, (1920, 1080)));
+        assert_eq!(plan((1920, 1080), 400, 1000, vram, 0), (100, (1920, 1080)));
         assert_eq!(lower(400), Some(300));
         assert_eq!(lower(100), None);
-        assert!(!fits((9000, 10), 8192, 0) && fits((8192, 8192), 8192, 0));
+        assert!(!fits((9000, 10), 8192, 0, 0) && fits((8192, 8192), 8192, 0, 0));
+    }
+
+    /// RENDER-FIX-BD F6: the host buffers (12 bytes a pixel, half of the free memory) limit the picture as well as the card's memory.
+    #[test]
+    fn a_picture_the_host_memory_cannot_hold_goes_down_the_steps() {
+        let vram = 16u64 << 30;
+        // 4x of 1080p: 33.2 M pixels, 0.4 GB of host buffers: 1 GB free (500 MB share) takes it
+        assert_eq!(plan((1920, 1080), 400, 16384, vram, 1 << 30), (400, (7680, 4320)));
+        // 600 MB free (300 MB share): 4x (398 MB) does not fit, 3x (224 MB) does
+        assert_eq!(plan((1920, 1080), 400, 16384, vram, 600 << 20), (300, (5760, 3240)));
+        // nearly nothing free: the window's own size (never below it)
+        assert_eq!(plan((1920, 1080), 400, 16384, vram, 1 << 20), (100, (1920, 1080)));
+        // unknown host memory: no test
+        assert_eq!(plan((1920, 1080), 400, 16384, vram, 0), (400, (7680, 4320)));
+        assert!(!fits((4000, 4000), 8192, vram, 100 << 20) && fits((4000, 4000), 8192, vram, 1 << 30));
+    }
+
+    #[test]
+    fn meminfo_is_read_and_a_buffer_that_cannot_exist_is_refused() {
+        assert_eq!(mem_available_of("MemTotal: 1 kB\nMemAvailable:   2048 kB\n"), 2 << 20);
+        assert_eq!(mem_available_of("MemTotal: 1 kB\n"), 0);
+        assert_eq!(try_zeroed(16).map(|v| v.len()), Some(16));
+        assert!(try_zeroed(usize::MAX / 2).is_none(), "an impossible size is an error, not an abort");
     }
 
     #[test]

@@ -1296,6 +1296,10 @@ impl App {
     }
 
     fn open_title(&mut self) {
+        // (RENDER-FIX-BD: no world and no server joined: a relaunch after a lost graphics device opens the title)
+        if self.game.is_none() && self.integrated.is_none() {
+            exit_save::clear_target();
+        }
         self.clear_stack();
         let ctx = self.ctx.as_mut().unwrap();
         self.stack.push(Box::new(title::TitleScreen::new(ctx, &self.random)));
@@ -1552,6 +1556,8 @@ impl App {
     /// What every way out of a world shares (`leave_world`, "Save and Quit"): sounds stop, the stats record and the sort scope close, and the voice session
     /// ends with the microphone (it must not stay open on the title screen).
     fn end_world_session(&mut self) {
+        // (RENDER-FIX-BD: at the title screen a relaunch opens nothing)
+        exit_save::clear_target();
         sound::world_changed();
         if let Some(c) = self.ctx.as_ref() {
             c.stats.borrow_mut().store.leave();
@@ -2011,7 +2017,7 @@ impl App {
         let wanted = req.percent.unwrap_or_else(hires_shot::current_percent);
         let (max_dim, vram) = v.hires_limits();
         let base_px = (base.0 as u32, base.1 as u32);
-        let (mut percent, mut size) = hires_shot::plan(base_px, wanted, max_dim, vram);
+        let (mut percent, mut size) = hires_shot::plan(base_px, wanted, max_dim, vram, hires_shot::host_available());
         loop {
             match v.begin_hires(size.0, size.1, percent as f32 / 100.0) {
                 Ok(()) => break,
@@ -2042,7 +2048,11 @@ impl App {
         let (Some(a), Some(ctx)) = (hires_shot::active(), self.ctx.as_ref()) else { return };
         let (w, h) = a.size;
         let started = std::time::Instant::now();
-        let mut px = vec![0u8; w as usize * h as usize * 3];
+        // (RENDER-FIX-BD F6: the host buffer is reserved fallibly: no memory is a chat line, not an abort that loses the world)
+        let Some(mut px) = hires_shot::try_zeroed(w as usize * h as usize * 3) else {
+            ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, "Failed to save: not enough memory");
+            return;
+        };
         unsafe {
             gl::PixelStorei(gl::PACK_ALIGNMENT, 1);
             gl::ReadPixels(0, 0, w, h, gl::RGB, gl::UNSIGNED_BYTE, px.as_mut_ptr() as *mut _);
@@ -3228,6 +3238,12 @@ impl App {
         // the sign editor draws the block entity it edits as the world has it now
         if let Some(g) = self.game.as_mut() {
             g.refresh_sign_sessions();
+        }
+        // (RENDER-FIX-BD: the relaunch after a lost graphics device says so once, in the chat of the world it came back to)
+        if self.game.is_some() {
+            if let (Some(note), Some(ctx)) = (exit_save::take_note(), self.ctx.as_ref()) {
+                ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, note);
+            }
         }
         // (HIRES-SHOT: a high-res picture asked for replaces this frame: it is drawn offscreen at the picture's size and not presented)
         let hires_frame = self.hires_begin();
@@ -5842,6 +5858,8 @@ fn main() {
     // (the modules that hold ctrl_sprint, instant_travel, entity_distance and occlusion_culling get their values; the flight recorder starts below)
     ext_options::apply_live(None, &ext);
     // the graphics options file (`--graphics <path>` / `MC_GRAPHICS`, the launcher's `rust-graphics.txt`) and its `MC_GFX_<KEY>` overrides
+    // (RENDER-FIX-BD: after repeated lost devices the relaunched process runs on OpenGL: the variable is set before the options are read)
+    exit_save::note_start();
     gfx_options::init_from_args(&args);
     // SOD-8 (not vanilla; invisible): the `lazy_animation` option (the Rust Graphics screen or the file; `MC_LAZY_ANIMATION` wins): animated
     // sprites are written to a texture only when a draw samples them. The options already set the switch (`gfx_options::apply_live`).

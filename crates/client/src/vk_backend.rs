@@ -1174,18 +1174,23 @@ mod real {
                     self.skipped.store(!b, std::sync::atomic::Ordering::Relaxed);
                     b
                 }
-                Err(e) => {
-                    eprintln!("mc-client: Vulkan: {e}");
-                    crate::exit_save::exit_saving(1);
-                }
+                Err(e) => Self::die(&e),
             }
+        }
+
+        /// A frame error ends the game: saves the world; a lost (or hung) device relaunches it (RENDER-FIX-BD), any other error leaves.
+        fn die(e: &render_vk::VkError) -> ! {
+            eprintln!("mc-client: Vulkan: {e}");
+            if e.is_fatal_for_device() {
+                crate::exit_save::exit_saving_lost();
+            }
+            crate::exit_save::exit_saving(1);
         }
 
         /// A Vulkan error of a frame the render thread began or ended: reported as the main thread's own are.
         fn check(emu: &render_vk::emu::Emu) {
             if let Some(e) = emu.take_frame_error() {
-                eprintln!("mc-client: Vulkan: {e}");
-                crate::exit_save::exit_saving(1);
+                Self::die(&e);
             }
         }
 
@@ -1204,8 +1209,7 @@ mod real {
                 std::thread::sleep(std::time::Duration::from_millis(16));
             }
             if let Err(e) = self.lock().end_frame() {
-                eprintln!("mc-client: Vulkan: {e}");
-                crate::exit_save::exit_saving(1);
+                Self::die(&e);
             }
         }
 
