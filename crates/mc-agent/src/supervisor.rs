@@ -752,7 +752,10 @@ fn run_server(inner: Arc<Inner>, s: Arc<Server>) {
             }
             break;
         }
-        let (g, _) = s.wake.wait_timeout(g, inner.timing.tick).unwrap_or_else(|e| e.into_inner());
+        // (a steady running server: its output wakes this thread, the 50 ms tick only polls for an exit; a paused server must not cost 20 wakeups a second)
+        let steady = g.status == Status::Running && g.proc.is_some() && !g.stop_requested && !g.kill_requested;
+        let wait = if steady { inner.timing.tick * 10 } else { inner.timing.tick };
+        let (g, _) = s.wake.wait_timeout(g, wait).unwrap_or_else(|e| e.into_inner());
         drop(g);
     }
     s.done.store(true, Ordering::Relaxed);

@@ -826,9 +826,14 @@ impl App {
     }
 
     fn header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, name: &str) {
-        let (running, ready, stopping) = match self.procs.get_mut(name) {
-            Some(p) => (p.is_running(), p.console().lock().unwrap().ready, p.stopping()),
-            None => (false, false, false),
+        let (running, ready, stopping, paused) = match self.procs.get_mut(name) {
+            Some(p) => {
+                let c = p.console().lock().unwrap();
+                let (ready, paused) = (c.ready, c.paused);
+                drop(c);
+                (p.is_running(), ready, p.stopping(), paused)
+            }
+            None => (false, false, false, false),
         };
         // a remote server: its host's link (the buttons wait for it) and the agent's status (a crash shows)
         let remote_link = host::remote_of(name).and_then(|(id, n)| self.remote.host(id).cloned().map(|l| (l, n.to_string())));
@@ -848,6 +853,9 @@ impl App {
                 ("host not connected".to_string(), WARN)
             } else if stopping {
                 ("stopping...".to_string(), WARN)
+            } else if running && ready && paused {
+                // (`pause-when-empty-seconds`: the server is up and answers the server list, but does not tick while nobody is on)
+                ("Paused (no players)".to_string(), OK)
             } else if running && ready {
                 ("running".to_string(), OK)
             } else if running {

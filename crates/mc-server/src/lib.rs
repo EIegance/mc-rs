@@ -16,6 +16,7 @@ pub mod dimension;
 pub mod handler;
 pub mod hardening;
 pub mod host;
+pub mod pause_empty;
 pub(crate) mod local_clock;
 pub mod shutdown_signal;
 pub mod integrated;

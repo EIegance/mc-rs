@@ -207,6 +207,9 @@ pub struct DedicatedSettings {
     pub max_connections_per_ip: i32,
     /// `login-timeout` (ROBUST-NET; not a vanilla property): seconds a connection may take to log in, 0 = no limit.
     pub login_timeout: i32,
+    /// `pause-when-empty-seconds` (SERVER-PAUSE; not a vanilla property): the server saves and stops ticking after this many seconds with no player, until
+    /// somebody joins (`crate::pause_empty`). 0 = off; default 300; never added to the file.
+    pub pause_when_empty_seconds: i32,
     /// `max-pending-logins` (not a vanilla property): connections in all that have not finished their login (a server-list ping counts until it closes), 0 = no
     /// cap (loopback is exempt). Both transports.
     pub max_pending_logins: i32,
@@ -469,6 +472,7 @@ impl DedicatedSettings {
         let server_hardening = if p.contains("server-hardening") { p.get_bool("server-hardening", true) } else { true };
         let network_io_threads = if p.contains("network-io-threads") { p.get_bool("network-io-threads", true) } else { true };
         let max_connections_per_ip = if p.contains("max-connections-per-ip") { p.get_int("max-connections-per-ip", crate::netio::DEFAULT_MAX_CONNECTIONS_PER_IP as i32).clamp(0, 10_000) } else { crate::netio::DEFAULT_MAX_CONNECTIONS_PER_IP as i32 };
+        let pause_when_empty_seconds = if p.contains("pause-when-empty-seconds") { p.get_int("pause-when-empty-seconds", crate::pause_empty::DEFAULT_SECONDS).clamp(0, crate::pause_empty::MAX_SECONDS) } else { crate::pause_empty::DEFAULT_SECONDS };
         let login_timeout = if p.contains("login-timeout") { p.get_int("login-timeout", crate::netio::DEFAULT_LOGIN_TIMEOUT_SECS as i32).clamp(0, 3600) } else { crate::netio::DEFAULT_LOGIN_TIMEOUT_SECS as i32 };
         let max_pending_logins = if p.contains("max-pending-logins") { p.get_int("max-pending-logins", crate::netio::DEFAULT_MAX_PENDING_LOGINS as i32).clamp(0, 100_000) } else { crate::netio::DEFAULT_MAX_PENDING_LOGINS as i32 };
         let max_pending_per_ip = if p.contains("max-pending-per-ip") { p.get_int("max-pending-per-ip", crate::netio::DEFAULT_MAX_PENDING_PER_ADDR as i32).clamp(0, 10_000) } else { crate::netio::DEFAULT_MAX_PENDING_PER_ADDR as i32 };
@@ -574,6 +578,7 @@ impl DedicatedSettings {
             network_io_threads,
             max_connections_per_ip,
             login_timeout,
+            pause_when_empty_seconds,
             max_pending_logins,
             max_pending_per_ip,
             modern_commands,
@@ -1040,6 +1045,23 @@ ca-trash-days=9999
         assert_eq!((s.max_pending_logins, s.max_pending_per_ip), (0, 10_000), "limited to the range");
         let s = read_text(b"max-pending-logins=lots\n").0;
         assert_eq!(s.max_pending_logins, 256, "a bad number is the default");
+    }
+
+    #[test]
+    fn pause_when_empty_is_five_minutes_by_default_and_never_added_to_the_file() {
+        let (s, file) = read_text(b"");
+        assert_eq!(s.pause_when_empty_seconds, 300);
+        assert!(!file.contains("pause-when-empty-seconds"), "{file}");
+        assert_eq!(read_text(b"pause-when-empty-seconds=0
+").0.pause_when_empty_seconds, 0, "0 is off");
+        assert_eq!(read_text(b"pause-when-empty-seconds=45
+").0.pause_when_empty_seconds, 45);
+        assert_eq!(read_text(b"pause-when-empty-seconds=-3
+").0.pause_when_empty_seconds, 0, "limited to the range");
+        assert_eq!(read_text(b"pause-when-empty-seconds=999999999
+").0.pause_when_empty_seconds, 86_400);
+        assert_eq!(read_text(b"pause-when-empty-seconds=soon
+").0.pause_when_empty_seconds, 300, "a bad number is the default");
     }
 
     #[test]
