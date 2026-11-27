@@ -58,6 +58,8 @@ pub(crate) mod testutil {
     pub const STONE: u16 = 1;
     pub const GRASS: u16 = 2;
     pub const WATER: u16 = 9;
+    /// PT22-WATER: ice (translucent, marked as ice: the mips keep its surface like water's).
+    pub const ICE: u16 = 79;
     pub const LEAVES: u16 = 18;
     pub const GLASS: u16 = 20;
     pub const TALLGRASS: u16 = 31;
@@ -73,6 +75,8 @@ pub(crate) mod testutil {
         t.set(GRASS, Class::Opaque, false);
         t.set(8, Class::Translucent, true);
         t.set(WATER, Class::Translucent, true);
+        t.set(ICE, Class::Translucent, false);
+        t.set_ice(ICE, true);
         t.set(LEAVES, Class::Translucent, false);
         t.set_leaves(LEAVES, true);
         t.set(GLASS, Class::Translucent, false);

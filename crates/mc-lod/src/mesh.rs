@@ -1115,7 +1115,7 @@ mod tests {
     use super::*;
     use crate::key::SectionKey;
     use crate::section::Source;
-    use crate::testutil::{table, v, FLOWER, GLASS, GRASS, LEAVES, STONE, TALLGRASS, WATER};
+    use crate::testutil::{table, v, FLOWER, GLASS, GRASS, ICE, LEAVES, STONE, TALLGRASS, WATER};
 
     fn key() -> SectionKey {
         SectionKey::new(0, 0, 0, 0, 0)
@@ -1374,6 +1374,23 @@ mod tests {
         let east = |m: &SectionMesh| m.solid.iter().filter(|&&q| unpack_quad(q).5 == FACE_EAST && !is_skirt(&q)).count();
         assert_eq!((east(&open), east(&closed)), (1, 0), "an absent neighbour is open air, a stone one hides the face");
         assert_eq!(closed.skirts[3], 1, "(its wall is kept as a skirt, one quad: the whole column is exposed)");
+    }
+
+    #[test]
+    fn a_skirt_never_stands_above_the_neighbours_water_or_ice() {
+        // PT22-WATER: the owner's ground is higher (up to y 6) than the neighbour's lake floor (y 3, water or ice at y 4..5 above it): the wall the mesher keeps for a level seam
+        // closes the slit down there, never up past the lake's surface (a floor-coloured line across the frozen lake)
+        for lake in [WATER, ICE] {
+            let own = section(|_, y, _| if y <= 6 { v(STONE) } else { 0 });
+            let east = section(|_, y, _| if y <= 3 { v(STONE) } else if y <= 5 { v(lake) } else { 0 });
+            let mut sides = [None; 6];
+            sides[FACE_EAST as usize] = Some(&east);
+            let m = mesh_section(&own, &Neighbors { sides }, &table(), &|_, _| false);
+            let n = m.skirts[3] as usize;
+            assert!(n > 0, "the seal wall under the lake exists");
+            let tops: Vec<u32> = m.solid[m.solid.len() - n..].iter().map(|&q| unpack_quad(q)).map(|(_, y, _, _, h, ..)| y + h).collect();
+            assert!(tops.iter().all(|&t| t <= 4), "lake {lake}: skirt tops {tops:?} must not pass the water / ice surface (y 4)");
+        }
     }
 
     /// The states of the faces of one direction (sorted).

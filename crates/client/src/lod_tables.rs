@@ -46,6 +46,11 @@ pub const FLAG_HOLES: u32 = 1;
 pub const FLAG_ANIMATED: u32 = 2;
 /// LK-3: a sprite of a leaves block (the foliage path of the shader: hashed alpha by the layers behind a face, the leaves behind a hole).
 pub const FLAG_LEAVES: u32 = 4;
+/// PT22-WATER: a sprite of water or ice: the shader tiles it once per block at every level (never stretched over a voxel, never the flat mean).
+pub const FLAG_WORLD_TILE: u32 = 8;
+/// PT22-WATER: the bits of a tile's flags that name its still copy (the layer + 1; 0 = none): the frozen first frame the shader samples for the levels from 3 up, so far water
+/// does not move (user 2026-11-26). Only an animated world tile has one.
+pub const STILL_SHIFT: u32 = 8;
 
 /// LOD-PT0718-B (L-e): the blocks of the LOD that are a thin post in the real world (fences, walls) are drawn as a cube, so a well's corner posts were fat planks blocks (dark under
 /// the roof: the "soul sand" corners of the user's shot). Their tiles carry a mask instead: a post of `lo..hi` sixteenths in the middle of every face (a strip on the sides, a square on
@@ -398,6 +403,10 @@ pub fn build(atlas: &Atlas, colors: &Colormaps, max_tiles: usize, fancy: bool) -
                 if id == 18 {
                     tiles[slot as usize][3] |= FLAG_LEAVES;
                 }
+                // (water, flowing water and ice)
+                if matches!(id, 8 | 9 | 79) {
+                    tiles[slot as usize][3] |= FLAG_WORLD_TILE;
+                }
                 let kind = tint_kind(id as u16, meta as u8, face as u8);
                 faces[((id as usize) << 4 | meta as usize) * 6 + face as usize] = slot | kind << 16;
             }
@@ -433,6 +442,18 @@ pub fn build(atlas: &Atlas, colors: &Colormaps, max_tiles: usize, fancy: bool) -
                 tile_sprite.pop();
             }
         }
+    }
+    // PT22-WATER: the still copy of every animated water tile (its first frame, never rewritten)
+    for i in 1..tiles.len() {
+        if tiles[i][3] & (FLAG_WORLD_TILE | FLAG_ANIMATED) != FLAG_WORLD_TILE | FLAG_ANIMATED || tiles.len() >= max_tiles {
+            continue;
+        }
+        let Some(first) = tile_sprite[i].and_then(|si| atlas.sprites[si].frames.first()) else { continue };
+        let n = tiles.len();
+        tile_frame.insert(n, first.clone());
+        tiles.push([n as u32, tiles[i][1], tiles[i][2], tiles[i][3] & !FLAG_ANIMATED & 0xFF]);
+        tile_sprite.push(None);
+        tiles[i][3] |= (n as u32 + 1) << STILL_SHIFT;
     }
     let mut tints = vec![0xFF_FFFFu32; 256 * 8];
     for biome in 0..256i32 {
@@ -841,6 +862,42 @@ mod tests {
         let s = t.faces[(1 << 4) * 6 + 1] as usize & 0xFFFF;
         assert_eq!(t.tiles[s][3] & FLAG_ANIMATED, 0);
         assert_eq!(t.tile_edge, 16);
+    }
+
+    #[test]
+    fn water_and_ice_are_world_tiles_and_animated_water_has_a_still_copy() {
+        // PT22-WATER: the shader tiles them once per block at every level; from level 3 up it samples the still copy (the frozen first frame), so far water does not move
+        let anim = |name: &str, x: i32| {
+            let mut w = Sprite::test_sprite(name, x, 0, 16);
+            w.frames = vec![vec![argb(178, 0, 0, 255); 256], vec![argb(178, 0, 0, 200); 256]];
+            w.anim = Some(crate::atlas::SpriteAnim { index: vec![0, 1], time: vec![-1, -1], default_time: 2, explicit: false });
+            w
+        };
+        let atlas = Atlas::test_atlas(
+            96,
+            16,
+            vec![anim("water_still", 0), anim("water_flow", 16), Sprite::test_sprite("stone", 32, 0, 16), Sprite::test_sprite("ice", 48, 0, 16), Sprite::test_sprite("missingno", 64, 0, 16)],
+        );
+        let t = build(&atlas, &colors(), 4096, true);
+        let tile_of = |id: usize, face: usize| t.faces[(id << 4) * 6 + face] as usize & 0xFFFF;
+        for (id, face) in [(9, 1), (9, 2), (8, 1), (79, 1)] {
+            let tile = tile_of(id, face);
+            assert_ne!(tile, 0, "block {id} face {face} has a tile");
+            assert_eq!(t.tiles[tile][3] & FLAG_WORLD_TILE, FLAG_WORLD_TILE, "block {id} face {face} is a world tile");
+        }
+        assert_eq!(t.tiles[tile_of(1, 1)][3] & FLAG_WORLD_TILE, 0, "stone is not");
+        // the animated water has a still copy: same edge and mean, not animated, the first frame's chain, never rewritten
+        let water = tile_of(9, 1);
+        let still = (t.tiles[water][3] >> STILL_SHIFT) as usize;
+        assert!(still >= 1, "the still copy's layer + 1");
+        let copy = &t.tiles[still - 1];
+        assert_eq!((copy[1], copy[2]), (t.tiles[water][1], t.tiles[water][2]));
+        assert_eq!(copy[3] & (FLAG_ANIMATED | FLAG_WORLD_TILE), FLAG_WORLD_TILE);
+        assert_eq!(copy[3] >> STILL_SHIFT, 0, "a still copy has none of its own");
+        assert!(t.animated.iter().all(|&(l, _)| l as usize != still - 1), "the copy is never rewritten");
+        assert_eq!(t.images[still - 1], mip_chain(&atlas.sprites.iter().find(|s| s.name == "water_still").unwrap().frames[0], t.tile_edge as usize));
+        // ice does not animate: no copy
+        assert_eq!(t.tiles[tile_of(79, 1)][3] >> STILL_SHIFT, 0);
     }
 
     #[test]

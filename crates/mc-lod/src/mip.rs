@@ -163,6 +163,8 @@ pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -
     }
     let mut cls = [Class::Air; 8];
     let mut water = [false; 8];
+    // (PT22-WATER: a frozen surface keeps its place like a water one, rule 2)
+    let mut ice = [false; 8];
     // (V2-4: the light sums of the non-opaque children and their number, and the maxima of all eight for a group that has none)
     let (mut sky_max, mut blk_max) = (0u8, 0u8);
     let (mut sky_sum, mut blk_sum, mut open) = (0u32, 0u32, 0u32);
@@ -173,6 +175,7 @@ pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -
         }
         cls[i] = c;
         water[i] = c != Class::Air && table.is_water(gv);
+        ice[i] = c != Class::Air && table.is_ice(gv);
         sky_max = sky_max.max(voxel::sky_light(gv));
         blk_max = blk_max.max(voxel::block_light(gv));
         if c != Class::Opaque {
@@ -189,13 +192,16 @@ pub fn reduce_group_level(g: &[Voxel; 8], table: &ClassTable, child_level: u8) -
     // between four water and four air voxels went to the upper layer: a stripe of the wrong water colour). A group of air votes with all its voxels.
     let mut voters = [true; 8];
     if best != Class::Air {
-        let wet_top = (4..8).filter(|&i| water[i]).count();
+        // (PT22-WATER: water and ice are one "surface" for the rule: a frozen lake's top layer is ice over water over the floor, and the opaque floor of a shallow edge
+        // must not win the group: it stood a floor-coloured wall (and a voxel top rounded up) over the ice beside a finer level)
+        let wet: [bool; 8] = std::array::from_fn(|i| water[i] || ice[i]);
+        let wet_top = (4..8).filter(|&i| wet[i]).count();
         let dry_top = (4..8).filter(|&i| cls[i] == Class::Opaque).count();
         let use_water = wet_top >= 2 && wet_top > dry_top;
-        voters = if use_water { water } else { cls.map(|c| c != Class::Air) };
+        voters = if use_water { wet } else { cls.map(|c| c != Class::Air) };
         // (seam fix) leaves over trunk: a group with leaves is leaves unless four of its children are opaque
         let leaf_mode = !use_water && cls.iter().filter(|&&c| c == Class::Opaque).count() < 4 && (0..8).any(|i| cls[i] == Class::Translucent && table.is_leaves(g[i]));
-        let eligible = |i: usize| if use_water { water[i] } else if leaf_mode { cls[i] == Class::Translucent && table.is_leaves(g[i]) } else { cls[i] == best };
+        let eligible = |i: usize| if use_water { wet[i] } else if leaf_mode { cls[i] == Class::Translucent && table.is_leaves(g[i]) } else { cls[i] == best };
         let mut best_count = 0;
         let mut winner = 0;
         for &i in &ORDER {
@@ -522,7 +528,7 @@ pub fn update_pyramid_reach(store: &LodStore, changed: &[SectionKey], table: &Cl
 mod tests {
     use super::*;
     use crate::mesh;
-    use crate::testutil::{table, v, FLOWER, GLASS, GRASS, LEAVES, STONE, TALLGRASS, WATER};
+    use crate::testutil::{table, v, FLOWER, GLASS, GRASS, ICE, LEAVES, STONE, TALLGRASS, WATER};
     use crate::voxel::pack;
 
     const AIR: Voxel = 0;
@@ -760,6 +766,31 @@ mod tests {
         // fill code thresholds
         assert_eq!([leaf_fill_code(1.0), leaf_fill_code(0.875), leaf_fill_code(0.86), leaf_fill_code(0.5), leaf_fill_code(0.125), leaf_fill_code(0.0)], [0, 0, 1, 2, 3, 3]);
         assert_eq!([leaf_fill(leaf(12), 0), leaf_fill(leaf(12), 1), leaf_fill(leaf(8), 2)], [1.0, 0.25, 0.5]);
+    }
+
+    #[test]
+    fn ice_keeps_its_surface_like_water() {
+        // PT22-WATER: ice over a (shallow) lake floor: the group is ice, not the floor (the floor-coloured voxel top and wall stood above a frozen lake beside a finer level)
+        let t = table();
+        let g = grp([v(STONE); 4], [v(ICE), v(ICE), AIR, AIR]);
+        assert_eq!(voxel::block_id(reduce_group(&g, &t)), ICE);
+        let g = grp([v(STONE); 4], [v(ICE); 4]);
+        assert_eq!(voxel::block_id(reduce_group(&g, &t)), ICE);
+        // ice over water over the floor
+        let g = grp([v(STONE), v(WATER), v(WATER), v(WATER)], [v(ICE), v(ICE), v(ICE), v(ICE)]);
+        assert_eq!(voxel::block_id(reduce_group(&g, &t)), ICE);
+        // the shore keeps its rule: one ice child against more opaque ones in the top layer is the shore
+        let g = grp([v(STONE); 4], [v(ICE), v(STONE), v(STONE), AIR]);
+        assert_eq!(voxel::state(reduce_group(&g, &t)), voxel::state(v(STONE)));
+        // ice below, air above (not the surface): the opaque rule as before
+        let g = grp([v(ICE), v(ICE), v(STONE), v(STONE)], [AIR; 4]);
+        assert_eq!(voxel::state(reduce_group(&g, &t)), voxel::state(v(STONE)));
+        // and it holds on up: a level-2 group of level-1 ice voxels over a level-1 floor voxel is ice again
+        let g = grp([v(STONE); 4], [reduce_group(&grp([v(ICE); 4], [AIR; 4]), &t); 4]);
+        assert_eq!(voxel::block_id(reduce_group_level(&g, &t, 1)), ICE);
+        // plain water is unchanged
+        let g = grp([v(STONE); 4], [v(WATER), v(WATER), AIR, AIR]);
+        assert_eq!(voxel::block_id(reduce_group(&g, &t)), WATER);
     }
 
     #[test]

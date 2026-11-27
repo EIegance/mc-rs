@@ -101,6 +101,8 @@ const SHAPE_MASK: u16 = 3 << SHAPE_SHIFT;
 const THIN_BIT: u16 = 128;
 /// LOD-RAILS: a fence or wall connects to this block (a full opaque cube, a fence gate), besides the blocks of its own id.
 const LINK_BIT: u16 = 256;
+/// PT22-WATER: the block is ice (a frozen surface: the mip keeps it like water, rule 2).
+const ICE_BIT: u16 = 512;
 
 /// LOD-SHAPES: the partial blocks whose top the level-0 mesher draws lower than a cube (the height comes from [`ClassTable::shape_fill`], through the fill plane the
 /// snow layers already use). Such an id is [`Class::Opaque`] (like the snow layer: from far away it is the ground).
@@ -179,6 +181,11 @@ impl ClassTable {
     pub fn is_card(&self, v: Voxel) -> bool {
         self.cell(v) & CARD_BIT != 0
     }
+    /// PT22-WATER: marks (or unmarks) a block id as ice; call after [`ClassTable::set`] (which clears it).
+    pub fn set_ice(&mut self, id: u16, ice: bool) {
+        let c = &mut self.cells[(id & 4095) as usize];
+        *c = (*c & !ICE_BIT) | if ice { ICE_BIT } else { 0 };
+    }
     /// LOD-RAILS: marks (or unmarks) a block id as a thin post (fence, wall); call after [`ClassTable::set`] (which clears it).
     pub fn set_thin(&mut self, id: u16, thin: bool) {
         let c = &mut self.cells[(id & 4095) as usize];
@@ -219,6 +226,11 @@ impl ClassTable {
     #[inline]
     pub fn is_water(&self, v: Voxel) -> bool {
         self.cell(v) & WATER_BIT != 0
+    }
+    /// PT22-WATER: whether the voxel is ice.
+    #[inline]
+    pub fn is_ice(&self, v: Voxel) -> bool {
+        self.cell(v) & ICE_BIT != 0
     }
     /// LK-3: whether the voxel is a leaf block.
     #[inline]
