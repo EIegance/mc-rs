@@ -339,6 +339,20 @@ pub fn new_path() -> Stamp {
 // ----------------------------------------------------------------------------------------------------------------------------------
 // PNG import
 
+/// The largest height map file read (it is read whole, on the UI thread).
+pub const MAX_PNG_FILE: u64 = 256 << 20;
+/// The most pixels a height map decodes (checked from the header, before anything is allocated).
+pub const MAX_PNG_PIXELS: u64 = 64 << 20;
+
+/// Reads a height map file, refusing one over [`MAX_PNG_FILE`] before it is read.
+pub fn read_png_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if len > MAX_PNG_FILE {
+        return Err(format!("the file is {} MiB; at most 256 MiB", len >> 20));
+    }
+    std::fs::read(path).map_err(|e| e.to_string())
+}
+
 /// A greyscale PNG (16-bit from Gaea / World Machine, or 8-bit) as a height stamp: the darkest pixel is 0, the brightest `height` blocks. It is
 /// resampled to at most 128 x 128 samples of `cell` blocks (the Studio picks the cell so the whole picture keeps its shape) and feathered at the
 /// border.
@@ -346,6 +360,11 @@ pub fn import_png(bytes: &[u8], height: f64, cell: u8) -> Result<Stamp, String> 
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
     dec.set_transformations(png::Transformations::EXPAND);
     let mut reader = dec.read_info().map_err(|e| format!("not a PNG: {e}"))?;
+    // the header's size is checked before the pixel buffer is allocated (a 65535 x 65535 header would ask for gigabytes)
+    let (iw, ih) = (reader.info().width, reader.info().height);
+    if u64::from(iw) * u64::from(ih) > MAX_PNG_PIXELS {
+        return Err(format!("the picture is {iw} x {ih}; at most 64 megapixels"));
+    }
     let mut buf = vec![0; reader.output_buffer_size().ok_or("the picture is too large")?];
     let info = reader.next_frame(&mut buf).map_err(|e| format!("not a PNG: {e}"))?;
     let (w, h) = (info.width as usize, info.height as usize);
@@ -657,6 +676,36 @@ mod tests {
         let lo = height_at(&s.shape, -100.0, 0.0).unwrap();
         assert!(hi > lo + 10.0, "{hi} vs {lo}");
         assert!(import_png(b"nope", 60.0, 4).is_err());
+    }
+
+    #[test]
+    fn a_png_header_of_60000_squared_is_refused_before_any_allocation() {
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, 16, 16);
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut wr = enc.write_header().unwrap();
+            wr.write_image_data(&[0u8; 256]).unwrap();
+        }
+        // the IHDR chunk: length at 8, type at 12, data 16..29, CRC 29..33 (patched, then its CRC redone)
+        out[16..20].copy_from_slice(&60_000u32.to_be_bytes());
+        out[20..24].copy_from_slice(&60_000u32.to_be_bytes());
+        let crc = crc32(&out[12..29]);
+        out[29..33].copy_from_slice(&crc.to_be_bytes());
+        let err = import_png(&out, 60.0, 4).unwrap_err();
+        assert!(err.contains("megapixels"), "{err}");
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut c = 0xffff_ffffu32;
+        for &b in bytes {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
     }
 
     #[test]

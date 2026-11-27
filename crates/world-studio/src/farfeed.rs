@@ -107,6 +107,11 @@ impl FarFeed {
         FarFeed { engine: FarEngine::new(FarEngine::default_threads()), hash: String::new(), terrain_key: String::new(), built: Vec::new(), last: Instant::now() - REBUILD_EVERY, levels: 0 }
     }
 
+    /// The generator's panic of the current inputs, if one happened (shown in the view's status line).
+    pub fn error(&self) -> Option<&str> {
+        self.engine.error()
+    }
+
     /// How many chunks the engine still has to make.
     #[cfg(test)]
     pub fn pending(&self) -> usize {

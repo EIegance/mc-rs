@@ -145,9 +145,73 @@ pub fn initial_view_distance() -> i32 {
     default_view_distance(saved_render_distance(&game_dir_for(root.as_deref())))
 }
 
+/// The marker a kept fly world carries: the sweep never removes a folder with it.
+pub const KEEP_MARK: &str = "KEEP";
+
+/// A temp folder older than this, of a process that is gone, is swept.
+const STALE_AFTER: Duration = Duration::from_secs(86_400);
+
+/// Whether a process with this id is running (Windows: it can be opened; elsewhere: it has a /proc entry).
+#[cfg(windows)]
+pub fn process_alive(pid: u32) -> bool {
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+        fn CloseHandle(h: *mut std::ffi::c_void) -> i32;
+    }
+    // SAFETY: plain Win32 calls; a handle opened here is closed here.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        CloseHandle(h);
+        true
+    }
+}
+
+/// Whether a process with this id is running (see the Windows version).
+#[cfg(not(windows))]
+pub fn process_alive(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// The process id a temp folder of ours was made by: `flythrough-<pid>-…` or `mc-studio-blend-<pid>-…`.
+fn owner_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix("flythrough-").or_else(|| name.strip_prefix("mc-studio-blend-"))?;
+    rest.split('-').next()?.parse().ok()
+}
+
+/// Removes the folders of earlier runs that a crash or a kill left in `dir`: a `flythrough-` or `mc-studio-blend-` folder whose process is
+/// gone, that was last written at least `older_than` ago and that is not a kept fly world ([`KEEP_MARK`]). Returns how many were removed.
+pub fn sweep_stale_in(dir: &Path, older_than: Duration) -> usize {
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    let mut removed = 0;
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(pid) = owner_pid(&name) else { continue };
+        let p = e.path();
+        if !p.is_dir() || pid == std::process::id() || process_alive(pid) || p.join(KEEP_MARK).exists() {
+            continue;
+        }
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age >= older_than);
+        if old && std::fs::remove_dir_all(&p).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// [`sweep_stale_in`] with the day's age.
+pub fn sweep_stale(dir: &Path) -> usize {
+    sweep_stale_in(dir, STALE_AFTER)
+}
+
 impl TempWorld {
     /// A fresh `flythrough-<pid>-<nanos>` folder under `parent`, ready for `mc_serve --world world --files files`.
     pub fn create(parent: &Path, draft: &Draft, port: u16) -> Result<TempWorld, String> {
+        sweep_stale(parent);
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let root = parent.join(format!("flythrough-{}-{nanos}", std::process::id()));
         let w = TempWorld { world: root.join("world"), files: root.join("files"), stats: root.join("stats"), root, port };
@@ -312,6 +376,8 @@ pub fn run(spawner: &mut dyn Spawner, world: &TempWorld, keep: bool, status: &Mu
     let outcome = run_inner(spawner, world, status, cancel, timing);
     spawner.session_ended(world);
     let kept = if keep {
+        // (the marker keeps the sweep of a later run away from the world)
+        let _ = std::fs::write(world.root.join(KEEP_MARK), "kept on purpose\n");
         Some(world.root.clone())
     } else {
         if !world.remove() {
@@ -738,6 +804,31 @@ mod tests {
         let err = TempWorld::create(tmp.path(), &Draft { cfg: &cfg, seed: 1, spawn: (0, 0), deep: false, view_distance: DEFAULT_VIEW_DISTANCE }, 1).unwrap_err();
         assert!(!err.is_empty());
         assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0, "the half-written folder is removed");
+    }
+
+    #[test]
+    fn a_stale_folder_of_a_dead_process_is_swept_and_the_rest_stays() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dead = 999_999_999u32; // no such process
+        let mk = |n: &str| {
+            let d = tmp.path().join(n);
+            std::fs::create_dir_all(d.join("world")).unwrap();
+            d
+        };
+        let stale = mk(&format!("flythrough-{dead}-1"));
+        let blend = mk(&format!("mc-studio-blend-{dead}-2"));
+        let kept = mk(&format!("flythrough-{dead}-3"));
+        std::fs::write(kept.join(KEEP_MARK), "x").unwrap();
+        let live = mk(&format!("flythrough-{}-4", std::process::id()));
+        let other = mk("not-ours");
+        // a fresh folder is not old enough yet; with no age limit the dead ones go
+        assert_eq!(sweep_stale_in(tmp.path(), Duration::from_secs(86_400)), 0);
+        assert!(stale.exists());
+        assert_eq!(sweep_stale_in(tmp.path(), Duration::ZERO), 2);
+        assert!(!stale.exists() && !blend.exists());
+        assert!(kept.exists(), "a kept fly world stays");
+        assert!(live.exists(), "a running process's folder stays");
+        assert!(other.exists(), "a folder that is not ours stays");
     }
 
     #[test]

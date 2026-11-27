@@ -510,7 +510,7 @@ impl StampsPage {
             self.png_cell = cell as u8;
             if ui.add_enabled(edit, egui::Button::new("Import PNG ...")).on_hover_text("A 16-bit (or 8-bit) greyscale picture from Gaea, World Machine or any painter becomes a landform.").clicked() {
                 if let Some(path) = rfd::FileDialog::new().add_filter("PNG picture", &["png"]).pick_file() {
-                    match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| sculpt::import_png(&b, self.png_height, self.png_cell)) {
+                    match sculpt::read_png_file(&path).and_then(|b| sculpt::import_png(&b, self.png_height, self.png_cell)) {
                         Ok(s) => {
                             let base = path.file_stem().and_then(|s| s.to_str()).unwrap_or("heightmap").to_string();
                             self.add_new(&base, s);
