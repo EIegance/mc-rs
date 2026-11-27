@@ -322,6 +322,20 @@ fn extract_build(paths: &Paths, file: &Path, m: &bundle::Manifest) -> Result<Str
     Ok(name)
 }
 
+/// A verified client update into `builds/<build>/updates/client-<version>.mcu`.
+fn install_client_mcu(paths: &Paths, build: &str, file: &Path, m: &bundle::Manifest) -> Result<String, SupErr> {
+    if build.contains(['/', '\\']) || build.starts_with('.') || !paths.builds().join(build).is_dir() {
+        return Err(SupErr::new("not_found", format!("no build '{build}'")));
+    }
+    let dir = paths.builds().join(build).join("updates");
+    std::fs::create_dir_all(&dir).map_err(io)?;
+    let name = format!("client-{}.mcu", m.version);
+    let tmp = dir.join(format!("{name}.part"));
+    std::fs::copy(file, &tmp).map_err(io)?;
+    std::fs::rename(&tmp, dir.join(&name)).map_err(io)?;
+    Ok(name)
+}
+
 fn is_alive(s: Status) -> bool {
     matches!(s, Status::Starting | Status::Running | Status::Stopping | Status::Backoff)
 }
@@ -473,15 +487,7 @@ fn apply_impl(ctx: &Ctx, req: &Request) -> Result<Value, SupErr> {
     if kind == Kind::ClientMcu {
         // into the updates/ folder of the build named, else of the pending build, else of the current one
         let build = req.args.get("build").and_then(Value::as_str).map(String::from).or_else(|| read_json::<Pending>(&paths.state().join(PENDING)).map(|p| p.build)).or(cur).ok_or_else(|| SupErr::new("not_found", "no server build is installed: push a server bundle first"))?;
-        if build.contains(['/', '\\']) || build.starts_with('.') || !paths.builds().join(&build).is_dir() {
-            return Err(SupErr::new("not_found", format!("no build '{build}'")));
-        }
-        let dir = paths.builds().join(&build).join("updates");
-        std::fs::create_dir_all(&dir).map_err(io)?;
-        let name = format!("client-{}.mcu", manifest.version);
-        let tmp = dir.join(format!("{name}.part"));
-        std::fs::copy(&file, &tmp).map_err(io)?;
-        std::fs::rename(&tmp, dir.join(&name)).map_err(io)?;
+        let name = install_client_mcu(paths, &build, &file, &manifest)?;
         let _ = std::fs::remove_file(&file);
         return Ok(json!({"kind": "client_mcu", "version": manifest.version, "build": build, "file": name}));
     }
@@ -497,8 +503,21 @@ fn apply_impl(ctx: &Ctx, req: &Request) -> Result<Value, SupErr> {
             return Err(SupErr::new("conflict", format!("{} is older than the installed {}: push it with 'allow older' to downgrade", manifest.version, build_version(c))));
         }
     }
+    // a client update sent along is checked before anything is unpacked
+    let client = match req.args.get("with_client").and_then(Value::as_str) {
+        Some(csha) => {
+            let (cfile, ck) = find_incoming(paths, &csha.to_ascii_lowercase()).filter(|(_, k)| *k == Kind::ClientMcu).ok_or_else(|| SupErr::new("not_found", "the client update was not uploaded"))?;
+            let cm = verify_file(&cfile, ck, ctx.update_key.as_ref())?;
+            Some((cfile, cm))
+        }
+        None => None,
+    };
     let name = extract_build(paths, &file, &manifest)?;
     let _ = std::fs::remove_file(&file);
+    if let Some((cfile, cm)) = &client {
+        install_client_mcu(paths, &name, cfile, cm)?;
+        let _ = std::fs::remove_file(cfile);
+    }
     if !now {
         write_json(&paths.state().join(PENDING), &Pending { build: name.clone() })?;
         return Ok(json!({"kind": "server", "version": manifest.version, "build": name, "previous": cur, "when": "next_start", "rolled_back": false, "agent_restart": false}));

@@ -29,6 +29,7 @@ mod ui_ext;
 mod ui_host;
 mod ui_misc;
 mod ui_props;
+mod ui_worlds_remote;
 mod view;
 
 // the non-UI server-folder logic lives in mc-host; these imports keep every `crate::console::...` path
@@ -1223,6 +1224,11 @@ impl eframe::App for App {
             let mut actions = Vec::new();
             let remote_view = host::remote_of(&name).is_some();
             match self.tab {
+                Tab::Worlds if remote_view => {
+                    if let Some(link) = host::remote_of(&name).and_then(|(id, _)| self.remote.host(id).cloned()) {
+                        ui_worlds_remote::page(ui, &link, &host::display_name(&name));
+                    }
+                }
                 Tab::Worlds | Tab::Content | Tab::Files if remote_view => {
                     ui.add_space(8.0);
                     ui.label("Not available for remote servers yet.");

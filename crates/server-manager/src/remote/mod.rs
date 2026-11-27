@@ -5,12 +5,15 @@
 //! * [`mirror`]: the config mirror (`server.properties`, lists, `manager.json`, extension files) over `fs.text_get` / `fs.text_put`.
 //! * [`Remote`]: all hosts, and the pairing job of the "Add Linux host" dialog.
 
+pub mod jobs;
 pub mod link;
 pub mod mirror;
 pub mod shared;
 pub mod store;
 #[cfg(all(test, unix))]
 mod tests;
+#[cfg(all(test, unix))]
+mod tests_rm7;
 
 use link::{HostLink, Timing};
 use mc_remote::{Conn, Error, Keypair, Options};
