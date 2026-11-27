@@ -421,3 +421,31 @@ fn pairing_copies_the_game_jar_to_the_host() {
     remote2.shutdown();
     env.remote = None;
 }
+
+/// RM-9: "Pair again..." on a host that forgot this PC: the new pairing replaces the entry (one row per host address), and the link is the new one.
+#[test]
+fn pairing_again_replaces_the_host_entry() {
+    let mut env = env();
+    make_server(&env, "default", &[]);
+    let first = env.pair(Duration::from_secs(3600));
+    let first_id = first.entry.id;
+    let code = state::write_new_code(env.d.paths()).unwrap();
+    let port = env.front.port();
+    let data = env.data.clone();
+    let remote = env.remote.as_mut().unwrap();
+    remote.begin_pair(PairRequest { address: "127.0.0.1".into(), port, code, name: "vps1 again".into() }).unwrap();
+    let mut done = None;
+    wait_for("the second pairing", || {
+        done = remote.poll().pair;
+        done.is_some()
+    });
+    done.unwrap().expect("pairing again works");
+    assert_eq!(remote.hosts.len(), 1, "one row per host");
+    assert_eq!(remote.hosts[0].entry.name, "vps1 again");
+    assert_ne!(remote.hosts[0].entry.id, first_id);
+    let saved = super::store::Store::new(&data).load_hosts();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].name, "vps1 again");
+    let link = remote.hosts[0].clone();
+    wait_for("the new link connects", || link.connected());
+}

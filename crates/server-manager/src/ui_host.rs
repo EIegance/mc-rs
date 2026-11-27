@@ -99,6 +99,8 @@ pub enum HostAction {
     None,
     ReconnectNow,
     Unpair,
+    /// The host does not know this PC any more: open the pairing dialog for it (a new code; the entry is replaced).
+    PairAgain,
 }
 
 /// "Connected", "Reconnecting to vps1... (retry in 5 s)", ... and its colour.
@@ -260,6 +262,9 @@ fn overview(ui: &mut egui::Ui, link: &Arc<HostLink>, confirm: &mut bool) -> Host
     ui.horizontal(|ui| {
         if ui.button("Reconnect now").clicked() {
             action = HostAction::ReconnectNow;
+        }
+        if matches!(link.state(), LinkState::Failed(_)) && ui.button("Pair again...").on_hover_text("Run `sudo mc-agent pair` on the machine, then type the new code in the dialog.").clicked() {
+            action = HostAction::PairAgain;
         }
         if *confirm {
             ui.colored_label(WARN, "Unpair this PC from the host?");

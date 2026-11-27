@@ -1194,6 +1194,9 @@ impl eframe::App for App {
                     Some(link) => match ui_host::host_page(ui, &link, &mut self.unpair_confirm) {
                         ui_host::HostAction::None => {}
                         ui_host::HostAction::ReconnectNow => link.reconnect_now(),
+                        ui_host::HostAction::PairAgain => {
+                            self.add_host = ui_host::AddHost { open: true, address: link.entry.address.clone(), port: link.entry.port.to_string(), name: link.entry.name.clone(), ..Default::default() };
+                        }
                         ui_host::HostAction::Unpair => match self.remote.unpair(id) {
                             Ok(t) => {
                                 self.host_view = None;

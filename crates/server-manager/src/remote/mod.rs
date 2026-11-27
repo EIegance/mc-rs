@@ -139,6 +139,12 @@ impl Remote {
                 self.pairing = None;
                 out.pair = Some(match res {
                     Ok((entry, note)) => self.store.manager_key().and_then(|key| {
+                        // pairing again with a host that is listed already (it forgot this PC): the old entry goes, there is one row per host
+                        let same = |h: &Arc<HostLink>| h.entry.address == entry.address && h.entry.port == entry.port;
+                        for old in self.hosts.iter().filter(|h| same(h)) {
+                            old.shutdown();
+                        }
+                        self.hosts.retain(|h| !same(h));
                         let mut all: Vec<HostEntry> = self.hosts.iter().map(|h| h.entry.clone()).collect();
                         all.push(entry.clone());
                         self.store.save_hosts(&all)?;
