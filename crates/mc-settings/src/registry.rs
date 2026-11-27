@@ -1833,7 +1833,7 @@ pub static SETTINGS: &[Setting] = &[
     // ---- Server (dedicated server.properties only; the integrated ones are above with `Side::Integrated`) ----
     slider("pause-when-empty-seconds", Server, "Pause When Empty", 0, 3600, 30, " s", "300", Restart)
         .dedicated()
-        .hint("With no player for this many seconds the server saves and stops ticking (the server list and logins still work); the next join wakes it. 0 is off.")
+        .hint("After this many seconds with no player the server saves and stops ticking until the next join; 0 is off.")
         .at(U::Server, "Server"),
     slider("max-lod-render-distance", Server, "Max LOD Distance", 0, 80, 1, "", "0", Restart)
         .dedicated()
