@@ -54,7 +54,7 @@ These rules come from the owner (`CLAUDE.md` at the repo root, and the owner's s
    [ARCHITECTURE.md](ARCHITECTURE.md).
 7. **Graphics rules.** Graphics work targets Vulkan (the OpenGL path is the vanilla-parity reference and fallback).
    Features that change the look default OFF; lossless performance options default ON. The look must be preserved; weak
-   integrated GPUs are a target (measured in GPU milliseconds). No DLSS / FSR-style vendor upscalers or Reflex. The
+   integrated GPUs are a target (measured in GPU milliseconds). No DLSS, FSR 2, XeSS or Reflex (vendor SDK paths; the simple FSR 1 upscaler exists as an option). The
    void dust and fog of "the Deep" (below y 0) are wanted and must not be removed by audits.
 8. **Record decisions.** Anything not obvious goes into `docs/decisions/pending/<slug>.md`; the owner's feature decisions
    go into the extension's design doc under `docs/extensions/`.
@@ -176,6 +176,6 @@ Crate files:
 
 The port is complete enough to play: survival and creative single player, multiplayer on `mc_serve`, the Nether and
 the End, all common mobs; rarer paths that were never ported panic with a "not ported" message instead of guessing
-(`docs/NOT_PORTED.md`). Build 0.7.23 shipped on 2026-11-26 with the remote Linux manager alpha and DH-style LOD columns.
+(`docs/NOT_PORTED.md`). Build 0.7.23 shipped on 2026-11-27 (UTC) with the remote Linux manager alpha and DH-style LOD columns.
 Work in flight: LOD look slices (water, seam look), audit fix-ups (LOD service, ragdolls, villager places), villagers
 healing while resting. Open work and parked ideas: [ROADMAP-AND-OPEN-WORK.md](ROADMAP-AND-OPEN-WORK.md).

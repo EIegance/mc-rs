@@ -110,7 +110,7 @@ necessities; a successor should keep them unless the owner says otherwise.
 **Graphics**
 - Vulkan only for graphics work (GL = parity reference / fallback). Look-changing features OFF by default, lossless perf
   ON (on the Advanced Performance pages). Preserve the look. Weak integrated GPUs are a target, measured in GPU ms with
-  micro-benchmarks; no DLSS / FSR / XeSS / Reflex.
+  micro-benchmarks; no DLSS / FSR 2 / XeSS / Reflex ("anyone who has an nvidia gpu doesn't require upscaling"; an FSR 1 upscaler option exists, `upscaler=fsr`).
 - Connected textures: one on/off switch, default on, everything connects.
 - LOD: built client-side by each client from the seed, even on servers (server-built LOD is opt-in for weak systems);
   standard LOD targets discrete GPUs; the look target is Distant Horizons / Voxy (no tiled textures on big voxels, subtle
