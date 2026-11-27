@@ -948,6 +948,10 @@ impl Chunk {
         if (y as u32) < 256 {
             return self.sections[(y >> 4) as usize].as_deref_mut();
         }
+        // (a high-band section is stored with its light, so a light write changes what is stored; a deep one's light is computed at load)
+        if y >= 256 {
+            self.dirty = true;
+        }
         self.ext.as_mut().and_then(|e| e.section_light_mut(y >> 4))
     }
 
