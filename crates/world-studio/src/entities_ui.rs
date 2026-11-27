@@ -119,6 +119,9 @@ pub struct EntityContent {
     /// The page's variants, textures and rules were loaded from the pack with the Pack page's id: a publish then takes the page's list as the whole
     /// (what was removed here is removed from the pack); a page that was not loaded only adds to the pack.
     pub from_pack: bool,
+    /// Entries of the world's pack that the page could not read (a variant of a newer format, a spawns file or a texture that does not read): kept as
+    /// they are and written back by an export / apply / publish, so the section replace does not delete them.
+    kept: BTreeMap<String, Vec<u8>>,
 }
 
 fn unique(taken: impl Fn(&str) -> bool, wanted: &str) -> String {
@@ -131,14 +134,15 @@ fn unique(taken: impl Fn(&str) -> bool, wanted: &str) -> String {
 impl EntityContent {
     /// The entries to add to the pack: every variant, every texture, and `spawns.json` when there are rules. `Err`: the first thing that is wrong.
     pub fn pack_entries(&self) -> Result<BTreeMap<String, Vec<u8>>, String> {
-        let mut out = BTreeMap::new();
+        let mut out = self.kept.clone();
         for t in &self.textures {
             out.insert(ce::texture_path(&t.stem), t.png.clone());
         }
         for i in &self.items {
             i.def.validate().map_err(|e| format!("entity {}: {e}", i.name))?;
             let tex = (!i.def.texture.is_empty()).then(|| self.textures.iter().find(|t| t.stem == i.def.texture)).flatten();
-            if !i.def.texture.is_empty() && tex.is_none() {
+            // (a texture that did not read is a kept file: it is written back as it is)
+            if !i.def.texture.is_empty() && tex.is_none() && !self.kept.contains_key(&ce::texture_path(&i.def.texture)) {
                 return Err(format!("entity {}: its texture {} is not in the Textures page", i.name, i.def.texture));
             }
             let mut m = ce::pack_entries(&i.name, &i.def, tex.map(|t| t.png.as_slice())).map_err(|e| format!("entity {}: {e}", i.name))?;
@@ -156,13 +160,13 @@ impl EntityContent {
 
     /// What the recovery draft keeps: as [`Self::pack_entries`], but a variant (or the spawn rules) that is not valid is left out alone, not the page.
     pub fn draft_entries(&self) -> BTreeMap<String, Vec<u8>> {
-        let mut out = BTreeMap::new();
+        let mut out = self.kept.clone();
         for t in &self.textures {
             out.insert(ce::texture_path(&t.stem), t.png.clone());
         }
         for i in &self.items {
             let tex = (!i.def.texture.is_empty()).then(|| self.textures.iter().find(|t| t.stem == i.def.texture)).flatten();
-            if (!i.def.texture.is_empty() && tex.is_none()) || i.def.validate().is_err() {
+            if (!i.def.texture.is_empty() && tex.is_none() && !self.kept.contains_key(&ce::texture_path(&i.def.texture))) || i.def.validate().is_err() {
                 continue;
             }
             if let Ok(mut m) = ce::pack_entries(&i.name, &i.def, tex.map(|t| t.png.as_slice())) {
@@ -211,7 +215,7 @@ impl EntityContent {
         let Some(c) = mc_content::world::open(folder)? else { return Err("This world has no content packs.".into()) };
         crate::content_ui::pack_in(&c, pack_id)?;
         let clean = !self.dirty();
-        let (mut v, mut t, mut r) = (0, 0, 0);
+        let (mut v, mut t, mut r, mut unread) = (0, 0, 0, 0);
         for lp in c.active().filter(|p| p.pack.manifest.id == pack_id) {
             let id = lp.pack.manifest.id.clone();
             let (list, _) = ce::read_pack(&lp.pack);
@@ -240,6 +244,7 @@ impl EntityContent {
                 self.rules.push(rr.rule);
                 r += 1;
             }
+            unread += self.keep_unread(&lp.pack.entries);
         }
         if self.sel.is_none() && !self.items.is_empty() {
             self.sel = Some(0);
@@ -248,7 +253,32 @@ impl EntityContent {
         if clean {
             self.mark_saved();
         }
-        Ok(format!("Loaded {v} variant{}, {t} texture{} and {r} spawn rule{} from the world's packs.", plural(v), plural(t), plural(r)))
+        let mut text = format!("Loaded {v} variant{}, {t} texture{} and {r} spawn rule{} from the world's packs.", plural(v), plural(t), plural(r));
+        if unread > 0 {
+            text.push_str(&format!(" {unread} entr{} could not be read and stay in the pack as {} {}.", if unread == 1 { "y" } else { "ies" }, if unread == 1 { "it" } else { "they" }, if unread == 1 { "is" } else { "are" }));
+        }
+        Ok(text)
+    }
+
+    /// Keeps the entries of a loaded pack that the page holds nothing for (they did not read): an export writes them back unchanged. The number of
+    /// entries that did not read (a texture that is only not used does not count).
+    fn keep_unread(&mut self, entries: &BTreeMap<String, Vec<u8>>) -> usize {
+        let mut n = 0;
+        for (path, data) in entries {
+            let (owned, counts) = if let Some(name) = path.strip_prefix("entities/").and_then(|r| r.strip_suffix(".json")) {
+                (self.items.iter().any(|i| i.name == name), true)
+            } else if path == mc_content::pack::SPAWNS {
+                (SpawnsFile::parse(data).is_ok(), true)
+            } else if let Some(stem) = path.strip_prefix("textures/entity/").and_then(|r| r.strip_suffix(".png")) {
+                (self.textures.iter().any(|t| t.stem == stem), normalize_png(data).is_err())
+            } else {
+                continue;
+            };
+            if !owned && self.kept.insert(path.clone(), data.clone()).is_none() && counts {
+                n += 1;
+            }
+        }
+        n
     }
 
     /// Parts import (`.mcpart`): add variants, textures and spawn rules that were checked and renamed by the import plan. The problems of the ones
@@ -979,5 +1009,47 @@ mod tests {
         c.mark_saved();
         assert!(!c.dirty());
         assert!(!EntityContent::default().dirty());
+    }
+
+    #[test]
+    fn entries_that_do_not_read_are_kept_and_written_back_unchanged() {
+        let c0 = content();
+        let mut entries = c0.pack_entries().unwrap();
+        let future = br#"{"format": 99, "name": "From the future"}"#.to_vec();
+        entries.insert("entities/future.json".into(), future.clone());
+        // a readable variant whose texture does not normalise (a PNG with a good header and a cut picture)
+        let mut def = c0.items[0].def.clone();
+        def.texture = "broken".into();
+        entries.insert("entities/odd_tex.json".into(), def.to_json().into_bytes());
+        let mut too_wide = png_bytes(16, 16);
+        too_wide.truncate(too_wide.len() - 30); // a good header, a picture that does not decode
+        assert!(normalize_png(&too_wide).is_err());
+        entries.insert("textures/entity/broken.png".into(), too_wide.clone());
+        entries.insert("spawns.json".into(), br#"{"format": 99, "rules": []}"#.to_vec());
+        let pack = mc_content::ContentPack::build(&mc_content::Meta { name: "Deep Mobs".into(), ..Default::default() }, "test", None, entries).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let world = tmp.path().join("w");
+        std::fs::create_dir_all(mc_content::world::packs_dir(&world)).unwrap();
+        mc_content::pack::write_file(&mc_content::world::packs_dir(&world).join("10-deep.mcsp"), &pack).unwrap();
+        let mut c = EntityContent::default();
+        let text = c.load_from_world(&world, "deep_mobs").unwrap();
+        assert!(text.contains("3 entries could not be read"), "{text}");
+        assert_eq!(c.items.len(), 2, "the readable variants are items");
+        assert!(!c.dirty(), "loaded, not edited");
+        let out = c.pack_entries().expect("a variant with a kept texture still builds");
+        assert_eq!(out.get("entities/future.json"), Some(&future));
+        assert_eq!(out.get("spawns.json").map(Vec::as_slice), Some(&br#"{"format": 99, "rules": []}"#[..]));
+        assert_eq!(out.get("textures/entity/broken.png"), Some(&too_wide));
+        assert!(out.contains_key("entities/odd_tex.json") && out.contains_key("entities/cave_zombie.json"));
+        assert_eq!(out.get("textures/entity/cave_zombie.png"), c.textures.iter().find(|t| t.stem == "cave_zombie").map(|t| &t.png));
+        // the draft keeps them too, and the unsaved check counts them
+        assert!(c.draft_entries().contains_key("entities/future.json"));
+        let mut q = EntityContent::default();
+        let before = q.fingerprint();
+        q.kept.insert("entities/future.json".into(), future);
+        assert_ne!(q.fingerprint(), before);
+        // loading twice does not count them again
+        let again = c.load_from_world(&world, "deep_mobs").unwrap();
+        assert!(!again.contains("could not be read"), "{again}");
     }
 }
