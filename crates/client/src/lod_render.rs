@@ -286,6 +286,10 @@ struct MeshResult {
     /// The request sequence number of the job that made it (`LodView::request`; 0 from `mesh_job` itself): a result older than the latest request of its
     /// section is dropped, so a late result of an earlier job can never replace a newer one (the versions are content hashes, they have no order).
     seq: u64,
+    /// PT22 KEEP: the version of everything the mesh was made from (the section's and its six neighbours' content, the options): see [`made_version`].
+    made_from: u32,
+    /// PT22 KEEP: the job found that the mesh resident for the section was made from exactly this input: no mesh was made, nothing is to be sent (`mesh` is None).
+    unchanged: bool,
 }
 
 /// Counters for the debug line and the tests.
@@ -339,6 +343,11 @@ pub struct ViewStats {
     pub res_same: u64,
     pub res_dropped: u64,
     pub res_replaced: u64,
+    /// PT22 KEEP: jobs that found the resident mesh made from the very same input (the section's and its neighbours' versions and options): no read, no mesh, no send.
+    pub res_unchanged: u64,
+    /// PT22 KEEP: of the disk cache's stale lookups: the section's own content differed from the newest record / only a neighbour's did.
+    pub disk_stale_own: u64,
+    pub disk_stale_nb: u64,
 }
 
 /// SESSION-AUDIT 1115: owns a `T` whose drop waits for worker threads (a [`LodView`]'s pools join after their running job, a tint worker after its cycle):
@@ -394,6 +403,8 @@ pub struct LodView {
     /// Resident sections whose data changed after their mesh was made.
     stale: FxSet<SectionKey>,
     versions: FxMap<SectionKey, u32>,
+    /// PT22 KEEP: what the resident mesh of each section was made from (`MeshResult::made_from`); goes with `versions`.
+    made: FxMap<SectionKey, u32>,
     /// The neighbours (bit per face) each changed key of the coming [`LodView::update`] can reach ([`LodView::note_reach`]); a key without an entry reaches all.
     reach: FxMap<SectionKey, u8>,
     wanted: Vec<(Node, Vec<SectionKey>)>,
@@ -509,6 +520,7 @@ impl LodView {
             sections: Arc::new(SectionCache::default()),
             stale: FxSet::default(),
             versions: FxMap::default(),
+            made: FxMap::default(),
             reach: FxMap::default(),
             wanted: Vec::new(),
             wanted_set: FxSet::default(),
@@ -785,7 +797,7 @@ impl LodView {
         let fallback_leaves = self.leaves.iter().filter(|n| !self.ready_nodes.contains(n)).count();
         let fallback_view = self.leaves.iter().filter(|n| !self.ready_nodes.contains(n) && self.horizon.class(**n) != Vis::Hidden).count();
         let dk = self.mesh_disk.as_ref().map(|d| d.stats()).unwrap_or_default();
-        ViewStats { resident: self.layers.len(), queued: self.queued.len(), wanted_nodes: self.wanted.len(), waiting_nodes: waiting, waiting_view, horizon: self.horizon.stats(), prof: self.prof, zoomed_nodes: self.cone.len(), fallback_leaves, fallback_view, retained: self.retained.len(), deferred: self.deferred.len(), disk_hits: dk.hits, disk_misses: dk.misses + dk.stale, disk_stale: dk.stale, ..self.stats }
+        ViewStats { resident: self.layers.len(), queued: self.queued.len(), wanted_nodes: self.wanted.len(), waiting_nodes: waiting, waiting_view, horizon: self.horizon.stats(), prof: self.prof, zoomed_nodes: self.cone.len(), fallback_leaves, fallback_view, retained: self.retained.len(), deferred: self.deferred.len(), disk_hits: dk.hits, disk_misses: dk.misses + dk.stale, disk_stale: dk.stale, disk_stale_own: dk.stale_own, disk_stale_nb: dk.stale_nb, ..self.stats }
     }
 
     /// The resident sections (what `stats().resident` says, without walking the plan).
@@ -898,6 +910,7 @@ impl LodView {
         }
         self.stale.clear();
         self.versions.clear();
+        self.made.clear();
         self.wanted.clear();
         self.wanted_set.clear();
         self.node_index.clear();
@@ -974,16 +987,23 @@ impl LodView {
     }
 
     fn request(&mut self, key: SectionKey, cam: (f64, f64)) {
+        self.request_held(key, cam, true);
+    }
+
+    /// `use_held`: the job may answer "unchanged" when the resident mesh was made from the very same input (a neighbour landed that this mesh had seen already). False for
+    /// the repeat of a job whose result is about to replace the resident mesh: the picture it compares with is not the one that will be there.
+    fn request_held(&mut self, key: SectionKey, cam: (f64, f64), use_held: bool) {
         if !self.queued.insert(key) {
             return;
         }
+        let held = if use_held && self.layers.contains(key) { self.made.get(&key).copied() } else { None };
         let prio = self.prio_of(key, cam);
         self.stats.mesh_jobs += 1;
         let (store, cache, disk) = (self.store.clone(), self.sections.clone(), self.mesh_disk.clone());
         self.seq_clock += 1;
         let seq = self.seq_clock;
         self.mesh_seq.insert(key, seq);
-        self.meshes.submit_tagged(prio, key.raw(), move || MeshResult { seq, ..mesh_job_full(&store, &cache, disk.as_deref(), key, plane_wanted(key)) });
+        self.meshes.submit_tagged(prio, key.raw(), move || MeshResult { seq, ..mesh_job_full(&store, &cache, disk.as_deref(), held, key, plane_wanted(key)) });
     }
 
     /// LOD-KEEP-DETAIL: puts the queued mesh jobs in order for the camera's new place without dropping them (only the jobs of sections that are neither in the plan
@@ -1208,6 +1228,7 @@ impl LodView {
             note_no_plane(k);
             self.stats.no_plane += 1;
             self.versions.remove(&k);
+            self.made.remove(&k);
             if self.layers.contains(k) || self.wanted_set.contains(&Node::of_key(k)) {
                 self.request_changed(k, cam);
             }
@@ -1218,6 +1239,7 @@ impl LodView {
                 target.remove(k);
                 self.layers.remove(k);
                 self.versions.remove(&k);
+                self.made.remove(&k);
                 self.sizes.remove(&k);
                 self.ready_strict.insert(Node::of_key(k));
                 if flips_log() {
@@ -1289,16 +1311,29 @@ impl LodView {
         let relevant = self.wanted_set.contains(&Node::of_key(r.key)) || self.layers.contains(r.key);
         // (the data changed while this job ran: it is meshed again; this result is still used, it is the best picture until the new one is there)
         if self.redo.remove(&r.key) && relevant {
-            self.request(r.key, cam);
+            self.request_held(r.key, cam, false);
         }
         if !relevant {
             self.stats.res_dropped += 1;
+            return (0, 0);
+        }
+        if r.unchanged {
+            // (PT22 KEEP: the resident mesh was made from this very input)
+            self.stale.remove(&r.key);
+            if self.layers.contains(r.key) && self.made.get(&r.key) == Some(&r.made_from) {
+                self.touched.insert(Node::of_key(r.key));
+                self.stats.res_unchanged += 1;
+                return (0, 0);
+            }
+            // (it was dropped meanwhile: meshed again, for real)
+            self.request_held(r.key, cam, false);
             return (0, 0);
         }
         let (mut taken, mut bytes) = (0, 0);
         match r.mesh {
             Some(m) => {
                 self.stale.remove(&r.key);
+                self.made.insert(r.key, r.made_from);
                 if self.layers.contains(r.key) && self.versions.get(&r.key) == Some(&r.version) {
                     self.touched.insert(Node::of_key(r.key));
                     self.stats.res_same += 1;
@@ -1334,6 +1369,7 @@ impl LodView {
                         None => target.remove(r.key),
                     }
                     self.versions.remove(&r.key);
+                    self.made.remove(&r.key);
                     self.sizes.remove(&r.key);
                     if flips_log() {
                         let n = Node::of_key(r.key);
@@ -1436,6 +1472,7 @@ impl LodView {
             target.remove(k);
             self.layers.remove(k);
             self.versions.remove(&k);
+            self.made.remove(&k);
             self.sizes.remove(&k);
             self.stale.remove(&k);
             self.ready_strict.insert(n);
@@ -1555,6 +1592,7 @@ impl LodView {
             self.take_retained(k);
             target.remove(k);
             self.versions.remove(&k);
+            self.made.remove(&k);
             self.sizes.remove(&k);
             self.mesh_seq.remove(&k);
             self.stats.retain_dropped += 1;
@@ -1846,7 +1884,7 @@ fn mesh_job(store: &StoreHandle, cache: &SectionCache, key: SectionKey) -> MeshR
 /// the light of every face is part of the merge key, so a quad carries the light of every face it covers).
 #[cfg(test)]
 fn mesh_job_with(store: &StoreHandle, cache: &SectionCache, key: SectionKey, plane: bool) -> MeshResult {
-    mesh_job_full(store, cache, None, key, plane)
+    mesh_job_full(store, cache, None, None, key, plane)
 }
 
 /// PT22 KEEP: the mesh disk cache of a store's folder: `<folder>/meshes/`, a share of the store's budget (the store keeps the rest); `None` with `MC_LOD_MESH_CACHE=0`.
@@ -1860,24 +1898,33 @@ fn open_mesh_disk(store: &StoreHandle) -> Option<Arc<MeshCache>> {
     Some(MeshCache::open(&store.root().join("meshes"), share))
 }
 
-/// PT22 KEEP: what a mesh is made from, as one number: the section's content version and the six neighbours' (`None`: absent, counts 0), and whether the plane's merge key
-/// is on (a section meshed again after that option changed is a new key, never "the same content"). The key of the mesh disk cache.
-fn source_version(own: u32, neighbours: impl Iterator<Item = Option<u32>>, plane_merge: bool) -> u32 {
-    let mut v = own;
-    for n in neighbours {
-        v = (v ^ n.unwrap_or(0)).wrapping_mul(0x0100_0193).rotate_left(7);
+/// PT22 KEEP: the content versions a mesh is made from: the section's, then the six neighbours' (`None`: absent, counts 0).
+fn parts_of(own: u32, neighbours: &[Option<u32>; 6]) -> crate::lod_mesh_cache::Parts {
+    let mut p = [own, 0, 0, 0, 0, 0, 0];
+    for (i, n) in neighbours.iter().enumerate() {
+        p[i + 1] = n.unwrap_or(0);
+    }
+    p
+}
+
+/// PT22 KEEP: everything a mesh is made from, as one number: [`parts_of`] and the options (`flags`: light plane, plane merge key, morph; a section meshed again after one
+/// of them changed is another input, never "the same content"). The key of the mesh disk cache, and what a job compares with the resident mesh's.
+fn made_version(parts: &crate::lod_mesh_cache::Parts, plane_merge: bool, flags: u8) -> u32 {
+    let mut v = parts[0];
+    for n in &parts[1..] {
+        v = (v ^ n).wrapping_mul(0x0100_0193).rotate_left(7);
     }
     if plane_merge {
         v ^= 0x5b5b_2d25;
     }
-    v
+    (v ^ u32::from(flags).wrapping_mul(0x9E37_79B1)).wrapping_mul(0x0100_0193)
 }
 
 /// [`mesh_job_with`] that reads the mesh from the disk cache when one was made for this section's and its neighbours' content and these options, and keeps the ones it makes.
-fn mesh_job_full(store: &StoreHandle, cache: &SectionCache, disk: Option<&MeshCache>, key: SectionKey, plane: bool) -> MeshResult {
+fn mesh_job_full(store: &StoreHandle, cache: &SectionCache, disk: Option<&MeshCache>, held: Option<u32>, key: SectionKey, plane: bool) -> MeshResult {
     let t0 = Instant::now();
     let thread = std::thread::current().name().unwrap_or("?").to_string();
-    let not_found = |thread: String| MeshResult { key, version: 0, mesh: None, thread, ns: t0.elapsed().as_nanos() as u64, seq: 0 };
+    let not_found = |thread: String| MeshResult { key, version: 0, mesh: None, thread, ns: t0.elapsed().as_nanos() as u64, seq: 0, made_from: 0, unchanged: false };
     // (the six neighbours of the same level, by face: down, up, north, south, west, east)
     let nkeys: [Option<SectionKey>; 6] = std::array::from_fn(|i| {
         let d = NEIGHBORS[i];
@@ -1897,10 +1944,19 @@ fn mesh_job_full(store: &StoreHandle, cache: &SectionCache, disk: Option<&MeshCa
     let want_light = plane && key.level() <= SMOOTH_LIGHT_MAX_LEVEL && !crate::cp3_switch::off("lightplane");
     // (what else decides the mesh, for the disk cache: the options above; the section's content and the neighbours' are in the version it is made from)
     let flags = u8::from(want_light) | u8::from(plane_merge) << 1 | u8::from(morph) << 2;
-    if let Some(d) = disk {
-        let made_from = source_version(meta.version, nkeys.iter().map(|k| k.and_then(|k| store.meta(k)).map(|m| m.version)), plane_merge);
-        if let Some(mesh) = d.get(key, made_from, flags) {
-            return MeshResult { key, version: crate::lod_mesh_cache::mesh_sum(&mesh), mesh: Some(mesh), thread, ns: t0.elapsed().as_nanos() as u64, seq: 0 };
+    // (the index lookups of the neighbours: a section only meshed with disk or held checks needs them; the voxels are read only for a mesh that has to be made)
+    let needs_index = disk.is_some() || held.is_some();
+    let nmeta: [Option<u32>; 6] = if needs_index { std::array::from_fn(|i| nkeys[i].and_then(|k| store.meta(k)).map(|m| m.version)) } else { [None; 6] };
+    if needs_index {
+        let parts = parts_of(meta.version, &nmeta);
+        let made_from = made_version(&parts, plane_merge, flags);
+        if held == Some(made_from) {
+            return MeshResult { key, version: 0, mesh: None, thread, ns: t0.elapsed().as_nanos() as u64, seq: 0, made_from, unchanged: true };
+        }
+        if let Some(d) = disk {
+            if let Some(mesh) = d.get_with(key, made_from, flags, &parts) {
+                return MeshResult { key, version: crate::lod_mesh_cache::mesh_sum(&mesh), mesh: Some(mesh), thread, ns: t0.elapsed().as_nanos() as u64, seq: 0, made_from, unchanged: false };
+            }
         }
     }
     let Some(section) = cache.get(store, key) else { return not_found(thread) };
@@ -1911,7 +1967,9 @@ fn mesh_job_full(store: &StoreHandle, cache: &SectionCache, disk: Option<&MeshCa
     }
     let nb = Neighbors { sides };
     // (the key of the record is made from what was read, which a write between the index lookup above and the read may have moved on)
-    let made_from = source_version(section.version(), owned.iter().map(|o| o.as_ref().map(|n| n.version())), plane_merge);
+    let nver: [Option<u32>; 6] = std::array::from_fn(|i| owned[i].as_ref().map(|n| n.version()));
+    let parts = parts_of(section.version(), &nver);
+    let made_from = made_version(&parts, plane_merge, flags);
     let mut mesh = if morph {
         mesh_section_morph(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face))
     } else if !plane_merge {
@@ -1937,9 +1995,9 @@ fn mesh_job_full(store: &StoreHandle, cache: &SectionCache, disk: Option<&MeshCa
         }
     }
     if let Some(d) = disk {
-        d.put(key, made_from, flags, &mesh);
+        d.put_with(key, made_from, flags, parts, &mesh);
     }
-    MeshResult { key, version: crate::lod_mesh_cache::mesh_sum(&mesh), mesh: Some(mesh), thread, ns: t0.elapsed().as_nanos() as u64, seq: 0 }
+    MeshResult { key, version: crate::lod_mesh_cache::mesh_sum(&mesh), mesh: Some(mesh), thread, ns: t0.elapsed().as_nanos() as u64, seq: 0, made_from, unchanged: false }
 }
 
 #[cfg(test)]
@@ -2554,7 +2612,7 @@ mod tests {
             let k = SectionKey::new(0, 0, 1000 + x, 0, 0);
             view.wanted_set.insert(Node::of_key(k));
             view.queued.insert(k);
-            view.pending_meshes.insert(k, MeshResult { key: k, version: x as u32 + 1, mesh: Some(SectionMesh::default()), thread: String::new(), ns: 0, seq: 0 });
+            view.pending_meshes.insert(k, MeshResult { key: k, version: x as u32 + 1, mesh: Some(SectionMesh::default()), thread: String::new(), ns: 0, seq: 0, made_from: 0, unchanged: false });
         }
         view.update(Instant::now(), (0.0, 0.0), &p, &[], &mut rec);
         assert!(view.pending_meshes.len() > 2 * max, "at most {max} are handed over an update, {} wait", view.pending_meshes.len());
@@ -3027,7 +3085,7 @@ mod tests {
         // b's job is out, a's result is in: a waits
         view.queued.insert(a);
         view.queued.insert(b);
-        view.pending_meshes.insert(a, MeshResult { key: a, version: 1, mesh: None, thread: String::new(), ns: 0, seq: 0 });
+        view.pending_meshes.insert(a, MeshResult { key: a, version: 1, mesh: None, thread: String::new(), ns: 0, seq: 0, made_from: 0, unchanged: false });
         assert!(view.group_waits(gid, a), "b has not finished");
         assert!(!view.group_waits(gid, b), "a has: nothing for b to wait for");
         view.queued.remove(&b);
@@ -3792,7 +3850,7 @@ mod tests {
         let k0 = SectionKey::new(0, 0, 0, 0, 0);
         assert!(rec.ready.contains(&node) && view.is_resident(k0));
         let flips = view.stats().ready_flips;
-        let gone = MeshResult { key: k0, version: 0, mesh: None, thread: String::new(), ns: 0, seq: 0 };
+        let gone = MeshResult { key: k0, version: 0, mesh: None, thread: String::new(), ns: 0, seq: 0, made_from: 0, unchanged: false };
         view.hand_over(gone, (0.0, 0.0), &mut rec, &mut None);
         assert!(view.is_resident(k0), "the key stays (resident, empty)");
         assert!(!view.ready_strict.contains(&node), "no strict mark");
@@ -3885,7 +3943,7 @@ mod tests {
                 while !r.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(1));
                 }
-                MeshResult { key: SectionKey::new(0, 0, 9000 + i as i32, 0, 0), version: 0, mesh: None, thread: String::new(), ns: 0, seq: 0 }
+                MeshResult { key: SectionKey::new(0, 0, 9000 + i as i32, 0, 0), version: 0, mesh: None, thread: String::new(), ns: 0, seq: 0, made_from: 0, unchanged: false }
             });
         }
         let t0 = Instant::now();
@@ -4007,32 +4065,60 @@ mod tests {
         ing.store().put(&ground(key, 8)).unwrap();
         let h = ing.store_handle();
         let disk = MeshCache::open_sync(&dir.path().join("meshes-test"), 1 << 28);
-        let cold = mesh_job_full(&h, &SectionCache::default(), Some(&disk), key, true);
+        let cold = mesh_job_full(&h, &SectionCache::default(), Some(&disk), None, key, true);
         let s = disk.stats();
         assert_eq!((s.hits, s.puts), (0, 1), "the first job made the mesh and kept it");
-        let warm = mesh_job_full(&h, &SectionCache::default(), Some(&disk), key, true);
+        let warm = mesh_job_full(&h, &SectionCache::default(), Some(&disk), None, key, true);
         assert_eq!(disk.stats().hits, 1, "the second job read it");
         assert_eq!(warm.version, cold.version);
         assert_eq!(warm.version, crate::lod_mesh_cache::mesh_sum(cold.mesh.as_ref().unwrap()));
         assert_eq!(warm.mesh, cold.mesh, "the same quads, occupancy and light");
         assert!(!cold.mesh.as_ref().unwrap().solid.is_empty());
         // (the same section made without the disk cache is the same mesh: what is read is what the mesher makes)
-        assert_eq!(mesh_job_full(&h, &SectionCache::default(), None, key, true).mesh, cold.mesh);
+        assert_eq!(mesh_job_full(&h, &SectionCache::default(), None, None, key, true).mesh, cold.mesh);
         // (another option set: no plane, so another merge key and no light plane: not served from the plane's record)
-        let flat = mesh_job_full(&h, &SectionCache::default(), Some(&disk), key, false);
+        let flat = mesh_job_full(&h, &SectionCache::default(), Some(&disk), None, key, false);
         assert_eq!(disk.stats().hits, 1);
         assert_ne!(flat.mesh, cold.mesh);
         // (a neighbour appears: the version changes, the old record is stale and the section is meshed again, now against the neighbour)
         ing.store().put(&ground(SectionKey::new(0, 0, 1, 0, 0), 4)).unwrap();
-        let changed = mesh_job_full(&h, &SectionCache::default(), Some(&disk), key, false);
+        let changed = mesh_job_full(&h, &SectionCache::default(), Some(&disk), None, key, false);
         assert_ne!(changed.version, flat.version);
         assert_eq!(disk.stats().hits, 1, "no stale hit");
         assert!(disk.stats().stale >= 1);
         assert_ne!(changed.mesh, flat.mesh, "the wall toward the lower neighbour changed");
         // (a section that is not stored: no mesh, nothing kept)
         let puts = disk.stats().puts;
-        assert!(mesh_job_full(&h, &SectionCache::default(), Some(&disk), SectionKey::new(0, 0, 40, 0, 40), true).mesh.is_none());
+        assert!(mesh_job_full(&h, &SectionCache::default(), Some(&disk), None, SectionKey::new(0, 0, 40, 0, 40), true).mesh.is_none());
         assert_eq!(disk.stats().puts, puts);
+        // (the resident mesh was made from this very input: the job says so, reads no section and makes no mesh; another input is meshed, with or without the disk)
+        let again = mesh_job_full(&h, &SectionCache::default(), Some(&disk), Some(changed.made_from), key, false);
+        assert!(again.unchanged && again.mesh.is_none());
+        assert_eq!(again.made_from, changed.made_from);
+        let other = mesh_job_full(&h, &SectionCache::default(), None, Some(cold.made_from), key, false);
+        assert!(!other.unchanged && other.mesh.is_some());
+        let same = mesh_job_full(&h, &SectionCache::default(), None, Some(changed.made_from), key, false);
+        assert!(same.unchanged, "without the disk cache too");
+    }
+
+    /// PT22 KEEP: a section announced as changed whose input (own content, neighbours, options) is what its resident mesh was made from is not meshed or sent again.
+    #[test]
+    fn a_job_of_a_section_whose_input_did_not_change_sends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let ing = LodIngest::open(dir.path(), 0, 5).unwrap();
+        put_ground(&ing, 0, -1, 1, -1, 1, 8);
+        let mut view = LodView::new(ing.store_handle());
+        let mut rec = Rec::default();
+        let p = params(150.0, None);
+        settle(&mut view, &mut rec, (0.0, 0.0), &p);
+        let before = view.stats();
+        let key = SectionKey::new(0, 0, 0, 0, 0);
+        assert!(before.uploads > 0 && rec.live.contains(&key));
+        drive(&mut view, &mut rec, (0.0, 0.0), &p, &[key], |v, _| v.stats().res_unchanged >= 2 && v.stats().queued == 0);
+        let after = view.stats();
+        assert_eq!(after.uploads, before.uploads, "nothing was sent again");
+        assert!(after.mesh_jobs > before.mesh_jobs && after.res_unchanged >= 2, "the section and its resident neighbours were asked, and answered 'unchanged'");
+        assert!(rec.live.contains(&key));
     }
 
     /// PT22 KEEP: a view reads its section meshes from the disk cache of its folder after a restart: no mesher run, the same uploads.
