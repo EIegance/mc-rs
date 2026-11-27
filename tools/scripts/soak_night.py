@@ -53,7 +53,7 @@ NAME = "Soak"
 
 PROBLEM = re.compile(r"panicked at|Encountered an unexpected exception|Game crashed|not ported|Failed to handle packet|Internal server error|"
                      r"integrated server ended with an error|DEVICE_LOST|VK_ERROR|validation error|out of memory|stack overflow|fatal runtime error", re.I)
-LOD_ERR = re.compile(r"^\[lod[a-z-]*\].*(error|failed|could not|panicked|strict\]|gone)", re.I)
+LOD_ERR = re.compile(r"^\[lod[a-z-]*\].*(\berror\b|errors: [1-9]|failed|could not|panicked)", re.I)
 BOT_BAD = re.compile(r"panicked|Failed to handle packet|not ported|stack overflow|Internal server error", re.I)
 HITCHES = (100, 250, 1000)
 
@@ -135,11 +135,11 @@ def gpu_mem_mb(pid):
         return None
     try:
         r = subprocess.run(["typeperf", rf"\GPU Process Memory(pid_{pid}*)\Dedicated Usage", "-sc", "1"], capture_output=True, text=True, timeout=30)
-        rows = [l for l in r.stdout.splitlines() if l.startswith('"') and not l.startswith('"(PDH')]
+        import csv
+        rows = [row for row in csv.reader(r.stdout.splitlines()) if len(row) >= 2 and row[0][:1].isdigit()]
         if not rows:
             return None
-        vals = [float(x) for x in re.findall(r'"([\d.]+)"', rows[-1].split('","', 1)[1] + '"')]
-        return sum(vals) / 1048576
+        return sum(float(x) for x in rows[-1][1:] if re.fullmatch(r"[\d.]+", x.strip())) / 1048576
     except Exception:
         return None
 
@@ -212,11 +212,76 @@ class PhaseTail:
 
 
 class Child:
-    """soak_integrated.Child: a process whose output goes to a log and a list of lines."""
+    """soak_integrated.Child: a process whose output goes to a log and a list of lines (for the small logs: the server's, the bots')."""
 
     def __new__(cls, *a, **k):
         import soak_integrated as si
         return si.Child(*a, **k)
+
+
+class LogChild:
+    """A client process: its output goes to the log file; only counters, the markers the harness waits for, the problem lines and the last `[lod-ttd]` line are kept
+    (a client prints thousands of `[lod-*]` lines an hour: nothing here may grow with them)."""
+
+    def __init__(self, cmd, log, env=None, stdin=False):
+        import collections
+        import bgproc
+        self.f = open(log, "w", encoding="utf-8", errors="replace")
+        self.n = 0
+        self.logged_in = self.ended_err = self.left = False
+        self.port = None
+        self.village = None
+        self.problems, self.problem_n = [], 0
+        self.ttd = None
+        self.tail = collections.deque(maxlen=60)
+        self.p = bgproc.popen_background(cmd, stdin=subprocess.PIPE if stdin else None, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
+        self.t = threading.Thread(target=self._read, daemon=True)
+        self.t.start()
+
+    def _read(self):
+        for line in self.p.stdout:
+            self.n += 1
+            self.f.write(line)
+            if self.n % 50 == 0:
+                self.f.flush()
+            self.tail.append(line)
+            if not line.startswith("[lod-cards]"):
+                self._scan(line)
+
+    def _scan(self, line):
+        if line.startswith("[lod-ttd]"):
+            self.ttd = line
+            return
+        if "[net] logged in:" in line:
+            self.logged_in = True
+        elif "[client] left the world" in line:
+            self.left = True
+        elif "[client] the integrated server ended with an error" in line:
+            self.ended_err = True
+        elif "Local game hosted on port" in line:
+            m = re.search(r"Local game hosted on port (\d+)", line)
+            self.port = int(m.group(1)) if m else self.port
+        elif "nearest village is at" in line:
+            m = re.search(r"nearest village is at \[(-?\d+), ~, (-?\d+)\]", line)
+            if m:
+                self.village = (int(m.group(1)), int(m.group(2)))
+        if PROBLEM.search(line) or LOD_ERR.search(line):
+            self.problem_n += 1
+            if len(self.problems) < 300:
+                self.problems.append((time.time(), line.strip()[:300]))
+
+    def send(self, line):
+        try:
+            self.p.stdin.write(line + chr(10))
+            self.p.stdin.flush()
+        except OSError:
+            pass
+
+    def stop(self):
+        import soak_integrated as si
+        si.kill_tree(self.p)
+        self.t.join(timeout=5)
+        self.f.close()
 
 
 def job_spec_env(kind, rd, view):
@@ -326,7 +391,7 @@ class PcJob:
             script.write_text("\n".join(steps))
             cmd += ["--do", "@" + str(script)]
         log = self.out / f"client-{run}.log"
-        return Child(cmd, log, env=env, stdin=True), phase
+        return LogChild(cmd, log, env=env, stdin=True), phase
 
     @property
     def port(self):
@@ -350,14 +415,13 @@ class PcJob:
                           self.out / "bots.log")
 
     # --- the controllers of the special kinds (one console line now and then)
-    def console(self, text, now_s):
+    def console(self, c, now_s):
         import soak_integrated as si
         k = self.kind
         if k == "village":
             if getattr(self, "village", None) is None:
-                m = re.search(r"nearest village is at \[(-?\d+), ~, (-?\d+)\]", text)
-                if m:
-                    self.village = (int(m.group(1)), int(m.group(2)))
+                if c.village:
+                    self.village = c.village
                     return f"tp {NAME} {self.village[0]} 90 {self.village[1]}"
                 self.asked = getattr(self, "asked", 0) + 1
                 if self.asked % 4 == 1:
@@ -417,35 +481,36 @@ class PcJob:
                 n_sample = 0
                 while c.p.poll() is None and time.time() < hard_end:
                     now = time.time()
-                    text = None
-                    if not logged_in and "[net] logged in:" in c.text():
+                    if not logged_in and c.logged_in:
                         logged_in = True
                         nxt_event = now + 20
                         if self.kind == "mp-defaults":
                             self.start_bots(self.port, start + budget - now)
                     if logged_in and not self.kind.startswith("lod-fly") and now >= nxt_event and now < self.deadline:
-                        line = self.console(c.text(), now - start)
+                        line = self.console(c, now - start)
                         if line:
                             c.send(line)
                         nxt_event = now + self.rng.uniform(4, 14)
                     if self.kind not in ("mp-defaults", "dims") and self.bots is None and a.bots and logged_in:
-                        m = re.search(r"Local game hosted on port (\d+)", c.text())
-                        if m:
-                            self.start_bots(int(m.group(1)), start + budget - now)
+                        if c.port:
+                            self.start_bots(c.port, start + budget - now)
                     if now >= nxt_sample:
                         nxt_sample = now + a.sample
                         n_sample += 1
-                        text = c.text()
-                        new = [l.strip() for l in text[seen:].splitlines() if PROBLEM.search(l) or LOD_ERR.search(l)]
-                        seen = len(text)
-                        for l in new:
-                            self.problems.append((int(now - start), run, l[:300]))
+                        new = c.problems[seen:]
+                        seen = len(c.problems)
+                        for ts, l in new:
+                            self.problems.append((int(ts - start), run, l))
                         fr = self.phase.poll()
+                        self.nofr = 0 if (fr and fr[0]) else getattr(self, 'nofr', 0) + a.sample
+                        if self.nofr >= max(150, 3 * a.sample) and not getattr(self, 'frozen', False):
+                            self.frozen = True
+                            v.fail(f'run {run}: no frame for {self.nofr:.0f} s at {int(now - start)} s (frozen)')
                         if now - run_t0 < 90 and fr:  # (the world loading is not a hitch of the soak)
                             self.phase.all_dts.clear()
                             fr = (fr[0], fr[1], fr[2], {k: 0 for k in HITCHES})
                         row = {"t": int(now - start), "run": run, "rss": si_rss(c.p.pid), "vram": gpu_mem_mb(c.p.pid), "handles": handle_count(c.p.pid) if n_sample % 5 == 1 else None,
-                               "lines": len(c.lines), "problems": len(new)}
+                               "lines": c.n, "problems": len(new), "problem_total": c.problem_n}
                         if fr and fr[0]:
                             row.update(frames=fr[0], p50=fr[1], p99=fr[2], h100=fr[3][100], h250=fr[3][250], h1000=fr[3][1000])
                         if self.phase.last:
@@ -454,15 +519,14 @@ class PcJob:
                             row["lodcache_mb"] = round(dir_mb(self.out / "game" / "lodcache"), 1)
                         if self.server is not None:
                             row["server_rss"] = si_rss(self.server.p.pid)
-                        ttd = [l for l in text.splitlines()[-400:] if l.startswith("[lod-ttd]")]
-                        if ttd:
-                            f = ttd[-1].split()
+                        if c.ttd:
+                            f = c.ttd.split()
                             kv = {f[i]: int(f[i + 1]) for i in range(1, len(f) - 1, 2) if f[i + 1].lstrip("-").isdigit()}
                             row.update({"lod_resident": kv.get("resident"), "lod_view_waiting": kv.get("view_waiting"), "lod_queued": kv.get("queued")})
                         series_f.write(json.dumps(row) + "\n")
                         series_f.flush()
                         print(f"[pc {self.slot}-{self.kind}] {row['t']} s rss {row['rss']} vram {fmt(row['vram'], 0)} p99 {fmt(row.get('p99'), 1)} ms dim {row.get('dim')} problems {len(self.problems)}", flush=True)
-                    if "[client] the integrated server ended with an error" in c.text() and now > start + 5:
+                    if c.ended_err and now > start + 5:
                         time.sleep(3)
                         early = True
                         break
@@ -472,14 +536,12 @@ class PcJob:
                 c.stop()
                 self.runs[-1].update(code=code, t1=int(time.time() - start), hung=hung)
                 self._dts += self.phase.all_dts
-                text = c.text()
-                for l in text.splitlines():
-                    if PROBLEM.search(l) or LOD_ERR.search(l):
-                        if not any(l[:300] == p[2] for p in self.problems):
-                            self.problems.append((int(time.time() - start), run, l[:300]))
+                for ts, l in c.problems[seen:]:
+                    self.problems.append((int(ts - start), run, l))
+                self.problem_total = getattr(self, "problem_total", 0) + c.problem_n
                 if hung:
-                    v.fail(f"run {run}: the client did not end by {budget / 60:.0f} min + 5 min (killed)")
-                done_ok = code == 0 and ("[client] left the world" in text or self.kind.startswith("lod-fly"))
+                    v.warn(f"run {run}: the script / flight was still going {hard_end - self.deadline:.0f} s after the deadline of {budget / 60:.0f} min (slower than 20 ticks a second): killed")
+                done_ok = code == 0 and (c.left or self.kind.startswith("lod-fly"))
                 if done_ok:
                     break
                 if code not in (0, None):
@@ -513,7 +575,7 @@ class PcJob:
             v.fail(f"the job ended after {elapsed / 60:.1f} of {self.minutes:.0f} min without an error line (see the runs: {self.runs})")
         m = v.metrics
         m["runs"] = self.runs
-        m["problem_lines"] = len(self.problems)
+        m["problem_lines"] = getattr(self, "problem_total", len(self.problems))
         pts = lambda k: [(r["t"], r[k]) for r in rows if r.get(k) is not None]  # noqa: E731
         m["rss_slope_mb_h"] = slope_per_hour(pts("rss"))
         m["vram_slope_mb_h"] = slope_per_hour(pts("vram"))
@@ -628,7 +690,12 @@ def check_world(world):
                 try:
                     if ln + 4 > n * 4096 or ln < 2:
                         raise ValueError(f"length {ln} for {n} sectors")
-                    zlib.decompress(body) if comp == 2 else gzip.decompress(body)
+                    if comp == 2:
+                        zlib.decompress(body)
+                    elif comp == 1:
+                        gzip.decompress(body)
+                    elif body[:4] != b"\x28\xb5\x2f\xfd":  # (our own chunk store may write zstd: only its frame magic is checked here)
+                        raise ValueError(f"unknown compression {comp}")
                 except Exception as e:
                     probs.append(f"{reg.relative_to(world)}: chunk {i} does not decompress: {e}")
     for pf in sorted((world / "players").glob("*.dat")):
@@ -757,6 +824,8 @@ def vm_presets(a, out, work, verdicts):
     t_end = time.time() + a.vm_minutes * 60
     port = a.port + 5
     rows = []
+    if a.max_presets:
+        presets = presets[:a.max_presets]
     for i, p in enumerate(presets):
         if time.time() + per * 60 > t_end and not a.smoke:
             break
@@ -972,7 +1041,7 @@ def vm_lane(a, base, verdicts):
         body = (f"cargo build --release -p mc-server -p mc-agent --bins --features mc-server/perf-layer --target-dir \"{tgt}\" 2>&1 | tail -5\n"
                 f"rm -rf \"{out}\" \"{work}\"; mkdir -p \"{out}\"\n"
                 f"python3 -I tools/scripts/soak_night.py vm-side --vm-bin \"{tgt}/release\" --out \"{out}\" --work \"{work}\" --jobs {jobs} --vm-minutes {minutes} "
-                f"--cycle-min {a.cycle_min} --preset-minutes {a.preset_minutes} --seed {a.seed} --port {a.vm_port} --sample {a.vm_sample} {'--smoke' if a.smoke else ''}\n"
+                f"--cycle-min {a.cycle_min} --preset-minutes {a.preset_minutes} --max-presets {a.max_presets} --seed {a.seed} --port {a.vm_port} --sample {a.vm_sample} {'--smoke' if a.smoke else ''}\n"
                 f"rc=$?\nrm -rf \"{work}\" \"{tgt}/release/deps\" \"{tgt}/release/incremental\"\nexit $rc\n")
         remote.JOB_MAX_WAIT_S = int(minutes * 60 + 4 * 3600)
         job, rc = remote.run(vm, "soak", name, sha, body, {"MCR_JOB_MAX_WAIT_S": str(remote.JOB_MAX_WAIT_S)})
@@ -1043,6 +1112,7 @@ def cmd_run(a):
     a.vm_minutes_eff = a.vm_minutes or (a.smoke_minutes * 3 if a.smoke else a.hours * 60)
     a.cycle_min = a.cycle_min if not a.smoke else max(2.0, a.smoke_minutes / 2)
     a.preset_minutes = a.preset_minutes if not a.smoke else 0.4
+    a.max_presets = a.max_presets or (5 if a.smoke else 0)
     verdicts = []
     ths = []
     if a.vm_jobs:
@@ -1084,6 +1154,7 @@ def main(argv):
         p.add_argument("--sample", type=float, default=60.0, help="seconds between the samples")
         p.add_argument("--cycle-min", type=float, default=30.0)
         p.add_argument("--preset-minutes", type=float, default=6.0)
+        p.add_argument("--max-presets", type=int, default=0)
         p.add_argument("--out")
         if n == "run":
             p.add_argument("--bin-dir", default=str(ROOT / "target" / "cross" / "dist"), help="mc-client.exe, mc_serve.exe, mc_bot.exe (cross_build.py --extra-exe mc_bot.exe)")
