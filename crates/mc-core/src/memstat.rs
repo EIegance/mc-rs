@@ -19,6 +19,27 @@ fn class(size: usize) -> usize {
 fn add(size: usize) {
     LIVE.fetch_add(size, Ordering::Relaxed);
     BY_CLASS[class(size)].fetch_add(size, Ordering::Relaxed);
+    if size >= BIG {
+        big(size);
+    }
+}
+
+/// An allocation this big prints where it came from (`MC_MEMSTAT` builds: the owner of a growing buffer).
+const BIG: usize = 48 << 20;
+
+thread_local! {
+    static IN_BIG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cold]
+fn big(size: usize) {
+    if IN_BIG.with(|f| f.replace(true)) {
+        return;
+    }
+    let bt = std::backtrace::Backtrace::force_capture();
+    eprintln!("[memstat] big allocation of {} MB on {:?}:
+{bt}", size >> 20, std::thread::current().name());
+    IN_BIG.with(|f| f.set(false));
 }
 
 #[inline]
