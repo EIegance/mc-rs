@@ -185,11 +185,10 @@ pub fn choose_delivery(cfg: &VoxConfig, own: &Store, posts: &[([i32; 3], &Store)
 impl World {
     /// The index of the VOX village a block position belongs to (centre within `radius + 16`, as the arena match; none when there is no record).
     pub(in crate::world) fn vox_rec_near(&self, p: [i32; 3]) -> Option<usize> {
-        let vox = self.vox.as_ref()?;
-        vox.villages.iter().position(|r| {
+        self.vox_record_nearest(|r| {
             let lim = i64::from(r.radius.max(16) + 16);
             let d = |a: i32, b: i32| i64::from(a - b) * i64::from(a - b);
-            d(r.center.0, p[0]) + d(r.center.1, p[1]) + d(r.center.2, p[2]) <= lim * lim
+            Some(d(r.center.0, p[0]) + d(r.center.1, p[1]) + d(r.center.2, p[2])).filter(|s| *s <= lim * lim)
         })
     }
 
