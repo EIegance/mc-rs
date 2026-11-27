@@ -1,0 +1,188 @@
+//! RM-5: remote Linux hosts in the Server Manager (docs/extensions/remote-manager/PLAN.md section 4).
+//!
+//! * [`store`]: the paired hosts (`<data>/remote/hosts.json`), this PC's key, the mirror's cache folders.
+//! * [`link`]: one thread per host: session, reconnect with backoff, console streams, status.
+//! * [`mirror`]: the config mirror (`server.properties`, lists, `manager.json`, extension files) over `fs.text_get` / `fs.text_put`.
+//! * [`Remote`]: all hosts, and the pairing job of the "Add Linux host" dialog.
+
+pub mod link;
+pub mod mirror;
+pub mod shared;
+pub mod store;
+#[cfg(all(test, unix))]
+mod tests;
+
+use link::{HostLink, Timing};
+use mc_remote::{Conn, Error, Keypair, Options};
+use serde_json::json;
+use std::path::Path;
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
+use std::time::Duration;
+use store::{hex, HostEntry, Store};
+
+/// What the user typed in the dialog.
+pub struct PairRequest {
+    pub address: String,
+    pub port: u16,
+    pub code: String,
+    pub name: String,
+}
+
+/// What [`Remote::poll`] found.
+#[derive(Default)]
+pub struct Polled {
+    /// A pairing finished: the status text, or why it failed.
+    pub pair: Option<Result<String, String>>,
+    pub notes: Vec<(bool, String)>,
+}
+
+pub struct Remote {
+    store: Store,
+    pub hosts: Vec<Arc<HostLink>>,
+    /// The dialog's pairing attempt in flight (the handshake and `pair.finish` run on a thread).
+    pairing: Option<Receiver<Result<HostEntry, String>>>,
+    repaint: Arc<dyn Fn() + Send + Sync>,
+    opts: Options,
+    timing: Timing,
+    pc_name: String,
+}
+
+/// The name this PC gives itself to the hosts (shown in the host's list of paired PCs).
+pub fn pc_name() -> String {
+    ["COMPUTERNAME", "HOSTNAME"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty())).unwrap_or_else(|| "Server Manager".to_string())
+}
+
+impl Remote {
+    /// Loads `hosts.json` and starts a link for each host. The key is read here (a Windows user without a key yet gets one at the first pairing).
+    pub fn load(data_dir: &Path, repaint: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self::load_with(data_dir, repaint, Options::default(), Timing::default())
+    }
+
+    pub fn load_with(data_dir: &Path, repaint: Arc<dyn Fn() + Send + Sync>, opts: Options, timing: Timing) -> Self {
+        let store = Store::new(data_dir);
+        let mut r = Remote { store, hosts: Vec::new(), pairing: None, repaint, opts, timing, pc_name: pc_name() };
+        let entries = r.store.load_hosts();
+        if !entries.is_empty() {
+            match r.store.manager_key() {
+                Ok(key) => {
+                    for e in entries {
+                        r.start_link(e, key.clone());
+                    }
+                }
+                Err(_) => {
+                    // (a key that cannot be read: the hosts stay in the file; the user sees no hosts until the key problem is fixed)
+                }
+            }
+        }
+        r
+    }
+
+    fn start_link(&mut self, entry: HostEntry, key: Keypair) {
+        let dir = self.store.host_dir(entry.id);
+        self.hosts.push(HostLink::start(entry, key, dir, self.pc_name.clone(), self.opts.clone(), self.timing.clone(), self.repaint.clone()));
+    }
+
+    pub fn host(&self, id: u32) -> Option<&Arc<HostLink>> {
+        self.hosts.iter().find(|h| h.entry.id == id)
+    }
+
+    pub fn pairing(&self) -> bool {
+        self.pairing.is_some()
+    }
+
+    /// Pairs with a host: the handshake with the code, `pair.finish`, then the host is saved and connected. The result comes from [`Self::poll`].
+    pub fn begin_pair(&mut self, req: PairRequest) -> Result<(), String> {
+        if self.pairing.is_some() {
+            return Err("A pairing is already running.".into());
+        }
+        let key = self.store.manager_key()?;
+        let id = Store::next_id(&self.store.load_hosts().into_iter().chain(self.hosts.iter().map(|h| h.entry.clone())).collect::<Vec<_>>());
+        let (tx, rx) = channel();
+        let (pc, opts, repaint) = (self.pc_name.clone(), self.opts.clone(), self.repaint.clone());
+        self.pairing = Some(rx);
+        std::thread::Builder::new()
+            .name("remote-pair".into())
+            .spawn(move || {
+                let _ = tx.send(pair_host(id, &req, &key, &pc, &opts));
+                repaint();
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// The finished pairing (the new host is saved and its link started) and the hosts' messages, for the status line.
+    pub fn poll(&mut self) -> Polled {
+        let mut out = Polled::default();
+        if let Some(rx) = &self.pairing {
+            if let Ok(res) = rx.try_recv() {
+                self.pairing = None;
+                out.pair = Some(match res {
+                    Ok(entry) => self.store.manager_key().and_then(|key| {
+                        let mut all: Vec<HostEntry> = self.hosts.iter().map(|h| h.entry.clone()).collect();
+                        all.push(entry.clone());
+                        self.store.save_hosts(&all)?;
+                        let text = format!("Paired with {} (key {}). Connecting...", entry.name, entry.fingerprint);
+                        self.start_link(entry, key);
+                        Ok(text)
+                    }),
+                    Err(e) => Err(e),
+                });
+            }
+        }
+        for h in &self.hosts {
+            out.notes.extend(h.take_notes());
+        }
+        out
+    }
+
+    /// "Unpair this PC": asks the host to forget this PC (when it is reachable), then forgets the host here. `Ok(text)` says which of the two happened.
+    pub fn unpair(&mut self, id: u32) -> Result<String, String> {
+        let Some(pos) = self.hosts.iter().position(|h| h.entry.id == id) else { return Err("That host is not in the list.".into()) };
+        let link = self.hosts.remove(pos);
+        let told = link.unpair_self();
+        link.shutdown();
+        let all: Vec<HostEntry> = self.hosts.iter().map(|h| h.entry.clone()).collect();
+        self.store.save_hosts(&all)?;
+        let _ = std::fs::remove_dir_all(self.store.host_dir(id));
+        Ok(match told {
+            Ok(()) => format!("Unpaired from {}.", link.entry.name),
+            Err(_) => format!("Removed {} from this Manager. It was not reachable, so the machine keeps this PC's key until you run `mc-agent unpair` there.", link.entry.name),
+        })
+    }
+
+    /// The Manager closes: the links end (the hosts' servers keep running).
+    pub fn shutdown(&mut self) {
+        for h in &self.hosts {
+            h.shutdown();
+        }
+    }
+}
+
+/// The pairing attempt: SPAKE2 + Noise with the code, then `pair.finish {pc_name}` on the same connection.
+pub fn pair_host(id: u32, req: &PairRequest, key: &Keypair, pc_name: &str, opts: &Options) -> Result<HostEntry, String> {
+    let address = req.address.trim();
+    if address.is_empty() {
+        return Err("Type the host's address.".into());
+    }
+    let code = mc_remote::normalise_code(&req.code).ok_or("The pair code is 8 letters and digits, like K7QF-2MXD.")?;
+    let probe = HostEntry { id, name: String::new(), address: address.to_string(), port: req.port, agent_pub: String::new(), fingerprint: String::new(), paired_unix: 0 };
+    let addr = probe.resolve().map_err(|e| format!("Cannot find {address}: {e}"))?;
+    let (conn, agent_pub) = Conn::pair_with(addr, &code, key, opts).map_err(|e| match e {
+        Error::Rejected => "The host refused: the code is wrong, expired (they last 30 minutes), already used, or the agent has no code active. Run `sudo mc-agent pair` on the machine for a new one.".to_string(),
+        Error::Version { .. } => "The agent and this Manager do not speak the same protocol version: update the older one.".to_string(),
+        Error::Io(e) => format!("Cannot reach {address}:{}: {e}", req.port),
+        e => e.to_string(),
+    })?;
+    let fin = conn.request("pair.finish", json!({"pc_name": pc_name})).wait(Duration::from_secs(15)).map_err(|e| format!("Pairing did not finish: {e}"))?;
+    let name = if req.name.trim().is_empty() { address.to_string() } else { req.name.trim().to_string() };
+    Ok(HostEntry {
+        id,
+        name,
+        address: address.to_string(),
+        port: req.port,
+        agent_pub: hex(&agent_pub),
+        fingerprint: fin["fingerprint"].as_str().map(String::from).unwrap_or_else(|| mc_remote::fingerprint(&agent_pub)),
+        paired_unix: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+    })
+}

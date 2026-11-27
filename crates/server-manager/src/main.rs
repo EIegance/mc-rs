@@ -15,15 +15,18 @@ mod client_update;
 mod ext_groups;
 mod ext_pages;
 mod firewall;
+mod host;
 #[cfg(test)]
 mod live_tests;
 mod log_view;
 mod prop_tree;
+mod remote;
 mod single;
 mod ui_art;
 mod ui_builds;
 mod ui_content;
 mod ui_ext;
+mod ui_host;
 mod ui_misc;
 mod ui_props;
 mod view;
@@ -31,6 +34,7 @@ mod view;
 // the non-UI server-folder logic lives in mc-host; these imports keep every `crate::console::...` path
 use mc_host::{console, launch, layout, lists, profiles, props, worlds};
 use console::{Console, Level, ServerProcess};
+use host::Proc;
 use eframe::egui::{self, Color32, RichText};
 use layout::Layout;
 use profiles::ImportReport;
@@ -128,7 +132,7 @@ struct App {
     selected: Option<String>,
     view: Option<ProfileView>,
     tab: Tab,
-    procs: HashMap<String, ServerProcess>,
+    procs: HashMap<String, Proc>,
     /// The consoles of servers that have stopped (their last output stays readable).
     finished: HashMap<String, Arc<Mutex<Console>>>,
     /// Profiles to start again when their stop completes.
@@ -161,6 +165,11 @@ struct App {
     _lock: single::Lock,
     data_dir: PathBuf,
     focus_polled: f64,
+    /// RM-5: the remote Linux hosts (paired, linked, mirrored); `host_view` = the Host tab of that host replaces the server pages.
+    remote: remote::Remote,
+    host_view: Option<u32>,
+    add_host: ui_host::AddHost,
+    unpair_confirm: bool,
 }
 
 impl App {
@@ -173,7 +182,15 @@ impl App {
         firewall.begin_check();
         let builds = ui_builds::BuildsState::new(&layout.app_dir);
         let log_view = log_view::LogView::load(&layout.app_dir);
+        let remote = {
+            let c = ctx.clone();
+            remote::Remote::load(&data_dir, std::sync::Arc::new(move || c.request_repaint()))
+        };
         let mut app = Self {
+            remote,
+            host_view: None,
+            add_host: ui_host::AddHost::default(),
+            unpair_confirm: false,
             firewall,
             builds,
             log_view,
@@ -236,14 +253,28 @@ impl App {
     }
 
     fn select(&mut self, name: &str) {
+        self.host_view = None;
+        let view = match host::remote_of(name) {
+            Some((id, server)) => match self.remote.host(id) {
+                Some(link) => ProfileView::load_remote(&self.layout, name, link.cache_dir(server), view::RemoteRef { link: link.clone(), server: server.to_string() }),
+                None => return,
+            },
+            None => ProfileView::load(&self.layout, name),
+        };
         self.selected = Some(name.to_string());
-        self.view = Some(ProfileView::load(&self.layout, name));
+        self.view = Some(view);
         self.history_pos = None;
+    }
+
+    /// The selected server belongs to a remote host.
+    fn selected_is_remote(&self) -> bool {
+        self.selected.as_deref().is_some_and(|s| host::remote_of(s).is_some())
     }
 
     /// A click on a server in the list: when the shown server has unsaved edits (server.properties, extension pages) the user is asked first.
     fn request_select(&mut self, name: &str) {
         if self.selected.as_deref() == Some(name) {
+            self.host_view = None;
             return;
         }
         if self.view.as_ref().is_some_and(|v| v.edits_pending()) {
@@ -255,7 +286,7 @@ impl App {
 
     fn refresh_profiles(&mut self) {
         self.profiles = profiles::list(&self.layout.servers_dir);
-        if self.selected.as_ref().is_some_and(|s| !self.profiles.contains(s)) {
+        if self.selected.as_ref().is_some_and(|s| host::remote_of(s).is_none() && !self.profiles.contains(s)) {
             self.selected = None;
             self.view = None;
         }
@@ -271,7 +302,47 @@ impl App {
     }
 
     fn console_of(&self, name: &str) -> Option<Arc<Mutex<Console>>> {
-        self.procs.get(name).map(|p| Arc::clone(&p.console)).or_else(|| self.finished.get(name).cloned())
+        self.procs.get(name).map(|p| p.console()).or_else(|| self.finished.get(name).cloned())
+    }
+
+    /// A server of this PC runs (the window closing has to stop it; a remote server keeps running on its host).
+    fn has_local_procs(&self) -> bool {
+        self.procs.values().any(|p| p.is_local())
+    }
+
+    /// The remote servers: a server the agent reports as running gets a `Proc::Remote` (so the header, the console and the players tab treat it like a
+    /// local one), a stopped one is dropped with its console kept; a host that is gone takes its servers with it.
+    fn sync_remote_procs(&mut self) {
+        let mut alive: Vec<(String, host::RemoteProc)> = Vec::new();
+        let mut known = std::collections::HashSet::new();
+        for link in &self.remote.hosts {
+            for srv in link.servers() {
+                let key = host::ProfileKey::remote(link.entry.id, &srv.name).encode();
+                known.insert(key.clone());
+                if srv.status().alive() && !self.procs.contains_key(&key) {
+                    alive.push((key, host::RemoteProc::new(link.clone(), srv)));
+                }
+            }
+        }
+        for (key, p) in alive {
+            self.finished.remove(&key);
+            self.procs.insert(key, Proc::Remote(p));
+        }
+        // (a host that was removed, or a server deleted there: nothing to show or wait for)
+        self.procs.retain(|k, p| p.is_local() || known.contains(k));
+        if let Some(sel) = self.selected.clone().filter(|s| host::remote_of(s).is_some()) {
+            let gone = host::remote_of(&sel).is_some_and(|(id, name)| match self.remote.host(id) {
+                None => true,
+                Some(l) => l.connected() && l.server(name).is_none(),
+            });
+            if gone {
+                self.selected = None;
+                self.view = None;
+                if let Some(first) = self.profiles.first().cloned() {
+                    self.select(&first);
+                }
+            }
+        }
     }
 
     /// True while a task works on the world folders of the profile `name` (a server started meanwhile would open a half-written world).
@@ -281,6 +352,16 @@ impl App {
 
     fn start(&mut self, ctx: &egui::Context, name: &str) {
         if self.procs.contains_key(name) || self.closing {
+            return;
+        }
+        if let Some((id, server)) = host::remote_of(name) {
+            match self.remote.host(id) {
+                Some(link) => {
+                    link.call("server.start", serde_json::json!({"server": server}), "start the server");
+                    self.note(true, format!("Asked {} to start {server}.", link.entry.name));
+                }
+                None => self.note(false, "That host is not in the list any more."),
+            }
             return;
         }
         if self.world_busy(name) {
@@ -325,6 +406,7 @@ impl App {
 
     /// Notices processes that ended, applies stop timeouts and pending restarts.
     fn poll_processes(&mut self, ctx: &egui::Context) {
+        self.sync_remote_procs();
         let names: Vec<String> = self.procs.keys().cloned().collect();
         let mut ended = Vec::new();
         for n in names {
@@ -343,14 +425,18 @@ impl App {
         for n in ended {
             if let Some(mut p) = self.procs.remove(&n) {
                 let code = p.exit_text().unwrap_or_default();
-                let clean = p.stopping_since.is_some();
-                p.console.lock().unwrap().push(&format!("--- server stopped ({code}) ---"), Some(Level::System));
-                self.finished.insert(n.clone(), Arc::clone(&p.console));
+                let clean = p.ended_on_request();
+                // (a remote server's console already says so: the agent writes the line)
+                if p.is_local() {
+                    p.console().lock().unwrap().push(&format!("--- server stopped ({code}) ---"), Some(Level::System));
+                }
+                self.finished.insert(n.clone(), p.console());
                 self.ports.remove(&n);
+                let shown = host::display_name(&n).to_string();
                 if clean {
-                    self.note(true, format!("{n} stopped."));
+                    self.note(true, format!("{shown} stopped."));
                 } else {
-                    self.note(false, format!("{n} ended by itself ({code}): see the console."));
+                    self.note(false, format!("{shown} ended by itself ({code}): see the console."));
                 }
             }
             if let Some(pos) = self.restart.iter().position(|r| *r == n) {
@@ -362,8 +448,28 @@ impl App {
             }
         }
         // (closing waits for the servers' saves and for a running import / restore: the window closing under them leaves a half world)
-        if self.closing && self.procs.is_empty() && self.tasks.is_empty() {
+        if self.closing && !self.has_local_procs() && self.tasks.is_empty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// The messages of the remote hosts (a refused edit, a failed button, a finished pairing) go to the status line; a pairing that worked closes the dialog.
+    fn poll_remote(&mut self) {
+        let polled = self.remote.poll();
+        match polled.pair {
+            Some(Ok(text)) => {
+                self.add_host = ui_host::AddHost::default();
+                self.note(true, text);
+            }
+            Some(Err(e)) => {
+                self.add_host.pending = false;
+                self.add_host.error = Some(e.clone());
+                self.note(false, e);
+            }
+            None => {}
+        }
+        for (ok, text) in polled.notes {
+            self.note(ok, text);
         }
     }
 
@@ -442,6 +548,11 @@ impl App {
             self.note(false, "The manager is closing: wait for it.");
             return;
         }
+        // (the world, art and Studio actions work on the profile folder of this PC; a remote server's worlds come with the Files / Worlds slices)
+        if host::remote_of(&name).is_some() && !matches!(action, Action::Send(_) | Action::Ask(_) | Action::OpenProperties) {
+            self.note(false, "Not available for remote servers yet.");
+            return;
+        }
         match action {
             Action::Send(cmd) => {
                 if let Some(p) = self.procs.get(&name) {
@@ -496,7 +607,7 @@ impl App {
             }
             Action::BackupWorld(world) => {
                 let (dir, backups) = (self.layout.profile_dir(&name), self.layout.backups_dir.join(&name));
-                let sender = self.procs.get(&name).map(|p| p.sender());
+                let sender = self.procs.get(&name).and_then(|p| p.sender());
                 self.spawn_task_for(ctx, Some(name.clone()), format!("Backing up {world}"), move || {
                     // a running server writes its world: save everything, stop saving, copy, switch saving on again (in every exit path)
                     let (r, saved) = console::with_save_off(sender.as_ref(), std::time::Duration::from_secs(120), |saved| (worlds::backup(&dir, &world, &backups, &worlds::now_stamp()), saved));
@@ -510,6 +621,10 @@ impl App {
     fn do_confirmed(&mut self, ctx: &egui::Context, name: String, c: Confirm) {
         if self.closing {
             self.note(false, "The manager is closing: wait for it.");
+            return;
+        }
+        if host::remote_of(&name).is_some() {
+            self.note(false, "Not available for remote servers yet.");
             return;
         }
         let dir = self.layout.profile_dir(&name);
@@ -613,27 +728,74 @@ impl App {
         ui.separator();
         let mut pick = None;
         let names = self.profiles.clone();
+        // (with remote hosts the list is grouped: "This PC", then each host; without any, it looks as it always did)
+        if !self.remote.hosts.is_empty() {
+            ui.strong("This PC");
+        }
         for n in &names {
             let (dot, color) = match self.procs.get_mut(n) {
-                Some(p) if p.stopping_since.is_some() => ("stopping", WARN),
-                Some(p) if p.console.lock().unwrap().ready => ("running", OK),
+                Some(p) if p.stopping() => ("stopping", WARN),
+                Some(p) if p.console().lock().unwrap().ready => ("running", OK),
                 Some(_) => ("starting", WARN),
                 None => ("", Color32::GRAY),
             };
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 14.0), egui::Sense::hover());
                 ui.painter().circle_filled(rect.center(), 4.5, color);
-                if ui.selectable_label(self.selected.as_deref() == Some(n.as_str()), n).on_hover_text(dot).clicked() {
+                if ui.selectable_label(self.selected.as_deref() == Some(n.as_str()) && self.host_view.is_none(), n).on_hover_text(dot).clicked() {
                     pick = Some(n.clone());
                 }
             });
+        }
+        if names.is_empty() {
+            ui.weak("No servers yet.");
+        }
+        let mut host_pick = None;
+        for link in self.remote.hosts.clone() {
+            ui.separator();
+            let (state_text, _) = ui_host::state_text(&link);
+            let dot = match link.state() {
+                remote::link::LinkState::Connected => OK,
+                remote::link::LinkState::Failed(_) => ERR,
+                _ => WARN,
+            };
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 14.0), egui::Sense::hover());
+                ui.painter().circle_filled(rect.center(), 4.5, dot);
+                let text = format!("{} - {}", link.entry.name, link.entry.address);
+                if ui.selectable_label(self.host_view == Some(link.entry.id), RichText::new(text).strong()).on_hover_text(state_text).clicked() {
+                    host_pick = Some(link.entry.id);
+                }
+            });
+            for srv in link.servers() {
+                let key = host::ProfileKey::remote(link.entry.id, &srv.name).encode();
+                let st = srv.status();
+                let color = match st.status.as_str() {
+                    "running" => OK,
+                    "starting" | "stopping" | "backoff" => WARN,
+                    "crashed" => ERR,
+                    _ => Color32::GRAY,
+                };
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 14.0), egui::Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 4.5, color);
+                    if ui.selectable_label(self.selected.as_deref() == Some(key.as_str()) && self.host_view.is_none(), &srv.name).on_hover_text(st.status.as_str()).clicked() {
+                        pick = Some(key.clone());
+                    }
+                });
+            }
+            if link.servers().is_empty() && link.connected() {
+                ui.weak("  No servers on this host.");
+            }
         }
         if let Some(n) = pick {
             self.request_select(&n);
             self.show_builds = false;
         }
-        if names.is_empty() {
-            ui.weak("No servers yet.");
+        if let Some(id) = host_pick {
+            self.host_view = Some(id);
+            self.show_builds = false;
         }
         ui.separator();
         if ui.button("New server...").clicked() {
@@ -644,6 +806,10 @@ impl App {
         }
         if ui.button("Import world folder...").on_hover_text("Makes a new profile around a world folder (a save with level.dat).").clicked() {
             self.import_world_dialog(ctx);
+        }
+        if ui.button("Add Linux host...").on_hover_text("Connects to a Linux machine that runs mc-agent: its servers appear here, with console, start / stop and settings.").clicked() {
+            self.add_host.open = true;
+            self.add_host.error = None;
         }
         ui.separator();
         if ui.selectable_label(self.show_builds, "Builds...").on_hover_text("Publish a build of the whole game and host it for the launcher on any PC.").clicked() {
@@ -659,42 +825,71 @@ impl App {
 
     fn header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, name: &str) {
         let (running, ready, stopping) = match self.procs.get_mut(name) {
-            Some(p) => (p.is_running(), p.console.lock().unwrap().ready, p.stopping_since.is_some()),
+            Some(p) => (p.is_running(), p.console().lock().unwrap().ready, p.stopping()),
             None => (false, false, false),
         };
+        // a remote server: its host's link (the buttons wait for it) and the agent's status (a crash shows)
+        let remote_link = host::remote_of(name).and_then(|(id, n)| self.remote.host(id).cloned().map(|l| (l, n.to_string())));
+        let link_ok = remote_link.as_ref().is_none_or(|(l, _)| l.connected());
+        let remote_status = remote_link.as_ref().and_then(|(l, n)| l.server(n)).map(|s| s.status());
         ui.horizontal(|ui| {
-            ui.heading(name);
-            let (text, color) = if stopping {
-                ("stopping...", WARN)
+            ui.heading(host::display_name(name));
+            if let Some((l, _)) = &remote_link {
+                ui.weak(format!("on {}", l.entry.name));
+            }
+            let (text, color) = if let Some(st) = remote_status.as_ref().filter(|s| matches!(s.status.as_str(), "crashed" | "backoff")) {
+                match st.restart_in {
+                    Some(n) if st.status == "backoff" => (format!("crashed, restarting in {n} s"), ERR),
+                    _ => ("crashed (see the console)".to_string(), ERR),
+                }
+            } else if !link_ok {
+                ("host not connected".to_string(), WARN)
+            } else if stopping {
+                ("stopping...".to_string(), WARN)
             } else if running && ready {
-                ("running", OK)
+                ("running".to_string(), OK)
             } else if running {
-                ("starting...", WARN)
+                ("starting...".to_string(), WARN)
             } else {
-                ("stopped", Color32::GRAY)
+                ("stopped".to_string(), Color32::GRAY)
             };
             ui.label(RichText::new(text).color(color));
             ui.separator();
-            if ui.add_enabled(!running && !self.world_busy(name), egui::Button::new("Start")).on_disabled_hover_text("A world task (restore, upgrade, backup or copy) is running.").clicked() {
+            if ui.add_enabled(!running && !self.world_busy(name) && link_ok, egui::Button::new("Start")).on_disabled_hover_text("A world task (restore, upgrade, backup or copy) is running, or the host is not connected.").clicked() {
                 self.start(ctx, name);
             }
-            if ui.add_enabled(running && !stopping, egui::Button::new("Stop")).on_hover_text("Sends stop: the server saves, then exits.").clicked() {
+            if ui.add_enabled(running && !stopping && link_ok, egui::Button::new("Stop")).on_hover_text("Sends stop: the server saves, then exits.").clicked() {
                 self.stop(name);
             }
-            if ui.add_enabled(running && !stopping, egui::Button::new("Restart")).clicked() {
-                self.restart.push(name.to_string());
-                self.stop(name);
+            if ui.add_enabled(running && !stopping && link_ok, egui::Button::new("Restart")).clicked() {
+                if let Some((l, n)) = &remote_link {
+                    l.call("server.restart", serde_json::json!({"server": n}), "restart the server");
+                } else {
+                    self.restart.push(name.to_string());
+                    self.stop(name);
+                }
             }
-            if ui.add_enabled(running, egui::Button::new("Kill")).on_hover_text("Ends the process at once, without saving.").clicked() {
+            if ui.add_enabled(running && link_ok, egui::Button::new("Kill")).on_hover_text("Ends the process at once, without saving.").clicked() {
                 if let Some(p) = self.procs.get_mut(name) {
                     p.kill();
                 }
             }
-            ui.separator();
-            if ui.button("Delete server...").clicked() {
-                self.confirm = Some((name.to_string(), Confirm::DeleteProfile(name.to_string())));
+            if remote_link.is_none() {
+                ui.separator();
+                if ui.button("Delete server...").clicked() {
+                    self.confirm = Some((name.to_string(), Confirm::DeleteProfile(name.to_string())));
+                }
             }
         });
+        if let Some((l, n)) = &remote_link {
+            let pending = l.pending_edits(n);
+            if pending > 0 {
+                let why = if l.connected() { "being saved" } else { "host offline" };
+                ui.colored_label(WARN, format!("{pending} file(s) not saved on {} yet ({why}).", l.entry.name));
+            } else if !l.connected() {
+                ui.colored_label(WARN, format!("{} (settings shown are the last ones read).", ui_host::state_text(l).0));
+            }
+        }
         if let Some(v) = &self.view {
             if v.props_dirty() {
                 ui.colored_label(WARN, "server.properties has unsaved changes (the server reads the saved file at its start).");
@@ -799,13 +994,15 @@ impl App {
         let running = self.procs.contains_key(name);
         let mut send: Option<String> = None;
         // SRV-UPDATE: what this server offers to clients that are too old for it, and its switch
-        if let Some(v) = self.view.as_mut() {
+        if let Some(v) = self.view.as_mut().filter(|v| v.remote.is_none()) {
             egui::Panel::top("client-update-card").show(ui, |ui| {
                 ui_misc::client_update_card(ui, v);
                 ui.add_space(2.0);
             });
         }
-        self.firewall_line(ui, name);
+        if host::remote_of(name).is_none() {
+            self.firewall_line(ui, name);
+        }
         egui::Panel::bottom("console-input").show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -911,16 +1108,18 @@ impl eframe::App for App {
 
         // closing the window stops the servers first (they save), then the window closes
         // (a running import / restore / copy is waited for too: the process ending under it leaves a half-copied world or profile)
-        if ctx.input(|i| i.viewport().close_requested()) && (!self.procs.is_empty() || !self.tasks.is_empty()) && !self.closing {
+        if ctx.input(|i| i.viewport().close_requested()) && (self.has_local_procs() || !self.tasks.is_empty()) && !self.closing {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.closing = true;
             self.restart.clear();
-            let names: Vec<String> = self.procs.keys().cloned().collect();
+            // (the servers of a remote host keep running: only this PC's own are stopped)
+            let names: Vec<String> = self.procs.iter().filter(|(_, p)| p.is_local()).map(|(k, _)| k.clone()).collect();
             for n in names {
                 self.stop(&n);
             }
         }
         self.poll_tasks();
+        self.poll_remote();
         self.poll_processes(ctx);
         // a second program asked for the front (single instance)
         if now - self.focus_polled > 0.5 {
@@ -947,7 +1146,7 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 if self.closing {
                     ui.spinner();
-                    if let (true, Some(t)) = (self.procs.is_empty(), self.tasks.first()) {
+                    if let (true, Some(t)) = (!self.has_local_procs(), self.tasks.first()) {
                         ui.colored_label(WARN, format!("{}: the window closes when it is done (closing now would leave a half-done world).", t.label));
                     } else {
                         ui.colored_label(WARN, "Stopping the servers (they save their worlds); the window closes when they are done.");
@@ -973,6 +1172,23 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| {
             if self.show_builds {
                 ui_builds::page(ui, &mut self.builds, ctx);
+                return;
+            }
+            if let Some(id) = self.host_view {
+                match self.remote.host(id).cloned() {
+                    Some(link) => match ui_host::host_page(ui, &link, &mut self.unpair_confirm) {
+                        ui_host::HostAction::None => {}
+                        ui_host::HostAction::ReconnectNow => link.reconnect_now(),
+                        ui_host::HostAction::Unpair => match self.remote.unpair(id) {
+                            Ok(t) => {
+                                self.host_view = None;
+                                self.note(true, t);
+                            }
+                            Err(e) => self.note(false, e),
+                        },
+                    },
+                    None => self.host_view = None,
+                }
                 return;
             }
             let Some(name) = self.selected.clone() else {
@@ -1005,7 +1221,12 @@ impl eframe::App for App {
             let busy = !self.tasks.is_empty();
             let world_busy = self.world_busy(&name);
             let mut actions = Vec::new();
+            let remote_view = host::remote_of(&name).is_some();
             match self.tab {
+                Tab::Worlds | Tab::Content | Tab::Files if remote_view => {
+                    ui.add_space(8.0);
+                    ui.label("Not available for remote servers yet.");
+                }
                 Tab::Console => self.console_tab(ui, &name),
                 Tab::Properties => {
                     if let Some(v) = self.view.as_mut() {
@@ -1046,9 +1267,18 @@ impl eframe::App for App {
         });
 
         self.dialogs(ctx);
+        if let Some(req) = ui_host::add_host_dialog(ctx, &mut self.add_host, self.remote.pairing()) {
+            match self.remote.begin_pair(req) {
+                Ok(()) => {
+                    self.add_host.error = None;
+                    self.add_host.pending = true;
+                }
+                Err(e) => self.add_host.error = Some(e),
+            }
+        }
         self.firewall_dialog(ctx);
         ui_builds::firewall_dialog(ctx, &mut self.builds.firewall);
-        if !self.procs.is_empty() || !self.tasks.is_empty() {
+        if !self.procs.is_empty() || !self.tasks.is_empty() || !self.remote.hosts.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         } else {
             // (the look for a second program's "come to the front" request)
@@ -1063,8 +1293,12 @@ impl eframe::App for App {
         }
         // anything still running is stopped cleanly (it saves), then killed if it hangs
         for p in self.procs.values_mut() {
-            p.stop_blocking(std::time::Duration::from_secs(60));
+            if let Proc::Local(p) = p {
+                p.stop_blocking(std::time::Duration::from_secs(60));
+            }
         }
+        // (a remote host's servers keep running)
+        self.remote.shutdown();
     }
 }
 
@@ -1248,7 +1482,7 @@ impl App {
                 self.kill_ask = None;
                 if let Some(p) = self.procs.get_mut(&n) {
                     if kill {
-                        p.console.lock().unwrap().push("Killed at the user's request (the stop did not finish).", Some(Level::System));
+                        p.console().lock().unwrap().push("Killed at the user's request (the stop did not finish).", Some(Level::System));
                         p.kill();
                     } else {
                         p.keep_waiting();

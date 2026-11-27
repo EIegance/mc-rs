@@ -14,6 +14,8 @@ path = "src/main.rs"
 mc-settings = { version = "0.1.0", path = "../mc-settings" }
 # the non-UI server-folder logic (console, worlds, launch, profiles, props, lists, layout), shared with the Linux agent
 mc-host = { version = "0.1.0", path = "../mc-host" }
+# RM-5: remote Linux hosts: the secure session protocol (pairing, Noise sessions, streams), the Manager's side
+mc-remote = { version = "0.1.0", path = "../mc-remote" }
 # content packs (.mcsp): the Content tab; the pack code of the game (serde and zip only)
 mc-content = { version = "0.1.0", path = "../mc-content" }
 # SRV-UPDATE: checks a client update bundle before "Add client update..." copies it
@@ -43,3 +45,7 @@ mc-server = { path = "../mc-server" }
 mc-net = { path = "../mc-net" }
 tempfile = "3.27.0"
 mc-update = { path = "../mc-update", features = ["test-signing"] }
+
+# RM-5: the headless test runs the Linux agent in-process (its unix-only parts; the Manager itself is Windows)
+[target.'cfg(unix)'.dev-dependencies]
+mc-agent = { path = "../mc-agent" }

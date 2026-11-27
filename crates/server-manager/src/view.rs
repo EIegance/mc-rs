@@ -50,6 +50,16 @@ pub struct ProfileView {
     pub update_srv: std::sync::Arc<mc_update::server::UpdateServer>,
     pub update_card: crate::client_update::CardInfo,
     update_card_at: f64,
+    /// RM-5: set for a server of a remote Linux host: `dir` is the config mirror's cache folder, and the pages that need the server's own files
+    /// (worlds, content, files) say they are not available yet.
+    pub remote: Option<RemoteRef>,
+}
+
+/// The host and the server a remote view belongs to.
+#[derive(Clone)]
+pub struct RemoteRef {
+    pub link: std::sync::Arc<crate::remote::link::HostLink>,
+    pub server: String,
 }
 
 /// A world gen pack the preset dropdown offers: its file name (what server.properties gets), its title and, for a pack of the manager's
@@ -92,10 +102,20 @@ pub struct FilesState {
 
 impl ProfileView {
     pub fn load(layout: &Layout, name: &str) -> Self {
-        let dir = layout.profile_dir(name);
+        Self::load_in(layout, name, layout.profile_dir(name), layout.backups_dir.join(name), None)
+    }
+
+    /// The view of a remote server: the pages run on the mirror's cache folder `dir`.
+    pub fn load_remote(layout: &Layout, key: &str, dir: PathBuf, remote: RemoteRef) -> Self {
+        let backups = dir.join(".no-backups");
+        Self::load_in(layout, key, dir, backups, Some(remote))
+    }
+
+    fn load_in(layout: &Layout, name: &str, dir: PathBuf, backups_dir: PathBuf, remote: Option<RemoteRef>) -> Self {
         let mut v = Self {
             name: name.to_string(),
-            backups_dir: layout.backups_dir.join(name),
+            backups_dir,
+            remote,
             props: PropsFile::default(),
             props_disk: Vec::new(),
             props_error: None,

@@ -3684,9 +3684,11 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "lewton",
+ "mc-agent",
  "mc-content",
  "mc-host",
  "mc-net",
+ "mc-remote",
  "mc-server",
  "mc-settings",
  "mc-update",
