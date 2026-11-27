@@ -583,8 +583,10 @@ impl Link {
             out = std::mem::take(&mut p.outbox);
         } else {
             // the server let the player go (255, a kick, `Server closed`): what it was sent last, then the connection ends
+            let mut gone: Vec<(i32, String)> = Vec::new();
             net.departed.retain_mut(|p| {
                 if p.conn == conn {
+                    gone.push((p.network_id, p.name.clone()));
                     // (`LocalConnection.send` drops what was sent after the connection closed)
                     if let Some(n) = p.closed_at {
                         p.outbox.truncate(n);
@@ -596,6 +598,9 @@ impl Link {
                     true
                 }
             });
+            for (nid, name) in gone {
+                net.forget_conn(conn, nid, &name);
+            }
         }
         if !out.is_empty() {
             self.pipe.push_to_client(out);

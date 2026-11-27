@@ -390,6 +390,12 @@ impl Connection {
                         self.send(&mc_net::packets_gen::KeepAlive { timeMillis: id });
                         answered = true;
                     }
+                    // VOICE: a frame of the TCP fallback goes to the voice engine as soon as it is decoded, not behind the queued packets and
+                    // chunks until the next tick (frames carry their own seq: the order against other packets does not matter)
+                    Parsed::Packet { raw, .. } if raw.id() == 248 => {
+                        let frame: mc_net::voice_packet::VoiceFrame = raw.parse();
+                        crate::voice::net::on_tcp_voice(frame.to_voice_payload());
+                    }
                     other => self.ready.push_back(other),
                 }
             }

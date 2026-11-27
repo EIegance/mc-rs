@@ -434,3 +434,34 @@ fn the_first_light_the_decoder_makes_is_the_one_the_main_thread_makes() {
         client_light::set_option_here(None);
     }
 }
+
+/// A voice frame of the TCP fallback reaches the voice engine in the frame's keep-alive pass, behind a backlog of chunk packets and before any tick.
+#[test]
+fn voice_frames_do_not_wait_behind_chunks_or_for_the_tick() {
+    use mc_net::voice_packet::VoiceFrame;
+    let src = source(true);
+    let (pipe, mut remote) = playing();
+    let cols: Vec<(i32, i32)> = (0..100).map(|i| COLS[i % 4]).collect();
+    let mut stream = Vec::new();
+    for _ in 0..6 {
+        stream.extend(wire(&bulk(&src, &cols)));
+    }
+    for seq in 0..3u32 {
+        let f = VoiceFrame { speaker: 7, seq, flags: 0, data: vec![1, 2, 3] };
+        stream.extend(wire(&f));
+    }
+    let _g = crate::voice::net::test_support::serial();
+    crate::voice::net::test_support::start_session();
+    pipe.feed_client(stream);
+    // (the decoder may be a thread: the frame loop asks every frame, the test asks until it answered)
+    for _ in 0..400 {
+        remote.conn.answer_keepalives();
+        if crate::voice::net::test_support::tcp_in_len() >= 3 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(crate::voice::net::test_support::tcp_in_len(), 3, "the frames are with the voice engine before the chunks are applied");
+    assert!(remote.queue.is_empty(), "nothing was queued for a tick");
+    crate::voice::net::reset();
+}

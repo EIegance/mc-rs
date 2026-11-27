@@ -339,6 +339,8 @@ pub struct Remote {
     pub window0: Vec<Option<ItemStack>>,
     /// The log of what happened (the scripted run prints it).
     pub log: Vec<String>,
+    /// How many notes each text prefix (up to the first ':') printed to stderr (only the first [`NOTE_STDERR_PER_PREFIX`] are).
+    note_counts: BTreeMap<String, u32>,
     pub packets_in: BTreeMap<u8, u32>,
     /// `ClientNetworkHandler.onlinePlayers`: the player list (packet 201), in the order the players came.
     pub online: Vec<OnlinePlayer>,
@@ -542,6 +544,7 @@ impl Remote {
             entities: Entities::new(),
             window0: vec![None; 45],
             log: Vec::new(),
+            note_counts: BTreeMap::new(),
             packets_in: BTreeMap::new(),
             online: Vec::new(),
             spectators: Vec::new(),
@@ -635,8 +638,7 @@ impl Remote {
     }
 
     fn note(&mut self, s: String) {
-        eprintln!("[net] {s}");
-        self.log.push(s);
+        push_note(&mut self.log, &mut self.note_counts, s);
     }
 
     /// Reads the packets of the login until the login packet is in (the game then makes the world and calls [`Remote::tick`]). `Err`: the
@@ -1712,11 +1714,7 @@ impl Remote {
                     ev.push(Event::Sleep { id: p.id, x: p.x, y: p.y, z: p.z });
                 }
             }
-            // VOICE: a frame of the TCP fallback (only a server that has our session sends it); handed to the voice engine
-            248 => {
-                let p: mc_net::voice_packet::VoiceFrame = raw.parse();
-                crate::voice::net::on_tcp_voice(p.to_voice_payload());
-            }
+            // (VOICE 248: the connection hands the frames of the TCP fallback to the voice engine as it decodes them, `Connection::absorb`)
             247 if self.proto2.is_some() => {
                 let p: mc_net::proto2::EffectV2 = raw.parse();
                 ev.push(Event::Aux { event: p.event, x: p.x, y: p.y, z: p.z, data: p.data, global: p.global });
@@ -1895,33 +1893,34 @@ impl Remote {
             250 => {
                 // handleCustomPayload: `MC|TrList` hands the trader screen its offers; `MC|Brand` is the server's name (not shown)
                 let p: mc_net::packets::CustomPayload = raw.parse();
-                if p.channel.to_string() == mc_net::skin_channel::CHANNEL {
+                let ch = p.channel.to_string();
+                if ch == mc_net::skin_channel::CHANNEL {
                     // a relayed skin (only sent to a client that registered the channel); anything malformed is dropped
                     match p.data.as_deref().map(mc_net::skin_channel::decode_relay) {
                         Some(Ok((name, rgba))) => ev.push(Event::Skin { name, rgba }),
                         other => self.note(format!("{}: refused {:?}", mc_net::skin_channel::CHANNEL, other.map(|r| r.err()))),
                     }
                 }
-                if p.channel.to_string() == mc_net::vehicle_channel::CHANNEL {
+                if ch == mc_net::vehicle_channel::CHANNEL {
                     // (`bp_boats`) the server refused a move of the boat this client drives and says where its boat is
                     if let Some(m) = p.data.as_deref().and_then(mc_net::vehicle_channel::decode) {
                         self.entities.vehicle_correction(&m);
                     }
                 }
-                if p.channel.to_string() == mc_net::ench_channel::CHANNEL {
+                if ch == mc_net::ench_channel::CHANNEL {
                     self.ench_message(p.data.as_deref(), ev);
                 }
-                if p.channel.to_string() == mc_net::sort_channel::CHANNEL {
+                if ch == mc_net::sort_channel::CHANNEL {
                     // (EXT-SORT-8: only a client that listed the channel is ever sent a byte of it; a message that does not decode is ignored)
                     match p.data.as_deref().map(mc_net::sort_channel::decode_to_client) {
                         Some(Ok(m)) if self.sort_listed => ev.push(Event::Sort(m)),
                         other => self.note(format!("{}: ignored {:?}", mc_net::sort_channel::CHANNEL, other)),
                     }
                 }
-                if p.channel.to_string() == mc_net::art_channel::CHANNEL {
+                if ch == mc_net::art_channel::CHANNEL {
                     self.art_message(p.data.as_deref());
                 }
-                if p.channel.to_string() == mc_net::vox_channel::CHANNEL {
+                if ch == mc_net::vox_channel::CHANNEL {
                     // (VOX: the Hello, the trader's Offers and Needs, the Ledger's VillageInfo; a payload that does not decode is ignored)
                     if let Some(d) = p.data.as_deref() {
                         crate::vox_ui::on_message(d);
@@ -1934,57 +1933,57 @@ impl Remote {
                         }
                     }
                 }
-                if p.channel.to_string() == mc_net::ext_channel::CHANNEL {
+                if ch == mc_net::ext_channel::CHANNEL {
                     self.ext_message(p.data.as_deref(), world);
                 }
-                if p.channel.to_string() == mc_net::proto2::CHANNEL {
+                if ch == mc_net::proto2::CHANNEL {
                     self.proto2_message(p.data.as_deref(), world);
                 }
-                if p.channel.to_string() == mc_net::ragdoll_channel::CHANNEL {
+                if ch == mc_net::ragdoll_channel::CHANNEL {
                     // (RAGDOLL V2) a body's pose or end; a payload that does not decode is ignored
                     if let Some(m) = p.data.as_deref().and_then(mc_net::ragdoll_channel::decode_down) {
                         ev.push(Event::Ragdoll(m));
                     }
                 }
-                if p.channel.to_string() == mc_net::day_channel::CHANNEL {
+                if ch == mc_net::day_channel::CHANNEL {
                     if let Some(played) = p.data.as_deref().and_then(mc_net::day_channel::decode) {
                         ev.push(Event::Played(played));
                     }
                 }
-                if p.channel.to_string() == mc_net::hook_channel::CHANNEL {
+                if ch == mc_net::hook_channel::CHANNEL {
                     self.hook_message(p.data.as_deref());
                 }
-                if p.channel.to_string() == mc_net::spec_channel::CHANNEL {
+                if ch == mc_net::spec_channel::CHANNEL {
                     // the spectators online (a message that does not decode is ignored)
                     if let Some(names) = p.data.as_deref().and_then(mc_net::spec_channel::decode) {
                         self.spectators = names;
                     }
                 }
-                if p.channel.to_string() == mc_net::dust_channel::CHANNEL {
+                if ch == mc_net::dust_channel::CHANNEL {
                     self.dust_message(p.data.as_deref(), world, ev);
                 }
-                if p.channel.to_string() == mc_net::hook_channel::BITE_CHANNEL {
+                if ch == mc_net::hook_channel::BITE_CHANNEL {
                     self.bite_message(p.data.as_deref());
                 }
-                if p.channel.to_string() == mc_net::biome_channel::CHANNEL {
+                if ch == mc_net::biome_channel::CHANNEL {
                     self.biomes_message(p.data.as_deref(), world, ev);
                 }
-                if p.channel.to_string() == mc_content::wire::CHANNEL {
+                if ch == mc_content::wire::CHANNEL {
                     self.content_message(p.data.as_deref());
                 }
-                if p.channel.to_string() == mc_net::far_ring::CHANNEL {
+                if ch == mc_net::far_ring::CHANNEL {
                     // which chunks are far (drawn-only): announced before their chunk packets, or demoted from the real view
                     if let Some(d) = p.data.as_deref() {
                         self.far.message(d);
                     }
                 }
-                if p.channel.to_string() == mc_net::gen_channel::CHANNEL {
+                if ch == mc_net::gen_channel::CHANNEL {
                     // the world's generator, in fragments (a payload that does not decode is ignored)
                     if let Some(whole) = p.data.as_deref().and_then(|d| self.gen_asm.push(d)) {
                         self.gen_inbox = Some(whole);
                     }
                 }
-                if p.channel.to_string() == mc_net::lod_channel::CHANNEL {
+                if ch == mc_net::lod_channel::CHANNEL {
                     // distant-terrain sections (LOD-SERVER-CACHE): kept for the LOD code, which runs on its own threads (a server that is not asked sends none)
                     if let Some(d) = p.data.as_deref() {
                         if self.lod_inbox.len() < 8192 {
@@ -1992,13 +1991,13 @@ impl Remote {
                         }
                     }
                 }
-                if p.channel.to_string() == mc_voice::control::CHANNEL {
+                if ch == mc_voice::control::CHANNEL {
                     // the server's voice Hello (a message that does not decode is ignored)
                     if let (Some(d), Some(ip)) = (p.data.as_deref(), self.conn.peer_ip()) {
                         crate::voice::net::on_control(d, ip);
                     }
                 }
-                if p.channel.to_string() == mc_net::prec_channel::CHANNEL {
+                if ch == mc_net::prec_channel::CHANNEL {
                     // the exact positions behind this tick's position packets (MOB-WALL-SNAP; a message that does not decode is ignored)
                     if let Some(es) = p.data.as_deref().and_then(mc_net::prec_channel::decode) {
                         self.entities.smooth = true;
@@ -2007,13 +2006,13 @@ impl Remote {
                         }
                     }
                 }
-                if p.channel.to_string() == mc_net::chunk_pace::CHANNEL {
+                if ch == mc_net::chunk_pace::CHANNEL {
                     // a batch marker (HZ-2): answered with the mesh backlog a tick later (`pace_answer`); anything else is ignored
                     if let Some(b) = p.data.as_deref().and_then(mc_net::chunk_pace::decode_batch) {
                         self.pace_pending = Some(b.seq);
                     }
                 }
-                if p.channel.to_string() == mc_net::suggest_channel::CHANNEL {
+                if ch == mc_net::suggest_channel::CHANNEL {
                     // the server's Hello (it has the channel) or an answer (a message that does not decode is ignored)
                     match p.data.as_deref().and_then(mc_net::suggest_channel::decode) {
                         Some(mc_net::suggest_channel::ToClient::Hello) => self.suggest_server = true,
@@ -2021,7 +2020,7 @@ impl Remote {
                         None => {}
                     }
                 }
-                if p.channel.to_string() == "MC|TrList" {
+                if ch == "MC|TrList" {
                     let data = p.data.unwrap_or_default();
                     match parse_offers(&mut mc_net::In::new(&data)) {
                         Ok((window, offers)) => ev.push(Event::Trades { window, offers }),
@@ -2314,6 +2313,27 @@ mod client_particle_tests;
 #[cfg(test)]
 mod predict_tests;
 
+/// The log keeps at most this many notes; past it the oldest half is dropped (a buggy or newer server must not grow it for hours).
+const NOTE_LOG_MAX: usize = 4096;
+/// Notes of one prefix that reach stderr.
+const NOTE_STDERR_PER_PREFIX: u32 = 64;
+
+/// One note: to stderr for the first [`NOTE_STDERR_PER_PREFIX`] of its prefix, and into the capped log.
+fn push_note(log: &mut Vec<String>, counts: &mut BTreeMap<String, u32>, s: String) {
+    let prefix = s.split(':').next().unwrap_or("");
+    // (more than 1024 distinct prefixes share one counter: the map stays small whatever the server sends)
+    let key = if counts.contains_key(prefix) || counts.len() < 1024 { prefix } else { "" };
+    let n = counts.entry(key.to_string()).or_insert(0);
+    if *n < NOTE_STDERR_PER_PREFIX {
+        eprintln!("[net] {s}");
+    }
+    *n = n.saturating_add(1);
+    if log.len() >= NOTE_LOG_MAX {
+        log.drain(..NOTE_LOG_MAX / 2);
+    }
+    log.push(s);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2327,6 +2347,17 @@ mod tests {
     mod join_reset_tests;
     mod live_apply_tests;
     mod proto2_tests;
+
+    #[test]
+    fn the_note_log_is_capped_and_keeps_the_newest() {
+        let (mut log, mut counts) = (Vec::new(), BTreeMap::new());
+        for i in 0..10_000 {
+            push_note(&mut log, &mut counts, format!("MCRS|Skin: bad {i}"));
+        }
+        assert!(log.len() <= 4096);
+        assert_eq!(log.last().unwrap(), "MCRS|Skin: bad 9999");
+        assert_eq!(counts["MCRS|Skin"], 10_000);
+    }
 
     /// Packet 54 of a note block: the action for the game, and the note's particle for an instrument other than the harp - not for the harp
     /// (the game's own handler of the action makes that one) and not for another block.

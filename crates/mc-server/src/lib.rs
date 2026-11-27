@@ -692,7 +692,7 @@ pub struct Net {
     pub ragdoll_mob_odds: u32,
     /// The ragdolls by network id (players and mob corpses), and each player's `MCRS|Ragdoll` messages in the current second.
     pub(crate) ragdolls: std::collections::BTreeMap<i32, ragdoll::Ragdoll>,
-    pub(crate) ragdoll_rate: std::collections::HashMap<i32, (i32, u8)>,
+    pub(crate) ragdoll_rate: std::collections::HashMap<i32, (i32, u8, bool)>,
     /// `server-hardening` (extension, default on in the servers, off in the core): the limits of `hardening.rs` on what one client can ask of the server in
     /// a packet: a move that is too far, a far block use that would load chunks, a book of too many pages. Off is vanilla 1.6.4.
     pub hardening: bool,
@@ -1820,6 +1820,26 @@ impl Net {
                 let delay = arrived.saturating_duration_since(at).as_millis() as i32;
                 sp.ping = (sp.ping * 3 + delay) / 4;
             }
+        }
+    }
+
+    /// The connection `conn` is closed: its departed player is dropped for good, with its per-player records ([`Net::forget_conn`]).
+    pub(crate) fn drop_departed(&mut self, conn: u32) {
+        let gone: Vec<(i32, String)> = self.departed.iter().filter(|p| p.conn == conn).map(|p| (p.network_id, p.name.clone())).collect();
+        self.departed.retain(|p| p.conn != conn);
+        for (nid, name) in gone {
+            self.forget_conn(conn, nid, &name);
+        }
+    }
+
+    /// The player of connection `conn` (network id `nid`, name `name`) is finally dropped from `departed`: its per-player records go too
+    /// (the entity ids its respawns replaced, the ragdoll rate entry, and the achievement record when the player directory holds it;
+    /// without a directory the memory is the record, so it stays).
+    pub(crate) fn forget_conn(&mut self, conn: u32, nid: i32, name: &str) {
+        self.former_eids.retain(|_, c| *c != conn);
+        self.ragdoll_rate.remove(&nid);
+        if self.player_dir.is_some() {
+            self.achievement_records.remove(name);
         }
     }
 
