@@ -422,11 +422,10 @@ impl Mixer {
 
     fn enqueue(&self, v: Incoming) {
         let mut q = self.incoming.lock().unwrap_or_else(|e| e.into_inner());
-        if let Incoming::Sfx(voice) = &v {
-            self.queued_sfx.fetch_add(1, Ordering::Release);
-            if voice.priority {
-                self.queued_prio.fetch_add(1, Ordering::Release);
-            }
+        let Incoming::Sfx(voice) = &v;
+        self.queued_sfx.fetch_add(1, Ordering::Release);
+        if voice.priority {
+            self.queued_prio.fetch_add(1, Ordering::Release);
         }
         q.push(v);
         self.queued.store(q.len(), Ordering::Release);
@@ -470,6 +469,7 @@ impl Mixer {
         }
     }
 
+    #[cfg(test)]
     fn add(&self, kind: Kind, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) {
         self.add_sfx(kind, data, pitch, gain, spatial, false);
     }
