@@ -255,7 +255,7 @@ pub trait FileOps: Send + Sync {
 }
 
 fn sort_entries(v: &mut [Entry]) {
-    v.sort_by(|a, b| (a.kind != Kind::Dir, a.name.to_lowercase()).cmp(&(b.kind != Kind::Dir, b.name.to_lowercase())));
+    v.sort_by_key(|e| (e.kind != Kind::Dir, e.name.to_lowercase()));
 }
 
 fn hex(b: &[u8]) -> String {
