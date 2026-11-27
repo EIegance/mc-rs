@@ -155,8 +155,25 @@ fn split(root: &Dir, rel: &RelPath) -> Result<(Dir, String), SupErr> {
     Ok((parent, name))
 }
 
-fn exists(dir: &Dir, path: &str) -> bool {
-    dir.symlink_metadata(path).is_ok()
+/// Whether something (a file, a folder, a link itself) is at `path`; a path that cannot be resolved inside the root is the error, not "no".
+fn exists(dir: &Dir, path: &str) -> Result<bool, SupErr> {
+    match dir.symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(io_err(e)),
+    }
+}
+
+/// The names in a folder (not UTF-8 names left out); the first read error is the error (a failing iterator must not be spun on).
+fn entry_names(dir: &Dir) -> Result<Vec<String>, SupErr> {
+    let mut v = Vec::new();
+    for e in dir.entries().map_err(io_err)? {
+        let e = e.map_err(io_err)?;
+        if let Ok(n) = e.file_name().into_string() {
+            v.push(n);
+        }
+    }
+    Ok(v)
 }
 
 /// A guard for one of the (at most [`MAX_TRANSFERS`]) data transfers of a paired PC.
@@ -255,7 +272,7 @@ fn list(ctx: &Ctx, req: &Request) -> Result<Value, SupErr> {
     let dir = if rel.is_root() { root.dir.try_clone() } else { root.dir.open_dir(rel.as_str()) }.map_err(io_err)?;
     let mut entries: Vec<(bool, String, Value)> = Vec::new();
     for e in dir.entries().map_err(io_err)? {
-        let Ok(e) = e else { continue };
+        let e = e.map_err(io_err)?;
         let Ok(name) = e.file_name().into_string() else { continue };
         if name.ends_with(PART) {
             continue;
@@ -566,10 +583,10 @@ fn rename(ctx: &Ctx, req: &Request) -> Result<Value, SupErr> {
     let root = open_root(ctx, &req.args)?;
     let from = node_arg(&req.args, "from")?;
     let to = node_arg(&req.args, "to")?;
-    if !exists(&root.dir, from.as_str()) {
+    if !exists(&root.dir, from.as_str())? {
         return Err(SupErr::new("not_found", "the source does not exist"));
     }
-    if exists(&root.dir, to.as_str()) {
+    if exists(&root.dir, to.as_str())? {
         return Err(SupErr::new("exists", "the target exists already"));
     }
     if to.as_str().starts_with(&format!("{}/", from.as_str())) {
@@ -616,14 +633,10 @@ fn measure(dir: &Dir, name: &str, depth: usize) -> (u64, u64) {
     let (mut items, mut bytes) = (1, 0);
     if depth < 64 {
         if let Ok(sub) = dir.open_dir(name) {
-            if let Ok(rd) = sub.entries() {
-                for e in rd.flatten() {
-                    if let Ok(n) = e.file_name().into_string() {
-                        let (i, b) = measure(&sub, &n, depth + 1);
-                        items += i;
-                        bytes += b;
-                    }
-                }
+            for n in entry_names(&sub).unwrap_or_default() {
+                let (i, b) = measure(&sub, &n, depth + 1);
+                items += i;
+                bytes += b;
             }
         }
     }
@@ -648,9 +661,7 @@ fn copy_node(src: &Dir, from: &str, dst: &Dir, to: &str, prog: &mut Progress, de
         }
         dst.create_dir(to).map_err(io_err)?;
         let (sub_src, sub_dst) = (src.open_dir(from).map_err(io_err)?, dst.open_dir(to).map_err(io_err)?);
-        for e in sub_src.entries().map_err(io_err)? {
-            let e = e.map_err(io_err)?;
-            let Ok(n) = e.file_name().into_string() else { continue };
+        for n in entry_names(&sub_src)? {
             copy_node(&sub_src, &n, &sub_dst, &n, prog, depth + 1)?;
         }
         return Ok(());
@@ -673,10 +684,10 @@ fn copy(ctx: &Ctx, req: &Request) -> Result<Value, SupErr> {
     let root = open_root(ctx, &req.args)?;
     let from = node_arg(&req.args, "from")?;
     let to = node_arg(&req.args, "to")?;
-    if !exists(&root.dir, from.as_str()) {
+    if !exists(&root.dir, from.as_str())? {
         return Err(SupErr::new("not_found", "the source does not exist"));
     }
-    if exists(&root.dir, to.as_str()) {
+    if exists(&root.dir, to.as_str())? {
         return Err(SupErr::new("exists", "the target exists already"));
     }
     if from == to || to.as_str().starts_with(&format!("{}/", from.as_str())) {
@@ -703,7 +714,7 @@ fn delete_node(dir: &Dir, name: &str, prog: &mut Progress, depth: usize) -> Resu
             return Err(SupErr::new("bad_path", "the folder is nested too deep"));
         }
         let sub = dir.open_dir(name).map_err(io_err)?;
-        let names: Vec<String> = sub.entries().map_err(io_err)?.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
+        let names = entry_names(&sub)?;
         for n in names {
             delete_node(&sub, &n, prog, depth + 1)?;
         }
@@ -730,7 +741,7 @@ fn delete(ctx: &Ctx, req: &Request) -> Result<Value, SupErr> {
             return Err(SupErr::new("bad_path", "the root itself cannot be deleted"));
         }
         let (parent, name) = split(&root.dir, &rel)?;
-        if !exists(&parent, &name) {
+        if !exists(&parent, &name)? {
             return Err(SupErr::new("not_found", format!("'{s}' does not exist")));
         }
         targets.push((parent, name));
@@ -799,7 +810,8 @@ fn zip_node(z: &mut ZipOut, dir: &Dir, name: &str, entry: &str, count: &mut u64,
             *count += 1;
         }
         let sub = dir.open_dir(name).map_err(io_err)?;
-        let mut names: Vec<String> = sub.entries().map_err(io_err)?.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| !n.ends_with(PART)).collect();
+        let mut names = entry_names(&sub)?;
+        names.retain(|n| !n.ends_with(PART));
         names.sort();
         for n in names {
             let e = if entry.is_empty() { n.clone() } else { format!("{entry}/{n}") };
@@ -850,7 +862,7 @@ fn zip_impl(ctx: &Ctx, req: &Request) -> Result<(), SupErr> {
             continue;
         }
         let (parent, name) = split(&root.dir, &rel)?;
-        if !exists(&parent, &name) {
+        if !exists(&parent, &name)? {
             return Err(SupErr::new("not_found", format!("'{s}' does not exist")));
         }
         targets.push((parent, name.clone(), name));

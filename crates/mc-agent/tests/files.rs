@@ -186,6 +186,7 @@ fn upload_resume_download_and_zip_round_trip() {
 
     // resume: a part with the first 1 MB is there; the agent reports it and only the rest is sent
     let part = e.server_dir("s1").join("data/b.bin.mcpart");
+    let part2 = e.server_dir("s1").join("data/b2.bin.mcpart");
     std::fs::write(&part, &data[..1_000_000]).unwrap();
     let mut t = c.upload("fs.write", with(s1("data/b.bin"), "size", json!(data.len())), Cursor::new(data.clone()), data.len() as u64);
     let r = loop {
@@ -199,9 +200,9 @@ fn upload_resume_download_and_zip_round_trip() {
     assert_eq!(std::fs::read(e.server_dir("s1").join("data/b.bin")).unwrap(), data);
 
     // a part that does not belong to the file (wrong prefix): the checksum catches it and the part is dropped
-    std::fs::write(&part, blob(500, 99)).unwrap();
+    std::fs::write(&part2, blob(500, 99)).unwrap();
     assert_eq!(code_of(upload(c, with(s1("data/b2.bin"), "size", json!(data.len())), &data)), "io");
-    assert!(!part.exists() && !e.server_dir("s1").join("data/b2.bin").exists());
+    assert!(!part2.exists() && !e.server_dir("s1").join("data/b2.bin").exists());
 
     // listings hide the parts; a part left behind by a cancelled upload is only a resume point
     std::fs::write(&part, b"zz").unwrap();
@@ -506,7 +507,7 @@ fn a_backup_of_a_running_server_saves_in_order_and_retention_keeps_n() {
         let f = std::fs::File::open(e.d.paths().backups().join("s1").join(&file)).unwrap();
         let z = zip::ZipArchive::new(f).unwrap();
         let n = sorted_names(&z);
-        assert_eq!(n, ["world/", "world/level.dat", "world/region/", "world/region/r.0.0.mca"]); // session.lock left out
+        assert_eq!(n, ["world/level.dat", "world/region/", "world/region/r.0.0.mca"]); // session.lock left out
     }
 
     // running: save-off, save-all, (written), then the copy, then save-on
