@@ -367,3 +367,46 @@ fn an_invalid_item_does_not_empty_the_draft() {
     draft::write(&dir, &a.draft_snapshot()).unwrap();
     assert!(draft::read(&dir).unwrap().snapshot.pages.is_none());
 }
+
+/// M4: a draft whose config does not read still restores its pages, is moved to `failed-*/` (both files), and the next tick removes nothing.
+#[test]
+fn a_draft_that_fails_to_restore_is_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().to_path_buf();
+    let mut a = bare_app();
+    a.loot.copy_vanilla(0).unwrap();
+    let mut snap = a.draft_snapshot();
+    assert!(snap.pages.is_some());
+    snap.cfg_json = "{bad".into();
+    draft::write(&base.join("1-2-3"), &snap).unwrap();
+    let mut b = bare_app();
+    b.draft = draft::DraftState::from_dir(Some(base.clone()));
+    let found = b.draft.offer.take().expect("the draft of a window that is gone is offered");
+    b.draft_restore(&found);
+    assert_eq!(b.loot.items.len(), 1, "the pages come back although the config does not read");
+    b.draft.written = true;
+    b.draft_tick(100.0, false);
+    let failed: Vec<_> = std::fs::read_dir(&base).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("failed-")).collect();
+    assert_eq!(failed.len(), 1);
+    assert!(failed[0].path().join("draft.json").is_file() && failed[0].path().join("pages.mcsp").is_file(), "the tick removed nothing");
+    assert!(b.message.as_ref().is_some_and(|(ok, t)| !ok && t.contains("failed-")), "the message names the folder: {:?}", b.message);
+    // a good draft restores, and its folder goes once this window has written its own
+    draft::write(&base.join("4-5-6"), &a.draft_snapshot()).unwrap();
+    let mut c = bare_app();
+    c.draft = draft::DraftState::from_dir(Some(base.clone()));
+    let found = c.draft.offer.take().unwrap();
+    c.draft_restore(&found);
+    assert!(base.join("4-5-6").join("draft.json").is_file(), "the old draft stays until the new one is written");
+    let snap = c.draft_snapshot();
+    c.draft.write(&snap).unwrap();
+    assert!(!base.join("4-5-6").exists());
+}
+
+/// S5: a worker that ended without an answer is an error, not a window that waits for ever.
+#[test]
+fn a_dead_upgrade_worker_is_an_error() {
+    let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
+    assert!(upgrade_poll(&rx).is_none());
+    drop(tx);
+    assert!(upgrade_poll(&rx).is_some_and(|r| r.is_err()));
+}
