@@ -896,7 +896,7 @@ mod tests {
         // exactly at 90 %: allowed; one byte over: refused
         assert!(lod_may_grow(0, 100, 90));
         assert!(!lod_may_grow(0, 100, 91));
-        assert!(!lod_may_grow(3 * GIB, 4 * GIB, 1 * GIB));
+        assert!(!lod_may_grow(3 * GIB, 4 * GIB, GIB));
         assert!(!lod_may_grow(u64::MAX, 4 * GIB, 1));
         // unknown budget never refuses
         assert!(lod_may_grow(u64::MAX, 0, u64::MAX));
