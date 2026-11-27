@@ -274,3 +274,79 @@ fn an_empty_server_pauses_answers_the_list_resumes_on_login_pauses_again_and_sto
     assert!(end - at_second_pause <= 3, "the pause did not tick on: {at_second_pause} -> {end}");
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// (utime + stime in clock ticks, voluntary + involuntary context switches of every thread) of a Linux process.
+#[cfg(target_os = "linux")]
+fn proc_cost(pid: u32) -> (u64, u64) {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    // (the fields after the command's closing parenthesis: state is field 3, utime 14, stime 15)
+    let rest: Vec<&str> = stat.rsplit_once(')').unwrap().1.split_whitespace().collect();
+    let cpu = rest[11].parse::<u64>().unwrap() + rest[12].parse::<u64>().unwrap();
+    let mut switches = 0;
+    for t in std::fs::read_dir(format!("/proc/{pid}/task")).unwrap().flatten() {
+        let status = std::fs::read_to_string(t.path().join("status")).unwrap_or_default();
+        for l in status.lines() {
+            if l.starts_with("voluntary_ctxt_switches") || l.starts_with("nonvoluntary_ctxt_switches") {
+                switches += l.split_whitespace().nth(1).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+            }
+        }
+    }
+    (cpu, switches)
+}
+
+/// A measurement, not a check (it returns at once unless `MC_IDLE_MEASURE=SECONDS` is set, on Linux): the CPU time and the thread wakeups of an empty
+/// `mc_serve` over SECONDS, with the pause off (the old loop: 20 ticks a second) and on. The numbers are in the failure message of the test.
+#[cfg(target_os = "linux")]
+#[test]
+fn measure_the_idle_cost_of_an_empty_server_paused_and_not() {
+    let Some(window) = std::env::var("MC_IDLE_MEASURE").ok().and_then(|v| v.parse::<u64>().ok()) else { return };
+    let mut report = String::new();
+    for (label, seconds) in [("before: pause off (0)", 0), ("after: paused (2 s)", 2)] {
+        let tmp = std::env::temp_dir().join(format!("mc_pause_measure_{}_{seconds}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("server.properties"), format!("pause-when-empty-seconds={seconds}\n")).unwrap();
+        let port = free_port();
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_mc_serve"))
+            .args(["--world", tmp.join("world").to_str().unwrap(), "--files", tmp.to_str().unwrap(), "--port", &port.to_string(), "--seed", "3", "--view", "3"])
+            .current_dir(&tmp)
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("mc_serve starts");
+        let stderr = child.stderr.take().unwrap();
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = lines.clone();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for l in std::io::BufReader::new(stderr).lines().map_while(Result::ok) {
+                sink.lock().unwrap().push(l);
+            }
+        });
+        let log = Log { lines };
+        assert!(log.wait_for("Listening on", 300), "the server did not start:\n{}", log.text());
+        if seconds > 0 {
+            assert!(log.wait_for("[pause] paused", 120), "it did not pause:\n{}", log.text());
+        }
+        // (the startup work settles first)
+        std::thread::sleep(Duration::from_secs(10));
+        let before = proc_cost(child.id());
+        let t = Instant::now();
+        std::thread::sleep(Duration::from_secs(window));
+        let after = proc_cost(child.id());
+        let wall = t.elapsed().as_secs_f64();
+        let hz = 100.0;
+        report += &format!(
+            "\nMEASURE {label}: {wall:.0} s window, cpu {:.2} s ({:.3} %), {} context switches = {:.1} wakeups/s",
+            (after.0 - before.0) as f64 / hz,
+            (after.0 - before.0) as f64 / hz / wall * 100.0,
+            after.1 - before.1,
+            (after.1 - before.1) as f64 / wall
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    panic!("{report}");
+}
