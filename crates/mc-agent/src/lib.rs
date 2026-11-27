@@ -8,8 +8,11 @@
 //!
 //! Builds for `x86_64-unknown-linux-musl`; the unix-only parts (user lookup, signals) are behind `cfg(unix)`.
 
+pub mod backup;
 pub mod cli;
 pub mod daemon;
+pub mod fs_api;
 pub mod ops;
 pub mod state;
 pub mod supervisor;
+pub mod worlds_api;

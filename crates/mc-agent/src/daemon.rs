@@ -25,11 +25,13 @@ pub struct DaemonOptions {
     pub serve_override: Option<PathBuf>,
     /// Start the servers of `start_at_boot && desired_running`.
     pub boot: bool,
+    /// Run the backup schedule (RM-3); tests turn it off and call `backup::tick` with a time of their own.
+    pub schedule: bool,
 }
 
 impl DaemonOptions {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        DaemonOptions { root: root.into(), port: None, bind: None, timing: Timing::default(), remote: Options::default(), policy_poll: Duration::from_secs(2), serve_override: None, boot: true }
+        DaemonOptions { root: root.into(), port: None, bind: None, timing: Timing::default(), remote: Options::default(), policy_poll: Duration::from_secs(2), serve_override: None, boot: true, schedule: true }
     }
 }
 
@@ -99,6 +101,20 @@ impl Daemon {
                 }
             }
         }).map_err(|e| e.to_string())?);
+
+        if opts.schedule {
+            let (c2, s2) = (ctx.clone(), stop.clone());
+            threads.push(std::thread::Builder::new().name("mc-agent-backups".into()).spawn(move || {
+                while !s2.load(Ordering::Relaxed) {
+                    let now = state::now_unix();
+                    crate::backup::tick(&c2, now, crate::backup::local_offset(now));
+                    let end = std::time::Instant::now() + crate::backup::TICK;
+                    while std::time::Instant::now() < end && !s2.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            }).map_err(|e| e.to_string())?);
+        }
 
         if opts.boot {
             sup.boot();
