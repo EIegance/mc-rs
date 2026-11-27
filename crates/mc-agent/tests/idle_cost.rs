@@ -24,6 +24,25 @@ fn proc_cost() -> (u64, u64) {
     (cpu, switches)
 }
 
+/// The context switches of every thread of `/proc/<dir>` as (thread id, name, switches).
+fn thread_switches(dir: &str) -> Vec<(String, String, u64)> {
+    let mut v = Vec::new();
+    for t in std::fs::read_dir(format!("{dir}/task")).unwrap().flatten() {
+        let status = std::fs::read_to_string(t.path().join("status")).unwrap_or_default();
+        let n: u64 = status.lines().filter(|l| l.starts_with("voluntary_ctxt_switches") || l.starts_with("nonvoluntary_ctxt_switches")).filter_map(|l| l.split_whitespace().nth(1).and_then(|x| x.parse::<u64>().ok())).sum();
+        let name = std::fs::read_to_string(t.path().join("comm")).unwrap_or_default().trim().to_string();
+        v.push((t.file_name().to_string_lossy().to_string(), name, n));
+    }
+    v
+}
+
+/// The threads that woke most between two [`thread_switches`] samples, as "name x switches" for the report.
+fn busiest(before: &[(String, String, u64)], after: &[(String, String, u64)]) -> String {
+    let mut d: Vec<(u64, String)> = after.iter().map(|(id, name, n)| (n.saturating_sub(before.iter().find(|b| &b.0 == id).map_or(0, |b| b.2)), name.clone())).collect();
+    d.sort_by(|a, b| b.0.cmp(&a.0));
+    d.iter().take(6).map(|(n, name)| format!("{name} x{n}")).collect::<Vec<_>>().join(", ")
+}
+
 #[test]
 fn measure_the_idle_cost_of_the_agent_with_a_running_server() {
     let Some(window) = std::env::var("MC_IDLE_MEASURE").ok().and_then(|v| v.parse::<u64>().ok()) else { return };
@@ -43,14 +62,17 @@ fn measure_the_idle_cost_of_the_agent_with_a_running_server() {
     }
     std::thread::sleep(Duration::from_secs(5));
     let before = proc_cost();
+    let threads_before = thread_switches("/proc/self");
     let t0 = Instant::now();
     std::thread::sleep(Duration::from_secs(window));
     let after = proc_cost();
+    let threads_after = thread_switches("/proc/self");
     let wall = t0.elapsed().as_secs_f64();
     panic!(
-        "\nMEASURE agent with one running idle server: {wall:.0} s window, cpu {:.2} s, {} context switches = {:.1} wakeups/s (the test process's own threads are idle)",
+        "\nMEASURE agent with one running idle server: {wall:.0} s window, cpu {:.2} s, {} context switches = {:.1} wakeups/s (the test process's own threads are idle); busiest threads: {}",
         (after.0 - before.0) as f64 / 100.0,
         after.1 - before.1,
-        (after.1 - before.1) as f64 / wall
+        (after.1 - before.1) as f64 / wall,
+        busiest(&threads_before, &threads_after)
     );
 }

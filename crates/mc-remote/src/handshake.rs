@@ -383,10 +383,18 @@ impl Acceptor {
     /// Accept loop until `stop` is set (polls a non-blocking listener).
     pub fn serve(self: &Arc<Self>, listener: &TcpListener, handler: Arc<dyn Handler>, stop: &AtomicBool) -> io::Result<()> {
         listener.set_nonblocking(true)?;
+        // (the wait grows while nobody connects, 20 ms to 200 ms: a socket polled at 50 Hz all day keeps an idle machine's CPU awake)
+        let mut idle = 0u32;
         while !stop.load(Ordering::Relaxed) {
             match listener.accept() {
-                Ok((s, _)) => self.handle(s, handler.clone()),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(20)),
+                Ok((s, _)) => {
+                    idle = 0;
+                    self.handle(s, handler.clone());
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    idle = (idle + 1).min(10);
+                    std::thread::sleep(Duration::from_millis(20 * u64::from(idle)));
+                }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(e),
             }

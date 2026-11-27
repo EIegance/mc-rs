@@ -294,6 +294,25 @@ fn proc_cost(pid: u32) -> (u64, u64) {
     (cpu, switches)
 }
 
+/// The context switches of every thread of `/proc/<dir>` as (thread id, name, switches).
+fn thread_switches(dir: &str) -> Vec<(String, String, u64)> {
+    let mut v = Vec::new();
+    for t in std::fs::read_dir(format!("{dir}/task")).unwrap().flatten() {
+        let status = std::fs::read_to_string(t.path().join("status")).unwrap_or_default();
+        let n: u64 = status.lines().filter(|l| l.starts_with("voluntary_ctxt_switches") || l.starts_with("nonvoluntary_ctxt_switches")).filter_map(|l| l.split_whitespace().nth(1).and_then(|x| x.parse::<u64>().ok())).sum();
+        let name = std::fs::read_to_string(t.path().join("comm")).unwrap_or_default().trim().to_string();
+        v.push((t.file_name().to_string_lossy().to_string(), name, n));
+    }
+    v
+}
+
+/// The threads that woke most between two [`thread_switches`] samples, as "name x switches" for the report.
+fn busiest(before: &[(String, String, u64)], after: &[(String, String, u64)]) -> String {
+    let mut d: Vec<(u64, String)> = after.iter().map(|(id, name, n)| (n.saturating_sub(before.iter().find(|b| &b.0 == id).map_or(0, |b| b.2)), name.clone())).collect();
+    d.sort_by(|a, b| b.0.cmp(&a.0));
+    d.iter().take(6).map(|(n, name)| format!("{name} x{n}")).collect::<Vec<_>>().join(", ")
+}
+
 /// A measurement, not a check (it returns at once unless `MC_IDLE_MEASURE=SECONDS` is set, on Linux): the CPU time and the thread wakeups of an empty
 /// `mc_serve` over SECONDS, with the pause off (the old loop: 20 ticks a second) and on. The numbers are in the failure message of the test.
 #[cfg(target_os = "linux")]
@@ -306,7 +325,8 @@ fn measure_the_idle_cost_of_an_empty_server_paused_and_not() {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
         std::fs::write(tmp.join("server.properties"), format!("pause-when-empty-seconds={seconds}\n")).unwrap();
-        let port = free_port();
+        // (a port below the ephemeral range: a busy machine's other processes cannot take it between the pick and the bind)
+        let port = 21000 + (std::process::id() % 9000) as u16 + seconds as u16;
         let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_mc_serve"))
             .args(["--world", tmp.join("world").to_str().unwrap(), "--files", tmp.to_str().unwrap(), "--port", &port.to_string(), "--seed", "3", "--view", "3"])
             .current_dir(&tmp)
@@ -332,17 +352,20 @@ fn measure_the_idle_cost_of_an_empty_server_paused_and_not() {
         // (the startup work settles first)
         std::thread::sleep(Duration::from_secs(10));
         let before = proc_cost(child.id());
+        let threads_before = thread_switches(&format!("/proc/{}", child.id()));
         let t = Instant::now();
         std::thread::sleep(Duration::from_secs(window));
         let after = proc_cost(child.id());
+        let threads_after = thread_switches(&format!("/proc/{}", child.id()));
         let wall = t.elapsed().as_secs_f64();
         let hz = 100.0;
         report += &format!(
-            "\nMEASURE {label}: {wall:.0} s window, cpu {:.2} s ({:.3} %), {} context switches = {:.1} wakeups/s",
+            "\nMEASURE {label}: {wall:.0} s window, cpu {:.2} s ({:.3} %), {} context switches = {:.1} wakeups/s; busiest threads: {}",
             (after.0 - before.0) as f64 / hz,
             (after.0 - before.0) as f64 / hz / wall * 100.0,
             after.1 - before.1,
-            (after.1 - before.1) as f64 / wall
+            (after.1 - before.1) as f64 / wall,
+            busiest(&threads_before, &threads_after)
         );
         let _ = child.kill();
         let _ = child.wait();
