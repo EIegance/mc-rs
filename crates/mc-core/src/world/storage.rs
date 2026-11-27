@@ -207,7 +207,6 @@ impl Core {
     /// `RegionIo.getRegionFile`: with 256 files open, they are all closed (here: written when changed, then dropped).
     fn region(&mut self, cx: i32, cz: i32) -> Option<&mut RegionFile<MemFile>> {
         let key = (cx >> 5, cz >> 5);
-        self.last_used.insert(key, std::time::Instant::now());
         if !self.regions.contains_key(&key) {
             self.evict_idle();
             if self.regions.len() >= MAX_OPEN_REGIONS {
@@ -258,6 +257,8 @@ impl Core {
             }
             self.evict_over_budget(key);
         }
+        // (after the open: the eviction above prunes the clock of regions that are not held)
+        self.last_used.insert(key, std::time::Instant::now());
         self.regions.get_mut(&key)
     }
 
