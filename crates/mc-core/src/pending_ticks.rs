@@ -590,7 +590,7 @@ mod tests {
         for seed in 1..=8u64 {
             let mut rng = Rng(seed.wrapping_mul(31337) | 1);
             let (mut new, mut old) = (PendingTicks::default(), Reference::default());
-            let mut tick = |rng: &mut Rng, id: u64| TickEntry {
+            let tick = |rng: &mut Rng, id: u64| TickEntry {
                 block: BLOCKS[rng.below(BLOCKS.len() as u64) as usize],
                 x: rng.below(112) as i32 - 56,
                 y: 60 + rng.below(4) as i32,
