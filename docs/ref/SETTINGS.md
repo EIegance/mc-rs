@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry: 347 rows on 9 pages, in registry order, one table per page with its category rows.
+Every key of the settings registry that a screen shows: 356 rows on 9 pages, in registry order, one table per page with its category rows. 9 hidden rows (`FileOnly`: the file still reads them, no screen lists them) are left out.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -38,7 +38,6 @@ Every key of the settings registry: 347 rows on 9 pages, in registry order, one 
 | `sky` | Sky | `on` | on / off | `MC_GFX_SKY` | Live | No cost | Off draws no sky planes, no dark disc at the horizon and no sunrise glow. |
 | `stars` | Stars | `on` | on / off | `MC_GFX_STARS` | Live | No cost | Off leaves the stars out. |
 | `sun_moon` | Sun and Moon | `on` | on / off | `MC_GFX_SUN_MOON` | Live | No cost | Off leaves the sun and the moon out. |
-| `clouds` | Clouds | `on` | on / off | `MC_GFX_CLOUDS` | Live | Low cost | Off leaves the clouds out, whatever Video Settings says. |
 | `clouds_far` | Far Clouds | `off` | on / off | `MC_GFX_CLOUDS_FAR` | Live | Low cost | The clouds reach past the render distance and fade out towards their end instead of stopping in the fog; off is vanilla's. |
 | `clouds_far_distance` | Far Cloud Dist. | `32` | 8..64 step 1 | `MC_GFX_CLOUDS_FAR_DISTANCE` | Live | Low cost | How many chunks away the far clouds end. |
 | `clouds_far_fade` | Far Cloud Fade | `70` | 0..100% step 5 | `MC_GFX_CLOUDS_FAR_FADE` | Live | No cost | Where the far clouds begin to fade, as a share of their distance; 100% is a hard edge. |
@@ -52,17 +51,23 @@ Every key of the settings registry: 347 rows on 9 pages, in registry order, one 
 | `lod` | Distant Terrain | `off` | on / off | - | Live | Medium cost | Draws simplified terrain past the render distance, up to Terrain Distance and the server's limit; off changes nothing. |
 | `lod_distance` | Terrain Distance | `80` | 16..256 step 8 | - | Live | Medium cost | How many chunks away the distant terrain reaches; a server may allow less. |
 | `lod_quality` | Detail | `balanced` | `fast` / `balanced` / `fine` | - | Live | Medium cost | How small a block may get on screen before a finer level of detail is used; Fine looks best and draws most. |
-| `lod_fade` | Terrain Fade-In | `on` | on / off | - | Live | Low cost | Distant terrain that appears or gets finer fades in instead of popping. |
-| `lod_fog` | Distant Fog | `far` | `far` / `scaled` / `off` | - | Live | No cost | Where the fog starts when distant terrain is drawn; Far keeps the nearby land clear and fogs the last quarter. |
+| `lod_fog` | Distant Fog | `far` | `far` / `scaled` / `off` | - | Live | No cost | Far fogs the last quarter of the distant terrain, Scaled starts the fog as near as usual, Off draws none. |
+| `lod_haze` | Distance Haze | `off` | on / off | - | Live | No cost | A soft haze toward the sky colour grows from the nearby chunks outward, so far land and sea blend into the horizon. |
 | `lod_ring` | Full Detail Ring | `off` | on / off | - | Live | No cost | Draws full chunks only near you and the distant terrain's finest level beyond, which is lighter on weak cards. |
 | `lod_ring_chunks` | Full Detail Distance | `8` | 2..32 step 1 | - | Live | No cost | How many chunks around you are drawn as full chunks; the distant terrain starts there. |
+| `lod_plants` | Distant Plants | `on` | on / off | - | Live | Low cost | Draws grass and flowers as real plants just past the full chunks; further out the ground takes their colour. |
+| `lod_fade_band` | Level Blend | `10` | 0..30% step 5 | - | Live | Low cost | How much distant detail levels blend where they meet (more costs GPU time); 0% switches them at once. |
 | `lod_seed` | Terrain From Seed | `on` | on / off | - | Live | Medium cost | Makes distant unvisited terrain from the world's seed on spare processor threads; off shows only land you have seen. |
 | `lod_seed_threads` | Seed Terrain Threads | `0` | 1..16 step 1; extra notch left: Auto | - | Live | No cost | Processor threads that make distant terrain from the seed; Auto uses a quarter of your cores, from 1 to 6. |
+| `lod_seed_populate` | Accurate Near Trees | `on` | on / off | - | Live | Medium cost | Grows the trees, ponds and villages of unseen land near you where the world will have them; off places them by chance. |
 | **Shine** | | | | | | | |
 | `shine_emissive` | Emissive Glow | `off` | on / off | `MC_GFX_SHINE_EMISSIVE` | Live | Low cost | Redstone, lava, glowstone, torch flames, furnace fire and XP orbs stay bright in the dark; terrain pixels need Vulkan. |
 | `shine_glow` | Glow Strength | `100` | 0..100% step 5 | `MC_GFX_SHINE_GLOW` | Live | No cost | How far the glowing pixels leave the darkness; 100% is fully bright, 0% is vanilla's lighting. |
-| `shine_tint` | Coloured Light | `off` | on / off | `MC_GFX_SHINE_TINT` | Live | Low cost | Block light takes the colour of its source: warm torches, orange lava, red redstone, purple portals. |
-| `shine_bloom` | Glow Bloom | `off` | on / off | `MC_GFX_SHINE_BLOOM` | Live | Medium cost | A soft halo around the glowing pixels only. |
+| `hdr` | HDR | `off` | on / off | `MC_GFX_HDR` | Restart | Low cost | The sun, lava, glowstone and torches shine brighter on an HDR display (HDR on in Windows); applies on restart. |
+| `hdr_paper_white` | Paper White | `200` | 80..400 nits step 10 | `MC_GFX_HDR_PAPER_WHITE` | Live | No cost | How bright white is in HDR: the GUI, the sky and everything that is not a light. |
+| `hdr_max_nits` | Max Brightness | `0` | 400..4000 nits step 100; extra notch left: Auto | `MC_GFX_HDR_MAX_NITS` | Live | No cost | How bright the sun and the lights get in HDR, best your display's peak brightness (Auto is 1000 nits). |
+| `hdr_gamma` | SDR Gamma | `2.2` | `2.2` / `srgb` | `MC_GFX_HDR_GAMMA` | Live | No cost | How the normal picture is turned into HDR: 2.2 is what an SDR monitor shows (deeper shadows), sRGB lifts the shadows. |
+| `hdr_calibrate` | Calibrate HDR... | absent | opens the `hdr_calibrate` editor | - | Live | No cost | Three test screens to set Max Brightness, Paper White and the shadows for your display (HDR must be on). |
 | **Details** | | | | | | | |
 | `entity_shadows` | Entity Shadows | `on` | on / off | `MC_GFX_ENTITY_SHADOWS` | Live | Low cost | Off skips the dark shadows under mobs and players; the picture is otherwise the same. |
 | `weather_opacity` | Rain and Snow | `100` | 0..100% step 1 | `MC_GFX_WEATHER_OPACITY` | Live | Low cost | How solid the falling rain and snow are drawn; 100% is vanilla. |
@@ -71,8 +76,6 @@ Every key of the settings registry: 347 rows on 9 pages, in registry order, one 
 | `animated_textures` | Animated Textures | `on` | on / off | `MC_GFX_ANIMATED_TEXTURES` | Live | Low cost | Off keeps water, lava, fire, the portal, the compass and the clock on their first frame. |
 | `name_tags` | Name Tags | `on` | on / off | `MC_GFX_NAME_TAGS` | Live | No cost | Off draws no name tags above players and named mobs. |
 | `beacon_beam` | Beacon Beams | `on` | on / off | `MC_GFX_BEACON_BEAM` | Live | No cost | Off leaves out the beam above a beacon. |
-| `chunk_fade_in` | Chunk Fade-In | `off` | on / off | `MC_GFX_CHUNK_FADE_IN` | Live | Low cost | New terrain sections fade in from see-through to solid instead of popping in; a changed block never fades again. |
-| `chunk_fade_time` | Fade Time | `0.6` | `0.2` / `0.3` / `0.4` / `0.6` / `0.8` / `1.0` / `1.5` / `2.0` | `MC_GFX_CHUNK_FADE_TIME` | Live | No cost | Seconds a new section takes to fade in. |
 | `deep_view` | Deep View | `on` | on / off | `MC_GFX_DEEP_VIEW` | Live | Low cost | Looking down a hole through the bedrock draws the Deep below it; off leaves a dark floor there. |
 | **Fixes** | | | | | | | |
 | `slab_shading_fix` | Slab Shading Fix | `off` | on / off | `MC_GFX_SLAB_SHADING_FIX` | Live | No cost | Top slabs and stairs take the light of their open half, also through a slab or stair beside them, as vanilla does not. |
@@ -85,19 +88,18 @@ Every key of the settings registry: 347 rows on 9 pages, in registry order, one 
 | key | label | default | values/range | env var | Live/restart | cost | description |
 |---|---|---|---|---|---|---|---|
 | **Renderer** | | | | | | | |
-| `renderer` | Renderer | `vulkan` | `gl` / `vulkan` | `MC_GFX_RENDERER` | Restart | Saves time | Vulkan is the fast one and needs a Vulkan 1.2 graphics card, else OpenGL starts; OpenGL is the original-exact renderer. |
-| `perf_layer` | Performance Layer | `on` | on / off | `MC_PERF_LAYER` | Restart | Saves time | Chunk generation, meshing and saving run on several threads; the game behaves the same. |
-| `vk_tier` | Vulkan Tier | `auto` | `auto` / `baseline` / `modern` | `MC_GFX_VK_TIER` | Restart | No cost | Auto uses the modern paths where the card can; Baseline never does; Modern insists. |
+| `renderer` | Renderer | `vulkan` | `gl` / `vulkan` | `MC_GFX_RENDERER` | Restart | Saves time | Vulkan is the fast one (needs a Vulkan 1.2 card, else OpenGL starts); OpenGL is the original-exact one; needs a restart. |
+| `perf_layer` | Performance Layer | `on` | on / off | `MC_PERF_LAYER` | Restart | Saves time | Chunk generation, meshing and saving run on several threads; the game behaves the same; needs a restart. |
+| `vk_tier` | Vulkan Tier | `auto` | `auto` / `baseline` / `modern` | `MC_GFX_VK_TIER` | Restart | No cost | Auto uses the modern paths where the card can; Baseline never does; Modern insists; needs a restart. |
 | `chunk_audit` | Chunk Self-Check | `light` | `off` / `light` / `full` | `MC_GFX_CHUNK_AUDIT` | Live | Low cost | Light checks the drawn sections and heals losses, Off checks nothing, and Full checks the whole table at more cost. |
 | **Chunk Loading** | | | | | | | |
-| `fill_order` | Chunk Fill | `vanilla` | `vanilla` / `fast` | `MC_FILL_ORDER` | Next world | Saves time | Fastest meshes every section as its chunk arrives; vanilla grows the world as a disc round you. |
-| `chunk_send_rate` | Chunks Per Tick | `0` | 5..40 step 1; extra notch left: Auto | `MC_CHUNK_SEND_RATE` | Next world | Low cost | Chunks sent a tick while the world fills in; vanilla is 5, Auto follows how fast your game meshes them. |
-| `far_chunks` | Far Chunks | `on` | on / off | `MC_FAR_CHUNKS` | Next world | Low cost | Terrain past the server's view distance is drawn up to your render distance from its save; never simulated. |
+| `fill_order` | Chunk Fill | `vanilla` | `vanilla` / `fast` | `MC_FILL_ORDER` | Next world | Saves time | Fastest meshes every section as its chunk arrives; vanilla grows the world as a disc; applies when a world opens. |
+| `chunk_send_rate` | Chunks Per Tick | `0` | 5..40 step 1; extra notch left: Auto | `MC_CHUNK_SEND_RATE` | Live | Low cost | Chunks sent a tick while the world fills in; vanilla is 5, Auto follows how fast your game meshes them. |
+| `far_chunks` | Far Chunks | `on` | on / off | `MC_FAR_CHUNKS` | Next world | Low cost | Terrain past the server's view distance is drawn from its save, never simulated; applies when a world opens. |
 | `lod_cache_mb` | Terrain Cache | `2048` | 256..16384 MB step 256 | - | Live | No cost | Disk space for the distant terrain you have seen; the oldest regions are dropped when it is full. |
 | **Frame Rate** | | | | | | | |
 | `fps_limit` | Max FPS | absent | 10..260 step 10; extra notch left: Game Setting; extra notch right: Unlimited | `MC_GFX_FPS_LIMIT` | Live | - | 10 to 260 frames a second, or Unlimited; the Max Framerate slider in Video Settings is the same cap. |
 | `background_fps` | Background FPS | `0` | 1..60 fps step 1; extra notch left: Off | `MC_BG_FPS` | Live | Saves time | While the window is unfocused it draws at most this many frames a second; the game still ticks 20 times. |
-| `uncapped_fps` | Uncapped FPS | `off` | on / off | `MC_UNCAPPED_FPS` | Live | High cost | No vsync and no frame limit, for performance testing. |
 | **Culling** | | | | | | | |
 | `cull_leaves` | Cull Leaves | `off` | `off` / `1` / `2` / `3` / `4` | `MC_CULL_LEAVES` | Live | Saves time | Fancy leaves skip the faces hidden inside the canopy; the number is how many leaf blocks must lie in front. |
 | `fog_cull` | Fog Culling | `exact` | `off` / `exact` / `on` | `MC_GFX_FOG_CULL` | Live | Saves time | Skips terrain wholly past the fog's end: Exact where the picture stays the same (the Nether), On everywhere (sky shows). |
@@ -108,19 +110,17 @@ Every key of the settings registry: 347 rows on 9 pages, in registry order, one 
 | `upscale_sharpness` | Sharpness | `50` | 0..100% step 5 | `MC_UPSCALE_SHARPNESS` | Live | Low cost | How much Sharp Bilinear and FSR 1 sharpen the stretched picture; it has no effect with another upscaler. |
 | `taau_sharpness` | TAAU Sharpness | `70` | 0..100% step 5 | `MC_TAAU_SHARPNESS` | Live | Low cost | How much the TAAU upscaler sharpens its picture; it has no effect with another upscaler. |
 | **Particles** | | | | | | | |
-| `particle_amount_block_break` | Block Break | `100` | 0..100% step 1 | `MC_GFX_PARTICLE_AMOUNT_BLOCK_BREAK` | Live | Saves time | The share of this group's particles that are drawn; 100% is vanilla. |
-| `particle_amount_explosion` | Explosion | `100` | 0..100% step 1 | `MC_GFX_PARTICLE_AMOUNT_EXPLOSION` | Live | Saves time | The share of this group's particles that are drawn; 100% is vanilla. |
-| `particle_amount_smoke` | Smoke | `100` | 0..100% step 1 | `MC_GFX_PARTICLE_AMOUNT_SMOKE` | Live | Saves time | The share of this group's particles that are drawn; 100% is vanilla. |
-| `particle_amount_water` | Water and Rain | `100` | 0..100% step 1 | `MC_GFX_PARTICLE_AMOUNT_WATER` | Live | Saves time | The share of this group's particles that are drawn; 100% is vanilla. |
-| `particle_amount_potion` | Potion Swirl | `100` | 0..100% step 1 | `MC_GFX_PARTICLE_AMOUNT_POTION` | Live | Saves time | The share of this group's particles that are drawn; 100% is vanilla. |
-| `particle_amount_crit` | Crit | `100` | 0..100% step 1 | `MC_GFX_PARTICLE_AMOUNT_CRIT` | Live | Saves time | The share of this group's particles that are drawn; 100% is vanilla. |
-| `particle_amount_portal` | Portal | `100` | 0..100% step 1 | `MC_GFX_PARTICLE_AMOUNT_PORTAL` | Live | Saves time | The share of this group's particles that are drawn; 100% is vanilla. |
-| `particle_amount_redstone` | Redstone Dust | `100` | 0..100% step 1 | `MC_GFX_PARTICLE_AMOUNT_REDSTONE` | Live | Saves time | The share of this group's particles that are drawn; 100% is vanilla. |
-| `particle_amount_flame` | Flame and Lava | `100` | 0..100% step 1 | `MC_GFX_PARTICLE_AMOUNT_FLAME` | Live | Saves time | The share of this group's particles that are drawn; 100% is vanilla. |
-| `particle_amount_other` | Other | `100` | 0..100% step 1 | `MC_GFX_PARTICLE_AMOUNT_OTHER` | Live | Saves time | The share of this group's particles that are drawn; 100% is vanilla. |
+| `particle_amount_block_break` | Block Break | `100` | 0..100% step 1 | `MC_GFX_PARTICLE_AMOUNT_BLOCK_BREAK` | Live | Saves time | The share of the block-break crumbs that are drawn; 100% is vanilla. |
+| `particle_amount_explosion` | Explosion | `100` | 0..100% step 1 | `MC_GFX_PARTICLE_AMOUNT_EXPLOSION` | Live | Saves time | The share of the explosion puffs that are drawn; 100% is vanilla. |
+| `particle_amount_smoke` | Smoke | `100` | 0..100% step 1 | `MC_GFX_PARTICLE_AMOUNT_SMOKE` | Live | Saves time | The share of the smoke that are drawn; 100% is vanilla. |
+| `particle_amount_water` | Water and Rain | `100` | 0..100% step 1 | `MC_GFX_PARTICLE_AMOUNT_WATER` | Live | Saves time | The share of the splashes and rain drops that are drawn; 100% is vanilla. |
+| `particle_amount_potion` | Potion Swirl | `100` | 0..100% step 1 | `MC_GFX_PARTICLE_AMOUNT_POTION` | Live | Saves time | The share of the potion swirls that are drawn; 100% is vanilla. |
+| `particle_amount_crit` | Crit | `100` | 0..100% step 1 | `MC_GFX_PARTICLE_AMOUNT_CRIT` | Live | Saves time | The share of the crit stars that are drawn; 100% is vanilla. |
+| `particle_amount_portal` | Portal | `100` | 0..100% step 1 | `MC_GFX_PARTICLE_AMOUNT_PORTAL` | Live | Saves time | The share of the portal swirls that are drawn; 100% is vanilla. |
+| `particle_amount_redstone` | Redstone Dust | `100` | 0..100% step 1 | `MC_GFX_PARTICLE_AMOUNT_REDSTONE` | Live | Saves time | The share of the redstone dust that are drawn; 100% is vanilla. |
+| `particle_amount_flame` | Flame and Lava | `100` | 0..100% step 1 | `MC_GFX_PARTICLE_AMOUNT_FLAME` | Live | Saves time | The share of the flames and lava sparks that are drawn; 100% is vanilla. |
+| `particle_amount_other` | Other | `100` | 0..100% step 1 | `MC_GFX_PARTICLE_AMOUNT_OTHER` | Live | Saves time | The share of the other particles that are drawn; 100% is vanilla. |
 | **Low-End** | | | | | | | |
-| `far_block_particles` | Far Block Chips | `on` | on / off | `MC_GFX_FAR_BLOCK_PARTICLES` | Live | Saves time | Off drops the block-break chips farther than 8 blocks from the camera. |
-| `potion_particles` | Potion Swirls | `on` | on / off | `MC_GFX_POTION_PARTICLES` | Live | Saves time | Off drops the swirls of mobs and witches that have a potion effect. |
 | `rain_radius` | Rain | `fancy` | `fancy` / `fast` | `MC_GFX_RAIN_RADIUS` | Live | Saves time | Fast draws the falling rain and snow over 11 x 11 columns, not 21 x 21; splashes and sounds stay. |
 | **Diagnostics** | | | | | | | |
 | `client_relight` | Client Relight | `off` | on / off | `MC_GFX_CLIENT_RELIGHT` | Live | - | The client repairs stale light itself on servers that do not (the server's server-relight does it better). |
@@ -133,7 +133,7 @@ Every key of the settings registry: 347 rows on 9 pages, in registry order, one 
 | key | label | default | values/range | env var | Live/restart | cost | description |
 |---|---|---|---|---|---|---|---|
 | **Chunk Loading** | | | | | | | |
-| `local_chunks_raw` | Raw Local Chunks | `on` | on / off | `MC_LOCAL_CHUNKS_RAW` | Next world | Saves time | Single-player sends the world's chunks to your game without compressing them; the same chunks, less processor time. |
+| `local_chunks_raw` | Raw Local Chunks | `on` | on / off | `MC_LOCAL_CHUNKS_RAW` | Live | Saves time | Single-player sends the world's chunks to your game without compressing them; the same chunks, less processor time. |
 | `toroidal_window` | Toroidal Window | `on` | on / off | `MC_TOROIDAL_WINDOW` | Live | Saves time | Moving only re-targets the terrain slots at the edge of your view; the same picture, a shorter hitch while running. |
 | `chunk_prep_thread` | Chunk Prep Thread | `on` | on / off | `MC_CHUNK_PREP_THREAD` | Live | Saves time | What can be worked out from a chunk's bytes alone is done on the decoder thread; the same chunks, less time when they arrive. |
 | `mesh_inline_cap` | Mesh Inline Cap | `on` | on / off | `MC_MESH_INLINE_CAP` | Live | Saves time | If the mesh threads lag, the game builds at most 2 ms of terrain itself a frame, nearest first; the same terrain. |
@@ -153,10 +153,10 @@ Every key of the settings registry: 347 rows on 9 pages, in registry order, one 
 | `frame_limiter` | Frame Limiter | `smooth` | `smooth` / `vanilla` | `MC_GFX_FRAME_LIMITER` | Live | - | Smooth paces frames on a high-resolution timer; Vanilla is the original's sleep. |
 | `limiter_point` | Limiter Point | `before_present` | `before_present` / `before_input` / `after_present` | `MC_GFX_LIMITER_POINT` | Live | - | Where the smooth limiter waits: before the buffer swap, before input is read or right after the swap. |
 | **Optimisations** | | | | | | | |
-| `net_decode_thread` | Network Decode Thread | `on` | on / off | `MC_NET_DECODE_THREAD` | Next world | Saves time | Server packets are parsed on a thread of their own; the game only applies them, the same ones in the same order. |
+| `net_decode_thread` | Network Decode Thread | `on` | on / off | `MC_NET_DECODE_THREAD` | Next world | Saves time | Server packets are parsed on a thread of their own, the same ones in the same order; applies when a world opens. |
 | `hud_cache` | HUD Cache | `on` | on / off | `MC_HUD_CACHE` | Live | Saves time | The hotbar and status bars are drawn from a copy kept while nothing in them changes; the picture is the same. |
 | `entity_parallel` | Parallel Entities | `off` | on / off | `MC_ENTITY_PAR` | Live | Saves time | Worker threads draw the plain mobs in view for the emulator thread; the picture is the same. |
-| `gl_no_error_context` | No-Error Context | `off` | on / off | `MC_GFX_GL_NO_ERROR_CONTEXT` | Restart | Saves time | The OpenGL driver skips its error checks: less CPU per draw call, the same picture; ignored without driver support. |
+| `gl_no_error_context` | No-Error Context | `off` | on / off | `MC_GFX_GL_NO_ERROR_CONTEXT` | Restart | Saves time | The OpenGL driver skips its error checks, less CPU per draw call; ignored without driver support; needs a restart. |
 | `lazy_animation` | Lazy Animation | gl `off` / vk `on` | on / off | `MC_GFX_LAZY_ANIMATION`, `MC_LAZY_ANIMATION` | Live | Saves time | An animated texture is sent to the graphics card only when something drawn shows it; off with OpenGL, on with Vulkan. |
 | `draw_lists` | Draw Lists | `on` | on / off | `MC_GFX_DRAW_LISTS` | Live | Saves time | Less CPU per frame: terrain passes skip empty sections, F3 counts only while shown; every frame stays identical. |
 | `vk_pipeline_cache` | Pipeline Cache | `on` | on / off | `MC_GFX_VK_PIPELINE_CACHE` | Live | Saves time | The card's compiled pipelines are kept in a file, so rain, water and menus stall less after the first run; same picture. |
@@ -178,7 +178,7 @@ Every key of the settings registry: 347 rows on 9 pages, in registry order, one 
 | `particle_path` | Particles | `native` | `native` / `emulated` | `MC_GFX_PARTICLE_PATH` | Live | - | Native draws particles as instanced billboards; Emulated goes through the GL emulator. |
 | `entity_path` | Entities | `native` | `native` / `emulated` | `MC_GFX_ENTITY_PATH` | Live | - | Native draws model parts as instances of device meshes; Emulated uses one display list per part. |
 | `gui_path` | GUI and Text | `native` | `native` / `emulated` | `MC_GFX_GUI_PATH` | Live | - | Native hands glyphs and GUI batches to the Vulkan renderer whole; Emulated sends every GL call. |
-| `sky_path` | Sky | `native` | `native` / `emulated` | `MC_GFX_SKY_PATH` | Live | - | Native draws the sky's display lists as a few draws; Emulated draws one per tile. |
+| `sky_path` | Sky Path | `native` | `native` / `emulated` | `MC_GFX_SKY_PATH` | Live | - | Native draws the sky's display lists as a few draws; Emulated draws one per tile. |
 | `item_path` | Items | `native` | `native` / `emulated` | `MC_GFX_ITEM_PATH` | Live | - | Native draws dropped, held and framed items as instances of meshes made once; Emulated batches them. |
 
 ## Music & Sounds
@@ -195,14 +195,15 @@ Every key of the settings registry: 347 rows on 9 pages, in registry order, one 
 | `sound_friendly` | Friendly Creatures | `100` | 0..100% step 1 | `MC_GFX_SOUND_FRIENDLY` | Live | - | Animals, villagers, iron golems, bats and minecarts. |
 | `sound_players` | Players | `100` | 0..100% step 1 | `MC_GFX_SOUND_PLAYERS` | Live | - | Damage and falls, eating and drinking, experience, bows and tool breaks. |
 | `sound_ambient` | Ambient/Environment | `100` | 0..100% step 1 | `MC_GFX_SOUND_AMBIENT` | Live | - | Cave noises, fireworks and the nether portal. |
-| `sound_voice` | Voice Chat | `100` | 0..100% step 1 | `MC_GFX_SOUND_VOICE` | Live | - | The voices of other players (proximity voice chat), on top of Master Volume. |
+| `sound_voice` | Voice Volume | `100` | 0..100% step 1 | `MC_GFX_SOUND_VOICE` | Live | - | The voices of other players (proximity voice chat), on top of Master Volume. |
+| `directional_music` | Directional Music | `off` | on / off | - | Live | - | Records sound as if they play from the jukebox: panned by its direction, quieter with distance; off is vanilla's. |
+| **Villager Sounds** | | | | | | | |
 | `sound_villager_voices` | Villager Voices | `100` | 0..100% step 1 | - | Live | - | Idle, trade, hurt and death sounds of the villagers, on top of Friendly Creatures. |
 | `sound_villager_doors` | Doors | `25` | 0..100% step 1 | - | Live | - | Doors and gates the villagers open and close; a player's doors keep their sound. |
 | `sound_villager_bell` | Village Bell | `100` | 0..100% step 1 | - | Live | - | The village bell and the chimes that go with it, on top of Blocks. |
 | `sound_villager_work` | Work Sounds | `100` | 0..100% step 1 | - | Live | - | The farmer's harvest, the fisher's rod, drop-offs in a store and the mason's scaffold. |
 | `sound_villager_guards` | Guards | `100` | 0..100% step 1 | - | Live | - | A guard putting its armour on and off, and its bow. |
 | `sound_villager_children` | Children | `100` | 0..100% step 1 | - | Live | - | The voices of the villager children and their play. |
-| `directional_music` | Directional Music | `off` | on / off | - | Live | - | Records sound as if they play from the jukebox: panned by its direction, quieter with distance; off is vanilla's. |
 
 ## Gameplay
 
@@ -223,6 +224,7 @@ Every key of the settings registry: 347 rows on 9 pages, in registry order, one 
 | `enchanting_hints` | Enchanting Hints | `off` | on / off | `MC_ENCHANTING_HINTS` | Live | - | With the rework on, the table and the anvil spell out what it changes. |
 | **Mobs** | | | | | | | |
 | `mob_difficulty` | Dynamic Mob Difficulty | `off` | on / off | - | Next world | - | Hostile mobs grow faster, stronger and smarter with the level of the player they chase. |
+| `ragdoll_mob_death_odds` | Mob Ragdoll Odds | `10000` | 0..10000 step 1 | - | Next world | - | A mob you kill dies as a physics ragdoll once in this many kills; 0 never. |
 | `snow_golem_damage` | Snow Golem Damage | `1` | 0..20 step 1 | - | Next world | - | Damage a snow golem's snowball does to a mob it hits (1 is half a heart); 0 is vanilla, and a blaze takes at least 3. |
 | `enderman_griefing` | Enderman Griefing | `on` | on / off | - | Next world | - | Endermen pick up and put down blocks, and off stops it as the mobGriefing rule does (on is vanilla). |
 | `monster_spawn_max_light` | Monster Spawn Light | `7` | 0..15 step 1 | - | Next world | - | Hostile mobs spawn only where torch and lava light is at most this (the night sky does not count), and 7 is vanilla. |
@@ -231,6 +233,7 @@ Every key of the settings registry: 347 rows on 9 pages, in registry order, one 
 | **Villagers** | | | | | | | |
 | `vox_looks` | Villager Looks | `on` | on / off | - | Live | - | Villagers wear the hats, faces and level badges you draw as PNG files; without the files nothing changes. |
 | `villager_overhaul` | Villager Overhaul | `on` | on / off | - | Next world | - | Villagers get jobs, needs, levels, a village economy and guards; the numbers are in villagers.properties. |
+| `villager_editor` | Customize Villagers... | absent | opens the `villagers` editor | - | Live | - | Turn single parts of the overhaul on or off: needs, economy, guards, clerics, village life and more. |
 | `vox_levels` | Needs & Levels | `on` | on / off | - | Next world | - | Villagers level up when their home, food, company, freedom and work area are good, and lose levels when not. |
 | `vox_economy` | Village Economy | `on` | on / off | - | Next world | - | Offers re-roll every two days with a stock; village size and happiness change the prices. |
 | `vox_happiness` | Village Happiness | `on` | on / off | - | Next world | - | Each village has a happiness from its needs, safety and leisure, and villagers mourn their dead. |
@@ -239,15 +242,17 @@ Every key of the settings registry: 347 rows on 9 pages, in registry order, one 
 | `vox_cleric_magic` | Cleric Magic | `on` | on / off | - | Next world | - | Clerics splash potions to defend the village by day; high-level clerics support a patrol at night. |
 | `vox_cleric_summon` | Cleric Summons | `on` | on / off | - | Next world | - | In a village fight, a master cleric conjures two or three spectral minions that fight the monsters for half a minute. |
 | `vox_village_life` | Village Life | `on` | on / off | - | Next world | - | Funerals, feasts, village tiers, a food chest at the bell, animal pens, moving house and clothing. |
-| `vox_hostile` | Hostile Villages | `on` | on / off | - | Next world | - | About one new village in twenty is held by bandits; kill their guards to conquer it and open its vault. |
+| `vox_hostile` | Hostile Villages | `on` | on / off | - | Next world | - | About one new village in forty is held by bandits; kill their guards to conquer it and open its vault. |
 | `vox_village_work` | Village Work | `on` | on / off | - | Next world | - | Villagers meet on open ground, hand out food, keep workstation stores, deliver goods and farm like 1.14. |
 | **Statistics** | | | | | | | |
 | `stats_per_world` | Stats per World | `on` | on / off | `MC_STATS_PER_WORLD` | Next world | - | Each world and server keeps its own achievements and statistics; off is vanilla's one record per user. |
 | `announce_achievements` | Announce Achievements | `off` | on / off | - | Next world | - | The chat tells everyone when a player earns an achievement for the first time. |
 | `stats_survival_only` | Stats in Survival Only | `on` | on / off | - | Next world | - | Statistics count only in survival and hardcore; creative and adventure pause them. |
 | **Multiplayer** | | | | | | | |
+| `lod_share_worldgen` | Share World Generation | `on` | on / off | - | Next world | - | Rust clients are sent the seed and generator settings, so they build the distant terrain of unexplored land themselves. |
+| `share_skins` | Share Skins | `on` | on / off | - | Next world | - | Rust-client players see each other's skins; vanilla clients never do. |
 | `share_skin` | Share My Skin | `on` | on / off | - | Next world | - | Your skin is sent to the server, which hands it to the other Rust players; off sends nothing. |
-| `entity_net_smooth` | Smooth Mob Movement | `on` | on / off | - | Next world | - | Crowded mobs stop walking through walls and snapping back: exact server positions, in your worlds only. |
+| `entity_net_smooth` | Smooth Mob Movement | `on` | on / off | - | Next world | - | Crowded mobs stop walking through walls and snapping back: the server sends exact positions, in your worlds and on servers. |
 | `update_from_servers` | Update From Servers | `on` | on / off | - | Live | - | A server on a newer version says so in the chat when you join, and the launcher offers the update; off says nothing. |
 | `update_auto` | Update Automatically | `off` | on / off | - | Live | - | After you join a server on a newer version, the update downloads in the background and installs at the next start. |
 | **Voice Chat** | | | | | | | |
@@ -264,6 +269,11 @@ Every key of the settings registry: 347 rows on 9 pages, in registry order, one 
 | `voice_hud` | Voice Indicator | `on` | on / off | - | Live | - | A microphone at the bottom left and who is talking at the top left, while a server has voice chat. |
 | `voice_lan` | Voice on LAN | `off` | on / off | - | Next world | - | Runs proximity voice for the players who join when this world is opened to LAN; off keeps a LAN world silent. |
 | `voice_editor` | Voice Chat Screen... | absent | opens the `voice` editor | - | Live | - | Microphone, mic test with a level meter, talk mode and the volume and mute of each player. |
+| `voice_range` | Talk Range | `48` | 8..64 blocks step 1 | - | Next world | - | How far a normal voice carries; the volume falls to a fifth at this distance. |
+| `voice_shout_range` | Shout Range | `112` | 96..128 blocks step 1 | - | Next world | - | Past the talk range a voice can still be heard, faint, muffled and echoing, out to this distance. |
+| `voice_max_bitrate` | Max Bitrate | `48` | 8..128 kbit/s step 8 | - | Next world | - | The most a client may encode its voice at; it is also the bandwidth ceiling per talking player. |
+| `voice_groups` | Groups | `on` | on / off | - | Next world | - | Players can make and join voice groups (optional password); members hear each other at any distance. |
+| `voice_group_cross_dimension` | Cross-Dim Groups | `off` | on / off | - | Next world | - | Members of a group hear each other even when one is in the Nether or the End. |
 
 ## Interface
 
@@ -332,18 +342,17 @@ Every key of the settings registry: 347 rows on 9 pages, in registry order, one 
 | `dry_nether_end` | Dry Nether and End | `on` | on / off | - | Next world | - | The Nether and the End stay dry when the world starts while it rains; vanilla keeps them raining until the server stops. |
 | `announce_sleep` | Sleep Announcements | `on` | on / off | - | Next world | - | Adds the announceSleep game rule: chat says who got into a bed and how many sleep; off is vanilla. |
 | `spectator_mode` | Spectator Mode | `on` | on / off | - | Next world | - | Adds game mode 3, Spectator (/gamemode spectator): fly through blocks unseen, touching nothing. |
+| `ragdoll_physics` | Ragdoll Physics | `on` | on / off | - | Next world | - | The ragdoll key drops you into a real physics ragdoll that every player sees; off keeps the simple local collapse. |
 | `server_hardening` | Server Hardening | `on` | on / off | - | Next world | - | Refuses far move jumps, block uses far away or in unloaded chunks, and books over 50 pages; off is vanilla 1.6.4. |
 | `modern_commands` | Modern Commands | `on` | on / off | - | Next world | - | Adds /locate, /setblock, /fill, /clone, /summon of any mob, and names instead of ids in /give, /effect and /enchant. |
 | `modern_trapdoors` | Modern Trapdoors | `on` | on / off | - | Next world | - | Trapdoors place on floors and ceilings and need no supporting block, as in modern Minecraft. |
 | `content_packs` | Content Packs | `on` | on / off | - | Next world | - | Worlds load the packs in their content folder and servers send them to joining players. |
 | `world_newer_warning` | Newer World Warning | `on` | on / off | - | Next world | - | Saves stamp the world with this build; opening one a newer build saved asks first, and nothing is backed up. |
 | `ca_enabled` | Custom Art | `on` | on / off | - | Next world | - | Adds the Easel and Disc Lathe blocks (recipes, creative entries); off hides them, placed ones keep working. |
-| `sonar_block` | Sonar Block | `off` | on / off | - | Next world | - | Adds the craftable Sonar block (its view of dark cave pockets is not built yet); off hides the recipe. |
-| `server_relight` | Server Relight | `on` | on / off | - | Next world | - | The server repairs the stale light vanilla leaves (dark patches) and resends it to clients; off is vanilla. |
 | **Simulation** | | | | | | | |
 | `simulation_distance` | Simulation | `7` | 1..15 step 1 | `MC_SIMULATION_DISTANCE` | Next world | - | Single-player: the radius in chunks where crops, fire, ice and leaves tick; vanilla is 7. |
 | `server_view_distance` | Server View | `20` | 3..80 step 1 | `MC_INTEGRATED_VIEW` | Live | - | Single-player: the most chunks around you the world loads, like a server's view distance; farther is drawn from saved chunks. |
-| `tick_limit_to_view` | Tick Only Held Chunks | `on` | on / off | - | Next world | - | Ticks, lightning and spawning stay inside the view distance; off ticks vanilla's full radius of 7. |
+| `tick_limit_to_view` | Tick Only Held Chunks | `on` | on / off | - | Next world | - | Ticks, lightning and spawning stay inside the view distance; off ticks the whole Simulation radius (vanilla's 7). |
 | `dormant_mobs` | Dormant Mobs | `on` | on / off | - | Next world | - | Crammed zombies and creepers that cannot reach their target skip their goal work until something changes; off is vanilla. |
 | `crowd_push_cap` | Crowd Push Cap | `on` | on / off | - | Next world | - | Mobs crammed in a crowd push their neighbours every second or fourth tick, harder; off is vanilla. |
 | `mob_cap_monsters` | Monster Cap | `70` | 0..1000 step 1 | - | Next world | - | Hostile mobs per player area before natural spawning stops; 70 is vanilla. |
@@ -358,7 +367,23 @@ Every key of the settings registry: 347 rows on 9 pages, in registry order, one 
 | `mob_cap_deep_animals` | Deep Animal Cap | `10` | 0..1000 step 1 | - | Next world | - | Passive animals in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
 | `mob_cap_deep_ambient` | Deep Ambient Cap | `15` | 0..1000 step 1 | - | Next world | - | Ambient mobs (bats) in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
 | `mob_cap_deep_water` | Deep Water Cap | `5` | 0..1000 step 1 | - | Next world | - | Water creatures in the Deep per player area before natural spawning there stops; with Deep Mob Cap on. |
+| `server_relight` | Server Relight | `on` | on / off | - | Next world | - | The server repairs the stale light vanilla leaves (dark patches) and resends it to clients; off is vanilla. |
 | `network_io_threads` | Network I/O Threads | `on` | on / off | - | Next world | - | Connections run on their own threads, shortening the worst tick; read at server start or Open to LAN; off is vanilla. |
+| **Custom Art** | | | | | | | |
+| `ca_uploads` | Who Can Upload | `everyone` | `everyone` / `ops` / `nobody` | - | Next world | - | Who may upload paintings and discs to the world's art store; everyone can see and hear what is stored. |
+| `ca_max_paintings` | Paintings per Player | `100` | 10..1000 step 10 | - | Next world | - | How many custom paintings one player may keep stored in the world; a file two players uploaded counts for both. |
+| `ca_paintings_mb` | Painting Space | `32` | 8..1024 MB step 8 | - | Next world | - | How much space the custom paintings of one player may take in the world. |
+| `ca_max_discs` | Discs per Player | `20` | 1..100 step 1 | - | Next world | - | How many custom discs one player may keep stored in the world. |
+| `ca_discs_mb` | Disc Space | `128` | 8..2048 MB step 8 | - | Next world | - | How much space the custom discs of one player may take in the world. |
+| `ca_total_mb` | Art Store Cap | `2048` | 256..102400 MB step 256 | - | Next world | - | The most art the whole world may store, every file counted once; applies to operators too. |
+| `ca_ops_unlimited` | Operators Unlimited | `on` | on / off | - | Next world | - | Operators have no per-player art limit (the store cap still applies). |
+| `ca_trash_days` | Trash Days | `30` | 0..365 days step 1 | - | Next world | - | Deleted art stays in the trash and can be restored for this many days (0: deleted for good at once). |
+| `ca_rate_kbps` | Art Speed | `512` | 64..4096 kB/s step 64 | - | Next world | - | The most art data sent to one player each second, so terrain and entities are never starved. |
+| `ca_max_px` | Painting Detail | `64` | `16` / `32` / `64` | - | Next world | - | The most pixels per block a custom painting may have; the Easel defaults to 16, like a vanilla painting. |
+| `ca_max_disc_secs` | Longest Disc | `360` | 60..900 s step 30 | - | Next world | - | The longest sound a Disc Lathe may write; a longer file is cut there with a fade-out. |
+| `ca_fetch_timeout` | Fetch Timeout | `20` | 0..120 s step 5 | - | Next world | - | Seconds a client waits for art to download before showing the fallback; the art replaces it on arrival (0: never). |
+| `ca_fallback_painting` | Lost Painting | `canvas` | `canvas` / `placeholder` / `vanilla` | - | Next world | - | What a painting shows when its picture is removed, missing or slow: the blank canvas, a canvas with ?, or a vanilla one. |
+| `ca_fallback_disc` | Lost Disc | `silent` | `silent` / `13` / `cat` / `blocks` / `chirp` / `far` / `mall` / `mellohi` / `stal` / `strad` / `ward` / `11` / `wait` | - | Next world | - | What a disc plays when its sound is removed, missing or slow: silence (the name still shows) or a vanilla record. |
 
 ## Backports
 
@@ -423,8 +448,6 @@ Every key of the settings registry: 347 rows on 9 pages, in registry order, one 
 | `max-lod-render-distance` | Max LOD Distance | `0` | 0..80 step 1 | - | Restart | - | Past view-distance, up to this many chunks, clients are sent saved chunks that are never ticked; 0 is off. |
 | `far-upload-limit` | Far Upload Limit | `8` | 0..1000 Mbit/s step 1 | - | Restart | - | The most distant saved-chunk data all players together are sent each second (Max LOD Distance); 0 is no limit. |
 | `lod-server-cache` | LOD Server Cache | `false` | on / off | - | Restart | - | With Max LOD Distance above 0 the server keeps a distant-terrain store and sends it to Rust clients that ask. |
-| `lod-share-worldgen` | Share World Generation | `true` | on / off | - | Restart | - | Rust clients are sent the seed and generator settings, so they build the distant terrain of unexplored land themselves. |
-| `share-skins` | Share Skins | `true` | on / off | - | Restart | - | Rust-client players see each other's skins; vanilla clients never do. |
 | `max-connections-per-ip` | Connections per IP | `32` | 0..10000 step 1 | - | Restart | - | The most connections one address may have open at once, 0 for no limit; loopback is never limited. |
 | `login-timeout` | Login Timeout | `60` | 0..3600 s step 5 | - | Restart | - | A connection that has not finished logging in after this many seconds is dropped; 0 is no limit. |
 | `max-pending-logins` | Pending Logins | `256` | 0..100000 step 16 | - | Restart | - | Most connections the server holds that have not finished logging in (list pings count); 0 is no limit, loopback is exempt. |
@@ -439,23 +462,3 @@ Every key of the settings registry: 347 rows on 9 pages, in registry order, one 
 | **Voice Chat** | | | | | | | |
 | `voice-enabled` | Voice Chat | `false` | on / off | - | Restart | - | Proximity voice chat for Rust clients (UDP beside the game port, TCP as the fallback); a new profile starts with it on. |
 | `voice-port` | Voice Port | `0` | 0..65535 step 1 | - | Restart | - | The UDP port of voice (0 is the game port's number); forward it on the router as well as the TCP game port. |
-| `voice-range` | Talk Range | `48` | 8..64 blocks step 1 | - | Restart | - | How far a normal voice carries; the volume falls to a fifth at this distance. |
-| `voice-shout-range` | Shout Range | `112` | 96..128 blocks step 1 | - | Restart | - | Past the talk range a voice can still be heard, faint, muffled and echoing, out to this distance. |
-| `voice-max-bitrate` | Max Bitrate | `48` | 8..128 kbit/s step 8 | - | Restart | - | The most a client may encode its voice at; it is also the bandwidth ceiling per talking player. |
-| `voice-groups` | Groups | `true` | on / off | - | Restart | - | Players can make and join voice groups (optional password); members hear each other at any distance. |
-| `voice-group-cross-dimension` | Cross-Dim Groups | `false` | on / off | - | Restart | - | Members of a group hear each other even when one is in the Nether or the End. |
-| **Custom Art** | | | | | | | |
-| `ca-uploads` | Who Can Upload | `everyone` | `everyone` / `ops` / `nobody` | - | Restart | - | Who may upload paintings and discs to the world's art store; everyone can see and hear what is stored. |
-| `ca-max-paintings` | Paintings per Player | `100` | 10..1000 step 10 | - | Restart | - | How many custom paintings one player may keep stored in the world; a file two players uploaded counts for both. |
-| `ca-paintings-mb` | Painting Space | `32` | 8..1024 MB step 8 | - | Restart | - | How much space the custom paintings of one player may take in the world. |
-| `ca-max-discs` | Discs per Player | `20` | 1..100 step 1 | - | Restart | - | How many custom discs one player may keep stored in the world. |
-| `ca-discs-mb` | Disc Space | `128` | 8..2048 MB step 8 | - | Restart | - | How much space the custom discs of one player may take in the world. |
-| `ca-total-mb` | Art Store Cap | `2048` | 256..102400 MB step 256 | - | Restart | - | The most art the whole world may store, every file counted once; applies to operators too. |
-| `ca-ops-unlimited` | Operators Unlimited | `true` | on / off | - | Restart | - | Operators have no per-player art limit (the store cap still applies). |
-| `ca-trash-days` | Trash Days | `30` | 0..365 days step 1 | - | Restart | - | Deleted art stays in the trash and can be restored for this many days (0: deleted for good at once). |
-| `ca-rate-kbps` | Art Speed | `512` | 64..4096 kB/s step 64 | - | Restart | - | The most art data sent to one player each second, so terrain and entities are never starved. |
-| `ca-max-px` | Painting Detail | `64` | `16` / `32` / `64` | - | Restart | - | The most pixels per block a custom painting may have; the Easel defaults to 16, like a vanilla painting. |
-| `ca-max-disc-secs` | Longest Disc | `360` | 60..900 s step 30 | - | Restart | - | The longest sound a Disc Lathe may write; a longer file is cut there with a fade-out. |
-| `ca-fetch-timeout` | Fetch Timeout | `20` | 0..120 s step 5 | - | Restart | - | Seconds a client waits for art to download before showing the fallback; the art replaces it on arrival (0: never). |
-| `ca-fallback-painting` | Lost Painting | `canvas` | `canvas` / `placeholder` / `vanilla` | - | Restart | - | What a painting shows when its picture is removed, missing or slow: the blank canvas, a canvas with ?, or a vanilla one. |
-| `ca-fallback-disc` | Lost Disc | `silent` | `silent` / `13` / `cat` / `blocks` / `chirp` / `far` / `mall` / `mellohi` / `stal` / `strad` / `ward` / `11` / `wait` | - | Restart | - | What a disc plays when its sound is removed, missing or slow: silence (the name still shows) or a vanilla record. |

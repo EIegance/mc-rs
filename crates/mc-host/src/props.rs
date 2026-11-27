@@ -89,6 +89,10 @@ pub fn extension_rows() -> Vec<ExtensionRow> {
     mc_settings::SETTINGS
         .iter()
         .filter_map(|s| {
+            // a hidden row (Sonar Block until it is built) stays out of the Manager; the server still reads its key
+            if s.shown == mc_settings::Shown::FileOnly {
+                return None;
+            }
             let key = match s.side {
                 mc_settings::Side::Dedicated => s.key,
                 mc_settings::Side::Integrated { server_key } => server_key,
@@ -398,6 +402,20 @@ mod tests {
     const SAMPLE: &str = "#Minecraft server properties\r\n#Mon Oct 19 10:00:00 UTC 2026\r\nspawn-protection=16\r\nmotd=Hello\\: world\r\n\r\n# my note\r\ncustom-key = kept as it is\r\ngenerator-settings=3;minecraft\\:bedrock\r\nlevel-name=world";
 
     #[test]
+    fn hidden_rows_stay_out_of_the_extension_list() {
+        let rows = extension_rows();
+        assert!(!rows.iter().any(|r| r.def.key == "sonar-block"), "Sonar Block is hidden");
+        for r in &rows {
+            let s = mc_settings::SETTINGS.iter().find(|s| match s.side {
+                mc_settings::Side::Dedicated => s.key == r.def.key,
+                mc_settings::Side::Integrated { server_key } => server_key == r.def.key,
+                mc_settings::Side::Client => false,
+            });
+            assert!(s.is_some_and(|s| s.shown != mc_settings::Shown::FileOnly), "{} is listed but hidden", r.def.key);
+        }
+    }
+
+    #[test]
     fn an_untouched_file_round_trips_byte_for_byte() {
         let f = PropsFile::parse(SAMPLE.as_bytes());
         assert_eq!(f.to_bytes(), SAMPLE.as_bytes());
@@ -468,7 +486,7 @@ mod tests {
     fn the_extension_rows_are_the_registrys_server_rows() {
         let rows = extension_rows();
         let server: Vec<&mc_settings::Setting> =
-            mc_settings::SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Client && !KEYS.iter().any(|k| k.key == server_key_of(s))).collect();
+            mc_settings::SETTINGS.iter().filter(|s| s.side != mc_settings::Side::Client && s.shown != mc_settings::Shown::FileOnly && !KEYS.iter().any(|k| k.key == server_key_of(s))).collect();
         let keys: Vec<&str> = rows.iter().map(|r| r.def.key).collect();
         assert_eq!(keys, server.iter().map(|s| server_key_of(s)).collect::<Vec<_>>());
         // 8 extension rows before the mob caps; the 7 mob-cap rows (SPAWN-FIX), the DMD row (DMD-1), modern-trapdoors the three world gen rows (WG-A4, WG-D2) and content-packs (ST-3) make 21; the Backports master switch and its 28 server rows (BP-0) make 50; `bp_baby_zombies` (its server row, BP-BABY) makes 51; the mob rules (ENDER-GRIEF, SNOWGOLEM-DMG) make 53; `serve-client-updates` (SRV-UPDATE) makes 54; `stats-survival-only` (STATS-SURVIVAL) makes 55; `breakable-bedrock` (BEDROCK-TNT) makes 56; `chunk-send-rate` (chunk-load-speed) makes 57; `bp-dust-dots` (BP-DUST) makes 58; `bp-air-refill` (BP-AIR) makes 59; `spectator-mode` (SPECTATOR) makes 60; `illumination-enchant` (LIGHT-HELMET) makes 61; the five `voice-*` rows (VOICE V2) make 67 with the one before them; `ca-enabled` (CUSTOM-ART A1) makes one more; `ca-uploads`, `ca-quota-mb` and `ca-rate-kbps` (CUSTOM-ART A2) make 71; `voice-groups` and `voice-group-cross-dimension` (VOICE V4) make 73; `bp-dispenser-jukebox` makes 74; `ca-max-disc-secs` (CUSTOM-ART A5) makes 75; the Deep cap (`deep-mob-cap` and its four caps, DEEP-CAP) makes 80; `dormant-mobs` and `crowd-push-cap` (DORMANT-MOBS) make 82; ART-MANAGE M1 replaces `ca-quota-mb` with seven rows (+6); ART-MANAGE M2 adds `ca-fetch-timeout`, `ca-fallback-painting` and `ca-fallback-disc` (+3) (83 and 85 with the rows of other slices); `lod-server-cache` (LOD-SERVER-CACHE) makes one more
@@ -517,7 +535,16 @@ mod tests {
         assert_eq!(find("share-skins").unwrap().kind, Kind::Bool);
         assert_eq!(find("simulation-distance").unwrap().kind, Kind::Int(1, 15));
         // every server key the registry names is a row here or a vanilla key
-        for k in mc_settings::server_keys() {
+        let hidden: Vec<&str> = mc_settings::SETTINGS
+            .iter()
+            .filter(|s| s.shown == mc_settings::Shown::FileOnly)
+            .filter_map(|s| match s.side {
+                mc_settings::Side::Dedicated => Some(s.key),
+                mc_settings::Side::Integrated { server_key } => Some(server_key),
+                mc_settings::Side::Client => None,
+            })
+            .collect();
+        for k in mc_settings::server_keys().into_iter().filter(|k| !hidden.contains(k)) {
             assert!(find(k).is_some(), "{k} is in mc-settings but is neither a vanilla key nor a row here");
         }
     }
