@@ -31,6 +31,8 @@ const TICK_INDEX_BLOCK_LIMIT: i32 = 1 << 30;
 const TICK_INDEX_CHUNK_LIMIT: i32 = 1 << 26;
 /// `RegionIo.getRegionFile`: with this many files open, all are closed.
 const MAX_OPEN_REGIONS: usize = 256;
+/// SAVE-FIX F8: a clean region file unused for this long leaves memory (a world kept open for weeks on a big map would hold hundreds of MB).
+const IDLE_REGION: std::time::Duration = std::time::Duration::from_secs(300);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -66,6 +68,11 @@ struct Core {
     /// Side files of chunks that became normal-size again: the stub in the region file is replaced in memory, but the side file is the only copy
     /// on disk until the region file is written, so it goes only after that write succeeded (a crash in between keeps the chunk).
     stale_side: Vec<((i32, i32), PathBuf)>,
+    /// SAVE-FIX F8: when each held region was last used, and how long a clean one may stay idle in memory.
+    last_used: crate::pos_hash::PosMap<(i32, i32), std::time::Instant>,
+    idle_limit: std::time::Duration,
+    /// SAVE-FIX F2: the chunks whose undecodable bytes were copied to `region/corrupt/` this session (once each).
+    backed_up: std::collections::HashSet<(i32, i32)>,
 }
 
 impl Core {
@@ -85,23 +92,91 @@ impl Core {
         self.dir.join("region").join(format!("c.{cx}.{cz}.mcc"))
     }
 
-    /// The stored stream of chunk (cx, cz): the region file's, or the side file's when the region file holds the oversize stub.
-    fn chunk_stream(&mut self, cx: i32, cz: i32) -> Option<crate::region::ChunkStream> {
+    /// The chunk (cx, cz) as stored: the region file's stream, or the side file's when the region file holds the oversize stub.
+    ///
+    /// SAVE-FIX F1: a side file that cannot be read for another reason than not existing (a scanner, a permission error, a placeholder) is
+    /// NOT an absent chunk: the chunk would be generated anew and its save would delete the side file. It panics like an unreadable region
+    /// file does (the server stops with the reason, the file is untouched). A side file that reads but does not decode is moved aside as
+    /// `.corrupt`. SAVE-FIX F2: bytes in the region file that do not decode (vanilla: the chunk is generated again over them) are copied to
+    /// `region/corrupt/` first.
+    fn read_chunk(&mut self, cx: i32, cz: i32) -> Option<NbtCompound> {
         let side = self.side_path(cx, cz);
         let r = self.region(cx, cz)?;
-        if let Some(s) = r.chunk_stream(cx & 31, cz & 31) {
-            return Some(s);
-        }
-        if r.is_oversize_stub(cx & 31, cz & 31) {
-            return match std::fs::read(&side) {
-                Ok(data) => Some(crate::region::ChunkStream { compression: if crate::compression::is_zstd(&data) { crate::region::COMPRESSION_ZSTD } else { 2 }, data }),
-                Err(e) => {
-                    eprintln!("the chunk {cx},{cz} is stored in {} which cannot be read: {e}", side.display());
+        let (lx, lz) = (cx & 31, cz & 31);
+        let located = r.location(lx, lz).unwrap_or(0) != 0;
+        if let Some(s) = r.chunk_stream(lx, lz) {
+            return match s.read_nbt() {
+                Ok(n) => Some(n.compound),
+                Err(_) => {
+                    self.backup_raw_chunk(cx, cz, "its data does not decode");
                     None
                 }
             };
         }
+        if r.is_oversize_stub(lx, lz) {
+            let data = match crate::atomic_io::read_existing(&side) {
+                Ok(Some(data)) => data,
+                Ok(None) => {
+                    eprintln!("the chunk {cx},{cz} is stored in {} which is missing; the chunk is generated again", side.display());
+                    return None;
+                }
+                Err(e) => panic!(
+                    "the chunk {cx},{cz} is stored in {} which cannot be read: {e}. Not treating it as an absent chunk (the next save would delete the file); \
+                     close what holds the file (backup, antivirus, sync tool) and start again",
+                    side.display()
+                ),
+            };
+            let s = crate::region::ChunkStream { compression: if crate::compression::is_zstd(&data) { crate::region::COMPRESSION_ZSTD } else { 2 }, data };
+            return match s.read_nbt() {
+                Ok(n) => Some(n.compound),
+                Err(_) => {
+                    match quarantine_region_file(&side) {
+                        Ok(kept) => eprintln!("the side file {} of chunk {cx},{cz} does not decode; it is kept as {} and the chunk is generated again", side.display(), kept.display()),
+                        Err(e) => eprintln!("the side file {} of chunk {cx},{cz} does not decode (it could not be moved aside: {e}); the chunk is generated again", side.display()),
+                    }
+                    None
+                }
+            };
+        }
+        if located {
+            self.backup_raw_chunk(cx, cz, "its sector entry is not readable");
+        }
         None
+    }
+
+    /// SAVE-FIX F2: copies the chunk's raw sectors to `region/corrupt/c.X.Z-<time>.bin` (once per chunk and session) before the chunk is
+    /// generated again and the sectors are reused.
+    fn backup_raw_chunk(&mut self, cx: i32, cz: i32, why: &str) {
+        if !self.backed_up.insert((cx, cz)) {
+            return;
+        }
+        let key = (cx >> 5, cz >> 5);
+        let Some(r) = self.regions.get_mut(&key) else { return };
+        let loc = r.location(cx & 31, cz & 31).unwrap_or(0);
+        let data = &r.file().data;
+        let start = (((loc >> 8) as usize) * 4096).min(data.len());
+        let end = (start + ((loc & 0xFF) as usize) * 4096).min(data.len());
+        let raw = data[start..end].to_vec();
+        let dir = self.dir.join("region").join("corrupt");
+        let path = dir.join(format!("c.{cx}.{cz}-{}.bin", now_secs()));
+        let result = crate::session_lock::guard_file(&path).and_then(|()| std::fs::create_dir_all(&dir)).and_then(|()| crate::atomic_io::write_atomic(&path, &raw));
+        match result {
+            Ok(()) => eprintln!("the chunk {cx},{cz} cannot be read ({why}); its {} bytes are kept in {} and the chunk is generated again", raw.len(), path.display()),
+            Err(e) => {
+                self.backed_up.remove(&(cx, cz));
+                eprintln!("the chunk {cx},{cz} cannot be read ({why}) and its bytes could not be kept in {}: {e}", path.display());
+            }
+        }
+    }
+
+    /// SAVE-FIX F8: drops the clean regions that were not used for `idle_limit` (they are on disk as they are; a reopen reads them again).
+    fn evict_idle(&mut self) {
+        let now = std::time::Instant::now();
+        let limit = self.idle_limit;
+        let (dirty, last) = (&self.dirty, &self.last_used);
+        self.regions.retain(|k, _| dirty.contains_key(k) || last.get(k).is_none_or(|t| now.duration_since(*t) < limit));
+        let regions = &self.regions;
+        self.last_used.retain(|k, _| regions.contains_key(k));
     }
 
     fn mark_dirty(&mut self, key: (i32, i32)) {
@@ -128,7 +203,9 @@ impl Core {
     /// `RegionIo.getRegionFile`: with 256 files open, they are all closed (here: written when changed, then dropped).
     fn region(&mut self, cx: i32, cz: i32) -> Option<&mut RegionFile<MemFile>> {
         let key = (cx >> 5, cz >> 5);
+        self.last_used.insert(key, std::time::Instant::now());
         if !self.regions.contains_key(&key) {
+            self.evict_idle();
             if self.regions.len() >= MAX_OPEN_REGIONS {
                 self.close_all_regions();
             }
@@ -192,13 +269,16 @@ impl Core {
             match self.write_region(key) {
                 Ok(()) => {
                     self.dirty.remove(&key);
+                    crate::save_health::ok(&self.path(key.0, key.1).display().to_string());
                     for p in stale {
                         let _ = std::fs::remove_file(p);
                     }
                 }
                 Err(e) => {
                     self.stale_side.extend(stale.into_iter().map(|p| (key, p)));
-                    eprintln!("Saving the region file {} failed: {e}", self.path(key.0, key.1).display());
+                    let path = self.path(key.0, key.1);
+                    crate::save_health::failed(&path.display().to_string(), &e.to_string());
+                    eprintln!("Saving the region file {} failed: {e}", path.display());
                 }
             }
         }
@@ -235,16 +315,21 @@ impl Core {
             // (a stale side file of this chunk that is waiting for its delete is live again)
             self.stale_side.retain(|(_, p)| *p != side);
             if let Err(e) = write_file_atomically(&side, compressed) {
+                crate::save_health::failed(&side.display().to_string(), &e.to_string());
                 eprintln!("the chunk {cx},{cz} is too big for a region file ({} bytes compressed) and its side file {} could not be written: {e}; the old copy stays", compressed.len(), side.display());
                 return None;
             }
+            crate::save_health::ok(&side.display().to_string());
             eprintln!("the chunk {cx},{cz} is too big for a region file ({} bytes compressed): stored in {}", compressed.len(), side.display());
         }
         let r = self.regions.get_mut(&key)?;
-        if oversize {
-            r.write_oversize_stub(cx & 31, cz & 31).expect("the region file takes the stub");
-        } else {
-            r.write_chunk(cx & 31, cz & 31, compressed).expect("the region file takes the chunk");
+        // (SAVE-FIX F3: a region file that refuses the chunk skips this chunk, as vanilla's catch of `saveChunk` does; it no longer ends the IO thread)
+        let put = if oversize { r.write_oversize_stub(cx & 31, cz & 31) } else { r.write_chunk(cx & 31, cz & 31, compressed) };
+        if let Err(e) = put {
+            eprintln!("java.lang.{}: the chunk {cx},{cz} is not saved: its region file does not take it", e.java_class());
+            return None;
+        }
+        if !oversize {
             if was_stub {
                 // (deleted after the region file without the stub is on disk, see `stale_side`)
                 let side = self.side_path(cx, cz);
@@ -294,7 +379,9 @@ fn flush_dirty(shared: &Shared) -> std::io::Result<()> {
     }
     std::fs::create_dir_all(dir.join("region"))?;
     let mut first_error = None;
-    for key in keys {
+    let total = keys.len();
+    for (done, key) in keys.into_iter().enumerate() {
+        crate::save_health::progress(done, total);
         let mut core = lock(&shared.core);
         let Some(&generation) = core.dirty.get(&key) else { continue };
         let Some(r) = core.regions.get(&key) else {
@@ -309,8 +396,10 @@ fn flush_dirty(shared: &Shared) -> std::io::Result<()> {
         drop(core);
         let result = write_file_atomically(&path, &data);
         drop(held);
+        let what = path.display().to_string();
         match result {
             Ok(()) => {
+                crate::save_health::ok(&what);
                 let mut core = lock(&shared.core);
                 if core.dirty.get(&key) == Some(&generation) {
                     core.dirty.remove(&key);
@@ -322,11 +411,14 @@ fn flush_dirty(shared: &Shared) -> std::io::Result<()> {
                 }
             }
             Err(e) => {
+                crate::save_health::failed(&what, &e.to_string());
                 lock(&shared.core).stale_side.extend(stale.into_iter().map(|p| (key, p)));
                 first_error.get_or_insert(e);
             }
         }
     }
+    crate::save_health::progress(total, total);
+    lock(&shared.core).evict_idle();
     first_error.map_or(Ok(()), Err)
 }
 
@@ -391,10 +483,15 @@ fn io_thread(shared: Arc<Shared>) {
         };
         match job {
             Job::Write(key, data) => {
-                let encoded = crate::nbt::write_ref(&JString::new(), &lock(&data)).expect("chunk NBT encodes");
-                let compressed = crate::compression::compress_chunk(&encoded);
-                drop(encoded);
-                lock(&shared.core).apply_write(key.0, key.1, &compressed);
+                // (SAVE-FIX F3: a tree that does not encode is skipped and logged, as vanilla's `saveChunk` catch does; it no longer ends the thread)
+                match crate::nbt::write_ref(&JString::new(), &lock(&data)) {
+                    Ok(encoded) => {
+                        let compressed = crate::compression::compress_chunk(&encoded);
+                        drop(encoded);
+                        lock(&shared.core).apply_write(key.0, key.1, &compressed);
+                    }
+                    Err(e) => eprintln!("the chunk {},{} is not saved: its data does not encode: {e:?}", key.0, key.1),
+                }
                 let mut q = lock(&shared.queue);
                 // (the tree is dropped here, off the tick thread, unless the chunk was queued again)
                 let done = if q.pending.get(&key).is_some_and(|now| Arc::ptr_eq(now, &data)) {
@@ -457,6 +554,9 @@ impl RegionStorage {
             generation: 0,
             epochs: Default::default(),
             disk: Arc::new(Mutex::new(())),
+            last_used: Default::default(),
+            idle_limit: IDLE_REGION,
+            backed_up: Default::default(),
         };
         let shared = Arc::new(Shared { core: Mutex::new(core), queue: Mutex::new(IoQueue::default()), wake: Condvar::new(), idle: Condvar::new() });
         Self {
@@ -546,8 +646,9 @@ impl RegionStorage {
                 let key = (cx >> 5, cz >> 5);
                 // (used only while no write reached the region since: else the bytes may have changed)
                 if lock(&self.shared.core).epoch(key) == epoch {
-                    if let Some(r) = self.io.as_mut().and_then(|io| io.take_read(cx, cz)) {
-                        return r;
+                    // (an unparseable read-ahead falls through to `read_chunk`, which keeps a copy of the bytes)
+                    if let Some(Some(c)) = self.io.as_mut().and_then(|io| io.take_read(cx, cz)) {
+                        return Some(c);
                     }
                 } else if let Some(io) = self.io.as_mut() {
                     io.invalidate(cx, cz, key, &[]);
@@ -559,13 +660,11 @@ impl RegionStorage {
             // every queued write of the region first (a read sees the writes before it); then a read-ahead of the
             // bytes as they are now, if one was made
             self.apply_pending(Some((cx >> 5, cz >> 5)));
-            if let Some(r) = self.io.as_mut().and_then(|io| io.take_read(cx, cz)) {
-                return r;
+            if let Some(Some(c)) = self.io.as_mut().and_then(|io| io.take_read(cx, cz)) {
+                return Some(c);
             }
         }
-        let mut core = lock(&self.shared.core);
-        let s = core.chunk_stream(cx, cz)?;
-        s.read_nbt().ok().map(|n| n.compound)
+        lock(&self.shared.core).read_chunk(cx, cz)
     }
 
     /// Whether the region file has the chunk (opens the region in memory, as a read would; nothing is written) or it is queued.
@@ -608,7 +707,14 @@ impl RegionStorage {
     }
 
     fn write_inline(&mut self, cx: i32, cz: i32, root: &NbtCompound) {
-        let bytes = crate::nbt::write_ref(&JString::new(), root).expect("chunk NBT encodes");
+        // (SAVE-FIX F3: a tree that does not encode is logged and skipped, as vanilla's `saveChunk` catch does)
+        let bytes = match crate::nbt::write_ref(&JString::new(), root) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("the chunk {cx},{cz} is not saved: its data does not encode: {e:?}");
+                return;
+            }
+        };
         lock(&self.shared.core).mark_dirty((cx >> 5, cz >> 5));
         #[cfg(feature = "perf-layer")]
         if let Some(io) = self.layer_io() {
@@ -734,6 +840,54 @@ impl RegionStorage {
     /// has been written (`waitUntilFinished` + `RegionIo.flush`). Every file is tried; the ones that failed stay changed, and
     /// the first error is returned.
     pub fn flush(&mut self) -> std::io::Result<()> {
+        let salvaged = self.salvage_failed_io();
+        let result = self.flush_inner();
+        match (result, salvaged) {
+            (Ok(()), Some(msg)) => Err(std::io::Error::other(format!("the File IO Thread failed: {msg}"))),
+            (r, _) => r,
+        }
+    }
+
+    /// SAVE-FIX F3: after the File IO Thread died of a panic, the changes still queued and every changed region file are written on the
+    /// caller's thread (the crash save would otherwise stop at the first `check_io`). The chunk that killed the thread is logged and skipped.
+    /// The storage is inline afterwards. Returns the thread's failure message (`None`: the thread was fine, nothing was done).
+    pub fn salvage_failed_io(&mut self) -> Option<String> {
+        let msg = lock(&self.shared.queue).failed.clone()?;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        loop {
+            let (key, data) = {
+                let mut q = lock(&self.shared.queue);
+                let Some(key) = q.order.pop_front() else { break };
+                (key, q.pending.remove(&key))
+            };
+            let Some(data) = data else { continue };
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match crate::nbt::write_ref(&JString::new(), &lock(&data)) {
+                Ok(encoded) => {
+                    lock(&self.shared.core).apply_write(key.0, key.1, &crate::compression::compress_chunk(&encoded));
+                    true
+                }
+                Err(_) => false,
+            }));
+            if !matches!(done, Ok(true)) {
+                eprintln!("the chunk {},{} is not saved (after the File IO Thread failed: {msg})", key.0, key.1);
+                crate::save_health::failed(&format!("chunk {},{} of {}", key.0, key.1, self.dir.display()), &msg);
+            }
+        }
+        {
+            let mut q = lock(&self.shared.queue);
+            q.failed = None;
+            q.flush_done = q.flush_requested;
+            q.flush_error = None;
+            q.shutdown = false;
+        }
+        self.shared.idle.notify_all();
+        self.async_io = false;
+        Some(msg)
+    }
+
+    fn flush_inner(&mut self) -> std::io::Result<()> {
         if self.async_io && self.thread.is_some() {
             self.flush_async();
             self.wait_for_finish();
@@ -933,10 +1087,17 @@ impl World {
     pub fn save_all_chunks(&mut self) -> std::io::Result<()> {
         // (VOX AI-7: no gate a villager opened stays open in the saved chunks)
         self.vox_gates_close_for_save(true);
+        // (SAVE-FIX F3: a dead File IO Thread must not stop this save; what it left queued is written here)
+        let salvaged = self.storage.as_mut().and_then(|s| s.salvage_failed_io());
+        let later = salvaged.map(|msg| std::io::Error::other(format!("the File IO Thread failed: {msg}")));
         if !self.queue_all_chunks() {
-            return Ok(());
+            return later.map_or(Ok(()), Err);
         }
-        self.storage.as_mut().unwrap().flush()
+        let result = self.storage.as_mut().unwrap().flush();
+        match (result, later) {
+            (Ok(()), Some(e)) => Err(e),
+            (r, _) => r,
+        }
     }
 
     /// The 900-tick autosave: the same chunk saves as [`World::save_all_chunks`] (the NBT of each chunk picked is built and encoded here,
@@ -1502,6 +1663,72 @@ mod region_safety {
         }
     }
 
+    /// SAVE-FIX F2: bytes that do not decode are copied to `region/corrupt/` before the chunk is generated again.
+    #[test]
+    fn an_undecodable_chunk_is_backed_up_once_before_it_is_replaced() {
+        let dir = scratch("undecodable");
+        let mut s = RegionStorage::new(&dir);
+        s.write(3, 4, &root(3, 4));
+        s.write(5, 6, &root(5, 6));
+        s.flush().unwrap();
+        let file = dir.join("region").join("r.0.0.mca");
+        let mut bytes = std::fs::read(&file).unwrap();
+        let entry = i32::from_be_bytes(bytes[4 * (3 + 4 * 32)..4 * (3 + 4 * 32) + 4].try_into().unwrap());
+        let at = ((entry >> 8) as usize) * 4096;
+        let len = i32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        for b in &mut bytes[at + 5..at + 4 + len] {
+            *b = 0xAB;
+        }
+        std::fs::write(&file, &bytes).unwrap();
+        let mut again = RegionStorage::new(&dir);
+        assert!(again.read(3, 4).is_none(), "vanilla: generated again");
+        assert!(again.read(3, 4).is_none());
+        assert_eq!(xpos(&again.read(5, 6).unwrap()), 5, "the neighbour is fine");
+        let kept: Vec<_> = std::fs::read_dir(dir.join("region").join("corrupt")).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(kept.len(), 1, "one copy for the chunk: {kept:?}");
+        let raw = std::fs::read(&kept[0]).unwrap();
+        assert!(raw.len() >= len + 4 && raw[5..len + 4].iter().all(|&b| b == 0xAB), "the copy holds the damaged sectors");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SAVE-FIX F3: a chunk whose NBT cannot be encoded is skipped, the rest of the save goes on.
+    #[test]
+    fn a_chunk_that_does_not_encode_is_skipped_and_the_rest_is_saved() {
+        let dir = scratch("noencode");
+        let mut s = RegionStorage::new(&dir);
+        let mut bad = root(0, 0);
+        bad.put("Huge", Nbt::String(JString::from("x".repeat(70_000).as_str())));
+        s.write(0, 0, &bad);
+        s.write(1, 0, &root(1, 0));
+        s.flush().unwrap();
+        let mut again = RegionStorage::new(&dir);
+        assert!(again.read(0, 0).is_none());
+        assert_eq!(xpos(&again.read(1, 0).unwrap()), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SAVE-FIX F8: a clean region idle for the limit leaves memory, a changed one stays.
+    #[test]
+    fn a_clean_idle_region_is_dropped_and_a_changed_one_kept() {
+        let dir = scratch("idle");
+        let mut s = RegionStorage::new(&dir);
+        s.write(0, 0, &root(0, 0));
+        s.write(32, 0, &root(32, 0));
+        s.write(64, 0, &root(64, 0));
+        s.flush().unwrap();
+        s.write(64, 0, &root(64, 0));
+        assert_eq!(s.held_regions(), 3);
+        {
+            let mut core = lock(&s.shared.core);
+            core.idle_limit = std::time::Duration::ZERO;
+            core.evict_idle();
+        }
+        assert_eq!(s.held_regions(), 1, "only the changed region stays");
+        assert_eq!(xpos(&s.read(0, 0).unwrap()), 0, "a dropped region is read from disk again");
+        assert_eq!(xpos(&s.read(64, 0).unwrap()), 64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn closing_and_reopening_a_region_gives_the_same_bytes() {
         // the same writes with and without a close in between: identical files
@@ -1653,7 +1880,44 @@ mod queued_io {
         let mut s = RegionStorage::new(&dir);
         s.set_async_io(true);
         s.write(0, 0, &root(0, 0, 1));
-        let _ = s.flush();
+        s.wait_for_finish();
+    }
+
+    /// SAVE-FIX F3: the thread died on region (0,0); the chunk queued behind it and the dirty region (1,0) are still written, and the
+    /// flush says what happened.
+    #[test]
+    fn after_the_io_thread_died_a_flush_still_writes_the_other_regions() {
+        let dir = scratch("salvage");
+        let mut s = RegionStorage::new(&dir);
+        s.set_async_io(true);
+        s.write(32, 0, &root(32, 0, 1));
+        s.flush().unwrap();
+        std::fs::create_dir_all(dir.join("region").join("r.0.0.mca")).unwrap();
+        pause(&s, true);
+        s.write(0, 0, &root(0, 0, 2));
+        s.write(33, 0, &root(33, 0, 2));
+        s.write(70, 0, &root(70, 0, 2));
+        pause(&s, false);
+        let waited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.wait_for_finish()));
+        assert!(waited.is_err(), "the thread died");
+        let err = s.flush().expect_err("the flush reports the dead thread");
+        assert!(err.to_string().contains("File IO Thread failed"), "{err}");
+        let mut again = RegionStorage::new(&dir);
+        assert_eq!(xpos(&again.read(32, 0).unwrap()), 32);
+        assert_eq!(xpos(&again.read(33, 0).unwrap()), 33, "queued behind the failing chunk or before it: written either way");
+        assert_eq!(xpos(&again.read(70, 0).unwrap()), 70);
+        // the storage works inline afterwards
+        s.write(34, 0, &root(34, 0, 3));
+        s.flush().unwrap();
+        assert_eq!(xpos(&RegionStorage::new(&dir).read(34, 0).unwrap()), 34);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn xpos(root: &NbtCompound) -> i32 {
+        match root.get_compound("Level").and_then(|l| l.get("xPos")) {
+            Some(Nbt::Int(v)) => *v,
+            other => panic!("xPos: {other:?}"),
+        }
     }
 
     #[test]
@@ -1823,6 +2087,48 @@ mod oversize_tests {
         third.write(1, 1, &chunk(1_100_000, 4));
         third.flush().unwrap();
         assert_eq!(filler_len(&sync_storage(&dir).read(1, 1).unwrap()), 1_100_000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SAVE-FIX F1: a side file that cannot be read is an error, not an absent chunk; the file stays and the chunk comes back once it can be read.
+    #[test]
+    fn an_unreadable_side_file_is_never_treated_as_an_absent_chunk() {
+        let dir = scratch("unreadable-side");
+        let side = dir.join("region").join("c.3.5.mcc");
+        let mut s = sync_storage(&dir);
+        s.write(3, 5, &chunk(1_300_000, 2));
+        s.flush().unwrap();
+        let bytes = std::fs::read(&side).unwrap();
+        std::fs::remove_file(&side).unwrap();
+        std::fs::create_dir(&side).unwrap();
+        let mut again = sync_storage(&dir);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| again.read(3, 5)));
+        assert!(r.is_err(), "the read stops with the reason instead of returning an absent chunk");
+        assert!(side.is_dir(), "the side file's place is untouched");
+        std::fs::remove_dir(&side).unwrap();
+        std::fs::write(&side, &bytes).unwrap();
+        let mut third = sync_storage(&dir);
+        assert_eq!(filler_len(&third.read(3, 5).unwrap()), 1_300_000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A side file that reads but does not decode is kept aside as `.corrupt`, never deleted as a stale one.
+    #[test]
+    fn an_undecodable_side_file_is_kept_as_corrupt() {
+        let dir = scratch("corrupt-side");
+        let side = dir.join("region").join("c.3.5.mcc");
+        let mut s = sync_storage(&dir);
+        s.write(3, 5, &chunk(1_300_000, 2));
+        s.flush().unwrap();
+        std::fs::write(&side, vec![0xABu8; 5000]).unwrap();
+        let mut again = sync_storage(&dir);
+        assert!(again.read(3, 5).is_none());
+        assert!(dir.join("region").join("c.3.5.mcc.corrupt").exists());
+        assert!(!side.exists());
+        again.write(3, 5, &chunk(500, 3));
+        again.flush().unwrap();
+        assert!(dir.join("region").join("c.3.5.mcc.corrupt").exists(), "the damaged copy stays");
+        assert_eq!(filler_len(&sync_storage(&dir).read(3, 5).unwrap()), 500);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
