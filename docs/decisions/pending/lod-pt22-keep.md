@@ -33,3 +33,20 @@ session, and coarse mips change as more fine land arrives); jobs per upload stay
 and unsent when equal). A per-section mesh LRU on hits (repack) and a seed that does not rewrite equal content are the next steps.
 
 Compat: no packet, id or world format change (the cache is client-local and rebuilds), so `mc_update::COMPAT` is not bumped.
+
+## KEEP-2 (second try, 2026-11-26)
+- **Keys were already content hashes** (section content version = hash of voxels + fill; no session counters). The misses are *states*, not instability: the cache
+  kept only the newest record per key, so a section meshed in several neighbourhood states (a neighbour absent, quick land, populated, ...) lost the one a revisit
+  needs. Now a key keeps its newest `MAX_PER_KEY` = 4 records, one per version, and a mesh equal to one the key already has is a 72-byte alias record, not a copy
+  (pack format 2: `MAGIC` changed, first-try packs are discarded at open; `MESHER_VERSION` unchanged). The header carries the seven versions the record was made
+  from; `[lod-order]` prints why lookups went stale (`stale N: own a nb b`).
+- **Tail regression: not a code fault.** The first try's A/B ran the off arm on a seam folder earlier flights had already filled. From identical copies of one cold
+  folder the cache-on arm is better or equal at every time point, with the first-try exe too (oon vs ooff), and `deferred` is 0 on a warm flight (the neighbour wait
+  and the pack I/O are not involved).
+- **Unchanged input**: a re-asked section whose resident mesh was made from the same input (versions of itself and its neighbours, options) answers "unchanged" from
+  the store index alone: no read, no mesh, no send (`res_unchanged`). Measured effect small (<= 400 of 48k cold jobs): the repeats that remain have another
+  neighbour version whose change the mesh does not read (`results same` is half the cold jobs). Next step: key on what the mesher reads of the neighbours (face
+  layers, the lowest layers of the section above, the fill plane) instead of their whole version; needs a border hash in the store index (codec change).
+- Hit rate: warm revisit 1 65 % in the first 8 s, revisit 2 83 % in the first 8 s, 57 % over the 60 s flight (later jobs are for sections that landed in a new
+  state). Jobs per upload stay 1.6-1.9 (hits count as jobs; jobs that made a mesh per upload: 0.3 at 8 s). The < 3 s / < 1.2 targets are not met.
+- A/B table: report `U:/mcwt/reports/agent-abafd6aa02e804115.md`. The cache stays on by default.
