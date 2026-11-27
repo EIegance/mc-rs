@@ -223,6 +223,13 @@ pub fn gpu() -> (String, String, String) {
     GPU.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// The F3 line of the device memory budget (PKG-E): `VRAM: 1234/4096 MB (30%)`; `used` and `budget` in bytes (a budget of 0 reads as 1).
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))] // read by vk_backend only
+pub fn vram_text(used: u64, budget: u64) -> String {
+    let budget = budget.max(1);
+    format!("VRAM: {}/{} MB ({}%)", used >> 20, budget >> 20, (used as u128 * 100 / budget as u128).min(999))
+}
+
 /// `String.format("%.Nf", v)` for a double: Java rounds the shortest decimal representation half-up (Rust's `Display`
 /// gives that shortest representation; `{:.N}` would round the binary value instead).
 pub fn java_fixed(v: f64, digits: usize) -> String {
@@ -309,7 +316,14 @@ pub fn draw_overlay(ctx: &mut Ctx, width: i32, lines: &[String], history: &[f32]
 
 #[cfg(test)]
 mod tests {
-    use super::{counter_text, java_fixed};
+    use super::{counter_text, java_fixed, vram_text};
+
+    #[test]
+    fn vram_line_text() {
+        assert_eq!(vram_text(1234 << 20, 4096 << 20), "VRAM: 1234/4096 MB (30%)");
+        // (an unknown budget does not divide by zero)
+        assert_eq!(vram_text(0, 0), "VRAM: 0/0 MB (0%)");
+    }
 
     /// The first version of `java_fixed`, with its vectors of digits: the reference for the one without.
     fn java_fixed_reference(v: f64, digits: usize) -> String {

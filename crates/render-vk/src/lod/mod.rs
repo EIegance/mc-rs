@@ -413,6 +413,8 @@ struct Inner {
     /// Swap crossfade: the replaced meshes that are still drawn.
     ghosts: Vec<Ghost>,
     arena_logged: Option<vk::MemoryPropertyFlags>,
+    /// The "past the memory budget" line was printed (PKG-E).
+    budget_logged: bool,
     layers: [Layer; 2],
     sections: HashMap<u64, Sec>,
     mask: Vec<u32>,
@@ -812,6 +814,7 @@ impl LodRenderer {
             pending_quads: Vec::new(),
             ghosts: Vec::new(),
             arena_logged: None,
+            budget_logged: false,
             layers: [Layer::default(), Layer::default()],
             sections: HashMap::new(),
             mask: new_mask(),
@@ -1639,6 +1642,18 @@ impl Inner {
             return None;
         }
         let bytes = quads as u64 * QUAD_BYTES as u64;
+        // (PKG-E: no new device-local arena past 90 % of the memory budget; the LOD keeps what it has. Without the extension nothing is capped)
+        if self.arena_mode == ArenaMode::Device {
+            if let Some(b) = self.device.memory_budget() {
+                if !crate::device::lod_may_grow(b.used, b.budget, bytes) {
+                    if !self.budget_logged {
+                        self.budget_logged = true;
+                        eprintln!("[render-vk] lod: no new quad arena of {} MiB: device memory {} of {} MiB is past {} % of the budget", bytes >> 20, b.used >> 20, b.budget >> 20, crate::device::LOD_BUDGET_PERCENT);
+                    }
+                    return None;
+                }
+            }
+        }
         let made = match self.arena_mode {
             // (no device-local memory left: the arena is host memory, written directly)
             ArenaMode::Device => DeviceBuffer::new(&self.device, bytes, vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::TRANSFER_DST, "lod quads").map(ArenaBuf::Device).or_else(|e| {
@@ -1669,6 +1684,7 @@ impl Inner {
                 let mut alloc = RangeAlloc::new(quads);
                 let first = alloc.alloc(len).expect("a new arena fits the section");
                 l.capacity += quads as u64;
+                self.device.invalidate_memory_budget();
                 l.arenas.push(Arena { buf, alloc });
                 l.live.push(0);
                 Some(Part { arena: l.arenas.len() as u32 - 1, first, count: len })
