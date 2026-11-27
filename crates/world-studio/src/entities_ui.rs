@@ -1022,7 +1022,7 @@ mod tests {
         def.texture = "broken".into();
         entries.insert("entities/odd_tex.json".into(), def.to_json().into_bytes());
         entries.insert("textures/entity/broken.png".into(), b"not a png".to_vec());
-        entries.insert("spawns.json".into(), b"{bad".to_vec());
+        entries.insert("spawns.json".into(), br#"{"format": 99, "rules": []}"#.to_vec());
         let pack = mc_content::ContentPack::build(&mc_content::Meta { name: "Deep Mobs".into(), ..Default::default() }, "test", None, entries).unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let world = tmp.path().join("w");
@@ -1035,7 +1035,7 @@ mod tests {
         assert!(!c.dirty(), "loaded, not edited");
         let out = c.pack_entries().expect("a variant with a kept texture still builds");
         assert_eq!(out.get("entities/future.json"), Some(&future));
-        assert_eq!(out.get("spawns.json").map(Vec::as_slice), Some(&b"{bad"[..]));
+        assert_eq!(out.get("spawns.json").map(Vec::as_slice), Some(&br#"{"format": 99, "rules": []}"#[..]));
         assert_eq!(out.get("textures/entity/broken.png").map(Vec::as_slice), Some(&b"not a png"[..]));
         assert!(out.contains_key("entities/odd_tex.json") && out.contains_key("entities/cave_zombie.json"));
         assert_eq!(out.get("textures/entity/cave_zombie.png"), c.textures.iter().find(|t| t.stem == "cave_zombie").map(|t| &t.png));
