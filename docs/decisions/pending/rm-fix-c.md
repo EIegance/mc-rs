@@ -17,3 +17,13 @@
 - **ufw**: lan mode deletes `allow 25590/tcp` (older installs opened it to everyone) and adds `allow from <range> to any port 25590 proto tcp` for the 6 IPv4 + 2 IPv6 ranges
   (127/8 and ::1 are never filtered by ufw; harmless). Game port: TCP and UDP (voice relay shares the game port; `voice-port` of a profile is opened too).
 - **Unit**: the audit's list plus `AmbientCapabilities=`; quoting for roots with spaces / `$` / `%`. Not added: `MemoryDenyWriteExecute`, `ProtectProc`.
+- **Rollback fallback** (`mc-agent-rollback.service`, written / removed by install / uninstall): `OnFailure=` of the agent unit starts a oneshot that, when
+  `state/update-trial.json` exists (not marked unarmed) and `bin/mc-agent.prev` exists, `mv`s the old program back, clears the trial and (`+` = privileged,
+  fixed commands only) `systemctl reset-failed` + `--no-block restart`. It runs as the service user in the same sandbox, never as root on that tree.
+  Measured on a real systemd (VM): `OnFailure=` fires on EVERY failure even with `Restart=always`, so no `StartLimit*` lines (the coordinator's idea): a tight
+  limit would leave the host down after a transient boot problem. A failure with nothing to roll back exits 1 and restarts nothing. Verified: new agent =
+  script that answers `--version` then exits 1 -> rolled back, agent listening again, trial cleared.
+- **RM-9 preview merge**: the branch `rm-9` (not yet on main) is merged in to resolve cli.rs: its `/usr/local/bin/mc-agent` symlink to `bin/mc-agent` is
+  replaced by the root-owned copy (a link to the service-writable file is the M1 escalation; an older link at that path is replaced); its firewalld ports
+  follow the same LAN-only policy as ufw (rich rules per private range). If RM-9 changes before it lands, re-merge origin/main.
+
