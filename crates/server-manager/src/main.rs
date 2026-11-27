@@ -14,6 +14,7 @@ mod builds;
 mod client_update;
 mod ext_groups;
 mod ext_pages;
+mod files_ops;
 mod firewall;
 mod host;
 #[cfg(test)]
@@ -26,6 +27,7 @@ mod ui_art;
 mod ui_builds;
 mod ui_content;
 mod ui_ext;
+mod ui_files;
 mod ui_host;
 mod ui_misc;
 mod ui_props;
@@ -504,7 +506,6 @@ impl App {
                     }
                     if let Some(v) = self.view.as_mut() {
                         v.reload_worlds();
-                        v.reload_files();
                     }
                     match result {
                         Ok(m) => self.note(true, m),
@@ -1223,7 +1224,7 @@ impl eframe::App for App {
             let mut actions = Vec::new();
             let remote_view = host::remote_of(&name).is_some();
             match self.tab {
-                Tab::Worlds | Tab::Content | Tab::Files if remote_view => {
+                Tab::Worlds | Tab::Content if remote_view => {
                     ui.add_space(8.0);
                     ui.label("Not available for remote servers yet.");
                 }
@@ -1257,7 +1258,7 @@ impl eframe::App for App {
                 }
                 Tab::Files => {
                     if let Some(v) = self.view.as_mut() {
-                        actions = ui_misc::files_tab(ui, v);
+                        actions = ui_files::files_tab(ui, v);
                     }
                 }
             }

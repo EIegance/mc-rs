@@ -248,25 +248,7 @@ pub fn worlds_tab(ui: &mut egui::Ui, view: &mut ProfileView, running: bool, busy
     actions
 }
 
-// ------------------------------------------------------------------------------------------------ files
-
-/// Reads a text file for the viewer: the end of it when it is big; None for a binary file.
-pub fn read_text(path: &std::path::Path) -> Result<String, String> {
-    use std::io::{Read, Seek, SeekFrom};
-    const LIMIT: u64 = 256 * 1024;
-    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let mut bytes = Vec::new();
-    if len > LIMIT {
-        f.seek(SeekFrom::Start(len - LIMIT)).map_err(|e| e.to_string())?;
-    }
-    f.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    if bytes.contains(&0) {
-        return Err("A binary file: not shown.".to_string());
-    }
-    let text = String::from_utf8_lossy(&bytes).to_string();
-    Ok(if len > LIMIT { format!("... (the last {} of {})\n{text}", human(LIMIT), human(len)) } else { text })
-}
+// ------------------------------------------------------------------------------------------------ client update (the Files tab is `ui_files`)
 
 /// SRV-UPDATE: a signed client update (.mcu) for the server to offer to clients that are too old for it (the override of the install's own bundle).
 fn add_client_update_button(ui: &mut egui::Ui, view: &mut ProfileView) {
@@ -277,7 +259,6 @@ fn add_client_update_button(ui: &mut egui::Ui, view: &mut ProfileView) {
     {
         if let Some(path) = rfd::FileDialog::new().set_title("Pick a client update").add_filter("Client update", &["mcu"]).pick_file() {
             view.files.update_note = Some(crate::client_update::add_client_update(&view.dir, &path, mc_update::embedded_pubkey().as_ref()));
-            view.reload_files();
             view.invalidate_update_card();
         }
     }
@@ -308,86 +289,5 @@ pub fn client_update_card(ui: &mut egui::Ui, view: &mut ProfileView) {
             ui.colored_label(ui.visuals().error_fg_color, e);
         }
         None => {}
-    }
-}
-
-pub fn files_tab(ui: &mut egui::Ui, view: &mut ProfileView) -> Vec<Action> {
-    let mut actions = Vec::new();
-    let here = view.dir.join(&view.files.rel);
-    ui.horizontal(|ui| {
-        if ui.button("Open in Explorer").clicked() {
-            actions.push(Action::Explorer(here.clone()));
-        }
-        if ui.button("Refresh").clicked() {
-            view.reload_files();
-        }
-        add_client_update_button(ui, view);
-        let shown = if view.files.rel.as_os_str().is_empty() { "/".to_string() } else { format!("/{}", view.files.rel.display()) };
-        ui.monospace(shown);
-    });
-    if let Some(note) = &view.files.update_note {
-        match note {
-            Ok(m) => ui.label(m),
-            Err(e) => ui.colored_label(ui.visuals().error_fg_color, e),
-        };
-    }
-    ui.separator();
-    ui.columns(2, |cols| {
-        egui::ScrollArea::vertical().id_salt("files-list").auto_shrink([false, false]).show(&mut cols[0], |ui| {
-            if !view.files.rel.as_os_str().is_empty() && ui.selectable_label(false, "..  (up)").clicked() {
-                view.files.rel.pop();
-                view.files.open = None;
-                view.reload_files();
-            }
-            let mut go: Option<(String, bool)> = None;
-            for (name, is_dir, size) in &view.files.entries {
-                let selected = view.files.open.as_ref().is_some_and(|(p, _)| p.file_name().is_some_and(|n| n.to_string_lossy() == *name));
-                let label = if *is_dir { format!("{name}/") } else { format!("{name}   ({})", human(*size)) };
-                if ui.selectable_label(selected, label).clicked() {
-                    go = Some((name.clone(), *is_dir));
-                }
-            }
-            if let Some((name, is_dir)) = go {
-                if is_dir {
-                    view.files.rel.push(&name);
-                    view.files.open = None;
-                    view.reload_files();
-                } else {
-                    let path = view.dir.join(&view.files.rel).join(&name);
-                    let text = read_text(&path).unwrap_or_else(|e| e);
-                    view.files.open = Some((path, text));
-                }
-            }
-        });
-        egui::ScrollArea::both().id_salt("files-text").auto_shrink([false, false]).stick_to_bottom(true).show(&mut cols[1], |ui| match &view.files.open {
-            None => {
-                ui.weak("Pick a text file to read it.");
-            }
-            Some((path, text)) => {
-                ui.strong(path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
-                ui.add(egui::TextEdit::multiline(&mut text.as_str()).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
-            }
-        });
-    });
-    actions
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn text_files_are_read_and_the_tail_of_big_ones() {
-        let dir = tempfile::tempdir().unwrap();
-        let small = dir.path().join("a.txt");
-        std::fs::write(&small, "hello\nworld\n").unwrap();
-        assert_eq!(read_text(&small).unwrap(), "hello\nworld\n");
-        let bin = dir.path().join("b.dat");
-        std::fs::write(&bin, [1u8, 0, 2]).unwrap();
-        assert!(read_text(&bin).is_err());
-        let big = dir.path().join("server.log");
-        std::fs::write(&big, "x".repeat(300 * 1024) + "END").unwrap();
-        let t = read_text(&big).unwrap();
-        assert!(t.starts_with("... (the last 256.0 KB of 300.0 KB)") && t.ends_with("END"));
     }
 }

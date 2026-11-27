@@ -218,7 +218,8 @@ impl HostLink {
         self.wake.1.notify_all();
     }
 
-    fn conn(&self) -> Option<Arc<SharedConn>> {
+    /// The current session's connection (none while the host is offline); the Files page asks again for every operation.
+    pub(crate) fn conn(&self) -> Option<Arc<SharedConn>> {
         lock(&self.conn).clone()
     }
 

@@ -27,6 +27,8 @@ lewton = "0.10.2"
 rfd = "0.17.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
+# RM-6: the Files page hashes downloads (the same sha2 as mc-remote / mc-agent)
+sha2 = "=0.10.9"
 zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
 
 # Off Windows (the test VM) winit needs a windowing backend to build; the manager itself is Windows-only. Windows is unchanged.
