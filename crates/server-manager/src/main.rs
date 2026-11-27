@@ -274,8 +274,8 @@ impl App {
     fn select(&mut self, name: &str) {
         self.host_view = None;
         let view = match host::remote_of(name) {
-            Some((id, server)) => match self.remote.host(id) {
-                Some(link) => ProfileView::load_remote(&self.layout, name, link.cache_dir(server), view::RemoteRef { link: link.clone(), server: server.to_string() }),
+            Some((id, server)) => match self.remote.host(id).and_then(|link| Some((link, link.cache_dir(server)?))) {
+                Some((link, dir)) => ProfileView::load_remote(&self.layout, name, dir, view::RemoteRef { link: link.clone(), server: server.to_string() }),
                 None => return,
             },
             None => ProfileView::load(&self.layout, name),
