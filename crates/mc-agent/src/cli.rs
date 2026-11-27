@@ -170,9 +170,10 @@ const HARDENING: &str = "NoNewPrivileges=yes\nProtectSystem=strict\nProtectHome=
      RestrictSUIDSGID=yes\nRestrictNamespaces=yes\nRestrictRealtime=yes\nLockPersonality=yes\n\
      CapabilityBoundingSet=\nAmbientCapabilities=\nRestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX\nSystemCallArchitectures=native\n";
 
-/// The systemd unit (plan section 5, "Unit" + section 2 hardening; RM-FIX-C adds the sandboxing lines and the rollback fallback). Five starts within two
-/// minutes (a new agent program that dies before it can run its own trial logic) put the unit in the failed state and start
-/// [`ROLLBACK_UNIT_NAME`], which needs nothing from the new program.
+/// The systemd unit (plan section 5, "Unit" + section 2 hardening; RM-FIX-C adds the sandboxing lines and the rollback fallback). Every failed run of the
+/// agent starts [`ROLLBACK_UNIT_NAME`] (`OnFailure=` fires on each failure, also while `Restart=always` brings the agent back): a new agent program that
+/// dies before it can run its own trial logic is replaced by the old one, using nothing of the new program. No `StartLimit*` lines: the default limit
+/// (5 in 10 s) never trips with `RestartSec=3`, and a tighter one would leave the host down after a transient boot problem.
 pub fn unit_text(root: &Path) -> String {
     let r = unit_word(&root.display().to_string(), false);
     let exe = unit_word(&format!("{}/bin/mc-agent", root.display()), true);
