@@ -21,7 +21,9 @@ mod shafts;
 mod atlas_mip;
 mod bench;
 mod buf_pool;
+mod end_session;
 mod exit_save;
+mod save_warning;
 mod click_gate;
 mod mouse_bind;
 mod flight;
@@ -1477,6 +1479,12 @@ impl App {
                 ctx.world_hardcore = false;
                 self.set_grab(false);
                 self.open_title();
+                // SAVE-FIX F4: Save and Quit that left something unsaved says so (the server tried the final save three times)
+                if let Some(message) = save_warning::take_quit_message() {
+                    let lines = save_warning::wrap(&message, 60);
+                    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+                    self.handle(Action::Open(Box::new(screen::MessageScreen::new("The world could not be saved", &lines))), event_loop);
+                }
             }
             Action::PublishLan(mode, cheats) => {
                 // `OpenToLanScreen`: `openScreen(null)`, then `getServer().publish(mode, cheats)` and the chat line with its answer
@@ -5959,6 +5967,8 @@ fn main() {
     // SAVE-LOAD-FIX S8: Ctrl+C / console close / log-off save the single-player world first (a run started for a human only)
     if !oracle && !test_window {
         exit_save::watch_stop_signals();
+        // SAVE-FIX F7: a Windows log-off / shutdown / restart (WM_QUERYENDSESSION) saves too
+        end_session::watch();
     }
     // DEEP-BEACON-2: a crash that leaves no panic to catch (stack overflow, an abort after a panic, the process killed) left no report: the
     // breadcrumb of the last panic, a fatal-exception filter (Windows), and for a run started for a human a session marker that the next start

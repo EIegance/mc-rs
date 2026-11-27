@@ -410,6 +410,8 @@ impl App {
         eprintln!("[client] starting the integrated server");
         let handle = IntegratedServer::spawn(cfg);
         let pipe = handle.pipe.clone();
+        // (SAVE-FIX F4: the failures of an earlier world are not this world's)
+        mc_core::save_health::clear();
         crate::exit_save::register(&handle.pipe);
         self.integrated = Some(Integrated { handle: Some(handle), pipe, remote: None, joined: false, publish_pending: false, save_dir });
         self.clear_stack();
@@ -522,6 +524,10 @@ impl App {
     /// "commands.publish.failed"), and the game stops pausing once it is published.
     pub(crate) fn poll_publish(&mut self) {
         let (Some(i), Some(ctx)) = (self.integrated.as_mut(), self.ctx.as_mut()) else { return };
+        // (SAVE-FIX F4: a save that keeps failing is shown in the chat, red, at once and then every minute)
+        if let Some(line) = crate::save_warning::next_chat_line() {
+            ctx.chat.borrow_mut().add_message(&ctx.font, &ctx.options, &format!("\u{a7}c{line}"));
+        }
         // (a `/publish` typed in the chat publishes it as well)
         ctx.lan_published = i.is_published();
         if !i.publish_pending {

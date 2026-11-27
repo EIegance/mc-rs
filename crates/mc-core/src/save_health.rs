@@ -57,6 +57,11 @@ pub fn all() -> Vec<Health> {
     state().failures.clone()
 }
 
+/// Forgets every open failure (a world was closed or opened: the failures were its own).
+pub fn clear() {
+    state().failures.clear();
+}
+
 /// Registers (or removes) the callback `progress` calls.
 pub fn set_progress_callback(f: Option<Box<dyn Fn(usize, usize) + Send + Sync>>) {
     state().progress = f.map(Arc::from);
