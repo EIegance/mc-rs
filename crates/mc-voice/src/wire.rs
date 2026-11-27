@@ -149,6 +149,11 @@ impl Session {
         Session { id, cipher: ChaCha20Poly1305::new(Key::from_slice(key)), send, counter: 0, window: ReplayWindow::default() }
     }
 
+    /// A session that continues at send counter `counter` (a rebuilt link of a session the server still holds: counters are never reused under one key).
+    pub fn with_counter(id: u32, key: &[u8; KEY_LEN], send: Dir, counter: u64) -> Session {
+        Session { counter, ..Session::new(id, key, send) }
+    }
+
     /// The datagram for `payload` appended to `out` (header, ciphertext, tag). The counter increases by one per datagram.
     pub fn seal(&mut self, kind: Kind, payload: &[u8], out: &mut Vec<u8>) {
         let counter = self.counter;
@@ -260,6 +265,23 @@ mod tests {
         server.seal(Kind::Voice, b"reply", &mut back);
         assert_eq!(client.open(&back, &mut p), Ok(Kind::Voice));
         assert_eq!(p, b"reply");
+    }
+
+    #[test]
+    fn a_resumed_session_continues_the_counter_and_never_reuses_a_nonce() {
+        let (mut client, mut server) = pair();
+        let (mut d, mut p) = (Vec::new(), Vec::new());
+        for _ in 0..100 {
+            client.seal(Kind::Mic, b"x", &mut d);
+            assert_eq!(server.open(&d, &mut p), Ok(Kind::Mic));
+        }
+        let mut again = Session::with_counter(0xA1B2_C3D4, &KEY, Dir::ToServer, client.next_counter());
+        assert_eq!(again.next_counter(), 100);
+        again.seal(Kind::Mic, b"y", &mut d);
+        assert_eq!(server.open(&d, &mut p), Ok(Kind::Mic), "the server's window takes the continued counter");
+        let mut restarted = Session::new(0xA1B2_C3D4, &KEY, Dir::ToServer);
+        restarted.seal(Kind::Mic, b"z", &mut d);
+        assert_eq!(server.open(&d, &mut p), Err(WireError::Replay), "counter 0 again is a replay");
     }
 
     #[test]

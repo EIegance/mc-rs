@@ -229,6 +229,16 @@ pub fn mic_failed() -> bool {
     engine::HOST.lock().unwrap().as_ref().is_some_and(|e| e.shared.mic_ok() == Some(false))
 }
 
+/// Why the microphone could not be opened (only meaningful while [`mic_failed`]).
+pub fn mic_problem() -> Option<mic::MicProblem> {
+    mic::open_problem()
+}
+
+/// The open microphone delivers only digital silence (headset mute, muted device, Windows privacy).
+pub fn mic_silent() -> bool {
+    mic::is_silent() && engine::HOST.lock().unwrap().as_ref().is_some_and(|e| e.shared.mic_ok() == Some(true))
+}
+
 /// What the game tells the voice module once a frame about the server it is connected to.
 #[derive(Clone, Debug, Default)]
 pub struct WorldView {
@@ -447,7 +457,7 @@ pub fn draw_indicator(ctx: &mut Ctx, width: i32, height: i32) {
         let host = engine::HOST.lock().unwrap();
         let Some(e) = host.as_ref() else { return };
         let transport = e.shared.transport().0;
-        let Some(state) = HudMic::of(transport, e.shared.mic_ok(), e.shared.transmitting()) else { return };
+        let Some(state) = HudMic::of(transport, e.shared.mic_ok(), e.shared.transmitting(), mic::is_silent()) else { return };
         let names: Vec<String> = e.shared.heard().iter().map(|eid| e.shared.name_of(*eid).unwrap_or_else(|| "?".to_string())).collect();
         // (V4: the members of this player's group, and who of them is talking now)
         let group = net::group().map(|g| {

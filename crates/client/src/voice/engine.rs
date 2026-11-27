@@ -439,6 +439,21 @@ struct Speaker {
     group: bool,
     /// The last frame was a whisper: the volume falls over the whisper range.
     whisper: bool,
+    /// What the mixer's stream was last told (the place changes at 20 Hz, the pass runs at 200 Hz: an unchanged value is not sent again).
+    sent: Option<StreamParams>,
+}
+
+/// Whether `new` differs from what the mixer was told last in a way that can be heard: another gain (1e-4), a head that moved (1/100 block), or a range.
+pub fn params_moved(sent: Option<&StreamParams>, new: &StreamParams) -> bool {
+    let Some(old) = sent else { return true };
+    if (old.gain - new.gain).abs() > 1e-4 || old.range != new.range {
+        return true;
+    }
+    match (old.pos, new.pos) {
+        (None, None) => false,
+        (Some(a), Some(b)) => a.iter().zip(b.iter()).any(|(x, y)| (x - y).abs() > 0.01),
+        _ => true,
+    }
 }
 
 /// Whether a decoded frame goes to the mixer. A concealed frame (a lost packet nothing could recover) is silence made up by the decoder: pushed, it
@@ -533,7 +548,7 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
                 link = b.hello.as_ref().map(|(h, ip)| {
                     range = RangeParams::capped(h.range as f32, h.shout_range as f32, h.shout_range as f32);
                     whisper_range = RangeParams::whisper(h.whisper_range as f32);
-                    Link::new(h.clone(), *ip, now_ms)
+                    Link::resume(h.clone(), *ip, now_ms, b.send_counter)
                 });
                 for (eid, _) in speakers.drain() {
                     if let Some(m) = &mixer {
@@ -704,7 +719,8 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
                         if let Some(m) = &mixer {
                             m.open_stream(v.speaker as i64, ring.clone(), StreamParams { gain: 0.0, pos: None, range });
                         }
-                        slot.insert(Speaker { stream: decoder, ring, last_packet_ms: now_ms, group: false, whisper: false })
+                        let opened = StreamParams { gain: 0.0, pos: None, range };
+                        slot.insert(Speaker { stream: decoder, ring, last_packet_ms: now_ms, group: false, whisper: false, sent: Some(opened) })
                     }
                 };
                 sp.last_packet_ms = now_ms;
@@ -755,10 +771,13 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
                 sent_gain = g;
                 m.update_stream(MIC_TEST_KEY, StreamParams { gain: g, pos: None, range: mic_range });
             }
-            for (eid, sp) in speakers.iter() {
+            for (eid, sp) in speakers.iter_mut() {
                 let r = if sp.whisper { whisper_range } else { range };
                 let params = if sp.group { group_params(g, name_for(*eid, &places, &names), &prefs, r) } else { speaker_params(g, places.get(eid), &prefs, r) };
-                m.update_stream(*eid as i64, params);
+                if params_moved(sp.sent.as_ref(), &params) {
+                    sp.sent = Some(params);
+                    m.update_stream(*eid as i64, params);
+                }
             }
         }
         // who is talking, and who went quiet for good
@@ -783,6 +802,14 @@ fn run(shared: Arc<Shared>, mixer: Option<Arc<Mixer>>) {
         });
         *shared.heard.lock().unwrap() = heard;
         *shared.speaking.lock().unwrap() = speaking;
+        // the send counter goes back to the bridge, so a rebuilt link (voice off and on, a restart of this thread) continues the session's counters
+        // (the server keeps the session and its replay window; a restart at 0 would be all replays, and reuse nonces under the key)
+        if let Some(l) = &link {
+            let mut b = BRIDGE.lock().unwrap();
+            if b.generation == link_gen {
+                b.send_counter = l.send_counter();
+            }
+        }
         let took = pass.elapsed().as_millis() as u32;
         crate::audio_stats::MixerStats::max_u32(&shared.stats.loop_max_ms, took);
         if took > 30 {
@@ -987,6 +1014,22 @@ mod tests {
         assert_eq!(pref_of(&table(&[]), "Steve"), Pref::default());
         assert_eq!(pref_of(&table(&[("alex", 10, true)]), "Steve"), Pref::default());
         assert_eq!(pref_of(&table(&[("alex", 10, true)]), "ALEX"), Pref { volume: 10, muted: true });
+    }
+
+    #[test]
+    fn the_mixer_is_told_only_what_moved() {
+        let r = RangeParams::default();
+        let base = StreamParams { gain: 1.0, pos: Some([10.0, 64.0, 3.0]), range: r };
+        assert!(params_moved(None, &base), "nothing sent yet");
+        assert!(!params_moved(Some(&base), &base));
+        assert!(!params_moved(Some(&base), &StreamParams { gain: 1.00005, pos: Some([10.004, 64.0, 3.0]), range: r }), "below what can be heard");
+        assert!(params_moved(Some(&base), &StreamParams { gain: 0.9, ..base }));
+        assert!(params_moved(Some(&base), &StreamParams { pos: Some([10.0, 64.0, 3.5]), ..base }));
+        assert!(params_moved(Some(&base), &StreamParams { pos: None, ..base }), "a speaker that left the table");
+        assert!(params_moved(Some(&StreamParams { pos: None, ..base }), &base));
+        assert!(params_moved(Some(&base), &StreamParams { range: RangeParams::whisper(4.0), ..base }));
+        let centred = StreamParams { pos: None, ..base };
+        assert!(!params_moved(Some(&centred), &centred));
     }
 }
 

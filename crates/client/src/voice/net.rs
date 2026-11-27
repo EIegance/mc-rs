@@ -39,6 +39,8 @@ pub struct Bridge {
     pub notice: Option<(Notice, Instant)>,
     /// The last "voice off" state told to the server (`None`: nothing sent, the server assumes on).
     pub sent_disabled: Option<bool>,
+    /// The next UDP datagram counter of this session (the engine writes it back; a rebuilt link resumes there, a new Hello starts at 0).
+    pub send_counter: u64,
 }
 
 pub static BRIDGE: Mutex<Bridge> = Mutex::new(Bridge {
@@ -53,6 +55,7 @@ pub static BRIDGE: Mutex<Bridge> = Mutex::new(Bridge {
     group: None,
     notice: None,
     sent_disabled: None,
+    send_counter: 0,
 });
 
 /// The most control messages that wait for the connection (a frame's worth is a handful).
@@ -75,6 +78,7 @@ pub fn on_control(data: &[u8], server_ip: IpAddr) {
             b.group = None;
             b.notice = None;
             b.sent_disabled = None;
+            b.send_counter = 0;
         }
         Some(Message::PlayerStates(list)) => {
             let mut b = BRIDGE.lock().unwrap();
@@ -246,6 +250,22 @@ mod tests {
         assert!(!has_session());
         assert_eq!(BRIDGE.lock().unwrap().generation, g0 + 2);
         assert!(BRIDGE.lock().unwrap().tcp_in.is_empty());
+    }
+
+    #[test]
+    fn a_new_hello_and_a_reset_zero_the_send_counter_but_a_rebuilt_link_keeps_it() {
+        let _g = serial();
+        reset();
+        on_control(&hello().encode(), ip());
+        BRIDGE.lock().unwrap().send_counter = 77;
+        // (the engine rebuilds its link from the same Hello: nothing here touches the counter)
+        on_control(&control::encode_ready(0), ip());
+        assert_eq!(BRIDGE.lock().unwrap().send_counter, 77);
+        on_control(&hello().encode(), ip());
+        assert_eq!(BRIDGE.lock().unwrap().send_counter, 0, "a new session starts at 0");
+        BRIDGE.lock().unwrap().send_counter = 5;
+        reset();
+        assert_eq!(BRIDGE.lock().unwrap().send_counter, 0);
     }
 
     #[test]
