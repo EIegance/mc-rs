@@ -768,7 +768,7 @@ impl App {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 14.0), egui::Sense::hover());
                 ui.painter().circle_filled(rect.center(), 4.5, dot);
-                let text = format!("{} - {}", link.entry.name, link.entry.address);
+                let text = if link.entry.name == link.entry.address { link.entry.name.clone() } else { format!("{} - {}", link.entry.name, link.entry.address) };
                 if ui.selectable_label(self.host_view == Some(link.entry.id), RichText::new(text).strong()).on_hover_text(state_text).clicked() {
                     host_pick = Some(link.entry.id);
                 }
