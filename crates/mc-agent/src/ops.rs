@@ -31,6 +31,15 @@ pub struct Ctx {
     /// Live connections (status EVENTs go to the paired ones).
     pub conns: Mutex<Vec<ConnHandle>>,
     pub caps: Vec<&'static str>,
+    /// RM-7: the key bundles must be signed with (`mc_update::embedded_pubkey()`; `None` = this build refuses every update).
+    pub update_key: Option<[u8; 32]>,
+    /// RM-7: how long an update waits for the servers to stop / to reach "running".
+    pub update_stop_wait: Duration,
+    pub update_start_wait: Duration,
+    /// RM-7: one update at a time.
+    pub update_lock: Mutex<()>,
+    /// RM-7: set (after the answer) when an update replaced the agent file: the daemon's `run` exits with `update::EXIT_RESTART`.
+    pub restart: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Ctx {
@@ -88,7 +97,7 @@ fn register(t: &mut Table) {
     crate::fs_api::register(t);
     crate::worlds_api::register(t);
     crate::backup::register(t);
-    // RM-7: crate::update::register(t);
+    crate::update::register(t);
 }
 
 /// The `mc_remote::Handler` of the daemon: looks the op up and runs it.

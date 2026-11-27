@@ -15,4 +15,5 @@ pub mod fs_api;
 pub mod ops;
 pub mod state;
 pub mod supervisor;
+pub mod update;
 pub mod worlds_api;
