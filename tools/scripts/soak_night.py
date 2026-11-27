@@ -793,9 +793,16 @@ def vm_longhaul(a, out, work, verdicts):
             v.fail(f"cycle {cycle}: the world shrank: {st['chunks']} chunks after {prev_chunks}")
         prev_chunks = max(prev_chunks, st["chunks"]) if not hard else prev_chunks
         # the reload: a restart over this world takes two bots in (that is the next cycle's start, checked by its Bot sessions)
-        sess = re.findall(r"^Bot\d+ .*sessions (\d+)", o, re.M)
+        sess = re.findall(r"^Bot\d+: sessions (\d+)", o, re.M)
         if not sess:
             v.warn(f"cycle {cycle}: no bot summary lines")
+        else:
+            timeouts = sum(int(x) for x in re.findall(r"respawn_timeouts (\d+)", o))
+            if timeouts:
+                v.warn(f"cycle {cycle}: {timeouts} respawn timeouts (a dead bot got no respawn)")
+            tot = v.metrics.setdefault("bots", {"sessions": 0, "deaths": 0, "disconnects": 0, "connect_fails": 0})
+            for k in tot:
+                tot[k] += sum(int(x) for x in re.findall(rf"\b{k} (\d+)", o))
         print(f"[vm longhaul] cycle {cycle}: {bots} bots, {rc}, chunks {st['chunks']}, {len(probs)} integrity problems", flush=True)
     m = v.metrics
     m["cycles"] = cycle
