@@ -304,7 +304,7 @@ fn config_set(ctx: &Ctx, req: Request) {
         ctx.sup.server(n)?;
         let mut cur = serde_json::to_value(ServerConfig::load(&ctx.paths, n)).map_err(|e| SupErr::new("io", e.to_string()))?;
         let bad = |m: &str| SupErr::new("bad_args", m.to_string());
-        for key in ["auto_restart", "start_at_boot"] {
+        for key in ["auto_restart", "start_at_boot", "retry_crashed_hourly"] {
             if let Some(v) = req.args.get(key) {
                 if !v.is_boolean() {
                     return Err(bad(&format!("'{key}' must be true or false")));

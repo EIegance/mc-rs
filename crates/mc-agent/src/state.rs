@@ -197,12 +197,14 @@ pub struct ServerConfig {
     pub desired_running: bool,
     pub auto_restart: bool,
     pub start_at_boot: bool,
+    /// L5: a server in `crashed` after the crash-loop stop is started again once an hour (default on).
+    pub retry_crashed_hourly: bool,
     pub backup: BackupCfg,
 }
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        ServerConfig { desired_running: false, auto_restart: true, start_at_boot: true, backup: BackupCfg::default() }
+        ServerConfig { desired_running: false, auto_restart: true, start_at_boot: true, retry_crashed_hourly: true, backup: BackupCfg::default() }
     }
 }
 
@@ -650,7 +652,7 @@ mod tests {
         assert!(valid_clock("04:00") && valid_clock("23:59"));
         assert!(!valid_clock("24:00") && !valid_clock("4:00") && !valid_clock("04:60") && !valid_clock("0400"));
         let c = ServerConfig::default();
-        assert!(c.auto_restart && c.start_at_boot && !c.desired_running);
+        assert!(c.auto_restart && c.start_at_boot && c.retry_crashed_hourly && !c.desired_running);
         assert_eq!((c.backup.every_hours, c.backup.at.as_str(), c.backup.keep, c.backup.only_if_played), (24, "04:00", 7, true));
         let partial: ServerConfig = serde_json::from_str(r#"{"auto_restart": false}"#).unwrap();
         assert!(!partial.auto_restart && partial.start_at_boot);
