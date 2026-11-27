@@ -126,6 +126,8 @@ pub struct HostLink {
     /// Per server: files with edits the host does not have yet.
     pending: Mutex<BTreeMap<String, usize>>,
     notes: Mutex<Notes>,
+    /// Server names of the host that were refused (not a plain name), noted once each.
+    refused_names: Mutex<HashSet<String>>,
     stop: AtomicBool,
     /// Bumped at every session; the console pumps of an older one end.
     generation: AtomicU64,
@@ -153,6 +155,7 @@ impl HostLink {
             servers: Mutex::new(BTreeMap::new()),
             pending: Mutex::new(BTreeMap::new()),
             notes: Mutex::new(Vec::new()),
+            refused_names: Mutex::new(HashSet::new()),
             stop: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             wake: (Mutex::new(false), Condvar::new()),
@@ -184,8 +187,10 @@ impl HostLink {
     }
 
     /// The mirror's cache folder of a server (what `ProfileView` loads).
-    pub fn cache_dir(&self, server: &str) -> PathBuf {
-        self.host_dir.join(server)
+    /// `None` for a name that is not a plain server name: the names come from the host, so a `..\x` or `C:\x` must never become a local path.
+    pub fn cache_dir(&self, server: &str) -> Option<PathBuf> {
+        mc_host::profiles::valid_name(server).ok()?;
+        Some(self.host_dir.join(server))
     }
 
     /// Files of `server` with edits the host does not have yet (saved while offline, or not pushed yet).
@@ -458,11 +463,17 @@ impl HostLink {
     }
 
     /// Makes the server list of the host the one shown; a console pump and a mirror for each server this session has not seen yet.
-    fn sync_servers(self: &Arc<Self>, conn: &Arc<SharedConn>, list: &Value, generation: u64, pumped: &mut HashSet<String>, mirrors: &mut BTreeMap<String, Mirror>) {
+    pub(super) fn sync_servers(self: &Arc<Self>, conn: &Arc<SharedConn>, list: &Value, generation: u64, pumped: &mut HashSet<String>, mirrors: &mut BTreeMap<String, Mirror>) {
         let Some(list) = list.as_array() else { return };
         let mut names = Vec::new();
         for item in list {
             let Some(name) = item["name"].as_str() else { continue };
+            let Some(dir) = self.cache_dir(name) else {
+                if lock(&self.refused_names).insert(name.to_string()) {
+                    self.note(false, format!("{} listed a server named {:?}: not a plain name, so it is ignored.", self.entry.name, name));
+                }
+                continue;
+            };
             names.push(name.to_string());
             let srv = lock(&self.servers).entry(name.to_string()).or_insert_with(|| Arc::new(RemoteServer::new(name))).clone();
             if let Some(st) = item["status"].as_str() {
@@ -472,7 +483,7 @@ impl HostLink {
                     srv.set_status(cur);
                 }
             }
-            mirrors.entry(name.to_string()).or_insert_with(|| Mirror::new(name, self.cache_dir(name)));
+            mirrors.entry(name.to_string()).or_insert_with(|| Mirror::new(name, dir));
             if pumped.insert(name.to_string()) {
                 let (me, conn, srv) = (self.clone(), conn.clone(), srv.clone());
                 let _ = std::thread::Builder::new().name(format!("remote-console-{name}")).spawn(move || me.pump(&conn, &srv, generation));
