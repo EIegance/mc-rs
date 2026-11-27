@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry that a screen shows: 357 rows on 9 pages, in registry order, one table per page with its category rows. 9 hidden rows (`FileOnly`: the file still reads them, no screen lists them) are left out.
+Every key of the settings registry that a screen shows: 358 rows on 9 pages, in registry order, one table per page with its category rows. 9 hidden rows (`FileOnly`: the file still reads them, no screen lists them) are left out.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
