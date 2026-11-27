@@ -53,7 +53,8 @@ const MAX_PACK_FILES: usize = 200;
 
 /// What one file's scan gave: its sources, keyed by the file's length and modification time.
 type FileKey = (u64, Option<std::time::SystemTime>);
-static FILE_CACHE: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, (FileKey, Vec<Source>)>>> = std::sync::Mutex::new(None);
+type FileMap = std::collections::HashMap<PathBuf, (FileKey, Vec<Source>)>;
+static FILE_CACHE: std::sync::Mutex<Option<FileMap>> = std::sync::Mutex::new(None);
 
 /// One scan: the sources, and how many files were parsed (the rest came from the cache).
 pub struct Scan {

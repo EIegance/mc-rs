@@ -93,6 +93,8 @@ pub struct View3d {
     renderer: Renderer,
     /// ST-VK: the far field's data (made when the far view is on).
     far: Option<FarFeed>,
+    /// The far field's generator panic, if one happened (the status line says so).
+    far_error: Option<String>,
     gen: Gen3d,
     mesher: Option<Mesher>,
     threads: usize,
@@ -203,6 +205,7 @@ impl View3d {
             colormaps: None,
             renderer: Renderer::new(),
             far: None,
+            far_error: None,
             gen: Gen3d::new(gen_threads),
             mesher: None,
             threads,
@@ -529,6 +532,9 @@ impl View3d {
             (g.drawn, g.triangles)
         };
         let mut s = format!("{n}x{n} chunks, {} faces, {drawn} draw calls, {}k triangles", self.status_faces, tris / 1000, n = self.n);
+        if let Some(e) = &self.far_error {
+            s += &format!(" | far field failed: {e}");
+        }
         if let Some(r) = self.gen.raw_ms {
             s += &format!(" | terrain+caves {r} ms");
         }
@@ -1335,7 +1341,9 @@ impl View3d {
         let feed = self.far.get_or_insert_with(FarFeed::new);
         let cam = [eye[0] + anchor.0 as f32, eye[2] + anchor.1 as f32];
         let renderer = &self.renderer;
-        if feed.update(&mut |u| renderer.push_far(u), &farfeed::Want { seed: input.seed, hash: input.hash, gen: input.gen, levels: want, cam, bias }) {
+        let more = feed.update(&mut |u| renderer.push_far(u), &farfeed::Want { seed: input.seed, hash: input.hash, gen: input.gen, levels: want, cam, bias });
+        self.far_error = feed.error().map(str::to_string);
+        if more {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }

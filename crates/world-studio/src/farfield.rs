@@ -133,7 +133,7 @@ type Delivered = Result<(u64, i32, i32, Tile), (u64, String)>;
 
 /// The seed that makes the test generator panic (a test seam only).
 #[cfg(test)]
-pub const PANIC_SEED: i64 = -0x5eed_bad;
+pub const PANIC_SEED: i64 = -0x05ee_dbad;
 
 struct Queue {
     /// Chunks to make, farthest first (a worker pops the nearest from the end).
