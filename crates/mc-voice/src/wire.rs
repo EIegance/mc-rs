@@ -272,14 +272,17 @@ mod tests {
         let (mut client, mut server) = pair();
         let (mut d, mut p) = (Vec::new(), Vec::new());
         for _ in 0..100 {
+            d.clear();
             client.seal(Kind::Mic, b"x", &mut d);
             assert_eq!(server.open(&d, &mut p), Ok(Kind::Mic));
         }
         let mut again = Session::with_counter(0xA1B2_C3D4, &KEY, Dir::ToServer, client.next_counter());
         assert_eq!(again.next_counter(), 100);
+        d.clear();
         again.seal(Kind::Mic, b"y", &mut d);
         assert_eq!(server.open(&d, &mut p), Ok(Kind::Mic), "the server's window takes the continued counter");
         let mut restarted = Session::new(0xA1B2_C3D4, &KEY, Dir::ToServer);
+        d.clear();
         restarted.seal(Kind::Mic, b"z", &mut d);
         assert_eq!(server.open(&d, &mut p), Err(WireError::Replay), "counter 0 again is a replay");
     }
