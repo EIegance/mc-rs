@@ -198,7 +198,7 @@ impl HostLink {
         std::mem::take(&mut *lock(&self.notes))
     }
 
-    fn note(&self, ok: bool, text: String) {
+    pub fn note(&self, ok: bool, text: String) {
         lock(&self.notes).push((ok, text));
         (self.repaint)();
     }
@@ -220,6 +220,16 @@ impl HostLink {
 
     fn conn(&self) -> Option<Arc<SharedConn>> {
         lock(&self.conn).clone()
+    }
+
+    /// The open session, for the pages' own requests and transfers (RM-7); `None` while the host is unreachable.
+    pub fn connection(&self) -> Option<Arc<SharedConn>> {
+        self.conn()
+    }
+
+    /// Asks the window to redraw (a background job moved on).
+    pub fn repaint(&self) {
+        (self.repaint)();
     }
 
     /// A button: sends `op` and tells the status line when it is refused. Nothing happens while the host is unreachable.

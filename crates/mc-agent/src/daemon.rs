@@ -27,11 +27,15 @@ pub struct DaemonOptions {
     pub boot: bool,
     /// Run the backup schedule (RM-3); tests turn it off and call `backup::tick` with a time of their own.
     pub schedule: bool,
+    /// RM-7: the key updates are checked against (default: the build's embedded one; tests use a throwaway key).
+    pub update_key: Option<[u8; 32]>,
+    pub update_stop_wait: Duration,
+    pub update_start_wait: Duration,
 }
 
 impl DaemonOptions {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        DaemonOptions { root: root.into(), port: None, bind: None, timing: Timing::default(), remote: Options::default(), policy_poll: Duration::from_secs(2), serve_override: None, boot: true, schedule: true }
+        DaemonOptions { root: root.into(), port: None, bind: None, timing: Timing::default(), remote: Options::default(), policy_poll: Duration::from_secs(2), serve_override: None, boot: true, schedule: true, update_key: mc_update::embedded_pubkey(), update_stop_wait: Duration::from_secs(300), update_start_wait: Duration::from_secs(180) }
     }
 }
 
@@ -65,7 +69,14 @@ impl Daemon {
         let policy = Arc::new(FilePolicy::new(&paths, opts.policy_poll));
         let sup = Supervisor::new(paths.clone(), opts.timing, opts.serve_override);
         let table = ops::table();
-        let ctx = Arc::new(Ctx { paths: paths.clone(), sup: sup.clone(), policy: policy.clone(), config, public_key, conns: Mutex::new(Vec::new()), caps: table.caps() });
+        let ctx = Arc::new(Ctx { paths: paths.clone(), sup: sup.clone(), policy: policy.clone(), config, public_key, conns: Mutex::new(Vec::new()),
+            caps: table.caps(),
+            update_key: opts.update_key,
+            update_stop_wait: opts.update_stop_wait,
+            update_start_wait: opts.update_start_wait,
+            update_lock: Mutex::new(()),
+            restart: Arc::new(AtomicBool::new(false)),
+        });
         let handler = Arc::new(Dispatcher::new(ctx.clone(), table));
         let acceptor = Acceptor::new(key, policy.clone(), opts.remote);
         let stop = Arc::new(AtomicBool::new(false));
@@ -181,6 +192,11 @@ pub fn run(opts: DaemonOptions) -> i32 {
         return 2;
     }
     install_signals();
+    // an agent that an update just installed and that keeps dying gives way to the old one (see update::trial_on_start)
+    if crate::update::trial_on_start(&Paths::new(&opts.root)) {
+        return crate::update::EXIT_RESTART;
+    }
+    let root = opts.root.clone();
     let d = match Daemon::start(opts) {
         Ok(d) => d,
         Err(e) => {
@@ -189,10 +205,21 @@ pub fn run(opts: DaemonOptions) -> i32 {
         }
     };
     eprintln!("mc-agent {} listening on {} (fingerprint {})", env!("CARGO_PKG_VERSION"), d.addr, d.fingerprint);
-    while !TERM.load(Ordering::SeqCst) {
+    let started = std::time::Instant::now();
+    let mut trial_cleared = false;
+    while !TERM.load(Ordering::SeqCst) && !d.ctx.restart.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(200));
+        if !trial_cleared && started.elapsed() >= crate::update::TRIAL_OK_AFTER {
+            trial_cleared = true;
+            crate::update::trial_ok(&Paths::new(&root));
+        }
     }
+    let restart = d.ctx.restart.load(Ordering::SeqCst) && !TERM.load(Ordering::SeqCst);
     eprintln!("mc-agent: stopping the servers...");
     d.shutdown();
+    if restart {
+        eprintln!("mc-agent: restarting to run the updated program");
+        return crate::update::EXIT_RESTART;
+    }
     0
 }
