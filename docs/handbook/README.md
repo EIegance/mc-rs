@@ -4,8 +4,8 @@ This handbook is the entry point for anyone (a person or an AI agent) who has to
 project without other help. It was written on 2026-11-27 from the code and the docs at commit `ed83f181a` and later
 (each file says what it was checked against). Where a statement could not be checked it says "(unverified)".
 
-The repository's own `README.md` at the root is a phase-1 text (it still says "the Vulkan renderer: not done"). It is out
-of date; this handbook supersedes it for everything except the licence paragraph.
+The repository's own `README.md` at the root is a short intro that points here (it was rewritten on 2026-11-27; before that it was
+a phase-1 text). This handbook is the detailed reference.
 
 ## 1. What this is
 
@@ -25,8 +25,8 @@ A Rust rewrite of **Minecraft Java Edition 1.6.4** (released 2013, network proto
   Server Manager GUI that can also drive servers on Linux machines through a paired agent, and **World Studio**, a world
   generation editor that is becoming the project's modding tool.
 
-Size (2026-11-27): 26 crates, about 885 000 lines of Rust including tests (src: mc-core ~243k, client ~218k, render-vk ~58k, world-studio ~57k,
-mc-server ~55k), about 340 Python tool scripts, ~8 900 commits, the build version 0.7.24 being prepared (0.7.23 shipped), `COMPAT` 56.
+Size (2026-11-27): 26 crates, about 890 000 lines of Rust including tests (src: mc-core ~243k, client ~219k, render-vk ~58k, world-studio ~57k,
+mc-server ~56k), about 337 Python tool scripts, ~9 000 commits, the build version 0.7.24 being prepared (0.7.23 shipped), `COMPAT` 56.
 
 ## 2. Philosophy and hard rules
 
@@ -177,5 +177,7 @@ Crate files:
 The port is complete enough to play: survival and creative single player, multiplayer on `mc_serve`, the Nether and
 the End, all common mobs; rarer paths that were never ported panic with a "not ported" message instead of guessing
 (`docs/NOT_PORTED.md`). Build 0.7.23 shipped on 2026-11-27 (UTC) with the remote Linux manager alpha and DH-style LOD columns.
-Work in flight: LOD look slices (water, seam look), audit fix-ups (LOD service, ragdolls, villager places), villagers
-healing while resting. Open work and parked ideas: [ROADMAP-AND-OPEN-WORK.md](ROADMAP-AND-OPEN-WORK.md).
+Build 0.7.24 (not yet shipped) adds, on top of it: the finished remote Linux manager (restore, resumable downloads, remote Content tab, LAN-only
+agent, hardened install), Pause When Empty for dedicated servers, mouse-button key bindings, world-tiled LOD water, GPU-reset relaunch and
+many audit fixes (save safety, villagers, multiplayer sync, render robustness, voice / sound, installer, settings, long-running server).
+Its checklist is `docs/playtest/PLAYTEST-0.7.24.md`. Open work and parked ideas: [ROADMAP-AND-OPEN-WORK.md](ROADMAP-AND-OPEN-WORK.md).

@@ -478,6 +478,22 @@ tab-completion in `commands/suggest.rs`. Commands run for the console, RCON, pla
 `version` field), read it tolerantly (missing = feature unused, newer = leave alone and tell the log, undecodable = keep as `.corrupt`),
 and mention it in the world-folder table above and in `docs/guides/SERVER-GUIDE.md` (backups).
 
+## 11b. Changes after this file was written (2026-11-27, commit `b2b1c6d3b`)
+
+- **Pause When Empty** (`mc-server/src/pause_empty.rs`, `bin/mc_serve.rs`): with `pause-when-empty-seconds` > 0 (default 300) the main loop,
+  after that many seconds with no player, saves (`save_for_pause`: `save-all`, but only the players when `save-off` is set) and enters
+  `pause_empty::wait_paused`: it polls the listener, query and rcon, runs world-free console lines without waking, and wakes on a login, a
+  packet (the threaded transport's doorbell) or a console line that needs the world. `[pause] paused` / `[pause] resumed` are the lines the
+  Manager reads. A World Studio admin connection wakes it and keeps it awake. `docs/decisions/pending/server-pause.md`.
+- **MCRS|Ext forward compatibility** (`mc-net/src/ext_channel.rs`): a payload of version >= 2 decodes and ignores a longer tail; later versions only
+  append. **Voice over the TCP fallback**: packet 248 frames go to `voice::net::on_tcp_voice` as soon as the decoder batch returns, not through
+  the tick queue. `Net::forget_conn` / `drop_departed` forget `former_eids`, `ragdoll_rate` and `achievement_records` of a connection
+  (`mps-fix.md`).
+- **Save safety** (`save_writer.rs`, `lib.rs` login): a failed queued write is kept and retried at the next submit and at every drain; a player file
+  the reader rejects logs in fresh and is kept as `NAME.dat.corrupt[.n]`; config files are written through a synced temp + rename
+  (`mc_core::atomic_io::write_atomic_text`) (`save-fix-d.md`).
+- **Settings clamps**: the server clamps ragdoll odds to 0..10000 and `max-pending-per-ip` to 0..100 (`settings-audit-fix.md`).
+
 ## 12. Further reading
 
 - `docs/guides/SERVER-GUIDE.md`: the server owner's guide (install, settings in plain words, backups, updates and compatibility, section 7).

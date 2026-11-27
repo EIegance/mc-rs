@@ -213,7 +213,7 @@ The fingerprint is compared only after the fact: the key is learned inside the c
 |---|---|---|
 | Agent | `/var/lib/mc-agent/state/agent.key` | x25519 key (64 bytes: secret, then public), mode 0600; `Keypair::load_or_create` refuses a file group/other can read and a key folder they can write. |
 | Agent | `state/paired.json` | list of `{name, pubkey (hex), paired_unix}`; reloaded when mtime or length changes; a corrupt file reads as empty (fails closed). |
-| Agent | `state/pair-code.json`, `state/config.json`, `state/servers/<name>.json` | active code; `{port, bind, name}`; per-server supervision settings. |
+| Agent | `state/pair-code.json`, `state/config.json`, `state/servers/<name>.json` | active code; `{port, bind, name, remote_access}` (`"lan"` default, `"any"`); per-server supervision settings. |
 | Manager | `<data>/remote/manager.key` | this PC's x25519 key, wrapped with Windows DPAPI (`CryptProtectData`, current user); on non-Windows (test) builds a plain 0600 file. One key per Windows user, shared by all hosts. |
 | Manager | `<data>/remote/hosts.json` | the paired hosts (including the pinned agent public key). |
 | Manager | `<data>/remote/<host id>/<server>/` | the mirror's cache folders. |
@@ -230,8 +230,22 @@ On the machine: `mc-agent unpair NAME|--all`.
 address) with eviction of the busiest address's oldest handshake, and a separate pool for handshakes whose first message
 names a paired key; stream queue 4 MiB, connection queue 32 MiB, 1024 control frames, 4096 connection events.
 
-**Privileges**: only `install` / `uninstall` need root. The daemon runs as the system user `mc-agent` and `daemon::run`
-refuses to run as root (exit 2). The game server runs as the same user.
+**Who may connect (LAN-only, RM-FIX-C, 2026-11-27).** `config.json` `remote_access` is `"lan"` by default (an unreadable value or a
+config without the key reads as `lan`: fail closed) or `"any"`. In `lan` mode `state::is_private_ip` accepts only 10/8, 172.16/12,
+192.168/16, link-local 169.254/16, loopback 127/8, **100.64/10 (Tailscale / CGNAT)**, IPv6 `fc00::/7`, `fe80::/10` and `::1`
+(v4-mapped addresses count as their IPv4 form). Anyone else gets a refusal sent before any crypto: the agent's 6-byte version answer carries
+the word `0xFFFF` and then `len u8, text` (`Error::Refused`, no protocol version bump; old Managers see a failed handshake). The text is
+`state::LAN_ONLY_REFUSAL` ("This agent only accepts managers on its local network; on the Linux PC run `sudo mc-agent install --allow-internet`
+or switch it on the Host tab"). At most 8 refusal threads run at once; the journal line is rate-limited to one a minute and names the address.
+`install --allow-internet` / `--lan-only` set it (a rerun without a flag keeps the config's choice); the Host tab's **Manage from the
+internet** checkbox calls `agent.access.get` / `agent.access.set` (live, saved), but cannot touch the firewall (the service is not root). A
+Manager that arrives from a public address cannot switch the internet off (it would lock itself out): `denied`.
+
+**Privileges**: `install` / `uninstall` need root. `pair`, `unpair`, `status` also need `sudo` but, as root, first `setgroups(0)` / `setgid` /
+`setuid` to `mc-agent` (`state::Privileges`), so root never walks the service's tree; `install` stops a running unit, then ends with
+`chown -R -h -P mc-agent:mc-agent -- <root>`. The daemon runs as the system user `mc-agent` and `daemon::run` refuses to run as root (exit
+2). The game server runs as the same user. The admin copy of the program is **root-owned** at `/usr/local/bin/mc-agent` (a copy, not a
+link: a link to the service-writable `bin/mc-agent` would be a root escalation); self-updates replace `bin/mc-agent` only, so rerun `install` to refresh it.
 
 **Path safety**: requests name `{server, root, path}`; `root` is `"server"` (`servers/<server>/`) or `"backups"`
 (`backups/<server>/`); `server` must pass `profiles::valid_name`. `RelPath::parse` (shared by both sides) rejects: empty or `.`
@@ -308,32 +322,46 @@ zip; retention keeps `keep` newest per world; a clock jump into the future is cl
 ```
 /var/lib/mc-agent/                       0750 mc-agent:mc-agent
   bin/mc-agent                           the daemon (copied by install, replaced by agent updates; bin/mc-agent.prev during a trial)
+  (and /usr/local/bin/mc-agent           root-owned admin copy for `sudo mc-agent ...`; --no-systemd: <root>/usr-local-bin/mc-agent)
   builds/<version>-<commit8>/            mc_serve (+ updates/client-<v>.mcu); the newest 3 are kept
   builds/current -> <version>-<commit8>  symlink swapped atomically (a new link renamed over it)
   servers/<name>/                        a Manager-style server folder (server.properties, manager.json, world, server.log)
   backups/<name>/<world>-<stamp>.zip
   state/  agent.key paired.json pair-code.json config.json  servers/<name>.json  backups/<name>.json
           incoming/ lang/client.jar zips/ update-next.json update-trial.json
-/etc/systemd/system/mc-agent.service
+/etc/systemd/system/mc-agent.service, mc-agent-rollback.service
 ```
 
-`config.json` = `{port: 25590, bind: "0.0.0.0", name: <hostname>}`. `servers/<name>.json` defaults:
+`config.json` = `{port: 25590, bind: "0.0.0.0", name: <hostname>, remote_access: "lan"}`. `servers/<name>.json` defaults:
 `desired_running false, auto_restart true, start_at_boot true, retry_crashed_hourly true, backup {every_hours 24, at "04:00", keep 7, only_if_played true}`.
 All state files are written with `write_private_file` (0600, tmp + fsync + rename) and the state folders are 0700.
 
 **systemd unit** (`cli::unit_text`): `After/Wants=network-online.target`, `Type=simple User=mc-agent Group=mc-agent
 WorkingDirectory=<root> ExecStart=<root>/bin/mc-agent run Restart=always RestartSec=3 KillMode=mixed TimeoutStopSec=300
-LimitNOFILE=65536 NoNewPrivileges=yes ProtectSystem=strict ProtectHome=yes PrivateTmp=yes ReadWritePaths=<root>`, `WantedBy=multi-user.target`.
-That is the whole hardening today (see gaps). `Restart=always` plus exit code 75 is how an agent update restarts itself.
+LimitNOFILE=65536 UMask=0027 ReadWritePaths=<root>`, the `HARDENING` block (NoNewPrivileges, ProtectSystem=strict, ProtectHome, PrivateTmp,
+kernel / cgroup / clock protections, RestrictSUIDSGID / Namespaces / Realtime, LockPersonality, empty CapabilityBoundingSet and
+AmbientCapabilities, RestrictAddressFamilies, SystemCallArchitectures=native; not added: MemoryDenyWriteExecute, ProtectProc),
+`OnFailure=mc-agent-rollback.service`, `WantedBy=multi-user.target`. `Restart=always` plus exit code 75 is how an agent update restarts
+itself. **Rollback fallback**: `mc-agent-rollback.service` (a oneshot run as the service user in the same sandbox; written by `install`,
+removed by `uninstall`) starts on every failure of the agent; when `state/update-trial.json` exists (armed) and `bin/mc-agent.prev` exists it
+`mv`s the old program back, clears the trial and runs `systemctl reset-failed` + `restart --no-block` (the two `+` privileged, fixed commands).
+It uses nothing of the new program. With nothing to roll back it exits 1 and restarts nothing. No `StartLimit*` lines (OnFailure fires on
+every failure; a tight limit would leave the host down after a transient boot problem).
 
 **Install** (`cli::install`, run as root): checks x86-64 Linux, root and `/run/systemd/system`; `useradd --system` with
 `/usr/sbin/nologin`; creates the folders; copies itself to `bin/`; extracts and verifies the signed bundle appended to its own
 file into `builds/` and points `current` at it; creates the key and config; creates server `default` if none exists; writes the unit;
-writes a new pair code; `systemctl daemon-reload / enable / restart`; if `ufw` is active, `ufw allow <agent port>/tcp` and each
-server's game port; prints pair code, addresses (`hostname -I`), fingerprint and game ports. It is idempotent: a rerun repairs and
+writes a new pair code; `systemctl daemon-reload / enable / restart`; opens the machine's own firewall when one is active, `ufw`
+(`cli::ufw_commands`) or else `firewalld` (`firewalld_commands`, `--permanent` rich rules then `--reload`): the **agent port only for the
+private ranges** in lan mode (6 IPv4 + 2 IPv6; the old "allow to everyone" rule is deleted; to everyone with `--allow-internet`), and each
+server's **game port for TCP and UDP** (the voice relay shares the game port; a profile's `voice-port` is opened too, re-run `install` after
+**New server** to open its port); also links the admin copy (above); prints the lines `Pair code`, `Address` (`hostname -I`), `Managers:
+from the local network only (...)` or `from any address (the internet too)`, `Fingerprint`, `Servers: game port N` and a `Ports:` reminder
+that the provider's firewall is not touched. Install ran on Debian 12, Ubuntu 24.04 and Fedora 43 (RM-9); the agent listens on IPv4 and IPv6,
+`mc_serve` on IPv4 only. It is idempotent: a rerun repairs and
 upgrades and keeps keys, pairs and servers (it also issues a new pair code). `--no-systemd` writes the unit to `<root>/mc-agent.service`
-and skips user, systemctl and ufw (the test path). `uninstall` stops and removes the unit and `bin/`; `--purge` also deletes the
-root after you type the host name, and refuses a folder without `state/` or `bin/`.
+and skips user, systemctl and the firewalls (the test path). `uninstall` stops and removes both units, the admin copy and `bin/` (firewall
+rules stay); `--purge` also deletes the root after you type the host name (what `hostname` says), and refuses a folder without `state/` or `bin/`.
 
 **Protocol versioning** (`wire.rs`): `MIN_VERSION = MAX_VERSION = 1`. `choose_version(min, max)` picks `max.min(MAX_VERSION)` if it
 is `>= min.max(MIN_VERSION)`. The version is bound into the Noise prologue. The Manager (`remote/link.rs` `classify`) turns
@@ -363,8 +391,13 @@ entry). The Manager's "How to install" text gives the command to run on the VPS 
 fails its signature is not offered), uploads it with `update.upload`, then `update.apply`. The agent verifies sha256, manifest
 signature, platform and names, extracts to `builds/<v>-<commit8>/`, `when: now` stops the servers gracefully, swaps `current`,
 starts them and **rolls back** (old `current`, old agent file) when one does not come up in 180 s. A different `mc-agent` in the
-bundle replaces `bin/mc-agent` (old one kept as `mc-agent.prev`) after the new server runs, then the agent exits 75; a
-crash-loop guard (`update-trial.json`, `TRIAL_MAX_STARTS = 3`) puts the old agent back at the 4th start when the 3 before did not reach 30 s of uptime. `when:
+bundle first passes a **probe** (RM-FIX-B: `<new mc-agent> --version` with a cleared environment, 10 s, ETXTBSY retried; exit 0 and stdout
+starting `mc-agent `, else `bad_bundle` and nothing is swapped; the same probe guards `update.rollback` and `activate_pending`), then replaces
+`bin/mc-agent` (old one kept as `mc-agent.prev`) after the new server runs, then the agent exits 75; a crash-loop guard
+(`update-trial.json`, `TRIAL_MAX_STARTS = 3`; for the `next_start` path the record is `armed: false` until the new file's first start, so
+the old agent's 30 s `trial_ok` cannot end the trial early) puts the old agent back at the 4th start when the 3 before did not reach 30 s of
+uptime; a new agent that dies before it can do that is rolled back by the systemd fallback above. Files and folders written by the update
+path are fsynced (M6). `when:
 next_start` records `update-next.json`; the supervisor swaps right before the next spawn. Older than current needs `allow_older`.
 
 **Manager files**: `manager.lock` / `manager.focus` (one Manager per data folder), `console-view.json`, `servers/`, `backups/`,
@@ -388,7 +421,7 @@ next_start` records `update-next.json`; the supervisor swaps right before the ne
 |---|---|
 | Manager `main` | `crates/server-manager/src/main.rs` (`fn main`, `App::new`; env `MC_MANAGER_DIR`, `MC_MANAGER_SIZE`, `MC_MANAGER_MULTI`, `MC_NO_FOCUS`) |
 | Agent `main` | `crates/mc-agent/src/main.rs` -> `mc_agent::cli::main(args)` |
-| Agent CLI | `mc-agent install [--port N] [--server-port N] [--name NAME]`, `pair`, `unpair NAME|--all`, `status`, `uninstall [--purge]`, `run`, `--version`; options `--root DIR`, `--no-systemd`, `--from FILE` |
+| Agent CLI | `mc-agent install [--port N] [--server-port N] [--name NAME] [--allow-internet | --lan-only]`, `pair`, `unpair NAME|--all`, `status`, `uninstall [--purge]`, `run`, `--version`; options `--root DIR`, `--no-systemd`, `--from FILE` |
 | Embed the agent in a test | `mc_agent::daemon::Daemon::start(DaemonOptions { port: Some(0), serve_override: Some(fake_serve), schedule: false, .. })` |
 | Client side of the protocol | `mc_remote::Conn::{pair_with, connect_with}`; `conn.request(op, args) -> Pending`, `conn.open`, `download`, `upload` |
 | Agent side of the protocol | `mc_remote::Acceptor::new(key, policy, opts).serve(&listener, handler, &stop)` with a `Handler` |
@@ -413,33 +446,41 @@ next_start` records `update-next.json`; the supervisor swaps right before the ne
 - **Daemon tests run one at a time** (ETXTBSY when several write and exec the same script). The agent's unix-only code is behind
   `cfg(unix)`, so `mc-agent` tests and the Manager's `remote/tests*.rs` only run on Linux (the VM).
 - **Do not print or log keys.** `Keypair`'s `Debug` prints only the fingerprint; keep it that way.
+- **Pause When Empty** (`pause-when-empty-seconds`, server page, default 300): `mc_serve` prints `[pause] paused: ...` / `[pause] resumed: ...`;
+  `mc_host::Console` turns them into `Console::paused`, and the Manager header shows "Paused (no players)" (remote servers too, the lines
+  come through the agent). A backup of a paused server runs `save-off` / `save-all` / `save-on`, which run paused without waking it. The agent's
+  own idle loops were slowed for the same reason (supervisor 50 -> 500 ms while a server runs steadily, status 100 -> 500 ms, backup thread
+  parks 1 s, main loop 200 -> 500 ms, accept loop backs off 20-200 ms while idle): measured 90 -> 10.5 wakeups/s with one idle server
+  (`docs/decisions/pending/server-pause.md`).
 
-### Known gaps (state at this commit)
+### Known gaps (state at commit `b2b1c6d3b`, 2026-11-27)
 
-1. **QUEUE row is stale.** `docs/QUEUE.md` row `RM-0..RM-7` lists as open: restore button, upload overwrite prompt, zip resume,
-   remote Content tab. All four are in the code (commit `03eeef496`, marked WIP; `docs/decisions/pending/rm-8.md`): `backup.restore`,
-   the overwrite prompt in `ui_files.rs`, `fs.zip_build/read/drop`, `ui_content_remote.rs`. Their user-facing check (a real VPS run) is
-   what is still missing.
-2. **Open items of the audit `docs/decisions/pending/rm-audit-1127.md`**: fixed and landed: packages A (transport: slow-reader
-   revocation, accept-loop errors, handshake pool fairness), D (M2 backup free space, M4 status broadcast, L2, L3, L4, L5) and E
-   (M5, L6). **Not landed** (no commit found): B (H2: a new agent that cannot exec after a self-update can leave the host
-   unreachable, because the trial guard runs inside the new binary; M6: no fsync before the build rename), C (M1: root `chown_tree`
-   walks a tree the service user controls, so `sudo mc-agent pair/unpair/install` can be redirected by a symlink; L1: the unit
-   hardening is minimal). Residual of A: an attacker with 3 or more addresses can still evict a legitimate handshake in the few ms
-   between prelude and message 1.
-3. **The Linux guide is ahead of the code.** `docs/guides/LINUX-SERVER.md` describes a LAN-only agent (accepts private source
-   addresses only, ufw rule restricted, `install --allow-internet`, a Host-tab switch), `mc-agent` on the PATH (`/usr/local/bin`
-   symlink), a "Pause When Empty" server extension, and a final Restore UI. Its own `TODO(coordinator)` comments mark these as
-   parallel slices of 2026-11-27. In this code: `bind` is `0.0.0.0`, there is no source-address check, `--allow-internet` does not
-   exist, `install` runs `ufw allow <port>/tcp` for the agent port to everyone, no symlink is made, and no `pause-when-empty` row
-   exists. After those slices land, re-check sections 3.3, 4, 8, 9 and 11 of the guide against the real flag names and messages.
+1. **QUEUE rows are stale.** `docs/QUEUE.md` row `RM-0..RM-7` still lists restore, the upload overwrite prompt, zip resume and the remote
+   Content tab as open. All four landed with RM-8 (`backup.restore`, `ui_files.rs`, `fs.zip_build/read/drop`, `ui_content_remote.rs`;
+   `docs/decisions/pending/rm-8.md`) and were tested end to end on a real Ubuntu 24.04 VPS plus Debian 12 and Fedora 43 containers in RM-9
+   (`rm-9.md`; the Manager exe driven by `MC_MANAGER_CTL`, plus the headless `rm_selftest` bin). What no one has done yet is the owner's own run
+   of `docs/playtest/PLAYTEST-0.7.24.md`.
+2. **Audit `docs/decisions/pending/rm-audit-1127.md` is fixed** by packages A (transport: slow-reader revocation, accept-loop errors, handshake
+   pool fairness: `rm-fix-a.md`), B (agent update safety: `--version` probe, armed trial, fsync: `rm-fix-b.md`), C (root privilege drop, admin
+   copy, hardened unit, LAN-only mode, rollback unit: `rm-fix-c.md`), D (backup free space, status broadcast, argument refusals, sweeps, hourly
+   crash retry: `rm-fix-d.md`) and E (untrusted names, async unpair: `rm-fix-e.md`). Residual of A: an attacker with 3 or more addresses can
+   still evict a legitimate handshake in the few ms between prelude and message 1. Residual of B: a file that answers `--version` but crashes
+   later is only covered by the trial logic inside the new program and the systemd fallback; a file that crashes before `daemon::run` and
+   before systemd's `OnFailure` could act is not covered by anything else.
+3. **Open from RM-9**: no ARM build; no `curl` one-liner in the Add dialog (it shows scp / WinSCP); RHEL-family with SELinux enforcing is
+   untested (a binary run from `/var/lib` may be blocked: `restorecon` / `chcon -t bin_t`); `uninstall` does not remove its firewall rules;
+   a rollback shows no success line (the Installed / Before rows change); the provider's cloud firewall / security group (25590, 25565 TCP +
+   UDP) is never touched. RAM numbers in the guide are estimates (idle `mc_serve` about 300 MB RSS, the agent about 1 MB).
 4. **Not available for a remote server**: World Studio, "Upgrade to deep & tall" (the buttons say why; use the console
-   `/worldgen ...`), art thumbnails and the Uploads page of a stopped remote server, deleting a server on a host (no op), the
+   `/worldgen ...`), art thumbnails and the Uploads page of a stopped remote server (it explains instead), deleting a server on a host
+   (no op; **New server** on the Host tab exists, `server.create`), the
    host's own `packs/` list in the preset dropdown, the blend frontier / world gen state in the Content tab. A new world is made by
    setting `level-name`; there is no create-world op.
-5. **Defined but unused by the Manager**: `fs.watch` (the mirror polls every 4 s) and `agent.put_lang_jar` (the Add-host dialog has
-   no "copy English console text" checkbox; the op exists). The plan's checklist item "fingerprint matches at pairing" is checked
-   after pairing, not before.
+5. **Defined but unused by the Manager**: `fs.watch` (the mirror polls every 4 s). `agent.put_lang_jar` is used by the Add dialog's box
+   "Copy the game's English console text" (shown only when the Manager finds `client.jar`; without it the console shows `commands.players.list`
+   style keys). The plan's checklist item "fingerprint matches at pairing" is checked after pairing, not before (the key is learned by the
+   code-bound handshake); a **Pair again...** button appears on a host that forgot this PC, and pairing with an address that is already
+   listed replaces the row.
 6. **Platform limits**: x86-64 Linux with systemd only; the agent installs nothing on ARM. Servers per machine: the code supports
    several, the UI and tests target one.
 7. **Too-old agent**: it cannot update itself from the Manager if it lacks the `update` cap or key; the fix is to copy the new
@@ -490,10 +531,10 @@ remote** branches on `view.remote` (see `ui_worlds_remote.rs`).
 
 - `docs/extensions/remote-manager/PLAN.md` - the design: contracts, op table, security, slices RM-0..RM-7, user test checklist.
 - `docs/extensions/remote-manager/ANSWERS.md` - the user's binding answers (scope, install style, trust model, defaults).
-- `docs/guides/LINUX-SERVER.md` - the end-user guide (home Linux PC first, VPS in section 9); read its `TODO(coordinator)` notes.
-- `docs/decisions/pending/rm-0.md` .. `rm-8.md`, `rm-10-linux-guide.md` - per-slice decisions and deviations (RM-3 holds the answer shapes,
+- `docs/guides/LINUX-SERVER.md` (and `.html`, made by `tools/scripts/make_linux_guide.py`) - the end-user guide (home Linux PC first, VPS in section 9), checked against the landed code on 2026-11-27.
+- `docs/decisions/pending/rm-0.md` .. `rm-9.md`, `rm-10-linux-guide.md` - per-slice decisions and deviations (RM-3 holds the answer shapes,
   RM-2 the console EVENT contract, RM-7 the update and self-replace rules, RM-8 restore, zip resume, Content tab).
-- `docs/decisions/pending/rm-1-security-review.md`, `rm-audit-1127.md`, `rm-fix-a.md`, `rm-fix-d.md`, `rm-fix-e.md` - the security reviews and what was fixed.
+- `docs/decisions/pending/rm-1-security-review.md`, `rm-audit-1127.md`, `rm-fix-a.md` .. `rm-fix-e.md` - the security reviews and what was fixed.
 - `docs/HOSTING.md`, section "Server manager" - the Manager's local features for users; `docs/extensions/server-manager/LOG-TIMES.md` - console times.
 - `docs/extensions/installer/PLAN.md` - the suite builds and update host the Manager's Builds page and `/mc-agent` route belong to.
 - `../ARCHITECTURE.md`, `../BUILD-AND-RUN.md`, `./launcher-installer-update.md` (the `mc-update` bundle and suite formats), `./server-and-net.md` (`mc_serve`, the process the agent supervises).

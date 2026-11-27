@@ -7,20 +7,18 @@ It covers two set-ups:
 - **A Linux PC at home** (an old desktop or laptop, a mini PC), on the same network as your Windows PC. This is the main case, and sections 1 to 8 are written for it. The Server Manager reaches the Linux PC **only over your home network**, never over the internet.
 - **A rented VPS** (a computer in a data centre) that you manage from anywhere. This needs a few extra steps, described in the shorter section 9.
 
-The **agent** (the file `mc-agent`) is a small program you put on the Linux machine once. It runs the Minecraft server, restarts it when it crashes, starts it when the machine boots, makes backups, and lets the **Server Manager** on your Windows PC control all of it over an encrypted connection. The Linux machine does not need a screen, a keyboard or a desktop once it is set up.
+The **agent** (the file `mc-agent`) is a small program you put on the Linux machine once. It runs the Minecraft server, restarts it when it crashes, starts it when the machine boots, makes backups, and lets the **Server Manager** on your Windows PC (the Start menu entry called **Server Manager**) control all of it over an encrypted connection. The Linux machine does not need a screen, a keyboard or a desktop once it is set up.
 
 You only type commands on the Linux machine for the first set-up and for a few repairs. Everything else (settings, files, worlds, backups, updates) is done with the mouse in the Server Manager.
 
-<!-- TODO(coordinator): the guide says "the Server Manager" for mc-server-manager.exe; confirm the name the user sees in the Start menu / folder. -->
-<!-- TODO(coordinator): THE LAN-ONLY AGENT IS A PARALLEL SLICE (user 2026-11-27). This guide describes it as the coordinator wrote it: the agent accepts the Manager only from private addresses (10/8, 172.16/12, 192.168/16, link-local, IPv6 ULA / fe80), the installer's ufw rule opens 25590 only to those ranges, `sudo mc-agent install --allow-internet` (and a Host-tab switch) opens it to everyone. After it lands, check every sentence that says so (sections 3.3, 4, 9, 11) against the real flag name, the installer's printed lines, the Host-tab switch's label and the refusal message the Manager shows. -->
 
 ## 1. What you need
 
 - **A Linux machine with an x86-64 CPU** (also called amd64, "Intel / AMD": every ordinary PC and laptop). ARM machines (a Raspberry Pi, Oracle's "Ampere" servers, AWS "Graviton") are **not supported**: the install stops with a message.
-- **Ubuntu 22.04, Ubuntu 24.04 or Debian 12** with **systemd** (all three have it). Server or desktop edition both work; the server edition needs no screen.
+- **Ubuntu 22.04, Ubuntu 24.04 or Debian 12** with **systemd** (all three have it). Server or desktop edition both work; the server edition needs no screen. Fedora and other distributions with `firewalld` also work (tested: Debian 12, Ubuntu 24.04, Fedora 43).
 - **A user with `sudo`** (the user you made when you installed Linux does).
 - **A wired network cable** to the router if you can. Wi-Fi works, but a wired machine drops fewer players.
-- **Memory and CPU.** A rough guide:
+- **Memory and CPU.** A rough guide (an **estimate**, not a measurement; the one measured figure is that an idle server program uses about 300 MB of RAM and the agent itself about 1 MB):
 
   | Players online at once | RAM | CPU cores |
   |---|---|---|
@@ -29,7 +27,6 @@ You only type commands on the Linux machine for the first set-up and for a few r
   | 16 to 30 | 8 GB | 4 |
 
   Disk: 20 GB is plenty for one server with a few worlds and a week of backups. A large render distance and many players cost more CPU.
-  <!-- TODO(coordinator): the RAM / CPU numbers are estimates, not measured. The code has no figures. Replace them with a measured idle and loaded RSS of mc_serve (and the Rust server's tick cost per player) before the user relies on them. -->
 - **Your Windows PC with the Server Manager**, from the same build as the `mc-agent` file (they come in the same download), **on the same home network** (the same router, by cable or Wi-Fi).
 - **Your router's settings page**, so friends can join from outside (section 4.2). If only people in your house play, you do not need this.
 
@@ -109,12 +106,12 @@ chmod +x mc-agent && sudo ./mc-agent install
 `chmod +x` marks the file as a program. `install` does the following, and prints a line for each:
 
 - creates a system user called `mc-agent` (a user nobody can log in as, which is what the server runs as);
-- copies the agent to `/var/lib/mc-agent/bin/` and unpacks the server program it carries;
+- copies the agent to `/var/lib/mc-agent/bin/` (the copy the service runs) and puts a second, root-owned copy at `/usr/local/bin/mc-agent`, so that `sudo mc-agent ...` works as a command later; it also unpacks the server program the agent carries;
 - creates a first server called `default`;
 - creates a systemd service (`mc-agent`) and starts it. It also starts by itself every time the machine boots;
-- if the firewall `ufw` is on, opens the ports (see section 4).
+- if the firewall `ufw` (Ubuntu, Debian) or `firewalld` (Fedora and relatives) is on, opens the ports (see section 4).
 
-By default the agent talks to the Server Manager **only when it comes from your home network** (an address that starts with `192.168.`, `10.`, `172.16.` to `172.31.`, or another private kind). A connection from the internet is refused before anything else happens. (Section 9 shows how to switch this off for a VPS.)
+By default the agent talks to the Server Manager **only when it comes from your home network**: an address that starts with `192.168.`, `10.`, `172.16.` to `172.31.`, `169.254.` (link-local), `100.64.` to `100.127.` (this includes Tailscale, a VPN), the machine itself, or the IPv6 equivalents (`fc00::/7`, `fe80::/10`). A connection from anywhere else is refused before anything else happens, and the Manager shows: *"This agent only accepts managers on its local network; on the Linux PC run `sudo mc-agent install --allow-internet` or switch it on the Host tab"*. (Section 9 shows how to switch this off for a VPS.)
 
 Then it prints a summary like this:
 
@@ -122,11 +119,13 @@ Then it prints a summary like this:
 mc-agent 0.7.24 is installed (0.7.24-1a2b3c4d).
   Pair code:   K7QF-2MXD   (valid 30 minutes, one use; `sudo mc-agent pair` makes a new one)
   Address:     192.168.1.50  port 25590
+  Managers:    from the local network only (`sudo mc-agent install --allow-internet` changes this)
   Fingerprint: ab12-cd34-ef56-7890
   Servers:     game port 25565
+  Ports:       TCP 25590 (the Manager, from the local network only) and the game ports (TCP, and UDP for the voice chat) must be reachable: ...
 ```
 
-**Keep this window open** or copy these four lines somewhere. You need:
+**Keep this window open** or copy these lines somewhere. You need:
 
 - the **pair code** (valid 30 minutes; you can make a new one any time);
 - the **address** (this is the home-network address from step 2);
@@ -134,24 +133,18 @@ mc-agent 0.7.24 is installed (0.7.24-1a2b3c4d).
 
 If it ends with an error instead, see the table in section 11.
 
-<!-- TODO(coordinator): `mc-agent` is NOT on the PATH after install (the file sits in /var/lib/mc-agent/bin/). The Manager's texts and this guide say `sudo mc-agent pair` / `status`. Either make install create the symlink /usr/local/bin/mc-agent (preferred), or keep step 3.4. -->
+### 3.4 Check that it works
 
-### 3.4 Make the short command work
+The install already put `mc-agent` on the command path (`/usr/local/bin/mc-agent`), so nothing more is needed. If a later command says `mc-agent: command not found` (an agent installed by an older build), run `sudo ./mc-agent install` again from the folder that holds the file, or call the program by its full path: `sudo /var/lib/mc-agent/bin/mc-agent status`.
 
-The install puts the program in `/var/lib/mc-agent/bin/`, which is not in the list of places the shell looks. Run this once so that `mc-agent` works as a command later:
-
-```
-sudo ln -sf /var/lib/mc-agent/bin/mc-agent /usr/local/bin/mc-agent
-```
-
-Check that it works, and that the service is running:
+Check that the command works, and that the service is running:
 
 ```
 sudo mc-agent status
 systemctl status mc-agent
 ```
 
-`status` lists the service state, the agent's version, the fingerprint, the servers and the paired PCs. `systemctl status` should say `active (running)` in green. Press `q` to leave it. You can now delete the copy you uploaded (`rm ~/mc-agent`).
+`status` lists the service state, the agent's version, the fingerprint, the servers and the paired PCs. `systemctl status` should say `active (running)` in green. Press `q` to leave it. You can now delete the copy you uploaded (`rm ~/mc-agent`). Note that the command-path copy keeps the version you installed: a later update from the Server Manager replaces the program the service runs, not this copy; run `install` again with a newer file when you want `mc-agent status` to show the newest version.
 
 ## 4. Open the ports
 
@@ -168,14 +161,8 @@ sudo ufw status
 ```
 
 - `Status: inactive`: there is no firewall on the machine. Nothing to do here (the router still protects you, as long as you forward only 25565).
-- `Status: active`: the installer already ran `ufw` rules for you and printed lines starting with `ufw:`. It opens the game port **25565 (TCP)** to everyone, and the agent's port **25590 (TCP)** only to the home-network addresses. For **voice chat** also allow the UDP port (the installer does not open UDP):
-
-  ```
-  sudo ufw allow 25565/udp
-  ```
-
-  Voice still works without it, but only through the slower game connection.
-  <!-- TODO(coordinator): confirm against the code that voice uses UDP on voice-port (0 = the game port, so 25565) and falls back to the game TCP connection (crates/mc-server/src/voice_net.rs, mc_serve.rs line ~383; a NEW server gets voice-enabled=true). The installer opens TCP only; maybe it should open the UDP port too. -->
+- `Status: active`: the installer already ran `ufw` rules for you and printed lines starting with `ufw`. It opens the game port **25565** for **TCP and UDP** (UDP carries the voice chat; without it voice still works, but through the slower game connection) to everyone, and the agent's port **25590 (TCP)** only to the home-network addresses. A second server (port 25566 ...) or a different `voice-port` gets its own rules the next time you run `sudo ./mc-agent install`.
+- On Fedora, Rocky, AlmaLinux and openSUSE the firewall is `firewalld` instead of `ufw`. `sudo firewall-cmd --state` says `running`; the installer then opens the same ports with `firewall-cmd --permanent` (the lines start with `firewalld:`) and reloads it. If neither firewall is on, nothing needs opening on the machine.
 - Never turn on `ufw` before allowing SSH, or you lock yourself out of the SSH session. To turn it on: `sudo ufw allow OpenSSH` first, then `sudo ufw enable`, then run `sudo ./mc-agent install` again to add the agent's rules (it is safe to run twice).
 
 ### 4.2 The router: let friends in (the game port only)
@@ -189,7 +176,7 @@ Only needed if friends outside your house should join. In the router's settings 
 
 Then your friends join with your **public address**: the number a site like "what is my ip" shows from any PC in your house, or a free dynamic-DNS name (a name that follows your changing address; many routers have a built-in one). Your public address can change when the router restarts; a dynamic-DNS name does not.
 
-- **Do not add any rule for 25590.** That is the Manager's port; someone on the internet who reaches it could try pair codes. The agent also refuses non-home addresses by itself, but two locks are better than one.
+- **Do not add any rule for 25590.** That is the Manager's port; someone on the internet who reaches it could try pair codes. The agent also refuses non-home addresses by itself, and so does the installer's firewall rule, but several locks are better than one.
 - If your internet provider puts you behind "CGNAT" (the router's own "WAN address" differs from the one "what is my ip" shows, or it starts with `100.`), forwarding cannot work: ask the provider for a public address, or use a rented VPS (section 9).
 - You do not need to forward anything to use the Manager from inside your house.
 
@@ -212,8 +199,8 @@ Test-NetConnection 192.168.1.50 -Port 25590
    - **Port:** leave `25590`;
    - **Pair code:** the code from the install (`K7QF-2MXD`; upper or lower case, with or without the dash);
    - **Name:** anything you like (for example `server-pc`). It is shown in the list.
-4. Press **Pair**. After a few seconds the message line says `Paired with server-pc (key ab12-cd34-ef56-7890). Connecting...`.
-5. **Check the fingerprint.** The key in that message must be the same as the **Fingerprint** the install printed (or `sudo mc-agent status` prints). You can look at it again later: click the host's name in the left list, and read the **Agent key** row. If they are the same, you are talking to your own machine. If they differ, see "wrong fingerprint" in section 11.
+4. Press **Pair**. After a few seconds the message line says `Paired with server-pc (key ab12-cd34-ef56-7890). Connecting...`. (The Manager can only learn the machine's key by pairing with the code, so the fingerprint appears here, after pairing, not before.)
+5. **Check the fingerprint.** The key in that message must be the same as the **Fingerprint** the install printed (or `sudo mc-agent status` prints). You can look at it again later: click the host's name in the left list, and read the **Agent key** row. If they are the same, you are talking to your own machine. If they differ, press **Unpair this PC...** at once and see "wrong fingerprint" in section 11.
 
 The pair code is the secret that makes pairing safe:
 
@@ -223,7 +210,6 @@ The pair code is the secret that makes pairing safe:
 
 If you are too slow or fail, run `sudo mc-agent pair` on the Linux machine to get a new code.
 
-<!-- TODO(coordinator): the PLAN checklist says "the fingerprint matches" at pairing, but the dialog only shows the fingerprint AFTER pairing (status line, Host page). Confirm this is what we want, or show the fingerprint in the dialog before the user can press Pair (it cannot: the key is learned by the handshake with the code). -->
 
 After pairing, the host appears in the left list with a green dot, and its server `default` below it.
 
@@ -242,7 +228,7 @@ The game port is in the install summary (`Servers: game port 25565`). To use ano
 
 ### Files
 
-The **Files** tab shows the server's folder on the Linux machine. You can browse, upload files and folders from your PC, download a file, download a folder as a zip, open a text file (such as `ops.txt` or `server.properties`) in the built-in editor and save it, rename, copy, move and delete. Interrupted uploads resume when the connection comes back. The agent refuses a transfer that would leave less than 1 GB of free disk.
+The **Files** tab shows the server's folder on the Linux machine. You can browse, upload files and folders from your PC, download a file, download a folder as a zip, open a text file (such as `ops.txt` or `server.properties`) in the built-in editor and save it, rename, copy, move and delete. Interrupted uploads resume when the connection comes back. When you drop a file or folder whose name already exists in the open folder, the Manager asks for each name: **Replace**, **Skip**, **Replace all** or **Cancel** (cancel drops the whole drop); a folder dropped on an existing folder is merged into it. A folder or world downloaded as a zip is built on the Linux machine first and then copied in one piece that resumes if the connection breaks (a damaged or cancelled download leaves no half file). The agent refuses a transfer that would leave less than 1 GB of free disk.
 
 ### Worlds
 
@@ -252,8 +238,13 @@ The **Worlds** tab lists the worlds on the machine with their sizes. From it you
 
 By default the agent backs up the current world **every day at 04:00** (the machine's own clock), keeps the **newest 7**, and **skips a backup when nobody has played** since the last one. Change this on the host page (click the host's name): section **Backups and supervision**, with the fields *Every*, *from*, *keep* and the *Skip a backup when nobody played* box. **Back up now** is on the Worlds tab. The backups are zip files in `/var/lib/mc-agent/backups/<server>/`, one per backup, named `<world>-<date-time>.zip`. The Worlds tab lists them (with **Download...** and **Delete...** buttons), and you can download them to your PC. A backup keeps the world safe from corruption and mistakes, but it lives on the same disk as the world: **copy one to your Windows PC now and then** (a dead disk takes its backups with it).
 
-To **restore**: stop the server, open the **Worlds** tab, find the backup in the list, press **Restore** on it and confirm what the Manager asks. Start the server again.
-<!-- TODO(coordinator): the Restore button on the Worlds tab is RM-8 work in progress (today the page says "Restore is not offered"). Confirm the final behaviour (does it ask first, does it keep the old world, does it need the server stopped) and rewrite this paragraph from the real UI. Until it lands the manual way is: stop the server, Files tab, delete or rename the world folder, upload the backup zip and unpack it in the server's folder (zip entries are `<world>/...`). -->
+To **restore**: open the **Worlds** tab, find the backup in the list and press **Restore...** on it. The Manager asks first and names the backup's date. **You do not need to stop the server yourself:** if it is running, it is saved and stopped, the world is put back, and the server is started again (players are disconnected for a moment). **The world that was there is not thrown away:** it is renamed `<world>.before-restore-<date-time>` and appears in the Worlds list, so you can undo the restore; press **Delete** on it when you no longer need it. A backup zip is checked before anything is touched; a damaged or suspicious zip is refused and nothing changes. The server needs enough free disk for the restored copy.
+
+### Content, new servers, retrying a crashed server
+
+The **Content** tab of a server on the Linux machine works like the one on your own PC (resource packs and world-content packs, undo backups). It edits a copy and pushes each change to the machine; if the pack folder changed on the machine meanwhile (for example by World Studio), nothing is written and the tab reads it again and tells you. The blend frontier and world-gen state tools are not available for a remote server.
+
+**New server:** on the host page (click the host's name), **New server** makes another server folder on the machine. It gets the next free game port (25566, 25567 ...). Run `sudo ./mc-agent install` again to open its port in the machine's firewall (and open it in the router and the provider's firewall by hand if players outside need it).
 
 ### Updates, and rolling back
 
@@ -263,15 +254,15 @@ A new build of the game and server comes with each new download. To put it on th
 2. Click the host's name. In the **Server build** section the Manager says `Ready to push: version ...`.
 3. Choose **Restart the servers now** (the servers save, the new build is swapped in, and they start again; if one does not come up, everything goes back to the old build by itself) or **At the next server start**. Press **Push build**.
 4. **Also send the client update** (a tick box) makes the machine offer the newer game to players who join with an older one.
-5. If the new build misbehaves, press **Roll back...** and confirm. It goes back to the build before it. The machine keeps the three newest builds.
+5. If the new build misbehaves, press **Roll back...** and confirm. It goes back to the build before it. The machine keeps the three newest builds. (A server program that does not start after a swap is rolled back by itself.)
 
-The same button updates the **agent** itself: when the build carries a newer `mc-agent`, the agent replaces itself and restarts by itself within seconds (the Manager reconnects, servers that were running start again). If the Manager says *"This agent is too old for updates from here"*, copy the new file to the Linux machine as in section 3.2 and run `sudo ./mc-agent install` again once. It keeps your servers, worlds, keys and pairings. (It restarts the agent, so a running server stops and starts again; it also prints a new pair code, which you can ignore.)
+The same button updates the **agent** itself: when the build carries a newer `mc-agent`, the agent first checks that the new file starts (`mc-agent --version`), then replaces itself and restarts by itself within seconds (the Manager reconnects, servers that were running start again). The old file is kept as `mc-agent.prev`. If the new agent does not come up healthy, it is rolled back automatically: the agent's own systemd service has a second service, `mc-agent-rollback`, that puts the old file back and restarts the agent. (You can see it with `systemctl status mc-agent-rollback`; `uninstall` removes it.) If the Manager says *"This agent is too old for updates from here"*, copy the new file to the Linux machine as in section 3.2 and run `sudo ./mc-agent install` again once. It keeps your servers, worlds, keys and pairings. (It restarts the agent, so a running server stops and starts again; it also prints a new pair code, which you can ignore.)
 
 ### Auto-restart and start at boot
 
-On the host page, **Backups and supervision**, two boxes are on by default:
+On the host page, **Backups and supervision**, these boxes are on by default:
 
-- **Restart after a crash:** if the server stops by itself, the agent starts it again after 5 seconds, then 10, 20, 40... up to 5 minutes between tries. After 5 crashes within 15 minutes it gives up, shows `crashed` in the list, and waits for you to press **Start** (look at the Console tab first: something is wrong).
+- **Restart after a crash:** if the server stops by itself, the agent starts it again after 5 seconds, then 10, 20, 40... up to 5 minutes between tries. After 5 crashes within 15 minutes it gives up and shows `crashed` in the list (look at the Console tab first: something is wrong). A third box, **Retry crashed server hourly** (on by default), then makes the agent try a normal start again once an hour, with a fresh crash count, in case the cause went away (a full disk, a port in use); with **Restart after a crash** off, or after you pressed **Stop**, nothing is retried.
 - **Start when the machine boots:** after a reboot or a power cut, a server that was running comes back by itself. **A server you stopped with Stop stays stopped** after a reboot.
 
 You can close the Server Manager and turn your Windows PC off. The server, the backups and the restarts all go on. The Manager reconnects when you open it again.
@@ -280,8 +271,7 @@ You can close the Server Manager and turn your Windows PC off. The server, the b
 
 A home machine that runs around the clock costs electricity. Two things keep the cost small, and a few BIOS settings make it behave like a real server. (The BIOS, also called UEFI, is the settings screen you reach by pressing a key such as Del, F2 or F12 while the machine starts.)
 
-**Pause When Empty.** The server pauses its world **5 minutes after the last player leaves**. A paused server uses almost no CPU, so the machine can idle (and the fans go quiet). It still answers the server list, so friends see it as online, and when someone joins it wakes up **at once** with no waiting. You find the switch under the name **Pause When Empty** in the server's settings (**Extensions** tab); it is on by default.
-<!-- TODO(coordinator): "Pause When Empty" is a PARALLEL SLICE (user 2026-11-27). Check the final name, where the switch lives (Extensions tab? server.properties key?), the default, the 5 minutes, and that the server list still answers and a join is instant. Also what the Console shows while paused. -->
+**Pause When Empty.** The server pauses its world **300 seconds (5 minutes) after the last player leaves** (counted from the server's start if nobody ever joined). A paused server saves the world and then uses almost no CPU (measured: about 0.03 s of CPU per 5 minutes instead of about 4.7 s), so the machine can idle (and the fans go quiet). It still answers the server list, so friends see it as online, and when someone joins it wakes up **at once** with no waiting. The setting is the key `pause-when-empty-seconds` (the **Pause When Empty** slider, **Server** group of the server's **Extensions** tab, or the line in `server.properties`): **300 by default, 0 turns it off**, and a change applies after a restart. While it is paused the Server Manager shows **Paused (no players)** instead of Running in the server's header, and the Console shows `[pause] paused: nobody was on for 300 s, the world is saved ...`; the next join prints `[pause] resumed: a player is logging in`. Plain console commands that do not need the world (`list`, `say`, `save-all`, `stop`, `op`, `ban` ...) work while it is paused without waking it; other commands wake it. Backups still run on a paused server.
 
 **BIOS tips for a machine without a screen** (a "headless" desktop). The names differ between makers; look for these:
 
@@ -303,9 +293,8 @@ A **VPS** is a computer you rent in a data centre. It has no home network to be 
    chmod +x mc-agent && sudo ./mc-agent install --allow-internet
    ```
 
-   If you installed already, run the same command again (it keeps your servers and pairings), or use the switch on the host page of the Server Manager.
-   <!-- TODO(coordinator): `--allow-internet` and the Host-tab switch are part of the parallel LAN-only slice; confirm the flag, that a rerun of install with it keeps the setting, the Host-tab label, and the lines the installer prints. -->
-   With the switch on, the installer's `ufw` rule opens **25590 (TCP)** to everyone, and says so.
+   If you installed already, run the same command again (it keeps your servers and pairings), or tick **Manage from the internet** under **Remote access** on the host page of the Server Manager (this changes only what the agent accepts, not the machine's firewall, so run the `install --allow-internet` command as well). A later `sudo ./mc-agent install` without a flag keeps the choice; `sudo ./mc-agent install --lan-only` goes back to home-network-only. From a Manager that reaches the host over the internet, the box cannot be switched off (it would lock that Manager out): do that on the machine with `--lan-only`.
+   With the switch on, the installer's `ufw` / `firewalld` rule opens **25590 (TCP)** to everyone, and the summary says `Managers:    from any address (the internet too)`.
 3. **Open the provider's firewall.** Most providers have a second firewall in front of the machine, on their web page. It is called a *cloud firewall*, *security group* or *network rules*. A VPS created with the default rules usually has only SSH (port 22) open, so add:
 
    | Protocol | Port | What for |
@@ -319,9 +308,9 @@ A **VPS** is a computer you rent in a data centre. It has no home network to be 
 4. **Pair** as in section 5, with the VPS's **public** address. The address the installer prints may be a private one (`10.`, `192.168.`); the public one is on the provider's web page.
 5. Test from your PC: `Test-NetConnection <public-ip> -Port 25590`.
 
-Because port 25590 is now on the internet, the pair code and the fingerprint matter more: read section 12, never leave a pair code sitting around, and keep the VPS updated (`sudo apt update && sudo apt upgrade`). Use an SSH key instead of a password for the VPS: run `ssh-keygen` in PowerShell, press Enter at every question, and paste the contents of `C:\Users\<you>\.ssh\id_ed25519.pub` into the provider's "SSH keys" box when you create the VPS. **Pause When Empty** matters less on a VPS (you pay for it either way).
+Because port 25590 is now on the internet, the pair code and the fingerprint matter more: read section 12, never leave a pair code sitting around, and keep the VPS updated (`sudo apt update && sudo apt upgrade`). Use an SSH key instead of a password for the VPS: run `ssh-keygen` in PowerShell, press Enter at every question, and paste the contents of `C:\Users\<you>\.ssh\id_ed25519.pub` into the provider's "SSH keys" box when you create the VPS. **Pause When Empty** matters less on a VPS (you pay for it either way; set it to 0 there if you prefer).
 
-If a home machine needs the Manager from outside the house too, do not forward 25590 on the router. Use a VPN into your home network, or the `--allow-internet` switch on a machine you accept to be reachable. <!-- TODO(coordinator): VPN addresses (for example Tailscale 100.64.0.0/10) are probably NOT in the "private" list the LAN-only agent accepts. Check what the fixer decides and say so here. -->
+If a home machine needs the Manager from outside the house too, do not forward 25590 on the router. Use a VPN into your home network (the addresses of **Tailscale**, `100.64.0.0/10`, count as local, so a Tailscale-connected PC is accepted without `--allow-internet`), or the `--allow-internet` switch on a machine you accept to be reachable.
 
 ## 10. Moving to another machine, and other changes
 
@@ -330,7 +319,7 @@ If a home machine needs the Manager from outside the house too, do not forward 2
 - **A PC is lost or stolen.** On the Linux machine run `sudo mc-agent status` (it lists the paired PCs) and then `sudo mc-agent unpair "NAME"` for that PC, or `sudo mc-agent unpair --all` for all of them (then pair the PCs you still have again). Its open connection closes within 2 seconds. From a working PC you can also click the host's name and **Remove** the lost PC in **Paired PCs**.
 - **Unpair this PC** (host page, button **Unpair this PC...**) makes the Linux machine forget this PC. The servers keep running. To use the host again you pair again with a new code.
 - **The machine's address changed** (the router gave it a new number). Click the host's name in the Server Manager list and **Unpair this PC...**, then add it again with the new address and a new code (`sudo mc-agent pair`). The better cure is the fixed address of section 2, step 3.
-- **Uninstall.** `sudo mc-agent uninstall` stops and removes the service and the program; your servers, worlds, backups and keys stay in `/var/lib/mc-agent`. `sudo mc-agent uninstall --purge` also deletes all of that, after asking you to type the machine's host name. Download what you want to keep first. If you made the shortcut in step 3.4, also run `sudo rm /usr/local/bin/mc-agent`.
+- **Uninstall.** `sudo mc-agent uninstall` stops and removes the service and the program; your servers, worlds, backups and keys stay in `/var/lib/mc-agent`. `sudo mc-agent uninstall --purge` also deletes all of that, after asking you to type the machine's host name. Download what you want to keep first. It also removes the `/usr/local/bin/mc-agent` command; it does not remove the firewall rules (`sudo ufw status numbered`, then `sudo ufw delete <number>`).
 
 ## 11. Troubleshooting
 
@@ -341,9 +330,9 @@ If a home machine needs the Manager from outside the house too, do not forward 2
 | `install` says "systemd was not found" | A very minimal image or a container | Use Ubuntu 22.04 / 24.04 or Debian 12 on a normal install. Containers (OpenVZ, LXC without systemd) are not supported |
 | `sudo: command not found` | Some Debian images have no sudo | `su -` (the root password), then run the same commands without `sudo`, in the folder that holds the file |
 | `Permission denied` from `mc-agent status` or `pair` | Missing `sudo` | The agent's files belong to the `mc-agent` user. Put `sudo` in front |
-| `sudo: mc-agent: command not found` | The shortcut of step 3.4 is missing | Run step 3.4, or use the full path: `sudo /var/lib/mc-agent/bin/mc-agent status` |
+| `sudo: mc-agent: command not found` | The agent was installed by an older build, which did not put the command on the path | Run `sudo ./mc-agent install` again (step 3.4), or use the full path: `sudo /var/lib/mc-agent/bin/mc-agent status` |
 | "Cannot reach ... (timed out)" when pairing, or the host stays on "Reconnecting" | The Manager does not get to the agent's port. This is the most common problem | 1) Is the agent running? On the Linux machine: `systemctl status mc-agent`. 2) Right address? `hostname -I` on the Linux machine; did the router give it a new one? 3) Are both PCs on the same network (same router; not a guest Wi-Fi, not a VPN, not mobile data)? 4) `sudo ufw status` shows 25590 (4.1)? 5) From your PC: `Test-NetConnection <address> -Port 25590`. 6) For a VPS: the provider's firewall allows TCP 25590 (section 9) |
-| The connection is refused or closes at once although the port is open | The agent only accepts home-network addresses, and the Manager's address is not one (another network, a VPN, a VPS) | Use the Manager on the same home network, or install with `--allow-internet` (section 9) |
+| The Manager says "This agent only accepts managers on its local network ...", or the connection closes at once although the port is open | The agent only accepts home-network addresses (and Tailscale's), and the Manager's address is not one (another network, a VPS) | Use the Manager on the same home network or Tailscale, or install with `--allow-internet` (section 9). The agent's log (`journalctl -u mc-agent -e`) names the refused address |
 | "Cannot find ...: ..." | The address is mistyped or the name does not exist | Use the IP address, not a name |
 | "Cannot reach ... (connection refused)" | Nothing listens on that port: the agent is stopped, or uses another port | `systemctl status mc-agent`; `sudo mc-agent status` shows the port. `sudo systemctl restart mc-agent` |
 | "The host refused: the code is wrong, expired ..." | Typo, code older than 30 minutes, already used, or burnt after 10 wrong tries | `sudo mc-agent pair` prints a new code. Type it exactly (the letters O, I and L are not used: the Manager reads them as 0, 1 and 1) |
@@ -355,18 +344,18 @@ If a home machine needs the Manager from outside the house too, do not forward 2
 | "this file carries no server build" at install | The file is not the `mc-agent` of the download | Copy the right file (section 3.1) |
 | Players inside the house join, friends outside cannot | The router does not forward 25565, or the internet provider uses CGNAT, or the friend has your old public address | Section 4.2. Test with a phone on mobile data |
 | Players cannot join, from nowhere | Game port 25565 is closed in `ufw`, or the server is not running | `sudo ufw status`; check the Console says `Listening on` |
-| Voice chat does not work | UDP is blocked | Allow UDP 25565 in `ufw` and the router (section 4). Without it, voice uses the slower fallback |
-| The server list shows the server "offline" but it is paused | Pause When Empty is on and the server wakes when someone joins | Section 8: a paused server still answers the list. If it shows offline, check the Console and `systemctl status mc-agent` |
+| Voice chat does not work | UDP is blocked (the installer opens UDP in `ufw` / `firewalld`, but not in the router or the provider's firewall) | Forward / allow UDP 25565 in the router and the provider's firewall (section 4). Without it, voice uses the slower game connection |
+| The Manager shows "Paused (no players)", or the world does not seem to tick | Pause When Empty: nobody was on for 300 s | Section 8: a paused server still answers the server list and wakes at the next join. Set `pause-when-empty-seconds` to 0 to switch it off |
 | "no_space" in the Manager, uploads refused, or the server stops saving | The disk is full | `df -h` shows the usage. `sudo du -sh /var/lib/mc-agent/* ` shows the big folders. Delete old backups on the **Worlds** tab (or lower *keep* on the host page), delete unused worlds, and trim the logs: `sudo journalctl --vacuum-size=100M`. The agent keeps 1 GB free for itself |
 | The host page says "update the agent" or the update does not take | The agent has no update key or is too old | Run `sudo ./mc-agent install` with the new file once (section 7, Updates) |
 | I forgot my pair code, or it ran out | Codes last 30 minutes | `sudo mc-agent pair` |
 | The machine does not come back after a power cut | The BIOS stays off after power loss | Section 8: set "Restore on AC power loss" to Power On |
 | Everything worked, then stopped after the router restarted | The machine got a new address | Section 10: "The machine's address changed" |
 
-**Logs in short:** the **Console** tab (the server's live output; kept up to 20 000 lines while the agent runs), `/var/lib/mc-agent/servers/<name>/server.log` (the server's file log), `journalctl -u mc-agent -e` (the agent itself). <!-- TODO(coordinator): confirm server.log is written by mc_serve in the agent's server folder by default (server-log-times defaults on; serverlog::install writes files.join("server.log")); the agent does not forward the server's output to journalctl. -->
+**Logs in short:** the **Console** tab (the server's live output; kept up to 20 000 lines while the agent runs), `/var/lib/mc-agent/servers/<name>/server.log` (the server's own log file, with time stamps; written while the `server-log-times` setting is on, which is the default; at the next server start a file over 64 MB is renamed `server.log.1`), `journalctl -u mc-agent -e` (the agent itself; the server's output is not copied there).
 
 ## 12. Security
 
 **What pairing protects.** By default the agent talks only to computers on your home network, and only to the ones you paired. The pair code is used once to set up a private encrypted channel between your PC and the Linux machine; the machine then remembers your PC's key and accepts only paired PCs. Nobody who can see your network traffic can read it or change it, and nobody can join without a code you made. Pairing is *full control*: a paired PC can start and stop the server, read and change every file in the agent's folder, and push a program that runs on the Linux machine (as the `mc-agent` user). So pair only PCs you trust, and remove a PC you no longer use (section 10). Never forward port 25590 on your router; only 25565 faces the internet.
 
-**Keep the pair code secret.** Treat it like a password, even though it lasts only 30 minutes: do not post it in chat, and do not leave a window with it open on a shared screen. If you think someone saw it, run `sudo mc-agent pair` (which replaces the old code) and pair at once. The agent **never runs as root**: it runs as its own user `mc-agent` with no login, with a locked-down service (no new privileges, read-only system, no access to anyone's home folder), so a bug in the server cannot take over the machine. Only `install` and `uninstall` need `sudo`. Keep the machine up to date (`sudo apt update && sudo apt upgrade`).
+**Keep the pair code secret.** Treat it like a password, even though it lasts only 30 minutes: do not post it in chat, and do not leave a window with it open on a shared screen. If you think someone saw it, run `sudo mc-agent pair` (which replaces the old code) and pair at once. The agent **never runs as root**: it runs as its own user `mc-agent` with no login, with a locked-down service (no new privileges, read-only system, no access to anyone's home folder), so a bug in the server cannot take over the machine. `install`, `uninstall`, `pair`, `unpair` and `status` need `sudo` (the state belongs to the `mc-agent` user; the commands drop to that user themselves before touching it). Keep the machine up to date (`sudo apt update && sudo apt upgrade`).

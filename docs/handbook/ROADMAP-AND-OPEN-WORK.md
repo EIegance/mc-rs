@@ -1,6 +1,6 @@
 # Roadmap and open work
 
-Part of the project handbook (`docs/handbook/README.md`). A snapshot of 2026-11-27 (main `ed83f181a`). Open work is
+Part of the project handbook (`docs/handbook/README.md`). A snapshot of 2026-11-27 (main `b2b1c6d3b`). Open work is
 tracked live in `docs/QUEUE.md` (ranked, open rows only); this file explains it, adds the parked ideas that are not in
 the queue, and lists the documents that were found out of date. **Queue rows lag behind git**: before starting a row,
 `git log --oneline --grep <ROW-ID>` to see whether it already landed.
@@ -13,25 +13,34 @@ LOD look slices SEAM-LOOK and F4 were deprioritised). The standing priority orde
 optimisation > features. Milestones: builds are `0.MINOR.PATCH`; the 0.7 series runs now; **1.0 was defined as "parity
 plus the first mod system"**.
 
-## 2. In flight on 2026-11-27
+## 2. The night of 2026-11-27 (landed on main, goes into build 0.7.24)
 
 The night of 2026-11-27 aimed at build **0.7.24** (needed by the owner's next afternoon): land the running fixes, a long
 soak, then `land.py --full` and `package_personal.py`. Running or just landed that night (coordinator ledger
 `U:/mcwt/reports/coord-night-notes-1111.md`, not in git):
 
-- Remote manager: RM-8 (restore UI, upload overwrite prompt, resumable zips, remote Content tab: landed as `03eeef496`,
-  marked WIP), RM-9 (real-host end-to-end test), RM-10 (Linux guide), audit `rm-audit-1127` fix packages A-E (A, D, E
-  landed; B self-update / fsync and C root `chown_tree`, unit hardening, LAN-only agent by default with
-  `--allow-internet` were in progress).
-- SERVER-PAUSE: pause ticking 5 minutes after the last player leaves (Pause When Empty, default on in the guide).
-- DIMS-PANIC: a mesh-ahead panic after a Nether death and overworld respawn, found by the new night soak (fixed).
-- Audits with fix branches: villagers (VOXA-FIX), save safety (SAVE-FIX-ABC, -D), multiplayer sync (MPS-FIX:
-  `MCRS|Ext` forward compatibility), render robustness (RENDER-FIX: GPU reset handling), voice / sound (VOICE-FIX,
-  SOUND-CAP), long-running server (LONGRUN-FIX), install / update (FIX-A, -C, -D), settings (FP-A..D), the 0.7.23 new
-  code (mesh cache, column bounds, ragdoll seed).
-- LOD: PT22 slice 4 WATER landed (`19f287b63`, merge `3796feffe`); lod-v2-5 (near LOD smooth light) landing.
+All of the following is on main (`git log 83a028f8e..origin/main`, the commits after the 0.7.23 build); the build gate and packaging of 0.7.24
+are the coordinator's next step. Decision notes are in `docs/decisions/pending/`.
 
-Check `git log` for each name before assuming its state.
+- **Remote Linux manager, finished:** RM-8 (restore with the old world kept as `<world>.before-restore-<stamp>`, upload overwrite prompt,
+  resumable zip downloads, remote Content tab, "New server" on the Host tab; `rm-8.md`), RM-9 (end-to-end test on a real Ubuntu VPS, Debian 12
+  and Fedora 43; Pair again button, IPv6 listener, the game jar copy box; `rm-9.md`), RM-10 (the Linux guide, now checked against the code), and
+  the audit `rm-audit-1127` packages A-E (`rm-fix-a.md` .. `rm-fix-e.md`): transport and handshake fairness, update probe / armed trial / fsync,
+  **LAN-only agent by default** (`--allow-internet`, Host-tab switch, Tailscale counts as local), root-owned `/usr/local/bin/mc-agent`, privilege
+  drop for `pair` / `unpair` / `status`, hardened unit and the systemd rollback unit, firewalld rules, hourly retry of a crashed server, backup
+  free-space check, untrusted agent names, async unpair.
+- **Pause When Empty** (SERVER-PAUSE, `server-pause.md`): default 300 s, 0 = off.
+- **KEYBIND-MOUSE**: every key binding can be a mouse button.
+- **PT22 slice 4 WATER** (world-tiled, still far water; ice keeps its surface in the mips).
+- **DIMS-PANIC**: a mesh-ahead panic after a Nether death and overworld respawn, found by the new night soak (`soak_night.py`).
+- **Audits and their fixes:** villagers (VOXA-FIX), save safety (SAVE-FIX-D), multiplayer sync (MPS-FIX), render robustness (RENDER-FIX
+  A-F: swapchain / surface retry, device pick, memory budget, GPU-reset relaunch, hi-res memory check), voice / sound (TCP voice frames,
+  SOUND-CAP 28), install / update (INSTALL-FIX-A..D: error boxes, Vulkan init crash guard, launcher single window, update lock), settings
+  (labels, hidden rows, server clamps, `SETTINGS.md` check in preland), the code new in 0.7.23 (mesh cache, column bounds, ragdoll seed).
+  The long-running-server audit's own fixes are in these (agent idle loops, save writer retry); no separate LONGRUN commit exists.
+
+Still open from that night: PT22 slice 5 (SEAM-LOOK) and F4; the owner's HDR screen test; the list in section 3 "Owner decisions waiting".
+Check `git log` for a row's id before assuming its state.
 
 ## 3. Open queue rows by area (`docs/QUEUE.md`)
 
@@ -82,9 +91,11 @@ path); GP-3 entity parallel stays off until the emulator thread is no longer the
 
 **Owner decisions waiting** (`USER-QUESTIONS` and the 2026-11-27 night): biome tuning (Windcut, Maple, Basalt,
 Terraced); LOD detail by screen resolution; Alpine Tarns turquoise water; code signing of the exes; a wgpu fallback for
-the GUI apps; HTTPS on 443 for the update host; voice activation sending in menus / unfocused; Bluetooth headset quality
-when the mic opens; a backup of the update-signing key (the owner's call); GPU-reset relaunch default (proposed ON,
-3 losses in 10 minutes -> GL); HDR screen test of 0.7.23; ORACLE-DISK (grow the 193 GB Oracle VM or keep it for captures).
+the GUI apps (`install-fix-a.md`: not done); HTTPS on 443 for the update host (the HTTP client refuses https rather than downgrade,
+`update-security-audit.md`); voice activation sending in menus / unfocused (`voice-audit.md` finding 8: option of a Mute Microphone key or
+muting while paused / unfocused); Bluetooth headset quality when the mic opens; a backup of the update-signing key (the owner's call);
+GPU-reset relaunch default (built ON, 3 losses in 10 minutes -> GL for that run; the owner is to confirm); HDR screen test of 0.7.23;
+ORACLE-DISK (grow the 193 GB Oracle VM or keep it for captures).
 
 **Housekeeping**: WORLDGEN-0005-RENAME (rename a worldgen version file of the owner's MinecraftU world before its first
 0.7.12+ server start; check if done); PLAYTEST-0722 items to fold into the next playtest file.
@@ -103,18 +114,20 @@ when the mic opens; a backup of the update-signing key (the owner's call); GPU-r
 | **Studio as the modding tool** | The plan to make World Studio edit entities, spawns, structures from schematics, loot and textures, plus a UI refresh (`docs/extensions/studio/PLAN.md`, `FEATURE-BUILDER.md`, `LOOT.md`). Partly built. |
 | **Modern backports, more** | The 29-feature list is built; new ones follow `docs/extensions/backports/PLAN.md`. |
 
-## 5. Documents found out of date while writing this handbook
+## 5. Documents found out of date
+
+Fixed on 2026-11-27 (DOCS-REFRESH): the root `README.md` (rewritten as a short intro), `docs/ref/COMMANDS.md` and `docs/ref/WORKFLOW.md` (current VMs:
+civo and ovh preferred, then oracle, akamai; 422 screenshot scenes), `docs/HOSTING.md` section 2 (no setting stops the start any more; Pause When Empty),
+`docs/CLOUD.md` (auto tiers: civo 0, ovh 0, oracle 2, akamai 3), `docs/guides/LINUX-SERVER.md` (every `TODO(coordinator)` resolved against the landed code).
+
+Still out of date (not fixed here):
 
 | Document | What is stale |
 |---|---|
-| `README.md` (repo root) | phase-1 text: "the Vulkan renderer (only OpenGL exists)", no mention of extensions, the suite or phase 2 |
-| `docs/ref/COMMANDS.md` | names `gcp` as the default VM; the code's `DEFAULT_VM` is `civo`, `--vm auto` tiers civo, ovh, oracle, akamai |
-| `docs/ref/WORKFLOW.md` | "414-scene" screenshot pass (422 scenes are compared now); GCP as the default VM |
-| `docs/HOSTING.md` section 2 | lists server settings that "stop the start"; `DedicatedSettings::unsupported()` now returns an empty list |
-| `docs/guides/LINUX-SERVER.md` | written ahead of the code in parts (LAN-only agent and `--allow-internet`, `mc-agent` on the PATH, Pause When Empty, Restore UI) while those fixes were landing on 2026-11-27; re-check against the landed code |
-| `docs/QUEUE.md` | PT22-LOD still says WATER running (landed); RM-0..RM-7 lists gaps RM-8 closed; V2-3..V2-11 and BIOME-ATMOSPHERE lag behind git; K1 (skin sharing) is built as `share_skins` |
-| Code comments | several cite `docs/decisions/pending/vk3-*` / `vk4-*` files that no longer exist (archived); `crates/mc-net/src/lod_channel.rs` shows `[2]` as the first byte of its layout while `VERSION` is 9; `crates/mc-lod/src/codec.rs` says "format version (1)" while `FORMAT` is 8; `play.bat`'s comment says it passes `--user` but its command line does not |
-| `docs/CLOUD.md` | "Oracle as overflow" says auto tier 1; `remote.py` `AUTO_TIER` has oracle at 2 (civo 0, ovh 1) |
+| `docs/QUEUE.md` | RM-0..RM-7 lists gaps RM-8 closed; PT22-LOD still says WATER running (landed); V2-3..V2-11 and BIOME-ATMOSPHERE lag behind git; K1 (skin sharing) is built as `share_skins`. The coordinator owns the file |
+| Code comments | `crates/mc-net/src/lod_channel.rs` shows `[2]` as the first byte of its layout while `VERSION` is 9; `crates/mc-lod/src/codec.rs` says "format version (1)" while `FORMAT` is 8; `crates/render-gl/build.rs` and `docs/CLIENT_PERF_VULKAN.md` cite `docs/decisions/pending/vk3-*` / `vk4-*` files that were archived |
+| `.claude/agents/builder.md` | still says "the 414-scene gate" (422 now) and "one agent game session at a time" (`docs/ref/WORKFLOW.md`: up to 3 sessions, benches exclusive) |
+| `tools/scripts/nightly.py`, `land.py --help` | the nightly's docstring says it runs on "the Azure VM"; land's usage names `--vm civo|oracle` only (ovh and akamai also work) |
 | Decision-file pointers | many docs and comments name `docs/decisions/pending/<slug>.md` files that `archive_pending.py` has since moved into `docs/decisions/archive/YYYY-MM.md`: grep the archive for the slug or its heading |
 | `docs/PROJECT_BRIEF.md` | the original Java-first plan; superseded by the Rust decision (its status box says so) |
 
