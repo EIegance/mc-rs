@@ -2519,6 +2519,9 @@ impl Game {
                     self.mesh = MeshQueue::new(render_world::chunk_count(ctx.options.window_key()));
                     // (the new world's renderers: nothing of the old dimension stays drawn)
                     self.renderer.clear_world();
+                    // (DIMS-PANIC: the mesh workers' jobs and column copies belong to the old world; a copy of a Nether column handed to an
+                    // overworld job has no sky light)
+                    self.drop_mesh_jobs();
                     // (the server's view distance is the same in every dimension: `served_radius` stays)
                     r.net.chunks_loaded = 0;
                     r.downloading_again = true;
