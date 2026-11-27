@@ -85,7 +85,9 @@ fn register(t: &mut Table) {
     t.op("server.config.get", config_get);
     t.op("server.config.set", config_set);
     t.op("console.subscribe", console_subscribe);
-    // RM-3: crate::fs_api::register(t); crate::worlds_api::register(t); crate::backup::register(t);
+    crate::fs_api::register(t);
+    crate::worlds_api::register(t);
+    crate::backup::register(t);
     // RM-7: crate::update::register(t);
 }
 

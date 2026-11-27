@@ -362,7 +362,7 @@ fn pairing_rules_and_unpairing() {
     // an unknown key and an unknown op
     assert!(matches!(Conn::connect_with(env.d.addr, &Keypair::generate().unwrap(), &env.d.public_key, &fast()), Err(Error::Rejected)));
     let (_k3, c3) = pair(&env.d, "Third");
-    assert_eq!(code_of(req(&c3, "fs.list", json!({}))), "unsupported");
+    assert_eq!(code_of(req(&c3, "fs.no_such_op", json!({}))), "unsupported");
     assert_eq!(code_of(req(&c3, "server.start", json!({}))), "bad_args");
 }
 

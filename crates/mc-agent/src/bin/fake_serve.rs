@@ -6,7 +6,7 @@
 //! * `list` -> `There are N/20 players online:`; any other line is echoed as `unknown command`;
 //! * `stop` -> `Stopping the server` and exit 0 (`--stop-delay-ms N`: printing `Saving chunks` every 100 ms for N ms first; `--hang-on-stop`:
 //!   print once, then stay silent forever, so the agent's silence rule has to kill it);
-//! * `crash` -> exit 1;
+//! * `crash` -> exit 1; `join NAME` -> `NAME joined the game` (the line the backups count as "somebody played");
 //! * a file `crash-on-start` in the working directory: exit 1 right after the banner;
 //! * a closed stdin (`--managed`: the manager is gone) -> exit 0.
 
@@ -36,6 +36,7 @@ fn main() {
             "save-on" => say("Turned on world auto-saving"),
             "list" => say("There are 0/20 players online:"),
             "crash" => std::process::exit(1),
+            l if l.starts_with("join ") => say(&format!("{} joined the game", &l[5..])),
             "stop" => {
                 say("Stopping the server");
                 if hang {
