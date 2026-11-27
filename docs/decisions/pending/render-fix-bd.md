@@ -5,7 +5,8 @@ PKG-B (F1), coordinator decision while the user slept (recommended option; the u
   world (`--integrated DIR`) or server (`--connect host:port`) with `MC_VK_LOST=<n>;<first unix s>`. Other frame errors still just exit (1).
 - 3 losses within 10 minutes: the relaunched process runs on OpenGL (`MC_GFX_RENDERER=gl` set before the options are read) for that run only;
   the next manual start is Vulkan again (nothing is written to the settings file). Chat line once in the world either way.
-- Setting `relaunch_after_gpu_reset` (default on, `.store()` row, Performance > Diagnostics, env `MC_RELAUNCH_AFTER_GPU_RESET`), client-only.
+- Setting `relaunch_after_gpu_reset` (default on, `.store()` + `.vk()` row, Performance > Diagnostics, no env alias), client-only. The label is
+  "Relaunch on GPU Reset" ("Relaunch After GPU Reset" is 6 px too wide for the button with its value).
 - The target is cleared when the player leaves the world / server or is at the title screen: a loss there relaunches to the title.
 - Not done: a debug key for `simulate_device_lost` (the pure functions are tested instead); the old process does not end its crash-watch session
   cleanly (as before for `exit_saving`).

@@ -1812,10 +1812,10 @@ pub static SETTINGS: &[Setting] = &[
         .env(&["MC_GFX_CLIENT_RELIGHT"])
         .hint("The client repairs stale light itself on servers that do not (the server's server-relight does it better).")
         .at(U::Performance, "Diagnostics"),
-    tog("relaunch_after_gpu_reset", Advanced, "Relaunch After GPU Reset", "on", Live)
+    tog("relaunch_after_gpu_reset", Advanced, "Relaunch on GPU Reset", "on", Live)
         .store()
-        .env(&["MC_RELAUNCH_AFTER_GPU_RESET"])
-        .hint("After a graphics driver reset the game saves and starts again in the same world or server; the third reset within 10 minutes switches to OpenGL.")
+        .vk()
+        .hint("After a graphics driver reset the game saves and restarts in the same world; 3 resets in 10 minutes use OpenGL.")
         .at(U::Performance, "Diagnostics"),
     // ---- Advanced > Flight Recorder ----
     tog("flight_recorder", FlightRecorder, "Flight Recorder", "on", Live)
