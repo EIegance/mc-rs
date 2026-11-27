@@ -11,6 +11,11 @@
   whichever of the two names the user has.
 - **Step 3.4 of the guide** (`ln -sf /var/lib/mc-agent/bin/mc-agent /usr/local/bin/mc-agent`): the installer does not put `mc-agent` on the
   PATH, yet the Manager's texts say `sudo mc-agent pair`. Better fix: `install` makes the symlink (and `uninstall` removes it).
+- **LAN first (coordinator 2026-11-27)**: the guide's main case is a Linux PC at home (Manager on the same network, router forwards only 25565
+  TCP/UDP, never 25590); the VPS is the short section 9 (`--allow-internet`, provider firewall). Section 8 "Power" names the not-yet-landed
+  setting "Pause When Empty" (5 min after the last player leaves) and gives BIOS tips. Everything about the LAN-only agent, `--allow-internet`,
+  the Host-tab switch and Pause When Empty is written from the coordinator's description and carries a TODO(coordinator) to re-check after those
+  slices land.
 - **Manager**: "Open the full guide" in the How to install section opens `linux/LINUX-SERVER.html` (also the install folder itself,
   `docs/guides/`, the newest `dist/linux-server-*`); a missing file shows a message in the dialog. No `mc-settings` row (tool UI).
 - No packet / format / id change: `mc_update::COMPAT` not bumped.

@@ -192,9 +192,9 @@ def linux_programs(cross, profile, version, linux_dir=None):
 LINUX_GUIDE_MD = ROOT / "docs" / "guides" / "LINUX-SERVER.md"
 LINUX_FOLDER = "linux-server-{version}"
 # (5 lines, CRLF on disk: a Windows user opens it in Notepad)
-LINUX_README = """Minecraft 1.6.4 RS - run your server on a Linux VPS (build {version})
-Open LINUX-SERVER.html in your web browser: it explains every step, from the rented server to your first world.
-The install file for the VPS is {agent} (an x86-64 Linux VPS: Ubuntu 22.04 / 24.04 or Debian 12; it does not run on Windows).
+LINUX_README = """Minecraft 1.6.4 RS - run your server on a Linux machine (build {version})
+Open LINUX-SERVER.html in your web browser: it explains every step, from the Linux PC to your first world, and how to rent a server instead.
+The install file for the VPS is {agent} (an x86-64 Linux machine or VPS: Ubuntu 22.04 / 24.04 or Debian 12; it does not run on Windows).
 The Server Manager (Add Linux host... > How to install > Open the full guide) controls the server from this PC.
 Personal use only, do not share.
 """

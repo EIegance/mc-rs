@@ -43,7 +43,7 @@ class TheGuide(unittest.TestCase):
 
     def test_every_section_the_brief_names_is_there(self):
         heads = [re.sub(r"<[^>]+>", "", m) for m in re.findall(r"<h2[^>]*>(.*?)</h2>", self.html)]
-        for want in ("What you need", "Connect to the VPS", "Copy the agent", "firewall", "Pair", "first server", "Everyday use", "Troubleshooting", "Security"):
+        for want in ("What you need", "Connect to the Linux machine", "Copy the agent", "Open the ports", "Pair", "first server", "Everyday use", "Power", "over the internet", "Troubleshooting", "Security"):
             self.assertTrue(any(want.lower() in h.lower() for h in heads), (want, heads))
 
     def test_the_commands_come_from_the_agents_cli(self):
@@ -54,6 +54,17 @@ class TheGuide(unittest.TestCase):
         cli = (g.ROOT / "crates" / "mc-agent" / "src" / "cli.rs").read_text(encoding="utf-8")
         for sub in set(re.findall(r"mc-agent (install|pair|unpair|status|uninstall|run)\b", self.md)):
             self.assertIn(f"mc-agent {sub}", cli, sub)
+
+    def test_the_home_network_rules_are_in_the_guide(self):
+        # LAN first (user 2026-11-27): the router forwards the game port only, never the agent's; the internet switch and the power section exist
+        for text in ("NEVER forward".lower(), "--allow-internet", "Pause When Empty", "Restore on AC power loss", "Wake-on-LAN", "25565", "Do not add any rule for 25590"):
+            self.assertIn(text.lower(), self.md.lower(), text)
+
+    def test_every_section_reference_points_at_a_section_that_exists(self):
+        heads = [int(m) for m in re.findall(r"^## (\d+)\. ", self.md, flags=re.M)]
+        self.assertEqual(heads, list(range(1, len(heads) + 1)))
+        for n in re.findall(r"sections? (\d+)", self.md):
+            self.assertIn(int(n), heads, n)
 
     def test_the_page_needs_nothing_from_the_internet_and_has_no_maintainer_notes(self):
         self.assertNotRegex(self.html, r'(src|href)="https?://')
