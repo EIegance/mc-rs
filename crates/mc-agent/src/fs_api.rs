@@ -295,7 +295,7 @@ fn list(ctx: &Ctx, req: &Request) -> Result<Value, SupErr> {
     let from = page.saturating_mul(LIST_PAGE).min(total);
     let to = (from + LIST_PAGE).min(total);
     let page_entries: Vec<Value> = entries.drain(from..to).map(|e| e.2).collect();
-    Ok(json!({"entries": page_entries, "more": to < total, "total": total, "page": page}))
+    Ok(json!({"entries": page_entries, "has_more": to < total, "total": total, "page": page}))
 }
 
 // ---- fs.read ----

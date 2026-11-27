@@ -262,9 +262,13 @@ fn the_confinement_refuses_dotdot_absolute_and_links_out() {
     // a link that stays inside the root works
     assert_eq!(download(c, "fs.read", with(s1("inside"), "offset", json!(0))).unwrap().0, b"fine");
 
-    // copy keeps a link a link; delete removes the link, never what it points to
-    req(c, "fs.copy", json!({"server": "s1", "root": "server", "from": "etc", "to": "etc2"})).unwrap();
-    assert!(std::fs::symlink_metadata(sd.join("etc2")).unwrap().file_type().is_symlink());
+    // copy keeps a link a link (one that stays inside); a link that points out cannot be copied (the API never makes one); delete removes
+    // the link, never what it points to
+    req(c, "fs.copy", json!({"server": "s1", "root": "server", "from": "inside", "to": "inside2"})).unwrap();
+    assert!(std::fs::symlink_metadata(sd.join("inside2")).unwrap().file_type().is_symlink());
+    assert_eq!(code_of(req(c, "fs.copy", json!({"server": "s1", "root": "server", "from": "etc", "to": "etc2"}))), "bad_path");
+    assert!(std::fs::symlink_metadata(sd.join("etc2")).is_err(), "no half copy");
+    std::os::unix::fs::symlink("/etc", sd.join("etc2")).unwrap();
     req(c, "fs.delete", json!({"server": "s1", "root": "server", "paths": ["etc", "etc2", "passwd"]})).unwrap();
     assert!(!sd.join("etc").exists() && Path::new("/etc/passwd").exists());
     // the root itself cannot be deleted or renamed
@@ -320,14 +324,22 @@ fn list_order_paging_and_hidden_parts() {
     std::fs::create_dir(sd.join("Zdir")).unwrap();
     std::fs::create_dir(sd.join("adir")).unwrap();
     std::fs::write(sd.join("x.bin.mcpart"), b"p").unwrap();
+    let base = std::fs::read_dir(&sd).unwrap().count() - 453; // what `server.create` made (the hidden part file counts here)
+    let want = 452 + base;
     let p0 = req(c, "fs.list", s1("")).unwrap();
-    assert_eq!(p0["total"], 452);
-    assert_eq!(p0["more"], true);
-    assert_eq!(&names(&p0)[..3], ["adir", "Zdir", "f000.txt"]); // folders first, then by name (case-insensitive)
+    assert_eq!(p0["total"], want);
+    assert_eq!(p0["has_more"], true); // (`more` is the protocol's own field: a RES with it is a header)
+    // folders first, then by name (case-insensitive)
+    let kinds: Vec<&str> = p0["entries"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    let first_file = kinds.iter().position(|k| *k == "file").unwrap();
+    assert!(kinds[..first_file].iter().all(|k| *k == "dir") && kinds[first_file..].iter().all(|k| *k == "file"), "{kinds:?}");
+    let n0 = names(&p0);
+    let pos = |n: &str| n0.iter().position(|x| x == n).unwrap();
+    assert!(pos("adir") < pos("Zdir") && pos("Zdir") < first_file && pos("f000.txt") < pos("f001.txt"), "{n0:?}");
     let p1 = req(c, "fs.list", with(s1(""), "page", json!(1))).unwrap();
     let p2 = req(c, "fs.list", with(s1(""), "page", json!(2))).unwrap();
-    assert_eq!((p1["more"].clone(), p2["more"].clone()), (json!(true), json!(false)));
-    assert_eq!(names(&p0).len() + names(&p1).len() + names(&p2).len(), 452);
+    assert_eq!((p1["has_more"].clone(), p2["has_more"].clone()), (json!(true), json!(false)));
+    assert_eq!(names(&p0).len() + names(&p1).len() + names(&p2).len(), want);
     assert!(!names(&p2).iter().any(|n| n.ends_with(".mcpart")));
     assert_eq!(names(&req(c, "fs.list", with(s1(""), "page", json!(9))).unwrap()).len(), 0);
     assert_eq!(code_of(req(c, "fs.list", s1("nope"))), "not_found");
