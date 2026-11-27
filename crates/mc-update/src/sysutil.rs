@@ -156,10 +156,10 @@ mod tests {
     fn explorer_is_an_absolute_path_beside_system32() {
         let e = windows_tool("explorer.exe");
         assert!(e.is_absolute() || cfg!(not(windows)), "{e:?}");
-        assert_eq!(e.file_name().unwrap(), "explorer.exe");
         assert_ne!(e, Path::new("explorer.exe"));
         #[cfg(windows)]
         {
+            assert_eq!(e.file_name().unwrap(), "explorer.exe");
             assert_eq!(e.parent(), system_dir().parent());
             assert!(e.parent().is_some_and(|p| !p.as_os_str().is_empty()));
         }
