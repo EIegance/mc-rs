@@ -55,12 +55,15 @@ impl Game {
         if self.remote.as_ref().is_some_and(|r| r.net.ragdoll_physics) {
             let limp = self.own_streamed().is_some_and(|s| s.is_limp());
             let st = self.limp_status(ctx);
+            let seed = if limp { None } else { self.collapse_seed() };
             let blocked = self.is_dead() || self.sleeping() || st.is_none_or(|st| st.spectator || st.riding);
             if let Some(r) = self.remote.as_mut() {
                 if limp {
                     r.net.send_ragdoll(mc_net::ragdoll_channel::Up::GetUp);
                 } else if !blocked {
-                    r.net.send_ragdoll(mc_net::ragdoll_channel::Up::Collapse);
+                    // (the body falls over from the pose and the speed it has now: mid-stride, carrying the run)
+                    let from = seed.map_or(mc_net::ragdoll_channel::Up::Collapse, mc_net::ragdoll_channel::Up::CollapseFrom);
+                    r.net.send_ragdoll(from);
                     self.ragdoll_moves_down = st.is_some_and(|st| st.move_down);
                 }
             }
@@ -86,17 +89,7 @@ impl Game {
         let Some(b) = self.body.as_ref() else { return };
         // the pose the player has now: the model as the renderer poses it, from the entity's feet, turned by the body's yaw
         let yaw0 = b.living.body_yaw;
-        let held = self.player.borrow().selected_stack().is_some();
-        let anim = crate::entity_model::Anim {
-            walk: b.living.walk_animation_progress,
-            speed: b.living.walk_animation_speed.min(1.0),
-            bob: b.base.ticks as f32,
-            yaw: b.living.head_yaw - b.living.body_yaw,
-            pitch: b.living.pitch,
-            attack: 0.0,
-            item_right: i32::from(held),
-            ..Default::default()
-        };
+        let anim = self.own_anim();
         let root = Root { origin: [b.base.x, b.base.y - b.base.eye_height as f64, b.base.z], yaw_deg: yaw0 as f64 };
         let frames = ragdoll::start_frames(&anim, &root);
         let vel = [b.base.velocity_x, b.base.velocity_y, b.base.velocity_z];
@@ -108,6 +101,38 @@ impl Game {
         self.ragdoll_perspective = Some(self.perspective);
         self.perspective = 1;
         self.ragdoll.map.insert(id, limp);
+    }
+
+    /// The animation inputs of the own player's model now (the limb swing, the head's turn, the arm that holds an item).
+    fn own_anim(&self) -> crate::entity_model::Anim {
+        let Some(b) = self.body.as_ref() else { return Default::default() };
+        let held = self.player.borrow().selected_stack().is_some();
+        crate::entity_model::Anim {
+            walk: b.living.walk_animation_progress,
+            speed: b.living.walk_animation_speed.min(1.0),
+            bob: b.base.ticks as f32,
+            // (the drawn head turn is the difference wrapped to a half turn: the raw one may be any number of turns)
+            yaw: (b.living.head_yaw - b.living.body_yaw + 180.0).rem_euclid(360.0) - 180.0,
+            pitch: b.living.pitch,
+            attack: 0.0,
+            item_right: i32::from(held),
+            ..Default::default()
+        }
+    }
+
+    /// RAGDOLL V2: what the server needs to start the body where the player is: the model's yaw, the speed this tick and the part angles of the
+    /// model as it is drawn (the walk cycle's limbs, the head's turn).
+    fn collapse_seed(&self) -> Option<mc_net::ragdoll_channel::Seed> {
+        let b = self.body.as_ref()?;
+        let mut h = crate::entity_model::Humanoid::biped(0.0);
+        h.setup(&self.own_anim());
+        let poses = ragdoll::poses_of(&h);
+        Some(mc_net::ragdoll_channel::Seed {
+            yaw: b.living.body_yaw,
+            // (the move of the last tick: the game's own `prev` / `pos` of the body, `base.prev_x` is not kept on the client)
+            vel: [(self.pos.0 - self.prev.0) as f32, (self.pos.1 - self.prev.1) as f32, (self.pos.2 - self.prev.2) as f32],
+            angles: std::array::from_fn(|i| poses[ragdoll::pose::MODEL_INDEX[i]].rot),
+        })
     }
 
     /// The perspective the collapse replaced comes back (the get-up began or the body ended).

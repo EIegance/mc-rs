@@ -553,3 +553,113 @@ fn a_walker_bumps_a_resting_body_but_a_spectator_does_not() {
         assert_eq!(moved, !spectator, "spectator {spectator}");
     }
 }
+
+// ---- PT22-RAG (0.7.22 playtest) ----
+
+fn stride_seed(vel: [f32; 3]) -> ch::Seed {
+    let mut angles = [[0.0f32; 3]; ch::PARTS];
+    angles[2] = [-0.6, 0.0, 0.0];
+    angles[3] = [0.6, 0.0, 0.0];
+    angles[4] = [0.7, 0.0, 0.0];
+    angles[5] = [-0.7, 0.0, 0.0];
+    ch::Seed { yaw: 0.0, vel, angles }
+}
+
+/// R1: a collapse that carries the pose and the speed starts there: the body runs on where a standing collapse stays.
+#[test]
+fn a_collapse_with_the_walk_carries_the_speed_and_the_pose() {
+    let run = |m: ch::Up| {
+        let (mut s, a, _b, _c, nid) = three();
+        let from = pos_of(&mut s, a);
+        up(&mut s, a, m);
+        let first = s.net().ragdolls[&nid].body.frame(4).1;
+        for _ in 0..6 {
+            s.tick();
+        }
+        let to = pos_of(&mut s, a);
+        ((to[0] - from[0]).hypot(to[2] - from[2]), first)
+    };
+    let (standing, rest_q) = run(ch::Up::Collapse);
+    let (walking, walk_q) = run(ch::Up::CollapseFrom(stride_seed([0.0, 0.0, 0.3])));
+    assert!(walking > standing + 0.5, "walking {walking}, standing {standing}");
+    let dot: f32 = rest_q.iter().zip(&walk_q).map(|(x, y)| x * y).sum();
+    assert!(dot.abs() < 0.99, "the right leg's turn is the stride's, not the standing one: {rest_q:?} {walk_q:?}");
+}
+
+/// R1: what a client may claim as its speed is what a player can do.
+#[test]
+fn the_speed_a_collapse_claims_is_limited() {
+    let v = super::seed_vel([5.0, -9.0, 0.0]);
+    assert!((v[0] - 1.0).abs() < 1e-9 && v[1] == -4.0 && v[2] == 0.0, "{v:?}");
+    assert_eq!(super::seed_vel([0.0, 6.0, 0.0])[1], 1.0);
+    assert_eq!(super::seed_vel([f64::NAN, 0.0, 0.0]), [0.0; 3]);
+    assert_eq!(super::seed_vel([0.2, -0.0784, -0.1]), [0.2, -0.0784, -0.1], "a walk is passed on as it is");
+}
+
+/// R1: a mob's walk cycle as the model's angles: standing still has none, a walk swings the limbs against each other, the zombie holds its arms up.
+#[test]
+fn a_biped_pose_has_the_walk_cycle_and_the_zombie_arms() {
+    let still = super::biped_angles(3.0, 0.0, 0.0, 0.0, false);
+    assert!(still.iter().flatten().all(|a| *a == 0.0));
+    let walk = super::biped_angles(1.0, 1.0, 15.0, -5.0, false);
+    assert!((walk[4][0] + walk[5][0]).abs() < 1e-6 && walk[4][0].abs() > 0.5, "the legs swing against each other");
+    assert!((walk[2][0] + walk[3][0]).abs() < 1e-6, "and the arms");
+    assert!((walk[0][1] - 15f32.to_radians()).abs() < 1e-6 && (walk[0][0] + 5f32.to_radians()).abs() < 1e-6, "the head's turn");
+    let zombie = super::biped_angles(1.0, 1.0, 0.0, 0.0, true);
+    assert!(zombie[2][0] < -1.0 && zombie[3][0] < -1.0, "both arms up");
+}
+
+/// R7: a landing is heard (the step sound of the block), quietly and not on every tick.
+#[test]
+fn a_landing_makes_a_few_quiet_sounds() {
+    let (mut s, a, _b, _c, _nid) = three();
+    lift(&mut s, a, 6.0);
+    up(&mut s, a, ch::Up::Collapse);
+    for _ in 0..160 {
+        s.tick();
+    }
+    let sounds = s.net().players[a].sent.iter().filter(|p| p.id == 62).count();
+    assert!(sounds >= 1, "the landing is heard");
+    assert!(sounds <= 160 / 4 + 1, "rate limited: {sounds}");
+}
+
+/// R6: a body dropped from a height into a pool keeps falling (no stop above the water) and ends in it; the entity is where the body is.
+#[test]
+fn a_body_dropped_into_a_pool_falls_into_the_water() {
+    let (mut s, a, _b, _c, nid) = three();
+    let f = pos_of(&mut s, a);
+    let (bx, by, bz) = (f[0].floor() as i32, f[1].floor() as i32, f[2].floor() as i32);
+    for dx in -4..=4 {
+        for dz in -4..=4 {
+            for y in by - 4..by {
+                s.world.set_block_with_metadata(bx + dx, y, bz + dz, 9, 0, 2);
+            }
+        }
+    }
+    for _ in 0..40 {
+        s.tick();
+    }
+    lift(&mut s, a, 25.0);
+    up(&mut s, a, ch::Up::Collapse);
+    let mut ys = Vec::new();
+    for _ in 0..140 {
+        s.tick();
+        let Some(rd) = s.net().ragdolls.get(&nid) else { break };
+        let (t, feet) = (rd.body.torso(), rd.body.feet());
+        let e = pos_of(&mut s, a);
+        assert!((e[1] - feet[1]).abs() < 0.6 && (e[0] - feet[0]).abs() < 0.6, "the entity {e:?} is where the body is {feet:?}");
+        ys.push(t[1]);
+    }
+    let surface = by as f64;
+    let mut still = 0;
+    for w in ys.windows(2) {
+        if w[1] > surface + 2.0 && (w[0] - w[1]).abs() < 0.02 {
+            still += 1;
+            assert!(still < 3, "the body hangs above the water: {ys:?}");
+        } else {
+            still = 0;
+        }
+    }
+    let last = *ys.last().expect("ticks");
+    assert!(last < surface + 0.8 && last > surface - 4.0, "the torso is in the water: {last} (surface {surface}): {ys:?}");
+}

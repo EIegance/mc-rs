@@ -110,6 +110,11 @@ impl Handler for H {
                     std::thread::sleep(Duration::from_millis(5));
                 }
             }
+            "flood" => {
+                // Events as fast as they can be queued (for at most 3 s): keeps the agent's writer busy.
+                let end = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < end && req.stream.event(&json!(0)).is_ok() {}
+            }
             "up" => {
                 let resume = req.args["resume"].as_u64().unwrap_or(0);
                 let mut hasher = Sha256::new();
@@ -345,6 +350,127 @@ fn unpaired_key_loses_its_live_session() {
     fx.state.paired.lock().unwrap().clear();
     wait_until("the live session to be closed", 5, || s.is_closed());
     assert!(s.request("echo", json!(1)).wait(Duration::from_secs(2)).is_err());
+}
+
+#[test]
+fn a_busy_session_still_loses_its_key_when_unpaired() {
+    let fx = fixture(fast(), true);
+    let mgr = Keypair::generate().unwrap();
+    drop(pair_and_finish(&fx, &mgr));
+    let s = Conn::connect_with(fx.addr, &mgr, &fx.agent_pub, &fx.opts).unwrap();
+    let flood = s.open("flood", json!({})).unwrap();
+    wait_until("the first flood event", 5, || matches!(flood.try_recv(), Ok(Some(Inbound::Event(_)))));
+    fx.state.paired.lock().unwrap().clear();
+    let t = Instant::now();
+    wait_until("the busy session to be closed", 6, || s.is_closed());
+    assert!(t.elapsed() < Duration::from_millis(1500), "the unpair check must not wait for an idle writer ({:?})", t.elapsed());
+}
+
+/// A raw socket that sends a valid session prelude, then a handshake message that never completes, one byte per 200 ms.
+#[test]
+fn a_trickling_handshake_is_closed_at_the_deadline() {
+    let fx = fixture(fast(), true); // handshake_timeout 3 s
+    let mut s = TcpStream::connect(fx.addr).unwrap();
+    let mut p = Vec::new();
+    p.extend_from_slice(b"MCRA");
+    p.push(2);
+    p.extend_from_slice(&1u16.to_be_bytes());
+    p.extend_from_slice(&1u16.to_be_bytes());
+    s.write_all(&p).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut a = [0u8; 6];
+    s.read_exact(&mut a).unwrap();
+    assert_eq!(&a[..4], b"MCRA");
+    let t = Instant::now();
+    let _ = s.write_all(&[0xff, 0xff]);
+    s.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    let mut b = [0u8; 1];
+    let closed = loop {
+        if t.elapsed() > Duration::from_secs(8) {
+            break false;
+        }
+        if s.write_all(&[0]).is_err() {
+            break true;
+        }
+        match s.read(&mut b) {
+            Ok(0) => break true,
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(_) => break true,
+        }
+    };
+    assert!(closed, "a trickling handshake must not outlive the handshake deadline");
+    assert!(t.elapsed() < Duration::from_secs(5), "closed at the 3 s deadline, not later ({:?})", t.elapsed());
+}
+
+/// Forwards one session to `target`; once `trickle` is set, the client's bytes are dropped and the agent instead gets a
+/// frame that never completes, one byte per 200 ms.
+fn trickle_proxy(target: SocketAddr, trickle: Arc<AtomicBool>) -> SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let Ok((client, _)) = l.accept() else { return };
+        let server = TcpStream::connect(target).unwrap();
+        let (mut from, mut to) = (server.try_clone().unwrap(), client.try_clone().unwrap());
+        std::thread::spawn(move || {
+            let mut buf = vec![0u8; 70_000];
+            loop {
+                let n = match from.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                if to.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+            let _ = to.shutdown(std::net::Shutdown::Both);
+        });
+        let (mut from, mut to) = (client, server);
+        from.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        let mut buf = vec![0u8; 70_000];
+        let mut started = false;
+        loop {
+            if trickle.load(SeqCst) {
+                let b: &[u8] = if started { &[0] } else { &[0xff, 0xff] };
+                started = true;
+                if to.write_all(b).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            }
+            match from.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if to.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                Err(_) => break,
+            }
+        }
+    });
+    addr
+}
+
+#[test]
+fn bytes_without_a_whole_frame_do_not_keep_a_session_alive() {
+    let opts = Options { ping_interval: Duration::from_millis(300), dead_after: Duration::from_millis(1500), ..fast() };
+    let fx = fixture(opts, true);
+    let mgr = Keypair::generate().unwrap();
+    drop(pair_and_finish(&fx, &mgr));
+    let trickle = Arc::new(AtomicBool::new(false));
+    let proxy = trickle_proxy(fx.addr, trickle.clone());
+    let conn = Conn::connect_with(proxy, &mgr, &fx.agent_pub, &fx.opts).unwrap();
+    assert!(conn.request("echo", json!(1)).wait(Duration::from_secs(5)).is_ok());
+    std::thread::sleep(Duration::from_millis(2000));
+    assert!(!conn.is_closed(), "PINGs keep a quiet session alive past dead_after");
+    let before = fx.state.disconnects.load(SeqCst);
+    trickle.store(true, SeqCst);
+    let t = Instant::now();
+    wait_until("the agent to drop the trickling session", 6, || fx.state.disconnects.load(SeqCst) > before);
+    assert!(t.elapsed() < Duration::from_secs(4), "dead_after counts from the last authentic frame ({:?})", t.elapsed());
 }
 
 /// Forwards one TCP connection to `target`; the next chunk in the chosen direction gets one bit flipped when its flag is set.

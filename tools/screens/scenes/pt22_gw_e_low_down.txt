@@ -1,0 +1,16 @@
+# PT22-B2 (tools/scripts/pt22_glass_water_shots.py): a Rust-only scene of the synthetic world ptwg (glass and stone bricks under 3 blocks of water, seen from above)
+world=ptwg
+rustonly=1
+seed=1
+x=14.5
+y=9.62
+z=13.5
+yaw=0
+pitch=90
+time=6000
+weather=clear
+wait=120
+width=1280
+height=720
+opt.clouds=false
+opt.viewDistance=0

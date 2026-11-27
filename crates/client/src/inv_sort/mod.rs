@@ -23,7 +23,7 @@ pub mod trigger;
 #[cfg(test)]
 mod fake_server;
 #[cfg(test)]
-mod live_tests;
+pub(crate) mod live_tests;
 #[cfg(test)]
 mod tests;
 

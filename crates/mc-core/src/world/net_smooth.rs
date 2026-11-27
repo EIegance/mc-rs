@@ -18,6 +18,8 @@ use super::client_mobs::ClientLerp;
 
 /// How far a box is shrunk before the blocks are asked (touching a face is not overlapping it).
 const EPS: f64 = 1.0E-7;
+/// The deepest a box may be inside a floor and be lifted onto it by [`World::net_smooth_guard`] (the 1/32 block rounding of a position packet is 0.03125).
+const FLOOR_SLACK: f64 = 0.05;
 /// A step of more than this many blocks (squared) is a teleport: placed at once.
 const TELEPORT_SQ: f64 = 4.0;
 
@@ -103,6 +105,7 @@ impl World {
         let (ex, ey, ez) = centre(&e.shape);
         let (feet, step) = (e.shape.min_y, e.step_height as f64);
         let s = e.shape;
+        let mut lifted = false;
         for b in &boxes {
             let depth = (
                 s.max_x.min(b.max_x) - s.min_x.max(b.min_x),
@@ -112,7 +115,18 @@ impl World {
             let (bx, by, bz) = centre(b);
             if depth.1 <= depth.0 && depth.1 <= depth.2 {
                 if e.velocity_y * (by - ey) > 0.0 {
-                    e.velocity_y = 0.0;
+                    if by < ey && depth.1 <= FLOOR_SLACK {
+                        // a floor under the box. Resting ON it (depth 0) is not "deeper into the block": the move of this tick has to press the box
+                        // into it, or `onGround` is false and a standing chicken flaps its wings (the vertical velocity is the gravity of the tick
+                        // before: `Entity.move` runs first). A box a hair INSIDE it (the rounding of a position) is lifted onto it, the velocity
+                        // is kept, and the move stops it there.
+                        if depth.1 > 0.0 && !lifted {
+                            lifted = true;
+                            e.set_position(e.x, e.y + depth.1 + 1.0E-9, e.z);
+                        }
+                    } else {
+                        e.velocity_y = 0.0;
+                    }
                 }
             } else if !steppable(b, feet, step) {
                 if depth.0 <= depth.2 {
@@ -289,6 +303,34 @@ mod tests {
         let (entered, miss) = corner_run(true);
         assert!(!entered);
         assert!(miss < 1e-9, "{miss}");
+    }
+
+    /// PT22-B1: a mob that stands on a floor is on the ground on every tick with the flag on, as it is with the flag off: `Entity.move` runs before the gravity,
+    /// so the velocity the tick starts with is the pull of the tick before, and the guard must not drop it for a floor the box only rests on (then no
+    /// move ever hits the floor, `onGround` stays false and a chicken flaps its wings all the time).
+    #[test]
+    fn a_standing_mob_is_on_the_ground_with_the_flag_on_and_off() {
+        for smooth in [false, true] {
+            for (kind, hair) in [(MobKind::Chicken, 0.0), (MobKind::Zombie, 0.0), (MobKind::Chicken, -1.0 / 32.0), (MobKind::Zombie, -1.0E-8)] {
+                if !smooth && hair != 0.0 {
+                    // (vanilla's own physics lets a box inside the floor sink: the case the flag is for)
+                    continue;
+                }
+                let mut w = client_world(smooth);
+                let mut m = w.new_animal(kind, 10.5, 4.0 + hair, 10.5);
+                World::set_position_and_angles(&mut m.base, &mut m.living, 10.5, 4.0 + hair, 10.5, 0.0, 0.0);
+                let mut lerp = ClientLerp::default();
+                let mut air = 0;
+                for t in 0..40 {
+                    tick(&mut w, &mut m, &mut lerp);
+                    if t >= 3 && !m.base.on_ground {
+                        air += 1;
+                    }
+                }
+                assert_eq!(air, 0, "smooth {smooth}, {kind:?}, {hair}: airborne for {air} of 37 ticks");
+                assert!((m.base.y - 4.0).abs() < 1e-6, "smooth {smooth}, {kind:?}, {hair}: y {}", m.base.y);
+            }
+        }
     }
 
     /// A body far from the last place (a teleport, a piston) is put there at once, and an empty neighbourhood is the plain lerp.

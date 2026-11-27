@@ -1,6 +1,9 @@
 //! `MCRS|Ragdoll` (RAGDOLL V2, docs/extensions/ragdoll/PLAN.md section 9.3): the server simulates the ragdolls and streams the limbs.
 //!
-//! client -> server: `[VERSION][op]`, op 1 = collapse, 0 = get up (the server queues it while the body falls or tumbles).
+//! client -> server: `[VERSION][op]`, op 1 = collapse, 0 = get up (the server queues it while the body falls or tumbles). A collapse may carry the
+//! pose the player is drawn in, so the body starts from it and not from the standing pose: `[VERSION][1][yaw f32][vel x, y, z f32][6 x (x, y, z
+//! angle f32)]` (the model's yaw in degrees, the speed in blocks per tick, the part angles in radians: head, torso, right arm, left arm, right leg,
+//! left leg); the short form is the standing pose and the server's own idea of the speed.
 //! server -> client, pose: `[VERSION][1][entity i32][flags u8][n u8][feet x, y, z f64][n x (pos 3 x f32 relative to the feet, rot 4 x i16)]`, n = 6
 //! (a humanoid: player, zombie, skeleton) or 1 (a mob corpse drawn whole);
 //! end: `[VERSION][0][entity i32][feet x, y, z f64]` (the player stands at `feet`). Big endian. `rot` is the part's quaternion (x, y, z, w)
@@ -19,6 +22,8 @@ pub const fn len_pose(n: usize) -> usize {
 }
 /// A humanoid's pose message.
 pub const LEN_POSE: usize = len_pose(PARTS);
+/// A collapse message with the pose.
+pub const LEN_COLLAPSE_SEED: usize = 2 + 4 + 12 + PARTS * 12;
 /// An end message's length.
 pub const LEN_END: usize = 2 + 4 + 24;
 /// Pose flag: the body is asleep (it will not move until something wakes it).
@@ -27,10 +32,24 @@ pub const FLAG_SETTLED: u8 = 1;
 pub const FLAG_GET_UP_QUEUED: u8 = 2;
 
 /// What a client asks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Up {
+    /// Collapse from the standing pose.
     Collapse,
+    /// Collapse from the pose and the speed the player has now.
+    CollapseFrom(Seed),
     GetUp,
+}
+
+/// The body the player had when the ragdoll key was pressed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seed {
+    /// The model's yaw (degrees).
+    pub yaw: f32,
+    /// The speed (blocks per tick).
+    pub vel: [f32; 3],
+    /// The model's angles of the six parts (radians).
+    pub angles: [[f32; 3]; PARTS],
 }
 
 /// One part: its pivot relative to the feet (blocks) and its rotation (quaternion x, y, z, w).
@@ -49,13 +68,32 @@ pub enum Down {
 }
 
 pub fn encode_up(m: Up) -> Vec<u8> {
-    vec![VERSION, u8::from(m == Up::Collapse)]
+    match m {
+        Up::Collapse => vec![VERSION, 1],
+        Up::GetUp => vec![VERSION, 0],
+        Up::CollapseFrom(s) => {
+            let mut v = Vec::with_capacity(LEN_COLLAPSE_SEED);
+            v.extend_from_slice(&[VERSION, 1]);
+            for c in std::iter::once(s.yaw).chain(s.vel).chain(s.angles.into_iter().flatten()) {
+                v.extend_from_slice(&c.to_be_bytes());
+            }
+            v
+        }
+    }
 }
 
 pub fn decode_up(d: &[u8]) -> Option<Up> {
     match d {
         [VERSION, 1] => Some(Up::Collapse),
         [VERSION, 0] => Some(Up::GetUp),
+        [VERSION, 1, ..] if d.len() == LEN_COLLAPSE_SEED => {
+            let f = |k: usize| f32_at(d, 2 + k * 4);
+            let yaw = f(0);
+            let vel = [f(1), f(2), f(3)];
+            let angles: [[f32; 3]; PARTS] = std::array::from_fn(|i| [f(4 + i * 3), f(5 + i * 3), f(6 + i * 3)]);
+            let ok = yaw.is_finite() && vel.iter().all(|c| c.is_finite() && c.abs() < 8.0) && angles.iter().flatten().all(|c| c.is_finite() && c.abs() < 7.0);
+            ok.then_some(Up::CollapseFrom(Seed { yaw, vel, angles }))
+        }
         _ => None,
     }
 }
@@ -151,9 +189,17 @@ mod tests {
 
     #[test]
     fn both_directions_round_trip() {
-        for up in [Up::Collapse, Up::GetUp] {
+        let seed = Seed { yaw: 33.5, vel: [0.2, -0.0784, -0.1], angles: std::array::from_fn(|i| [i as f32 * 0.1, -0.3, 0.05]) };
+        for up in [Up::Collapse, Up::GetUp, Up::CollapseFrom(seed)] {
             assert_eq!(decode_up(&encode_up(up)), Some(up));
         }
+        assert_eq!(encode_up(Up::CollapseFrom(seed)).len(), LEN_COLLAPSE_SEED);
+        let mut nan = encode_up(Up::CollapseFrom(seed));
+        nan[6..10].copy_from_slice(&f32::NAN.to_be_bytes());
+        assert_eq!(decode_up(&nan), None, "a NaN speed");
+        let mut fast = encode_up(Up::CollapseFrom(seed));
+        fast[6..10].copy_from_slice(&50.0f32.to_be_bytes());
+        assert_eq!(decode_up(&fast), None, "a speed no player has");
         let parts: Vec<PartPose> = (0..PARTS).map(|k| {
             let a = k as f32 * 0.4;
             PartPose { pos: [k as f32 * 0.25, -0.5, 1.0 / (k as f32 + 1.0)], rot: [0.0, (a / 2.0).sin(), 0.0, (a / 2.0).cos()] }
