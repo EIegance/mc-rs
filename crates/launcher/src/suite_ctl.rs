@@ -108,7 +108,8 @@ pub fn check(install: &Path, base: &str, key: Option<&[u8; 32]>, full: bool) -> 
     if !full {
         if let Some(r) = &record {
             // (the record is written before the launcher replaces itself: a failed or rolled-back replacement must not read as "up to date")
-            if r.manifest_bytes == v.manifest_bytes && own_launcher_current(install, &v.manifest) {
+            // (an antivirus program that quarantined a program leaves the record untouched: a missing file is an update to fetch, audit 2026-11-27 #5)
+            if r.manifest_bytes == v.manifest_bytes && own_launcher_current(install, &v.manifest) && missing_programs(install, &v.manifest).is_empty() {
                 return Ok(Check::UpToDate { version: v.manifest.version.clone(), restore: None });
             }
         }
@@ -157,6 +158,20 @@ pub fn check(install: &Path, base: &str, key: Option<&[u8; 32]>, full: bool) -> 
         verified: v,
     });
     Ok(if older { Check::Older(a) } else { Check::Available(a) })
+}
+
+/// The manifest's programs (`.exe` / `.dll`) that are not in the install folder at all: a stat per file, no hashing, so the cheap check can see
+/// what an antivirus program removed.
+fn missing_programs(install: &Path, m: &suite::SuiteManifest) -> Vec<String> {
+    m.files
+        .iter()
+        .filter(|f| {
+            let p = f.path.to_ascii_lowercase();
+            p.ends_with(".exe") || p.ends_with(".dll")
+        })
+        .filter(|f| !install.join(&f.path).is_file())
+        .map(|f| f.path.clone())
+        .collect()
 }
 
 /// Whether the running launcher's file is the manifest's (true when it does not run from the install folder or the manifest does not list it).

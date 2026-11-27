@@ -56,6 +56,64 @@ impl Side {
     }
 }
 
+/// What the user reads when `mc-client.exe` is not there (audit 2026-11-27 #5). In an install the likeliest cause is an antivirus program that
+/// removed the unsigned file, and the Updates page puts it back; elsewhere it is a folder that was not unpacked whole.
+pub fn missing_client_text(installed: bool) -> String {
+    if installed {
+        "mc-client.exe is missing - an antivirus program may have removed it. Updates > Check now puts it back.".into()
+    } else {
+        "mc-client.exe is missing next to the launcher. Unpack the whole folder before starting the launcher, or reinstall with the setup.".into()
+    }
+}
+
+/// What the user reads when the game folder is not found (audit 2026-11-27 #5): a launcher started from inside a zip file or a temporary folder
+/// (Windows runs a program from a zip's preview there, without its neighbours), an install that lost its files, or a loose copy of the exe.
+pub fn layout_error_text(exe: Option<&Path>, installed: bool, temp: &Path) -> String {
+    let in_zip_or_temp = exe.is_some_and(|e| {
+        e.starts_with(temp) || e.components().any(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase().ends_with(".zip"))
+    });
+    if in_zip_or_temp {
+        "Unpack the whole folder first: the launcher was started from inside a zip file or a temporary folder, without the game files next to it. \
+         Extract everything, then start mc-launcher.exe from the extracted folder."
+            .into()
+    } else if installed {
+        "The game files were not found in this install. Reinstall with the setup; your worlds and settings stay in the data folder.".into()
+    } else {
+        "The game files were not found next to the launcher. Start the launcher from the folder you unpacked or installed, with all the files beside it.".into()
+    }
+}
+
+/// The program of a command as a file name (for the messages: "could not start the game (mc-client.exe)").
+fn program_name(cmd: &Command) -> String {
+    Path::new(cmd.get_program()).file_name().map_or_else(|| "the program".into(), |n| n.to_string_lossy().into_owned())
+}
+
+/// The message for a game process that could not be started (audit 2026-11-27 #5): names the program, so a blocked or removed file is found.
+pub fn spawn_error_text(program: &str, err: &str) -> String {
+    let what = if program.to_ascii_lowercase().starts_with("java") { "Java" } else { "the game" };
+    format!("could not start {what} ({program}): {err}. An antivirus program may have blocked it; Updates > Check now restores removed files.")
+}
+
+/// The message for a game that closed with an error (audit 2026-11-27 #8): the exit code, the last line of its output and, when the output has the
+/// crash line, where the crash report is. None for a normal end (code 0). `code` None: ended by a signal.
+pub fn exit_text(code: Option<i32>, log: &[String]) -> Option<String> {
+    if code == Some(0) {
+        return None;
+    }
+    let mut text = match code {
+        Some(c) => format!("The game closed (exit code {c})"),
+        None => "The game closed unexpectedly".to_string(),
+    };
+    if let Some(last) = log.iter().rev().map(|l| l.trim()).find(|l| !l.is_empty()) {
+        text.push_str(&format!(": {last}"));
+    }
+    const CRASH: &str = "#@!@# Game crashed! Crash report saved to: #@!@#";
+    if let Some(path) = log.iter().rev().find_map(|l| l.split_once(CRASH).map(|(_, p)| p.trim())).filter(|p| !p.is_empty()) {
+        text.push_str(&format!(". Crash report: {path}"));
+    }
+    Some(text)
+}
+
 /// Repository layout. The launcher looks for the project root (the folder holding `vendor-private/`) next to
 /// or above its own executable, then in the working directory.
 pub struct Layout {
@@ -78,9 +136,9 @@ impl Layout {
                 }
             }
         }
-        Err("Could not find the project folder (vendor-private/1.6.4). \
-             Run tools/scripts/setup_reference.py first, and start the launcher from inside the project."
-            .into())
+        let exe = std::env::current_exe().ok();
+        let installed = mc_update::job::install_dir().join(mc_update::suite::INSTALL_INFO).is_file();
+        Err(layout_error_text(exe.as_deref(), installed, &std::env::temp_dir()))
     }
 
     fn game(&self) -> PathBuf {
@@ -138,7 +196,7 @@ impl Layout {
         };
         for p in &parts {
             if !p.exists() {
-                return Err(format!("Missing {} - build it with tools/scripts/setup_reference.py", p.display()));
+                return Err(format!("This build is not available in this folder (missing {}). Choose the Rust port in the build list.", p.display()));
             }
         }
         // The server jar bundles its own libraries; the recompiled classes directory does not.
@@ -162,7 +220,7 @@ impl Layout {
         candidates
             .into_iter()
             .find(|p| p.is_file())
-            .ok_or_else(|| "mc-client.exe not found - build it with: cargo build --release -p client".into())
+            .ok_or_else(|| missing_client_text(mc_update::job::install_dir().join(mc_update::suite::INSTALL_INFO).is_file()))
     }
 
     /// What the Rust client of the build list has (the Extensions tab hides the Vulkan rows of a build without it): read from the bytes of
@@ -445,6 +503,14 @@ pub struct Running {
     stdin: Option<ChildStdin>,
     pub log: Arc<Mutex<Vec<String>>>,
     stop_reader: Arc<std::sync::atomic::AtomicBool>,
+    /// The output reader has drained the console file and ended.
+    reader_done: Arc<std::sync::atomic::AtomicBool>,
+    /// How the process ended (set by `is_running`).
+    exit: Option<std::process::ExitStatus>,
+    /// The launcher itself killed it (Stop, or a server that did not stop): not an error to report.
+    killed: bool,
+    /// The exit was already reported ([`Running::exit_notice`]).
+    notified: bool,
 }
 
 /// Opens `<dir>/launcher-console.log` (truncated) for the child's output, once for stdout and once for stderr (both write to the one file).
@@ -523,25 +589,55 @@ impl Running {
                 None
             }
         };
-        let mut child = cmd.spawn().map_err(|e| format!("could not start Java: {e}"))?;
+        let program = program_name(&cmd);
+        let mut child = cmd.spawn().map_err(|e| spawn_error_text(&program, &e.to_string()))?;
         let log = Arc::new(Mutex::new(Vec::new()));
         let stop_reader = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // (no console file: nothing to wait for)
+        let reader_done = Arc::new(std::sync::atomic::AtomicBool::new(path.is_none()));
         if let Some(path) = path {
-            let (log, stop) = (Arc::clone(&log), Arc::clone(&stop_reader));
+            let (log, stop, done) = (Arc::clone(&log), Arc::clone(&stop_reader), Arc::clone(&reader_done));
             let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(on_output);
-            std::thread::spawn(move || tail_into(path, log, notify, stop));
+            std::thread::spawn(move || {
+                tail_into(path, log, Arc::clone(&notify), stop);
+                done.store(true, std::sync::atomic::Ordering::Relaxed);
+                // (a repaint: the window looks at the exit once the last line is in)
+                notify();
+            });
         }
         let stdin = child.stdin.take();
-        Ok(Self { title, child, stdin, log, stop_reader })
+        Ok(Self { title, child, stdin, log, stop_reader, reader_done, exit: None, killed: false, notified: false })
     }
 
     pub fn is_running(&mut self) -> bool {
-        let running = matches!(self.child.try_wait(), Ok(None));
-        if !running {
-            // (the reader drains what is left and ends)
-            self.stop_reader.store(true, std::sync::atomic::Ordering::Relaxed);
+        if self.exit.is_some() {
+            return false;
         }
-        running
+        match self.child.try_wait() {
+            Ok(None) => true,
+            other => {
+                if let Ok(Some(status)) = other {
+                    self.exit = Some(status);
+                }
+                // (the reader drains what is left and ends)
+                self.stop_reader.store(true, std::sync::atomic::Ordering::Relaxed);
+                false
+            }
+        }
+    }
+
+    /// Once, after the process ended on its own with an error: the text for the user ([`exit_text`]: exit code, last output line, crash report).
+    /// Waits for the output reader, so the last lines are in the log. None while it runs, after a normal end, after [`Running::kill`] and once told.
+    pub fn exit_notice(&mut self) -> Option<String> {
+        if self.notified || self.is_running() || !self.reader_done.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        self.notified = true;
+        let status = self.exit?;
+        if self.killed {
+            return None;
+        }
+        exit_text(status.code(), &self.log.lock().map(|l| l.clone()).unwrap_or_default())
     }
 
     /// Ask a server to save and stop, like typing `stop` in its console.
@@ -553,6 +649,7 @@ impl Running {
     }
 
     pub fn kill(&mut self) {
+        self.killed = true;
         let _ = self.child.kill();
     }
 
@@ -711,6 +808,97 @@ pub(crate) mod tests {
         let mut c = Command::new("sh");
         c.arg("-c").arg(script).current_dir(dir);
         c
+    }
+
+    /// A command that prints a line and exits with `code` (a program that ends at start).
+    fn exits_with(code: i32, dir: &Path) -> Command {
+        if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.arg("/C").arg(format!("echo some output & exit {code}")).current_dir(dir);
+            c
+        } else {
+            sh(&format!("echo some output; exit {code}"), dir)
+        }
+    }
+
+    /// Waits (at most 20 s) for the exit notice of `g`.
+    fn wait_notice(g: &mut Running) -> Option<String> {
+        let started = std::time::Instant::now();
+        while started.elapsed().as_secs() < 20 {
+            if let Some(n) = g.exit_notice() {
+                return Some(n);
+            }
+            if g.notified {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("no exit seen");
+    }
+
+    /// Audit 2026-11-27 #8: a game that dies at start is reported with its exit code and its last line, once.
+    #[test]
+    fn a_game_that_exits_with_an_error_is_reported_with_its_exit_code_once() {
+        let t = tempfile::tempdir().unwrap();
+        let mut g = Running::spawn("Client".into(), exits_with(3, t.path()), || {}).unwrap();
+        let n = wait_notice(&mut g).expect("a notice");
+        assert!(n.contains("exit code 3") && n.contains("some output"), "{n}");
+        assert!(g.exit_notice().is_none(), "told once");
+    }
+
+    #[test]
+    fn a_normal_end_and_a_kill_are_not_reported() {
+        let t = tempfile::tempdir().unwrap();
+        let mut g = Running::spawn("Client".into(), exits_with(0, t.path()), || {}).unwrap();
+        assert!(wait_notice(&mut g).is_none());
+        let sleeper = if cfg!(windows) {
+            let mut c = Command::new("ping");
+            c.args(["-n", "30", "127.0.0.1"]).current_dir(t.path());
+            c
+        } else {
+            sh("sleep 30", t.path())
+        };
+        let mut k = Running::spawn("Client".into(), sleeper, || {}).unwrap();
+        assert!(k.exit_notice().is_none(), "still running");
+        k.kill();
+        assert!(wait_notice(&mut k).is_none(), "a kill by the launcher is no error");
+    }
+
+    #[test]
+    fn exit_text_names_the_code_the_last_line_and_the_crash_report() {
+        assert_eq!(exit_text(Some(0), &[]), None);
+        assert_eq!(exit_text(Some(1), &[]).unwrap(), "The game closed (exit code 1)");
+        assert!(exit_text(None, &[]).unwrap().contains("unexpectedly"));
+        let log: Vec<String> = ["starting", "#@!@# Game crashed! Crash report saved to: #@!@# C:\\g\\crash-reports\\crash-1.txt", "", "  bye  "].map(String::from).to_vec();
+        let t = exit_text(Some(1), &log).unwrap();
+        assert!(t.contains("exit code 1") && t.contains(": bye") && t.contains("Crash report: C:\\g\\crash-reports\\crash-1.txt"), "{t}");
+    }
+
+    /// Audit 2026-11-27 #5: user texts, not developer texts.
+    #[test]
+    fn missing_files_read_for_a_user() {
+        let inst = missing_client_text(true);
+        assert!(inst.contains("antivirus") && inst.contains("Check now"), "{inst}");
+        let loose = missing_client_text(false);
+        assert!(loose.contains("Unpack") && !loose.contains("cargo"), "{loose}");
+        let tmp = Path::new("/tmp/x");
+        let zip = layout_error_text(Some(Path::new("/tmp/x/Temp1_mc.zip/mc-launcher.exe")), false, tmp);
+        assert!(zip.contains("Unpack the whole folder first"), "{zip}");
+        assert!(layout_error_text(Some(Path::new("/home/u/dl/mc-launcher.exe")), false, tmp).contains("next to the launcher"));
+        assert!(layout_error_text(Some(Path::new("/home/u/Downloads/Temp1_a.ZIP/x/mc-launcher.exe")), false, tmp).contains("Unpack"));
+        assert!(layout_error_text(Some(Path::new("/opt/mc/mc-launcher.exe")), true, tmp).contains("Reinstall"));
+        for t in [&zip, &inst, &loose] {
+            assert!(!t.contains("setup_reference") && !t.contains("cargo"), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_is_named() {
+        let t = tempfile::tempdir().unwrap();
+        let mut c = Command::new(t.path().join("no-such-dir").join("mc-client.exe"));
+        c.current_dir(t.path());
+        let e = Running::spawn("Client".into(), c, || {}).err().expect("must fail");
+        assert!(e.contains("mc-client.exe") && e.contains("the game"), "{e}");
     }
 
     /// Installer audit 2026-11-25, M3: the game's output must not go through pipes that break when the launcher closes.

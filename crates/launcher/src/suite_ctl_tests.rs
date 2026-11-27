@@ -202,6 +202,25 @@ fn the_same_suite_is_up_to_date_cheaply_and_fully() {
     assert!(matches!(check(&inst, &base, Some(&key()), true).unwrap(), Check::Available(a) if a.changed == 1));
 }
 
+/// Audit 2026-11-27 #5: an antivirus program removed a program; the record still equals the host's manifest, so the cheap check said "up to date".
+#[test]
+fn the_cheap_check_reports_a_missing_program_as_an_update_to_fetch() {
+    let d = tempfile::tempdir().unwrap();
+    let inst = install_v1(d.path(), true);
+    let m1 = manifest("0.6.1", &V1, "");
+    let host = host_with(&d.path().join("host"), &m1, &V1);
+    let base = base_url(&host.base).unwrap();
+    assert!(matches!(check(&inst, &base, Some(&key()), false).unwrap(), Check::UpToDate { .. }));
+    std::fs::remove_file(inst.join("mc-client.exe")).unwrap();
+    match check(&inst, &base, Some(&key()), false).unwrap() {
+        Check::Available(a) => assert_eq!((a.changed, a.removed), (1, 0), "just the removed file"),
+        other => panic!("{other:?}"),
+    }
+    // restored: up to date again
+    put(&inst, "mc-client.exe", b"client v1");
+    assert!(matches!(check(&inst, &base, Some(&key()), false).unwrap(), Check::UpToDate { .. }));
+}
+
 #[test]
 fn an_install_without_a_record_gets_one_when_it_is_exactly_the_hosts_suite() {
     let d = tempfile::tempdir().unwrap();
