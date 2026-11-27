@@ -342,6 +342,11 @@ impl ServerProcess {
         matches!(self.child.try_wait(), Ok(None))
     }
 
+    /// The operating system's id of the process (the Linux agent reports it in `server.status`).
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     pub fn exit_text(&mut self) -> Option<String> {
         self.child.try_wait().ok().flatten().map(|s| s.to_string())
     }

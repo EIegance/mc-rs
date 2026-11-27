@@ -1,0 +1,182 @@
+//! The daemon (`mc-agent run`): the key, the listener with its `mc_remote::Acceptor`, the policy over the state files, the supervisor, the op
+//! dispatcher and the status broadcast. [`Daemon::start`] is what the tests use (port 0, a temp root); [`run`] adds the signals and the root check.
+
+use crate::ops::{self, Ctx, Dispatcher};
+use crate::state::{self, AgentConfig, FilePolicy, Paths};
+use crate::supervisor::{Supervisor, Timing};
+use mc_remote::{fingerprint, Acceptor, Keypair, Options};
+use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+pub struct DaemonOptions {
+    pub root: PathBuf,
+    /// Overrides `config.json` (tests: 0 = any free port).
+    pub port: Option<u16>,
+    pub bind: Option<String>,
+    pub timing: Timing,
+    pub remote: Options,
+    /// How often the pair-code file is re-read (the plan: 2 s).
+    pub policy_poll: Duration,
+    /// Tests: run this program instead of `builds/current/mc_serve`.
+    pub serve_override: Option<PathBuf>,
+    /// Start the servers of `start_at_boot && desired_running`.
+    pub boot: bool,
+}
+
+impl DaemonOptions {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        DaemonOptions { root: root.into(), port: None, bind: None, timing: Timing::default(), remote: Options::default(), policy_poll: Duration::from_secs(2), serve_override: None, boot: true }
+    }
+}
+
+pub struct Daemon {
+    pub addr: SocketAddr,
+    pub fingerprint: String,
+    pub public_key: [u8; 32],
+    pub ctx: Arc<Ctx>,
+    stop: Arc<AtomicBool>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+    down: AtomicBool,
+}
+
+impl Daemon {
+    pub fn start(opts: DaemonOptions) -> Result<Daemon, String> {
+        let paths = Paths::new(&opts.root);
+        paths.ensure_dirs().map_err(|e| format!("{}: {e}", paths.root.display()))?;
+        let key = Keypair::load_or_create(&paths.key()).map_err(|e| format!("{}: {e}", paths.key().display()))?;
+        let mut config = AgentConfig::load(&paths);
+        if let Some(p) = opts.port {
+            config.port = p;
+        }
+        if let Some(b) = &opts.bind {
+            config.bind = b.clone();
+        }
+        let addr = (config.bind.as_str(), config.port).to_socket_addrs().map_err(|e| format!("bad address {}:{}: {e}", config.bind, config.port))?.next().ok_or("bad address")?;
+        let listener = TcpListener::bind(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+        let public_key = *key.public();
+
+        let policy = Arc::new(FilePolicy::new(&paths, opts.policy_poll));
+        let sup = Supervisor::new(paths.clone(), opts.timing, opts.serve_override);
+        let table = ops::table();
+        let ctx = Arc::new(Ctx { paths: paths.clone(), sup: sup.clone(), policy: policy.clone(), config, public_key, conns: Mutex::new(Vec::new()), caps: table.caps() });
+        let handler = Arc::new(Dispatcher::new(ctx.clone(), table));
+        let acceptor = Acceptor::new(key, policy.clone(), opts.remote);
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut threads = Vec::new();
+
+        let (a, s2, h) = (acceptor, stop.clone(), handler);
+        threads.push(std::thread::Builder::new().name("mc-agent-accept".into()).spawn(move || {
+            let _ = a.serve(&listener, h, &s2);
+        }).map_err(|e| e.to_string())?);
+
+        // the pair-code file is polled, and a dead code's file deleted, even when nobody connects
+        let (p2, s2, every) = (policy.clone(), stop.clone(), opts.policy_poll.clamp(Duration::from_millis(20), Duration::from_secs(2)));
+        threads.push(std::thread::Builder::new().name("mc-agent-policy".into()).spawn(move || {
+            while !s2.load(Ordering::Relaxed) {
+                p2.refresh();
+                std::thread::sleep(every);
+            }
+        }).map_err(|e| e.to_string())?);
+
+        // status changes go to every paired connection as a stream-0 EVENT
+        let rx = sup.subscribe_status();
+        let (c2, s2) = (ctx.clone(), stop.clone());
+        threads.push(std::thread::Builder::new().name("mc-agent-status".into()).spawn(move || {
+            while !s2.load(Ordering::Relaxed) {
+                if let Ok(ev) = rx.recv_timeout(Duration::from_millis(100)) {
+                    let mut conns = c2.conns.lock().unwrap_or_else(|e| e.into_inner());
+                    conns.retain(|c| !c.is_closed());
+                    for c in conns.iter() {
+                        if c.mode() == mc_remote::Mode::Session || c2.policy.paired.is_paired(c.peer_key()) {
+                            let _ = c.event(&ev);
+                        }
+                    }
+                }
+            }
+        }).map_err(|e| e.to_string())?);
+
+        if opts.boot {
+            sup.boot();
+        }
+        Ok(Daemon { addr, fingerprint: fingerprint(&public_key), public_key, ctx, stop, threads: Mutex::new(threads), down: AtomicBool::new(false) })
+    }
+
+    pub fn supervisor(&self) -> &Supervisor {
+        &self.ctx.sup
+    }
+
+    pub fn paths(&self) -> &Paths {
+        &self.ctx.paths
+    }
+
+    /// Stops accepting, stops every server gracefully (the plan's SIGTERM behaviour), closes the connections.
+    pub fn shutdown(&self) {
+        if self.down.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.stop.store(true, Ordering::Relaxed);
+        self.ctx.sup.shutdown();
+        for c in self.ctx.conns.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            c.close();
+        }
+        let threads: Vec<JoinHandle<()>> = std::mem::take(&mut *self.threads.lock().unwrap_or_else(|e| e.into_inner()));
+        for t in threads {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+// ---- `mc-agent run` ----
+
+static TERM: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn on_term(_: libc::c_int) {
+    TERM.store(true, Ordering::SeqCst);
+}
+
+#[cfg(unix)]
+fn install_signals() {
+    // SAFETY: the handler only stores into an atomic (async-signal-safe).
+    unsafe {
+        libc::signal(libc::SIGTERM, on_term as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, on_term as *const () as libc::sighandler_t);
+    }
+}
+
+#[cfg(not(unix))]
+fn install_signals() {}
+
+/// The unit's ExecStart: refuses to run as root (exit 2), runs until SIGTERM / SIGINT, then stops the servers and exits 0.
+pub fn run(opts: DaemonOptions) -> i32 {
+    if state::getuid() == 0 {
+        eprintln!("mc-agent: refusing to run as root. The service runs as the '{}' user (`sudo mc-agent install` sets it up).", state::SERVICE_USER);
+        return 2;
+    }
+    install_signals();
+    let d = match Daemon::start(opts) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("mc-agent: {e}");
+            return 1;
+        }
+    };
+    eprintln!("mc-agent {} listening on {} (fingerprint {})", env!("CARGO_PKG_VERSION"), d.addr, d.fingerprint);
+    while !TERM.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    eprintln!("mc-agent: stopping the servers...");
+    d.shutdown();
+    0
+}

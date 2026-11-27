@@ -1,0 +1,34 @@
+[package]
+name = "mc-agent"
+description = "RM-2: the Linux agent of the remote server manager: daemon, CLI (install / pair / unpair / status / uninstall / run), supervision of mc_serve, console ring, server.* ops."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "mc_agent"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mc-agent"
+path = "src/main.rs"
+
+# test stand-in for mc_serve (see src/bin/fake_serve.rs); not part of the Linux package (cross_build.py builds `--bin mc-agent` only)
+[[bin]]
+name = "fake_serve"
+path = "src/bin/fake_serve.rs"
+
+[dependencies]
+mc-host = { path = "../mc-host" }
+mc-remote = { path = "../mc-remote" }
+mc-update = { path = "../mc-update" }
+mc-settings = { version = "0.1.0", path = "../mc-settings" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+
+[target.'cfg(unix)'.dependencies]
+# getuid / chown / getpwnam / signal(SIGTERM); already in the lock file (0.2.190)
+libc = "0.2.190"
+
+[dev-dependencies]
+tempfile = "3.27.0"
