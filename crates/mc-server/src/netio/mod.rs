@@ -622,12 +622,7 @@ impl Listener {
                     let t = net.ticks;
                     server.lost_connection(idx, t);
                 }
-                let net = server.net();
-                let gone: Vec<(i32, String)> = net.departed.iter().filter(|p| p.conn == eid).map(|p| (p.network_id, p.name.clone())).collect();
-                net.departed.retain(|p| p.conn != eid);
-                for (nid, name) in gone {
-                    net.forget_conn(eid, nid, &name);
-                }
+                server.net().drop_departed(eid);
             }
         }
         conns.retain(|c| c.state != State::Closed);

@@ -700,3 +700,23 @@ fn forget_conn_drops_the_per_player_records() {
         n.achievement_records.clear();
     }
 }
+
+/// N respawns, then the connection closes: the entity ids the respawns replaced are forgotten with the departed player.
+#[test]
+fn respawns_then_a_disconnect_leave_no_former_eids() {
+    let mut s = server();
+    let a = s.login("Alice");
+    let conn = s.net().players[a].conn;
+    for _ in 0..3 {
+        let i = s.net().players.iter().position(|p| p.conn == conn).expect("still online");
+        s.with_net(|n, w| n.respawn(w, i, false));
+        s.tick();
+    }
+    assert_eq!(s.net().former_eids.len(), 3);
+    let i = s.net().players.iter().position(|p| p.conn == conn).expect("still online");
+    s.lost_connection(i, s.net().ticks);
+    assert_eq!(s.net().former_eids.len(), 3, "the departed player's packets may still need the old ids");
+    s.net().drop_departed(conn);
+    assert!(s.net().former_eids.is_empty());
+    assert!(s.net().departed.is_empty());
+}

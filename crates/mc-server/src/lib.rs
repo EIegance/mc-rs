@@ -1823,6 +1823,15 @@ impl Net {
         }
     }
 
+    /// The connection `conn` is closed: its departed player is dropped for good, with its per-player records ([`Net::forget_conn`]).
+    pub(crate) fn drop_departed(&mut self, conn: u32) {
+        let gone: Vec<(i32, String)> = self.departed.iter().filter(|p| p.conn == conn).map(|p| (p.network_id, p.name.clone())).collect();
+        self.departed.retain(|p| p.conn != conn);
+        for (nid, name) in gone {
+            self.forget_conn(conn, nid, &name);
+        }
+    }
+
     /// The player of connection `conn` (network id `nid`, name `name`) is finally dropped from `departed`: its per-player records go too
     /// (the entity ids its respawns replaced, the ragdoll rate entry, and the achievement record when the player directory holds it;
     /// without a directory the memory is the record, so it stays).

@@ -199,6 +199,29 @@ pub fn is_off(name: &str) -> bool {
     !b.states.values().any(|(flags, n)| n.eq_ignore_ascii_case(name) && flags & STATE_DISABLED == 0)
 }
 
+/// Hooks for the tests of other modules (the bridge is a process-wide static: the tests that use it take this lock).
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    pub fn serial() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Starts a session (as the server's Hello does).
+    pub fn start_session() {
+        reset();
+        let h = Hello { udp_port: 1234, session: 9, key: [1; 32], range: 48, shout_range: 112, whisper_range: 8, max_bitrate_kbps: 48, flags: mc_voice::control::HELLO_GROUPS };
+        on_control(&h.encode(), "10.0.0.5".parse().unwrap());
+    }
+
+    /// The fallback frames the engine has not taken yet.
+    pub fn tcp_in_len() -> usize {
+        BRIDGE.lock().unwrap().tcp_in.len()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,8 +237,7 @@ mod tests {
 
     /// The bridge is a process-wide static: the tests that use it run one at a time.
     fn serial() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: Mutex<()> = Mutex::new(());
-        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        super::test_support::serial()
     }
 
     #[test]

@@ -1714,11 +1714,7 @@ impl Remote {
                     ev.push(Event::Sleep { id: p.id, x: p.x, y: p.y, z: p.z });
                 }
             }
-            // VOICE: a frame of the TCP fallback (only a server that has our session sends it); handed to the voice engine
-            248 => {
-                let p: mc_net::voice_packet::VoiceFrame = raw.parse();
-                crate::voice::net::on_tcp_voice(p.to_voice_payload());
-            }
+            // (VOICE 248: the connection hands the frames of the TCP fallback to the voice engine as it decodes them, `Connection::absorb`)
             247 if self.proto2.is_some() => {
                 let p: mc_net::proto2::EffectV2 = raw.parse();
                 ev.push(Event::Aux { event: p.event, x: p.x, y: p.y, z: p.z, data: p.data, global: p.global });
