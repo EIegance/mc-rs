@@ -222,6 +222,7 @@ mod tab_ping;
 mod terrain_sink;
 mod translucent_sort;
 mod vk_backend;
+mod vk_init_guard;
 #[cfg(feature = "vulkan")]
 mod vk_entity_sink;
 #[cfg(feature = "vulkan")]
@@ -1170,7 +1171,22 @@ impl App {
         if gfx_options::get().renderer != "vulkan" {
             return None;
         }
-        match vk_backend::init(event_loop, attrs.clone(), self.size, self.vk_offscreen(), self.uncapped) {
+        // INSTALL-FIX-C: a marker around the init; one left over by a crash in the driver sends this start to OpenGL (test runs ignore it)
+        let guarded = vk_init_guard::applies_here(self.screenshot.is_some() || self.scene.is_some() || self.menu.is_some());
+        let guard_key = guarded.then(vk_init_guard::current_key);
+        if let Some(key) = &guard_key {
+            if vk_init_guard::last_try_crashed(vk_init_guard::read(&self.game_dir).as_deref(), key) {
+                eprintln!("[client] the last Vulkan start never finished ({}); using OpenGL", vk_init_guard::MARKER);
+                gfx_options::fall_back_to_gl(vk_init_guard::SKIP_REASON);
+                return None;
+            }
+            vk_init_guard::arm(&self.game_dir, key);
+        }
+        let started = vk_backend::init(event_loop, attrs.clone(), self.size, self.vk_offscreen(), self.uncapped);
+        if guard_key.is_some() {
+            vk_init_guard::disarm(&self.game_dir);
+        }
+        match started {
             Ok(v) => {
                 // the GL state `Minecraft.startGame` sets, as the GL path sets it on its fresh context (the calls go to the emulator)
                 Self::init_gl_state();
