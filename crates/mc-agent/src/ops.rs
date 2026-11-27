@@ -98,6 +98,8 @@ fn register(t: &mut Table) {
     crate::worlds_api::register(t);
     crate::backup::register(t);
     crate::update::register(t);
+    crate::restore::register(t);
+    crate::zips::register(t);
 }
 
 /// The `mc_remote::Handler` of the daemon: looks the op up and runs it.
