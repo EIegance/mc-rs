@@ -26,6 +26,10 @@ pub const EDIT_QUIET: Duration = Duration::from_secs(5);
 pub const RING_EDIT_QUIET: Duration = Duration::from_millis(500);
 /// Snapshots the frame thread may copy in one tick (about 10 microseconds each).
 pub const SNAPSHOTS_PER_TICK: usize = 4;
+/// LOD-FLY-LEAK: the most snapshots waiting for the live worker (each a whole chunk's sections, ~100-300 KB: this caps them at a few tens of MB). Past it
+/// the due chunks wait in [`Debounce`] (keys only) and a chunk that unloads with its snapshot unsent is left to the save import / the seed land: a flight
+/// at render distance 32 brought chunks faster than the one live worker voxelizes them, and the queue held 80 000 snapshots (21 GB) after 90 minutes.
+pub const MAX_LIVE_WAITING: usize = 128;
 /// The player moved this many chunks from where the save import was planned: plan it again.
 pub const REPLAN_CHUNKS: i32 = 24;
 /// The save import reaches this far past the LOD distance (chunks).
@@ -299,6 +303,8 @@ pub struct LodClient {
     reopen: bool,
     /// Snapshots handed to the workers (the debug line).
     pub submitted: u64,
+    /// LOD-FLY-LEAK: snapshots of unloading chunks not handed over because [`MAX_LIVE_WAITING`] were waiting (the debug line).
+    pub dropped: u64,
     /// L3: the drawing side (the view that picks and meshes sections, and the renderer's pass); None without the Vulkan terrain.
     #[cfg(feature = "vulkan")]
     draw: Option<crate::lod_draw::LodDraw>,
@@ -388,6 +394,7 @@ impl LodClient {
             keyed_lineage: None,
             reopen: false,
             submitted: 0,
+            dropped: 0,
         });
         Some((root, build))
     }
@@ -501,6 +508,7 @@ impl LodClient {
                 keyed_lineage: *lineage_in.lock().unwrap_or_else(|e| e.into_inner()),
                 reopen: false,
                 submitted: 0,
+                dropped: 0,
             };
             #[cfg(feature = "vulkan")]
             if let Some(d) = c.draw.as_mut() {
@@ -924,6 +932,11 @@ impl LodClient {
         let taken = crate::net_client::chunks::tap_take();
         if let Some(ingest) = self.ingest.as_ref() {
             for snap in taken {
+                // (LOD-FLY-LEAK: past the cap the snapshot is dropped here, not queued: the chunk is gone from the world, the save import or the seed covers it)
+                if ingest.live_waiting() >= MAX_LIVE_WAITING {
+                    self.dropped += 1;
+                    continue;
+                }
                 let prio = dist2((snap.x, snap.z), self.center) as u64;
                 ingest.submit_chunks(self.dim as i8, self.has_sky, prio, vec![snap]);
                 self.submitted += 1;
@@ -963,7 +976,10 @@ impl LodClient {
         }
         #[cfg(not(feature = "vulkan"))]
         let _ = ingest.take_changed();
-        for chunk_key in self.pending.take_due(now, SNAPSHOTS_PER_TICK, center) {
+        // (LOD-FLY-LEAK: no more snapshots than the live worker has room for; the due chunks stay due)
+        let room = MAX_LIVE_WAITING.saturating_sub(ingest.live_waiting()).min(SNAPSHOTS_PER_TICK);
+        let due = if room > 0 { self.pending.take_due(now, room, center) } else { Vec::new() };
+        for chunk_key in due {
             crate::net_client::chunks::tap_unwatch(chunk_key.0, chunk_key.1);
             let Some(chunk) = world.chunk(chunk_key.0, chunk_key.1) else { continue };
             let snap = snapshot(chunk);
@@ -1040,6 +1056,11 @@ impl LodClient {
     /// Chunks waiting for their quiet time.
     pub fn waiting(&self) -> usize {
         self.pending.len()
+    }
+
+    /// LOD-FLY-LEAK: snapshots waiting for the live worker (the debug line, `MC_MEMSTAT`).
+    pub fn live_waiting(&self) -> usize {
+        self.ingest.as_ref().map_or(0, |i| i.live_waiting())
     }
 
     /// What the workers did (the debug line).
@@ -1224,6 +1245,61 @@ mod tests {
             w.insert_chunk(c);
         }
         w
+    }
+
+    /// LOD-FLY-LEAK: a flight across new land with a live worker that keeps nothing up (paused): the snapshots waiting for it stay at
+    /// [`MAX_LIVE_WAITING`], the chunks still waiting for their quiet time at most the loaded ones, and the unloading chunks' snapshots past the cap are
+    /// dropped instead of queued. The soak's flight at render distance 32 piled 80 000 snapshots (21 GB) in 90 minutes.
+    #[test]
+    fn a_long_flight_with_a_slow_live_worker_keeps_the_snapshot_queue_bounded() {
+        let game = tempfile::tempdir().unwrap();
+        let save = game.path().join("saves").join("w");
+        std::fs::create_dir_all(&save).unwrap();
+        let site = LodSite { game_dir: game.path().to_path_buf(), save_dir: save };
+        let mut lod = LodClient::start(&site, 0, true, 80, 256).expect("the cache opens");
+        lod.ingest.as_ref().unwrap().set_live_paused(true);
+        // 400 chunks east (6.4 km) with a window of 9 x 9 chunks, a second a chunk: every chunk is due 3 s after it arrives, and leaves 9 s later
+        const R: i32 = 4;
+        const Z0: i32 = 9000;
+        let mut world = world_with(&[]);
+        let start = t0();
+        let load = |world: &mut World, lod: &mut LodClient, cx: i32, now: Instant| {
+            for cz in Z0 - R..=Z0 + R {
+                let mut c = Chunk::empty(cx, cz);
+                for x in 0..16 {
+                    for z in 0..16 {
+                        c.set_block(x, 0, z, 1, 0, true);
+                    }
+                }
+                world.insert_chunk(c);
+                lod.chunk_loaded(cx, cz, now);
+            }
+        };
+        for cx in -R..=R {
+            load(&mut world, &mut lod, cx, start);
+        }
+        let mut most = 0;
+        for step in 0..400 {
+            let now = start + Duration::from_secs(step as u64);
+            load(&mut world, &mut lod, step + R + 1, now);
+            for cz in Z0 - R..=Z0 + R {
+                let _ = crate::net_client::chunks::unload(&mut world, step - R, cz);
+                lod.chunk_unloaded(step - R, cz);
+            }
+            lod.tick(&world, (step, Z0), now);
+            most = most.max(lod.live_waiting());
+            assert!(lod.waiting() <= ((2 * R + 1) * (2 * R + 1)) as usize, "the due list holds only loaded chunks: {}", lod.waiting());
+        }
+        assert!(most <= MAX_LIVE_WAITING, "at most {MAX_LIVE_WAITING} snapshots wait for the worker, {most} did");
+        assert_eq!(lod.live_waiting(), MAX_LIVE_WAITING, "the queue filled up to the cap");
+        assert!(lod.dropped > 0, "the unloading chunks past the cap were not queued");
+        // the worker catches up once it runs again
+        lod.ingest.as_ref().unwrap().set_live_paused(false);
+        let t = Instant::now();
+        while lod.live_waiting() > 0 && t.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(lod.live_waiting(), 0);
     }
 
     #[test]

@@ -94,6 +94,11 @@ impl ChunkDecoder {
         Self { shared: Arc::new(Shared { queue: Mutex::new(VecDeque::new()), cv: Condvar::new(), shutdown: AtomicBool::new(false) }), thread: None }
     }
 
+    /// `MC_MEMSTAT`: the jobs waiting for the decoder thread.
+    pub fn queued(&self) -> usize {
+        self.shared.queue.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
     /// Queues the body of chunk packet `id` (the bytes after the id byte).
     pub fn submit(&mut self, id: u8, body: Vec<u8>, env: Env) -> Ticket {
         let job = Arc::new(Job { id, env, state: Mutex::new(State::Queued(body)), cv: Condvar::new(), submitted: Instant::now() });
