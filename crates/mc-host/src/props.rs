@@ -89,6 +89,10 @@ pub fn extension_rows() -> Vec<ExtensionRow> {
     mc_settings::SETTINGS
         .iter()
         .filter_map(|s| {
+            // a hidden row (Sonar Block until it is built) stays out of the Manager; the server still reads its key
+            if s.shown == mc_settings::Shown::FileOnly {
+                return None;
+            }
             let key = match s.side {
                 mc_settings::Side::Dedicated => s.key,
                 mc_settings::Side::Integrated { server_key } => server_key,
@@ -398,6 +402,20 @@ mod tests {
     const SAMPLE: &str = "#Minecraft server properties\r\n#Mon Oct 19 10:00:00 UTC 2026\r\nspawn-protection=16\r\nmotd=Hello\\: world\r\n\r\n# my note\r\ncustom-key = kept as it is\r\ngenerator-settings=3;minecraft\\:bedrock\r\nlevel-name=world";
 
     #[test]
+    fn hidden_rows_stay_out_of_the_extension_list() {
+        let rows = extension_rows();
+        assert!(!rows.iter().any(|r| r.def.key == "sonar-block"), "Sonar Block is hidden");
+        for r in &rows {
+            let s = mc_settings::SETTINGS.iter().find(|s| match s.side {
+                mc_settings::Side::Dedicated => s.key == r.def.key,
+                mc_settings::Side::Integrated { server_key } => server_key == r.def.key,
+                mc_settings::Side::Client => false,
+            });
+            assert!(s.is_some_and(|s| s.shown != mc_settings::Shown::FileOnly), "{} is listed but hidden", r.def.key);
+        }
+    }
+
+    #[test]
     fn an_untouched_file_round_trips_byte_for_byte() {
         let f = PropsFile::parse(SAMPLE.as_bytes());
         assert_eq!(f.to_bytes(), SAMPLE.as_bytes());
@@ -517,7 +535,16 @@ mod tests {
         assert_eq!(find("share-skins").unwrap().kind, Kind::Bool);
         assert_eq!(find("simulation-distance").unwrap().kind, Kind::Int(1, 15));
         // every server key the registry names is a row here or a vanilla key
-        for k in mc_settings::server_keys() {
+        let hidden: Vec<&str> = mc_settings::SETTINGS
+            .iter()
+            .filter(|s| s.shown == mc_settings::Shown::FileOnly)
+            .filter_map(|s| match s.side {
+                mc_settings::Side::Dedicated => Some(s.key),
+                mc_settings::Side::Integrated { server_key } => Some(server_key),
+                mc_settings::Side::Client => None,
+            })
+            .collect();
+        for k in mc_settings::server_keys().into_iter().filter(|k| !hidden.contains(k)) {
             assert!(find(k).is_some(), "{k} is in mc-settings but is neither a vanilla key nor a row here");
         }
     }
