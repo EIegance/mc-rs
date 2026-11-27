@@ -528,7 +528,7 @@ hand-edited table fails the tests. Regenerate through the script, never by hand.
 
 ### 7.3 Python tests (`tools/scripts/test_*.py`)
 
-Plain scripts run with `python -I tools/scripts/test_<name>.py` (41 files, mostly `unittest`; `remote.py` also carries doctests).
+Plain scripts run with `python -I tools/scripts/test_<name>.py` (42 files, mostly `unittest`; `remote.py` also carries doctests).
 They cover the pipeline itself (`land`, `land_trial`, `land_screens`, `preland`, `remote`, `vm_disk`, `testpar`, `flake_gate`,
 `golden_paths`, `backup_goldens`, `bgproc`, `pc_gate`, `screens`, `mutgen`, `nightly`, `np_triage`, `pace`, `queue_archive`,
 `archive_pending`, `cross_build`, `rust_pin`, `stress`, `perfbench`, `soak_night`) and the packagers / small tools. `preland.py` runs
@@ -603,7 +603,7 @@ port related.
   list (long, one line per tool); `docs/ref/VM-DISK.md` - disk budget, leases, lean targets.
 - `docs/CLOUD.md` - VM setup per provider, timings, Linux portability, the Rust pin; `docs/MUTANTS_VM.md` - mutation wall times.
 - `docs/FIDELITY.md` - what is verified against the original; `docs/NOT_PORTED.md` (generated; grep, never read whole); `docs/DECISIONS.md`
-  (grep `^## D30`, `D155` screenshots, `D189` heavy slots, `D218` remote, `D220` golden diff).
+  (grep `^## D30`, `D155` screenshots, `D189` heavy slots, `D220` golden diff; `D218` has no entry, the remote workflow is in `docs/CLOUD.md`).
 - `docs/SOAK_SERVE.md`, `docs/SERVER_PERF.md`, `docs/CLIENT_PERF_VULKAN.md`, `docs/perf/STRESS-HISTORY.md` - soaks, perf rigs, results.
 - `docs/BUILDS.md` and `VERSION` - build version log (0.MINOR.PATCH).
 - Sibling handbook files: [mc-core](./mc-core.md), [server-and-net](./server-and-net.md), [client-and-render](./client-and-render.md),

@@ -66,7 +66,7 @@ difference by the scene screenshots); every new graphics feature is Vulkan-only.
 | `particles/` | `ParticleManager`, events, displays, `sink.rs` (trait) and `vk_sink.rs`. |
 | `sky.rs`, `sky_render.rs`, `smooth_sky.rs`, `weather.rs`, `clouds_far.rs`, `depth_fog.rs`, `fog_options.rs`, `fog_curve*.rs`, `atmos_client.rs` | Sky state and drawing, clouds, fog options (preset/curve), biome atmosphere. |
 | `shine.rs`, `hdr.rs`, `hdr_screen.rs`, `dyn_lights.rs`, `chunk_fade.rs`, `aa_options.rs`, `render_scale.rs`, `taau.rs`, `mip_options.rs`, `shafts.rs` | Look features (all off by default): see 7.3. |
-| `lod_*.rs` (13 files) | The client side of Distant Terrain (LOD). See [lod.md](./lod.md). |
+| `lod_*.rs` (12 files) | The client side of Distant Terrain (LOD). See [lod.md](./lod.md). |
 | `net_client/` (`mod.rs` 4800 lines, `conn.rs`, `chunk_decode.rs`, `entities.rs`, `predict.rs`, ...) | `Remote`: the connection to a server (TCP or the in-process `MemoryPipe`), packet handling, client prediction. `connect.rs`, `multiplayer.rs`, `server_ping.rs`, `lan_screen.rs`, `server_update.rs` (client update download). |
 | `integrated_start.rs`, `world_load.rs`, `worlds.rs`, `exit_save.rs` | Single-player: world list/create/edit screens, starting `mc_server::integrated::IntegratedServer`, save on exit. |
 | `resources.rs`, `resource_packs.rs`, `resource_pack_screen.rs`, `pack_meta.rs`, `skins.rs`, `lang.rs`, `tex_store.rs` | Resource stack (jar + launcher pack + chosen pack), skins/capes, language files, GPU texture map. |
@@ -88,9 +88,9 @@ directory. `crates/client/testdata/` holds sample settings files and a CTM pack.
 | `src/lib.rs` | Module list; `debug_no_fog()`. Re-exports `Renderer`, `RendererOptions`, `Device`, `Caps`, `Tier`, `FrameClient`, `WorldPass`. |
 | `instance.rs`, `caps.rs`, `device.rs`, `error.rs`, `headless.rs` | Instance with validation counters, device pick (`MC_VK_DEVICE=<index>`), `Caps` probe and `Tier` (Baseline / Modern), logical device with one graphics queue + `gpu-allocator`, `VkError`, a headless target for tests. |
 | `frame.rs`, `present.rs`, `frame_times.rs`, `uma.rs`, `pipeline_cache.rs` | `Renderer`: swapchain or offscreen target, frames in flight, present modes, readback, GPU timestamps; pure present decisions; unified-memory path for iGPUs (GP-6); on-disk pipeline cache. |
-| `emu/` (20k lines) | The **GL emulator**. `state.rs` (GL state, pure), `matrix.rs`, `lighting.rs`, `pipeline.rs` (state -> pipeline key), `draw.rs`, `list.rs` (display lists), `texture.rs`, `gpu.rs` (Vulkan objects), `rec.rs` (recording into the frame), `calls.rs` (what each GL command means), `api.rs` (the `GlApi` impl, feature `gl-stub`), `thread.rs` (the **emulator/render thread**), `dry.rs` (dry sink), `merge.rs`, `cloud.rs`, `world_target.rs` (render scale, MSAA, TAAU bracket), `taau.rs`, `fsr.rs`, `gpass.rs` (per-pass GPU marks), `rt_stats.rs`, `profile.rs` (`MC_EMU_PROFILE=1`). |
+| `emu/` (17.5k lines) | The **GL emulator**. `state.rs` (GL state, pure), `matrix.rs`, `lighting.rs`, `pipeline.rs` (state -> pipeline key), `draw.rs`, `list.rs` (display lists), `texture.rs`, `gpu.rs` (Vulkan objects), `rec.rs` (recording into the frame), `calls.rs` (what each GL command means), `api.rs` (the `GlApi` impl, feature `gl-stub`), `thread.rs` (the **emulator/render thread**), `dry.rs` (dry sink), `merge.rs`, `cloud.rs`, `world_target.rs` (render scale, MSAA, TAAU bracket), `taau.rs`, `fsr.rs`, `gpass.rs` (per-pass GPU marks), `rt_stats.rs`, `profile.rs` (`MC_EMU_PROFILE=1`). |
 | `terrain/` | Native terrain (VK9-VK11, SOD-*): region arenas (`alloc.rs`, `book.rs`), 28-byte section-relative vertices (`vertex.rs`; 16-byte palette form with `vk_vertex_palette`), octree + draw lists (`octree.rs`, `draw.rs`), GPU culling (`gpucull.rs`), GPU-ordered translucent pass (`gpuorder.rs`), occlusion (`occlude.rs`), dynamic lights (`dynlight.rs`), always-on audit (`audit.rs`), `renderer.rs` (`Terrain`, a `WorldPass`). |
-| `entities/` | Native entity parts: meshes, 128-byte instances, batches, `walk.rs` (model-walk buffer), `pose.rs` + `shaders/entity_pose.wgsl` (GPU pose, E2), `tape.rs`. `bindless.rs` is the modern tier's texture table. |
+| `entities/` | Native entity parts: meshes, 128-byte instances, batches, `walk.rs` (model-walk buffer), `pose.rs` + `shaders/entity_pose.wgsl` (GPU pose, E2), `tape.rs`. `src/bindless.rs` (top level, not in `entities/`) is the modern tier's texture table. |
 | `particles/` | Native instanced billboard particles (`ParticlePass`, 44-byte `Instance`). |
 | `post/` | FXAA, SMAA (area/search tables `smaa_*.bin`, license `SMAA_LICENSE.txt`), TAAU resolve/sharpen, light shafts. |
 | `lod/` | The distant-terrain pass (`LodRenderer`, GPU culling, Hi-Z). See [lod.md](./lod.md). |
@@ -295,7 +295,7 @@ The wire/compat version (`COMPAT`) is in `crates/mc-update/src/lib.rs`, not here
 ### 7.2 Memory rules that shape every option
 
 1. **Every graphics option applies live, without a restart**, and is also an in-game setting (registry row + screen). Only options the renderer cannot change
-   after device creation are `Restart` (the `renderer` itself, `vk_tier`, `hdr`, `gl_no_error_context`).
+   after device creation are `Restart` (the `renderer` itself, `vk_tier`, `hdr`, `gl_no_error_context`; plus the build-level `perf_layer`).
 2. **Look features are OFF by default; lossless performance features are ON by default.** Anything that changes the look (Shine, HDR, atmosphere, light shafts,
    dynamic lights, far clouds, AA/upscalers, chunk fade, LOD) starts off and keeps the vanilla picture when off. Same-picture performance options default on and
    live under Performance > Advanced (`UiPage::PerfAdvanced`); a registry test (`the_same_picture_rows_are_on_the_advanced_page_and_the_trade_offs_on_the_performance_page`) keeps the
@@ -324,10 +324,10 @@ The wire/compat version (`COMPAT`) is in `crates/mc-update/src/lib.rs`, not here
 | `fog_mode` (`vanilla/preset/curve`), `fog_start`, `fog_scale`, `fog_curve`, `depth_fog`, `fog_cull` | `fog_options.rs`, `depth_fog.rs`, `fog_curve_edit.rs`; `render_vk::fog_curve` | curve is Vulkan only |
 | `sky`, `stars`, `sun_moon`, `clouds_far*`, `cloud_height`, `biome_atmosphere`, `atmos_particles`, `atmos_fog`, `light_shafts` | `sky_render.rs`, `clouds_far.rs`, `atmos_client.rs`, `shafts.rs` | |
 | `lod`, `lod_*` | `lod_cfg.rs`, `lod_client.rs` | [lod.md](./lod.md) |
-| `chunk_fade` | `chunk_fade.rs` | drives only the LOD birth fade (user decision 2026-11-25) |
+| `chunk_fade_in`, `chunk_fade_time` | `chunk_fade.rs` | `FileOnly`, no job left: nothing fades in since 2026-11-25 (user decision) |
 | `fps_limit`, `frame_limiter` (`vanilla/smooth`), `limiter_point`, `background_fps`, `uncapped_fps` | `frame_limiter.rs`, `bg_fps.rs`, `uncapped.rs` | |
 | `flight_recorder`, `flight_seconds`, `flight_key` | `flight.rs` | on by default |
-| `entity_distance`, `skin_transparency`, `ctrl_sprint`, `instant_travel`, `item_model_fix`, `rod_fix` | `ext_options.rs` `apply_live` / `Live` enum | `rod_fix` default by renderer |
+| `entity_distance`, `skin_transparency`, `ctrl_sprint`, `instant_travel`, `item_model_fix`, `rod_fix` | `ext_options.rs` `apply_live` / `Live` enum (`rod_fix` is read in `gfx_options.rs`) | `rod_fix` default by renderer |
 | `inv_sort_*`, mouse tweaks keys, `modern_stats_screen`, zoom/orbit/light-overlay keys, HUD opacity keys | the module of the same name | Interface page |
 
 How the vanilla path is kept when off: each module's own `parse`/`set_*` returns to the vanilla value; Vulkan-only paths are not entered under GL;
@@ -337,7 +337,7 @@ look features add nothing to the frame (no pass, no uniform change, no GL call d
 
 - `crates/client/src/main.rs::main` (`mc-client`): reads `--jar <client.jar>` (required: the user's own jar; resources are never shipped), `--gameDir`, `--username`,
   `--width/--height` (default 854x480), `--skin/--cape/--resourcepack`, `--user` (a client started for a human: takes focus and cursor grab; without it the test window is a
-  **background** window; `MC_NO_FOCUS=0/1` overrides), `--connect HOST:PORT`, `--integrated [DIR]`, `--graphics` / `MC_GRAPHICS` (settings file path). Then
+  **background** window; `MC_NO_FOCUS=0/1` overrides), `--connect HOST:PORT`, `--integrated [DIR]`, `--graphics` / `MC_GRAPHICS` (old graphics file path, read by `settings_store.rs`, not `main.rs`). Then
   `ext_options::init` -> `gfx_options::init_from_args` -> flight recorder + crash hooks -> `event_loop.run_app(&mut app)`.
 - Scripted / test modes (all in `main.rs`): `--screenshot out.png --frames N` (render N frames, save, exit; offscreen target with Vulkan), `--scene FILE`
   (key=value scene over a saved world: `x y z yaw pitch time weather wait anim opt.<key>=<v>`; format and the visual oracle: `tools/scripts/screens.py`,

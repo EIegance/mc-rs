@@ -95,7 +95,7 @@ every vanilla golden stays identical; no compatibility with the original 1.6.4 c
 | `deep_beacon.rs` | DEEP-BEACON-2: a beacon at y < 0 counts as seeing the sky up to the Deep's bedrock ceiling |
 | `world.rs` (`ChunkSource`) | the server's chunk source: generator, config, stamp, blend context, config loader, structures, Beta generator, `raw_cache` for the Studio |
 
-### 3.3 `crates/world-studio/src` (about 75 000 lines, roughly 90 files)
+### 3.3 `crates/world-studio/src` (about 57 000 lines, 83 files)
 
 | Group | Files |
 |---|---|
@@ -223,7 +223,7 @@ generator as the *interior of a region* of the 1.6.4 world, shifted one block do
   workers (`perf/deep.rs`) run ahead of need; a result made for a config that is no longer the column's (a pin or swap since the submit) is dropped and made inline.
 * **Admin socket** (`mc-server/src/worldgen_admin.rs`): connection threads parse, authenticate and queue jobs; the thread that owns the `Host` runs them in
   `AdminServer::poll`, between ticks (`JOBS_PER_POLL` = 8). So `activate` takes effect for the very next chunk and never races generation.
-* **LOD seedgen** (`lod_seed_src.rs`): up to 6 worker threads (setting `lod_seed_threads`, Auto = cores / 4), below-normal priority, nearest first;
+* **LOD seedgen** (`lod_seed_src.rs`): worker threads (setting `lod_seed_threads`: Auto = cores / 4, 1 to 6; manual 1 to 16), below-normal priority, nearest first;
   the frame thread only queues wanted nodes.
 * **Studio:** UI thread (winit + egui + Vulkan paint callbacks); 2D map worker pool (cores - 1, 1..8, epoch-cancelled); `Gen3d` raw-chunk pool plus one
   population thread; mesh worker pool; far-field workers (cores / 2, 1..8); one profile worker; one live-connection worker thread; a pack worker. Nothing
@@ -268,14 +268,14 @@ Writes go through a temp file and rename (`write_atomic`). A world without the f
 
 `ENGINE_VERSION` = 1 (`store.rs`). Once a version has generated chunks, its output must never change. `crates/mc-core/tests/worldgen_frozen.rs` generates the
 6x6 chunks around the origin, fully populated, for every preset and seeds 12345 / 7 / 42, and compares an FNV hash with `tests/data/worldgen_frozen.txt`
-(230 rows; columns: engine, preset, seed, hash). A change fails with "engine vN output for preset X changed - bump the engine version (old worlds keep vN)
+(226 rows; columns: engine, preset, seed, hash). A change fails with "engine vN output for preset X changed - bump the engine version (old worlds keep vN)
 or revert". New rows (a new preset, a new engine version) are recorded with `WORLDGEN_BLESS=1`; blessing never overwrites a row of the same engine version.
 Never edit rows by hand. `LEGACY_PRESET_IDS` keeps old preset definitions resolvable because their rows are pinned.
 
 ### 6.4 Packs
 
 `.mcwg` (world gen) and `.mcsp` (content pack, superset, `pack_format` 2): deterministic zip (sorted entries, 1980-01-01 timestamps, deflate 6), data only,
-nothing is extracted to disk. `.mcwg` entries: `manifest.json`, `config.json`, `biomes.json`, optional `preview.png`. Limits: pack 16 MiB / 32 entries
+nothing is extracted to disk. `.mcwg` entries: `manifest.json`, `config.json`, `biomes.json`, optional `preview.png`. Limits: pack 16 MiB / 32 entries plus stamps
 (`.mcwg`), per-entry inflate caps, zip-slip names refuse the whole pack, a newer `pack_format` / `engine` / config format is refused. Import maps biome ids **by
 name** (`plan_import`): a name the world has keeps the world's id, else the pack's id if free, else the lowest free id from 40; every reference in the config is
 rewritten. `.mcpart` (Studio, `parts.rs`) shares single biomes, structures or loot tables. See `docs/extensions/worldgen/PACKS.md` and `docs/extensions/studio/CONTENT.md`.
@@ -290,7 +290,7 @@ TCP 127.0.0.1, one JSON object per line (max `MAX_LINE` 16 MiB), optional raw by
 
 | Key (`crates/mc-settings/src/registry.rs`) | Where | Meaning |
 |---|---|---|
-| `world_gen` (integrated name `worldgen`, server.properties `worldgen`) | `Host.worldgen: Option<String>` (`host.rs`), `integrated.rs` | Extension on: a world with a `worldgen/` folder generates with its config and stamps chunks; a NEW world gets the folder with the chosen preset as version 0. Off (default): nothing read or written, no socket, no file. A world that already has the folder keeps playing with it ("a world with a `worldgen/` folder always plays with it", QUICKSTART). |
+| `world_gen` (integrated name `worldgen`, server.properties `worldgen`) | `HostConfig.worldgen: Option<String>` (`host.rs`), `integrated.rs` | Extension on: a world with a `worldgen/` folder generates with its config and stamps chunks; a NEW world gets the folder with the chosen preset as version 0. Off (default): nothing read or written, no socket, no file. A world that already has the folder keeps playing with it ("a world with a `worldgen/` folder always plays with it", QUICKSTART). |
 | `worldgen-preset` (dedicated only) | `mc_serve.rs`, `worldgen_ext::server_new_world_preset` | preset id, or a pack file name in `<server>/packs/`; an unknown name logs an error and uses `vanilla` |
 | `worldgen-height` (`vanilla` / `tall`) | `HostConfig::worldgen_bounds` | bounds of a NEW world (`WorldBounds::TALL`) |
 | `lod_share_worldgen` | server net | the server sends its config to clients so their seedgen LOD matches (`MAX_WIRE_CONFIG` 16 MiB) |

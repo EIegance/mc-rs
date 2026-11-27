@@ -295,7 +295,7 @@ and ring snapshot are absent (every question answers "the real terrain draws it"
 
 Environment knobs (dev / A/B only, no settings row; grep `MC_LOD_` for the full list): `MC_LOD_LOG` (log lines `[lod]`, `[lod-ttd]`, `[lod-flips]`),
 `MC_LOD_DEBUG=n` (shader debug views: 1 level colour, 2 light, 3 face id, 4 quad edges, 5 AO, 6 distance, 8/9 water tops/sides, 10 metric
-class, 11/12 unlit faces, 13 plant cards), `MC_LOD_DEBUG_LEVEL` (force a minimum level), `MC_LOD_CPU` (CPU draw path), `MC_LOD_NO_HIZ`,
+class, 11 faces without sky light, 12 chunk grid, 13 water tint clipmap), `MC_LOD_DEBUG_LEVEL` (force a minimum level), `MC_LOD_CPU` (CPU draw path), `MC_LOD_NO_HIZ`,
 `MC_LOD_ZOOM=0`, `MC_LOD_V22=0` (legacy refine pacing), `MC_LOD_KEEP=0`, `MC_LOD_MESH_CACHE=0`, `MC_LOD_RETAIN_MB`, `MC_LOD_COLUMNS=0`,
 `MC_LOD_HIDE_COARSE=1`, `MC_LOD_NEAR_CAP=<blocks>`, `MC_LOD_BAND`, `MC_LOD_MORPH`, `MC_LOD_SEED_THREADS`, `MC_LOD_SEED_POPULATE`, `MC_LOD_SHOT_DIR`.
 
@@ -331,8 +331,8 @@ class, 11/12 unlit faces, 13 plant cards), `MC_LOD_DEBUG_LEVEL` (force a minimum
   coarse base must not gate the near rings (`lod_order.rs`). A node that flips ready -> unready is a bug signal (`MC_LOD_FLIPS=1`).
 - **Zoom:** at the normal FOV (70..110, sprint, bow, water) the factor is exactly 1.0, so pictures are unchanged; only a real zoom refines (cone,
   capped at `EXTRA_NODES` 2048). `MC_LOD_ZOOM=0` is the A/B.
-- **AO side data arena** is finite (`SIDE_WORDS` 16 Mi words, about 13 650 sections at 1 229 words); over it a section uploads with no AO. Counted
-  since LOD-FIX-B; `side_budget_probe` estimates it.
+- **AO side data buffer** is finite (`render_vk::lod::side::SideBudget`: discrete GPU 19 000 occupancy slots + 768 light-plane slots, iGPU 12 288 + 512);
+  over it a section uploads with no AO. Counted since LOD-FIX-B; `side_budget_probe` (written for the older 16 Mi-word arena) estimates it.
 - **Server-built path is old and narrow:** it is "surface only, explored land from region files". It was the first L5 slice; seed LOD and distant
   players are not in it. Audit rows `LODSVC-AUDIT-2` (commit errors counted, state-file fsync, first-player store wipe on the tick thread, replan
   aborts the running region) were in progress in the QUEUE.
@@ -365,7 +365,7 @@ files, never from a loaded chunk; surface only; Dirty; "off is off").
 
 What the tests pin: mip rules and determinism; codec round trips and old-format readability; store budget, torn tails, compaction; select has no hole
 or overlap for random cameras (property test); `horizon.rs` soundness (tolerance 0, a hidden verdict is never wrong); the GPU walk equals the CPU rule;
-level-0 seed surface equals the generated chunk surface; seed heights equal the generator (`heights_equal_the_generator`); neighbour regions agree on
+level-0 seed surface equals the generated chunk surface; seed heights equal the generator (`far_heights_equal_the_grid_on_every_preset`); neighbour regions agree on
 their line; the sampler creates no `Chunk`; shader constants equal their `look.rs` mirrors (the mirror tests read the WGSL text); no frame-thread I/O.
 
 Rigs and benches in `tools/scripts` (all real-game, run through the PC GPU gate with no focus; exes are cross-built on a VM; need the bench world,
@@ -442,7 +442,7 @@ Open work (from `docs/QUEUE.md`; check `git log` first, rows go stale):
 
 ## 13. Further reading
 
-- `docs/decisions/pending/lod-*.md` (about 55 files): one per slice; start with `lod-l4.md` (GPU-driven pass), `lod-server-cache.md`,
+- `docs/decisions/pending/lod-*.md` (about 47 files): one per slice; start with `lod-l4.md` (GPU-driven pass), `lodsvc-audit-2.md` (server service),
   `lod-pt22-*.md`, `lod-f1-columns.md` / `lod-f2-sampler.md` / `lod-f3-mesher.md`, `lod-v2-*.md`, `lod-order-2-built.md`.
 - `docs/extensions/lod/` (table above); `docs/extensions/perf/GPU-PLAN.md` (GP-1 full detail ring).
 - `docs/ref/SETTINGS.md` (generated settings table), `docs/ref/COMMANDS.md` (remote test / bench commands).

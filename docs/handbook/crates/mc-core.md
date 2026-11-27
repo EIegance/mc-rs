@@ -2,7 +2,7 @@
 
 Part of the project handbook (`docs/handbook/README.md`). Verified against the code at commit ed83f181a on 2026-11-27.
 
-This file covers three crates that belong together: `crates/mc-core` (all game logic, about 243k lines of Rust in 640 files),
+This file covers three crates that belong together: `crates/mc-core` (all game logic, about 243k lines of Rust in 533 files under `src/`; 703 `.rs` files with `tests/` and `examples/`),
 `crates/mc-jvm` (Java runtime semantics the port needs) and `crates/mc-golden` (the reader of oracle recordings used by tests).
 mc-core is far too large to read; this file maps it by module and says where the big phase-2 extensions live.
 
@@ -97,7 +97,7 @@ feature: extensions are always compiled in and switched at run time (section 7).
 | `enchanting.rs` | Enchanting table world side (bookshelf count, menu Random). |
 | `bp_*.rs`, `jukebox_auto.rs`, `boats_modern.rs`, `fishing_modern.rs` | World side of the backports. |
 | `maps.rs`, `summon.rs`, `locate.rs`, `sb.rs`, `loot_sites.rs`, `reinforce.rs` | Maps, `/summon`, `/locate`, scoreboard hooks, loot sites, structure reinforcement. |
-| `*_tests.rs` (about 70 files) | In-crate unit/regression tests placed next to the subject (`bp*_tests.rs`, `deep_*_tests.rs`, `dmd_ai_tests.rs`, `dormant_tests.rs`, ...). |
+| `*_tests.rs` (about 100 files, 48 of them under `vox/`) | In-crate unit/regression tests placed next to the subject (`bp*_tests.rs`, `deep_*_tests.rs`, `dmd_ai_tests.rs`, `dormant_tests.rs`, ...). |
 
 ### 3.3 Phase-2 extension directories (pure side) and their world side
 
@@ -107,13 +107,13 @@ feature: extensions are always compiled in and switched at run time (section 7).
 | Dynamic Mob Difficulty | `dmd_ext/` (config, curve, state, aim) | `world/dmd.rs`, `dmd_parkour.rs`, `dmd_pursuit.rs`, `ai/` (approach mode) | `dmd: Option<Box<DmdWorld>>` | `docs/extensions/dynamic-mob-difficulty-design.md` |
 | Enchanting rework | `ench_ext/` (config, table, power, repair economy, anvil, hoes) | `PlayerMenu::button_click_ext`, `anvil_update_result_ext` in `menu.rs`; `world/enchanting.rs` | none (the menu is told) | `docs/extensions/enchanting-rework-design.md` |
 | Backports (modern features) | `bp_ext/` (27 files, one per feature group) + `mc-backports` | `world/bp_*.rs`, `boats_modern.rs`, `fishing_modern.rs`, `jukebox_auto.rs` | `backports: mc_backports::Backports` | `docs/extensions/backports/PLAN.md` |
-| Breakable bedrock | `bedrock_ext/mod.rs` | `world/bedrock_tnt.rs` | `bedrock_tnt: Option<Box<BedrockTnt>>` | `docs/decisions/pending/bedrock-tnt.md` |
+| Breakable bedrock | `bedrock_ext/mod.rs` | `world/bedrock_tnt.rs` | `bedrock_tnt: Option<Box<BedrockTnt>>` | `docs/decisions/pending/bedrock-tnt.md` (named in the code, file not in the repo) |
 | Mob caps, spawn light | `MobCaps` in `world.rs` | `world/spawner.rs`, `monsters.rs` | `mob_caps`, `monster_spawn_block_light_limit`, `simulation_distance` | `docs/extensions/mob-caps-and-spawn-light.md` |
 | Ragdolls | none in core beyond hooks | simulation in `crates/mc-server/src/ragdoll/` (Rapier3D 0.36.1, `enhanced-determinism`) | `ragdoll_hold`, `ragdoll_limp`, `ragdoll_mob_odds`, `ragdoll_corpses_new` | `docs/extensions/ragdoll/PLAN.md` |
 | Deep / tall worlds | `chunk_bands.rs`, `deep_gen.rs`, `band_cells.rs`, `mc_worldgen_config::WorldBounds` | `world/band_load.rs`, `band_light.rs`, `band_biomes.rs`, `deep_hunt.rs` | `bounds: WorldBounds` (private; `World::bounds()` / `set_bounds()`) | `docs/extensions/worldgen/PLAN.md` |
 | Inventory sorting | `inv_sort/` (15 files, the click planner) | used by client/server | none | `docs/extensions/inventory-sorting-design.md` |
 | Spawn sonar | `sonar.rs`, `sonar/` | `sonar_requests` on `World`, `mc-server` ticks it | `sonar_requests` | `docs/extensions/spawn-sonar/` |
-| Custom art | `custom_art/` (ids 232..=239, items 2400..=2402) | blocks/items/windows 13, 14 | none | `docs/extensions/custom-art/PLAN.md` |
+| Custom art | `custom_art/` (blocks 232..=239, items 2400..=2419, of which 2400..=2402 are used) | blocks/items/windows 13, 14 | none | `docs/extensions/custom-art/PLAN.md` |
 | Fallbacks | `fallback.rs` (the stand-in table), `fallback/world_file.rs` | whole simulation (unknown ids become placeholders) | none (always on) | `docs/extensions/fallbacks/SPEC.md` |
 | Content packs (Studio) | `variants.rs`, `loot.rs` | `world/variants.rs`, `loot_sites.rs` | `variants`, `loot` | `docs/extensions/studio/PLAN.md` |
 
@@ -148,7 +148,7 @@ variant's state must be `Clone` (`Entity::clone_from` reuses buffers). Goals: `e
 
 ### 4.3 One tick (`world/tick.rs`, `world/entities.rs`)
 
-The tick loop itself lives in `mc-server` (`crates/mc-server/src/lib.rs` around line 2535); mc-core exposes two
+The tick loop itself lives in `mc-server` (`Server::tick_with`, `crates/mc-server/src/lib.rs` line 2505; it calls the two below at about 2535); mc-core exposes two
 calls per dimension, in this order each server tick: `World::tick_server()` then `World::tick_entities()`
 (`tick_sandbox(players)` = both, for tests/sandbox). Order inside `tick_server` (vanilla `ServerWorld.tick`):
 
@@ -209,7 +209,7 @@ Other notes:
 - Identity hashes (`world/tick.rs` `IdentityHashes`, HotSpot's xorshift): vanilla's ticking-chunk order depends on
   `System.identityHashCode`, which is not reproducible run to run; the port hands out values from the same generator.
   Tests supply the original's recorded values.
-- A watchdog in `mc-server` reads `hang_note.rs` (relaxed atomic "what was the tick doing") when no tick finishes for a minute.
+- A watchdog in `mc-server` reads `hang_note.rs` (relaxed atomic "what was the tick doing") when no tick finishes for 90 s (`MC_WATCHDOG_SECONDS`; started by the integrated server only, `mc_serve` has none).
 - Time: 20 ticks/s; `world.time`, `day_time`, `played_ticks` (F3 day counter, kept by the host in `data/mcrs_played.dat`).
 
 ## 6. Files, formats and versioning
@@ -237,8 +237,8 @@ Cross-build compatibility is `COMPAT` in `crates/mc-update/src/lib.rs` (currentl
 `<= COMPAT` (a test in mc-net checks it). Since 2026-10-26 no compatibility with the original client/server/world
 files is required for new work (CLAUDE.md rule 3), but formats are versioned so older worlds of ours still load.
 
-Block ids: vanilla 0..=173; ours: backports 200..=231 (VOX blocks inside it), custom art 232..=239, sonar 240; items 2400..=2402
-(custom art), 2300..=2399 reserved. Enchantment ids 8 (illumination), 61, 62 (backports). The mod-system allocator
+Block ids: vanilla 0..=173; ours: backports 200..=231 (VOX blocks inside it), custom art 232..=239, sonar 240; items 2400..=2419
+(custom art; 2400..=2402 used), 2300..=2399 reserved (backports). Enchantment ids 8 (illumination), 61, 62 (backports). The mod-system allocator
 (`docs/decisions/pending/item3-mod-system.md`, planned) must skip these. Ids go up to 4095 (`Add` nibble array in `Section`).
 
 ## 7. Settings, extensions and the vanilla path
@@ -295,7 +295,7 @@ Not vanilla but always on and with no setting (lossless): `pos_hash`, `nibbles` 
   form the original 1.6.4 server can open. Anything not vanilla lives under `MCRS.*` / namespaced keys so a strip pass can remove it
   (`custom_art::strip`, the sonar strip, `fallback::stand_in_block/item` rows). Tests `tests/end_export.rs` and `tests/nether_export.rs`
   (`#[ignore]`, run by `tools/scripts/check_end_export.py` and a Nether twin) write a generated End/Nether and let the original
-  server load and re-save it. It is **no longer required for new work**, but `land.py --full` still runs the export check.
+  server load and re-save it. It is **no longer required for new work**, but `land.py --full` still runs the export check (`--export`).
 
 ## 8. Entry points
 
@@ -389,8 +389,8 @@ Running:
   (profile `checked` = release speed with overflow checks and debug assertions).
 - Locally for a small slice: `cargo test -p mc-core --release <test_name>`; tests that load goldens panic with
   "cannot read golden file ... Generate it with: python -I tools/scripts/oracle.py" when they are missing.
-- Agents run `python -I tools/scripts/preland.py --quick` (feature lane); `land.py --full` is the build gate (both
-  profiles, perf layer, vanilla export, clippy). A new or changed test runs 3 times in the flake gate; known flaky tests
+- Agents run `python -I tools/scripts/preland.py --quick` (feature lane); `land.py --full` is the build gate (release profile
+  with the perf layer, vanilla export, one clippy pass; `--full-both` adds the checked profile and the second passes). A new or changed test runs 3 times in the flake gate; known flaky tests
   go in `tools/flaky_tests.txt`.
 - Clippy must be clean for `--all-targets`. The perf-layer feature set is the one used for the quick pass.
 

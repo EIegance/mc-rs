@@ -108,7 +108,7 @@ simply not PGO-optimised.
 
 ```
 target\release\mc-client.exe --jar vendor-private\1.6.4\client.jar --gameDir run\sandbox --user
-play.bat                                         # the same, with the repo's default game folder run\sandbox
+play.bat [args]                                  # same jar and game folder run\sandbox, but it adds no --user (pass it yourself)
 ```
 
 `--jar` is required (the user's own jar). Other flags: `--username NAME` (offline identity), `--width/--height`,
@@ -116,7 +116,7 @@ play.bat                                         # the same, with the repo's def
 the background and never steals focus). Single player runs an **integrated server** thread inside the client process.
 Scripted / test modes: `--screenshot out.png --frames N`, `--scene FILE`, `--menu FILE`, `--do "steps"`. Settings live in
 `<gameDir>/rust-extensions.txt` (shared with the launcher) and vanilla's `options.txt`. Every client setting also reads an
-env override `MC_OPT_<KEY>`. Full list: [crates/client-and-render.md](crates/client-and-render.md) section 8.
+env override `MC_OPT_<KEY>`. Full list: [crates/client-and-render.md](crates/client-and-render.md) sections 7 (settings) and 8 (entry points, flags).
 
 ### 4.2 Dedicated server
 
@@ -125,8 +125,8 @@ target\release\mc_serve.exe --world DIR --port 25565 --seed 1          # loopbac
 target\release\mc_serve.exe --world DIR --host 0.0.0.0                 # LAN / internet
 ```
 
-Flags: `--world`, `--host` (default `127.0.0.1`, so no firewall prompt), `--port`, `--seed` (new world), `--view`,
-`--simulation-distance`, `--max`, `--motd`, `--op NAME`, `--files DIR` (where `server.properties`, ops, bans live; default
+Flags: `--world`, `--host` (default `127.0.0.1` or the `server-ip` property, so no firewall prompt), `--port`, `--seed` (new world), `--view`,
+`--simulation-distance`, `--max`, `--motd`, `--spawn-protection`, `--no-monsters`, `--allow-flight`, `--op NAME`, `--files DIR` (where `server.properties`, ops, bans live; default
 the cwd), `--jar FILE` (English console text), `--managed` (used by the Server Manager). Maintenance:
 `--upgrade-world DIR [--preset ID] [--range tall|MIN:MAX]`, `--art-scan DIR`. Console: every vanilla command plus `stop`,
 `save-all`. `online-mode=true` is refused (offline accounts only). Details:

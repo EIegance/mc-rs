@@ -53,7 +53,7 @@ client              <- render-gl, render-vk, mc-jvm, mc-backports, mc-core, mc-l
 world-studio        <- mc-update, render-vk, mc-core, mc-worldgen-config, mc-content, mc-model, mc-jvm
 mc-host             <- mc-settings, mc-update
 mc-agent            <- mc-host, mc-remote, mc-update, mc-settings
-server-manager      <- mc-settings, mc-host, mc-remote, mc-content, mc-update, mc-server (Custom Art store code)
+server-manager      <- mc-settings, mc-host, mc-remote, mc-content, mc-update   (mc-server and mc-net only as dev-dependencies, for tests)
 launcher            <- mc-backports, mc-core, mc-jvm, mc-settings, mc-update, portable-import
 installer           <- mc-update, portable-import
 portable-import     <- mc-update
@@ -109,7 +109,7 @@ are part of the determinism the tests check.
 | server | tick thread (`mc_serve` main thread or the client's "Server thread", 256 MiB stack) | every `World` (one per dimension), `Net` (all server state), every NBT and packet built, RCON / query / admin socket polls |
 | server | net I/O (accept + reader/writer per connection; `MC_NETIO=inline` keeps it on the tick) | decrypt, frame, encrypt; the tick sees packets as if read inline |
 | server | File IO Thread (per world), Save Writer | compress and write region files; atomic small-file writes; `save-all` / `stop` wait for both |
-| server | perf workers, compression workers, `far-ring-N`, `lod-*`, `voice-relay`, art validation, watchdog, update download | pure work, UDP voice relay, PNG/Ogg checks, 90 s tick watchdog |
+| server | perf workers, compression workers, `far-ring-N`, `lod-*`, `voice-relay`, art validation, watchdog (integrated server only), update download | pure work, UDP voice relay, PNG/Ogg checks, 90 s tick watchdog |
 | client | main / frame thread | winit loop, ticks (20 Hz `Timer`, at most 10 per frame), GUI, client game state, issues GL-style calls |
 | client | render thread (`render-vk/src/emu/thread.rs`) | runs the queued GL-emulation commands, records Vulkan command buffers, submits and presents |
 | client | `mesh-ahead` workers (perf layer), `chunk-decode`, `net-decode`, sort / cull / graph / `entity-par-N`, `lod-*`, `audio`, `voice` | meshing from copies (used only if the copy still equals the world), decoding, culling proofs, LOD seed/mesh, cpal mixer, voice pipeline |
@@ -121,7 +121,7 @@ section 5, [crates/hosting-and-remote.md](crates/hosting-and-remote.md).
 
 ## 5. A server tick
 
-`Server::tick_with` (`crates/mc-server/src/lib.rs`, around line 2535) runs 20 times a second on a 50 ms schedule.
+`Server::tick_with` (`crates/mc-server/src/lib.rs`, line 2505) runs 20 times a second on a 50 ms schedule.
 `Server` is a `Box<World>` whose hook slot holds the `Net`, so much server work happens inside `World` methods through
 `ServerHooks`. Order: tick counter and time sync -> Overworld `World::tick_server()` (weather, spawning, scheduled and
 random block ticks, villages ...) and `tick_entities()`, then transfers, `ragdoll_tick`, `entity_map_tick` (the
@@ -171,7 +171,7 @@ Plugin channels at this commit: `MCRS|Art`, `Biomes`, `Bite`, `Chunks`, `Content
 `Gen`, `Hook`, `Ids`, `Lod`, `Pick`, `Prec`, `Proto2`, `Ragdoll`, `Skin`, `Sonar`, `Sort`, `Spec`, `Sugg`, `Vehicle`,
 `Vox`, `Voice`, `Zstd` (each defined as `pub const CHANNEL` in its file; `MCRS|Content` in `mc-content/src/wire.rs`,
 `MCRS|Voice` in `mc-voice/src/control.rs`, the rest in `mc-net/src/`). `MCRS|Ext` carries a u32 of feature flag bits
-(backports; bits 0-26 used, `EXT_VERSION` 2).
+(backports; bits 0-26 used; version byte `ext_channel::VERSION_2` = `mc_backports::EXT_VERSION` = 2).
 
 ## 8. Versions: which number means what
 
@@ -184,7 +184,7 @@ Plugin channels at this commit: `MCRS|Art`, `Biomes`, `Bite`, `Chunks`, `Content
 | Chunk record format | `FORMAT_VERSION` 2 | `crates/mc-core/src/chunk.rs` | No `MCRS.Format` tag = format 1 = vanilla Anvil. v2 adds bands (`MCRS.Bands`, `MCRS.Deep`, `MCRS.High`, 3D biome cells) only for chunks with content outside 0..255. |
 | Region chunk compression | 1 gzip, 2 zlib (vanilla), **5 zstd** (ours) | `crates/mc-core/src/region.rs` `COMPRESSION_ZSTD` | |
 | Worldgen config | `FORMAT_VERSION` 3, `ENGINE_VERSION` 1 | `mc-worldgen-config/src/document.rs`, `store.rs` | Chunks carry `MCRS.Gen {config hash, engine}`. Any generator output change needs an engine bump and re-blessed `tests/data/worldgen_frozen.txt`. A new optional config key must be stripped from the hash at its default. |
-| Packs | `pack_format` 2 (`.mcwg` / `.mcsp`), content `FORMAT` 1, `MCRS|Content` `VERSION` 1 | `mc-worldgen-config`, `mc-content` | |
+| Packs | `pack_format` 1 (`.mcwg`) / 2 (`.mcsp`), content `FORMAT` 1, `MCRS|Content` `VERSION` 1 | `mc-worldgen-config`, `mc-content` | |
 | LOD | codec `FORMAT` 8 and `lod_channel::VERSION` 9 (bump together), `SAMPLER_VERSION` 9, client `MESHER_VERSION` 2 | `mc-lod/src/codec.rs`, `mc-net/src/lod_channel.rs`, `mc-core/src/lod_seed.rs`, `client/src/lod_mesh_cache.rs` | A changed version empties the matching cache; a peer on another version is ignored, never kicked. |
 | VOX (villagers) | `VERSION` 7, `VILLAGES_VERSION` 5 | `mc-core/src/world/vox/nbt.rs` | `data/mcrs_villages.dat`; a newer file leaves the feature off for that world and is never overwritten. |
 | Sidecars | `mcrs/fallbacks.json` `format` 1, `mcrs/backports.json` `format` 1, `custom_art/index.json` `version` 2, `data/mcrs_played.dat` `version` 1 | mc-core, mc-backports, mc-server | |

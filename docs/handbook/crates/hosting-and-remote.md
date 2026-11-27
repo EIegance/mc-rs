@@ -59,7 +59,7 @@ No async runtime anywhere: plain threads and `std::sync::mpsc`.
 | `lists.rs` | ops / white list / bans files: read, add, remove. |
 | `worlds.rs` | `list`, `list_quick`, `measure`, `backup` (zip), `list_backups`, `restore` (extract beside, keep the old world as `<world>.before-restore-<stamp>`), `delete`, `duplicate`. |
 
-### `crates/mc-remote/src` (2 600 lines) and `tests/remote.rs`
+### `crates/mc-remote/src` (3 400 lines) and `tests/remote.rs`
 
 | File | Holds |
 |---|---|
@@ -71,7 +71,7 @@ No async runtime anywhere: plain threads and `std::sync::mpsc`.
 | `options.rs` | `Options`: every timing and limit (tests shorten them). |
 | `error.rs` | `Error` (`Io Protocol Crypto Rejected Version Closed Cancelled Timeout Remote{code,msg}`). |
 
-### `crates/mc-agent/src` (4 800 lines) and `tests/`
+### `crates/mc-agent/src` (5 400 lines) and `tests/`
 
 | File | Holds |
 |---|---|
@@ -174,7 +174,7 @@ repeats while the agent runs).
 - **Flow control**: initial credit 1 MiB per stream and direction. The writer sends control frames first and round-robins DATA
   between streams, so the console stays live during a 2 GB download. Limits: 16 open streams per connection, 4 concurrent
   transfers per paired PC (`busy` beyond), JSON <= 60 KiB (bigger things go as DATA or are paged).
-- **Error codes**: `bad_path not_found exists not_empty busy not_running running no_space too_large unsupported denied
+- **Error codes**: `bad_path not_found exists not_empty busy not_running running no_space too_large binary unsupported denied
   conflict bad_bundle io`, plus `bad_args` for a malformed request.
 
 ## 4. Pairing and trust model
@@ -364,7 +364,7 @@ fails its signature is not offered), uploads it with `update.upload`, then `upda
 signature, platform and names, extracts to `builds/<v>-<commit8>/`, `when: now` stops the servers gracefully, swaps `current`,
 starts them and **rolls back** (old `current`, old agent file) when one does not come up in 180 s. A different `mc-agent` in the
 bundle replaces `bin/mc-agent` (old one kept as `mc-agent.prev`) after the new server runs, then the agent exits 75; a
-crash-loop guard (`update-trial.json`) puts the old agent back after 4 starts that did not reach 30 s of uptime. `when:
+crash-loop guard (`update-trial.json`, `TRIAL_MAX_STARTS = 3`) puts the old agent back at the 4th start when the 3 before did not reach 30 s of uptime. `when:
 next_start` records `update-next.json`; the supervisor swaps right before the next spawn. Older than current needs `allow_older`.
 
 **Manager files**: `manager.lock` / `manager.focus` (one Manager per data folder), `console-view.json`, `servers/`, `backups/`,

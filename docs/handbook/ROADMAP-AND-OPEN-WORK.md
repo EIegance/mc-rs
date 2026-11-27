@@ -113,7 +113,9 @@ when the mic opens; a backup of the update-signing key (the owner's call); GPU-r
 | `docs/HOSTING.md` section 2 | lists server settings that "stop the start"; `DedicatedSettings::unsupported()` now returns an empty list |
 | `docs/guides/LINUX-SERVER.md` | written ahead of the code in parts (LAN-only agent and `--allow-internet`, `mc-agent` on the PATH, Pause When Empty, Restore UI) while those fixes were landing on 2026-11-27; re-check against the landed code |
 | `docs/QUEUE.md` | PT22-LOD still says WATER running (landed); RM-0..RM-7 lists gaps RM-8 closed; V2-3..V2-11 and BIOME-ATMOSPHERE lag behind git; K1 (skin sharing) is built as `share_skins` |
-| Code comments | several cite `docs/decisions/pending/vk3-*` / `vk4-*` files that no longer exist (archived) |
+| Code comments | several cite `docs/decisions/pending/vk3-*` / `vk4-*` files that no longer exist (archived); `crates/mc-net/src/lod_channel.rs` shows `[2]` as the first byte of its layout while `VERSION` is 9; `crates/mc-lod/src/codec.rs` says "format version (1)" while `FORMAT` is 8; `play.bat`'s comment says it passes `--user` but its command line does not |
+| `docs/CLOUD.md` | "Oracle as overflow" says auto tier 1; `remote.py` `AUTO_TIER` has oracle at 2 (civo 0, ovh 1) |
+| Decision-file pointers | many docs and comments name `docs/decisions/pending/<slug>.md` files that `archive_pending.py` has since moved into `docs/decisions/archive/YYYY-MM.md`: grep the archive for the slug or its heading |
 | `docs/PROJECT_BRIEF.md` | the original Java-first plan; superseded by the Rust decision (its status box says so) |
 
 ## 6. Where each kind of note lives

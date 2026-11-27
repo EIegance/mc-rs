@@ -194,9 +194,9 @@ module opens no microphone, starts no thread and costs one settings lookup per f
 - Windows shows the mic-in-use indicator while connected to a voice server (PTT keeps the stream open to avoid clipping).
 
 ## 1.10 Tests, how to add, further reading
-- **Tests**: Unit tests are inline in every `mc-voice` module (about 160), plus `relay/tests.rs` (relay over real UDP on 127.0.0.1). Server side: 22 tests in `crates/mc-server/src/voice_net.rs` and three integrated-server tests in `integrated.rs` (voice fallback, LAN host, off). Client: `voice/*` unit tests and `net_client/tests/live_apply_tests.rs`. No golden files. Run: `cargo test -p mc-voice --release` (add `--no-default-features` to check the server build), or on a VM `python -I tools/scripts/remote.py test -- --profile release -p mc-voice`. Harnesses: `cargo run --release -p mc-voice --bin voice_loopback`.
+- **Tests**: Unit tests are inline in every `mc-voice` module (about 140 in all, relay tests included), plus `relay/tests.rs` (relay over real UDP on 127.0.0.1). Server side: 22 tests in `crates/mc-server/src/voice_net.rs` and three integrated-server tests in `integrated.rs` (voice fallback, LAN host, off). Client: `voice/*` unit tests and `net_client/tests/live_apply_tests.rs`. No golden files. Run: `cargo test -p mc-voice --release` (add `--no-default-features` to check the server build), or on a VM `python -I tools/scripts/remote.py test -- --profile release -p mc-voice`. Harnesses: `cargo run --release -p mc-voice --bin voice_loopback`.
 - **How to add**: *A new voice control message*: add a `Message` variant and encode/decode in `control.rs` (keep the 1024-byte limit, add a round trip test), handle it server-side in `Net::voice_message` (`voice_net.rs`), client-side in `voice/net.rs` `on_control`, and bump `mc_update::COMPAT` only if an older client would misbehave (unknown messages are ignored by design, so usually not). *A new routing rule*: extend `Place` / `Snapshot` in `route.rs`, fill the field in `voice_sample`, test on synthetic snapshots. *A new voice setting*: registry row in `mc-settings` (`needs("voice_enabled")`), read it in `voice::frame` into `Settings` (`client/src/voice/mod.rs`), pass to the engine; for a server key add the parse in `mc-server/src/settings.rs` and the mirror row.
-- **Further reading**: `docs/extensions/voice/PLAN.md` (design, user answers, status), `docs/decisions/pending/voice-v1.md` .. `voice-v4.md`, `voice-audit.md`, `voice-fix-1122.md`, `voice-manager-fixes.md`.
+- **Further reading**: `docs/extensions/voice/PLAN.md` (design, user answers, status), `docs/decisions/archive/2026-11.md` (sections `## voice-v1.md` .. `voice-v4.md`), `docs/decisions/pending/voice-audit.md`, `voice-fix-1122.md`, `voice-manager-fixes.md`.
 
 # 2. CUSTOM-ART: `crates/art-image`, `crates/disc-audio` and the game integration
 ## 2.1 Purpose
@@ -225,12 +225,12 @@ are used only by `crates/client` (`custom_painting.rs`, `custom_disc.rs`, `conta
 | `crates/client/src/custom_painting.rs`, `custom_disc.rs`, `my_art*.rs`, `disc_texture.rs`, `custom_art_blocks.rs` | Screens' logic, wall textures, disc playback, "My Art". |
 
 ## 2.3 Module map
-`mc-art-image/src/lib.rs` (571 lines) and `tests.rs`: `decode`, `load_file`, `render(src, (w, h) blocks, &Options)`, `encode_png`,
+`crates/art-image/src/lib.rs` (571 lines) and `tests.rs`: `decode`, `load_file`, `render(src, (w, h) blocks, &Options)`, `encode_png`,
 `decode_canonical`, `map_palette`. Options: `Fit` (Fill crop with pan/zoom `View`, Letterbox, Stretch), `Filter` (Box area average default,
 Nearest), `Palette` (Off, Map, MapDither: Floyd-Steinberg), `Background` (flatten colour or `Clear` cutout at alpha 127.5), `px`
 (16 default; 16/32/64 offered). Deterministic: IEEE f64 `+ - * /` only, no libm, integer dither, so the server's sha256 dedup works.
 
-`mc-disc-audio/src/`: `lib.rs` (`process`, `process_range`, `process_file_range`, `analyse_file` -> `Waveform` for the lathe's
+`crates/disc-audio/src/`: `lib.rs` (`process`, `process_range`, `process_file_range`, `analyse_file` -> `Waveform` for the lathe's
 display, `decode`, `downmix`, `resample`, `normalise`, `encode_vorbis`, `decode_ogg`, trim helpers `move_start/end/window`),
 `demux.rs` (video containers, `Hooks` for progress and cancel), `fit.rs` (`ladder`, `fit_to_size`: re-encode at lower quality, then mono, when
 over the byte limit), `tests.rs`, `video_tests.rs`, `tests/data/*.hex` (tiny FLAC and MP3 fixtures as hex).
@@ -288,7 +288,7 @@ refused). Nothing is validated on the tick thread; results come back through a c
 `ca_max_discs` 20, `ca_discs_mb` 128, `ca_total_mb` 2048, `ca_ops_unlimited` on, `ca_trash_days` 30, `ca_rate_kbps` 512, `ca_max_px` 64, `ca_max_disc_secs` 360.
 Page CustomArtFallbacks: `ca_fetch_timeout` 20 s, `ca_fallback_painting` (canvas, placeholder "?", vanilla, image), `ca_fallback_disc` (silent, a vanilla record, sound).
 The server parses them in `crates/mc-server/src/settings.rs` (`ca-enabled` is on unless the file says false and is never added to the file). The plan's client
-rows `ca_show` and `ca_cache_mb` are **not in the registry**: the cache limit is the constant `DEFAULT_CACHE_BYTES` (512 MB) in `art_client.rs` (unverified whether it is set anywhere else).
+rows `ca_show` and `ca_cache_mb` are **not in the registry**: the cache limit is the constant `DEFAULT_CACHE_BYTES` (512 MB) in `crates/mc-net/src/art_client.rs`, passed to `ArtCache::new` in `net_client/mod.rs`.
 
 ## 2.8 Entry points
 Server: `Net::open_easel`, `easel_write`, `open_disc_lathe`, `disc_lathe_write`; console command `art` (`art_admin.rs`); `mc_serve --art-scan` (the uses scan, per
@@ -309,7 +309,7 @@ the plan). Client: `custom_painting::{pick_file, request_write, pump, wanted, on
 ## 2.10 Tests, how to add, further reading
 - **Tests**: `art-image`: 18 tests in `src/tests.rs` (filters, palette, crop/fit geometry, canonical PNG, hostile headers). `disc-audio`: `src/tests.rs`, `src/video_tests.rs` (generated sine WAV -> pipeline -> lewton: length, rate, peak, loudness). Server live tests (127.0.0.1) in `crates/mc-server/tests/`: `art_live.rs`, `art_commands.rs`, `art_scan.rs`, `ca_easel_net.rs`, `ca_disc_net.rs`; unit tests in `art_net/tests.rs`; client `custom_painting/tests.rs`; channel round trips in `art_channel.rs`. `cargo test -p mc-art-image -p mc-disc-audio --release`; `vorbis_rs` needs a C toolchain (use the Linux VM or MSVC).
 - **How to add**: *A new painting size*: add to `SIZES` in `mc-core/src/custom_art/mod.rs`, check `size_allowed` users (placement, `WritePainting`), the Easel size picker, and the hanging-entity centring. *A new art-channel message*: `art_channel.rs` (encode/decode + round trip + truncation tests), server `art_net.rs`, client `art_client.rs`; bump `VERSION` only if an old peer would misparse, and COMPAT when clients must update. *A new limit*: registry row (`CustomArtServer`) with `.integrated(..)`, parse in `settings.rs`, enforce in `art_limits.rs`, show in `Hello` (`art_channel.rs`).
-- **Further reading**: `docs/extensions/custom-art/PLAN.md` (design, 10 user answers, slices A1-A8, DISC-LOOK-VANILLA, ART-UI-VANILLA), `MANAGE-PLAN.md` (limits, trash, co-owners, fallbacks, scan), `docs/decisions/pending/custom-art-a1.md`, `custom-art-a2.md`, `lathe-video.md`, `disc-look-vanilla.md`, `art-fix-1122.md`.
+- **Further reading**: `docs/extensions/custom-art/PLAN.md` (design, 10 user answers, slices A1-A8, DISC-LOOK-VANILLA, ART-UI-VANILLA), `MANAGE-PLAN.md` (limits, trash, co-owners, fallbacks, scan), `docs/decisions/pending/art-fix-1122.md`, and in `docs/decisions/archive/2026-11.md` (sections `## custom-art-a1.md`, `custom-art-a2.md`, `lathe-video.md`, `disc-look-vanilla.md`).
 
 # 3. Content packs: `crates/mc-content`
 ## 3.1 Purpose
@@ -338,7 +338,7 @@ Depends on `mc-worldgen-config` (canonical JSON, sha256, world gen config/biome 
 ## 3.4 Main types and data flow
 **Reading**: `pack::read(bytes)` checks limits (pack 64 MiB, 1024 entries, per-entry caps by `classify`), refuses `../` and absolute names, never extracts to disk,
 and keeps unknown sections verbatim with a warning (a newer pack passes unchanged through an older game). Writing is deterministic (sorted entries, fixed timestamps), so
-read-then-write gives the same bytes. `manifest.json`: `pack_format`, `id` (`a-z 0-9 _`, the content namespace, e.g. `villages_plus:tower`), `name`, `author`, `version`,
+read-then-write gives the same bytes. `manifest.json`: `pack_format` (2 for `.mcsp`; `.mcwg` uses 1), `id` (`a-z 0-9 _`, the content namespace, e.g. `villages_plus:tower`), `name`, `author`, `version`,
 `needs`, `content_hash`, `worldgen {config_format, config_hash}`. A pack format newer than 2 is refused with a message.
 
 **Server start**: `host.rs` `load_content` calls `world::open_and_sync(dir)` (reads `content/packs/*.mcsp`, updates `lock.json`), then derives per-feature tables:
@@ -387,7 +387,7 @@ Manager: `crates/server-manager/src/ui_content.rs`. Studio: sidebar "Pack" ([./w
 ## 3.10 Tests, how to add, further reading
 - **Tests**: `crates/mc-content/tests/{content,pack_merge,atmos}.rs` plus inline tests (entities, loot, structures, item names). Server integration: `crates/mc-server/tests/content_host.rs`, `content_live.rs`, `content_existing_world.rs`, `atm6_scene.rs`, `atmos_scene.rs`, `atmos_fog_scene.rs`; `crates/mc-core/tests/loot_tables_exact.rs`, `worldgen_ext.rs`. `cargo test -p mc-content --release`. No golden files.
 - **How to add**: 1. Add a `Section` variant and a `classify` rule with a size limit in `pack.rs` (and `from_key`, `label`, `client_facing`). 2. Add a module with parsing and validation (`from_content(&WorldContent)` returning a table plus problems, like `entities.rs`). 3. If it needs an id, allocate through `lock.rs` `id_for(kind, key)`. 4. Consume it in mc-core / the server in `host.rs` next to `variants_of` / `loot_of`; if the client needs it, extend `net_client` handling and `content_entities`-style registry. 5. Add a Studio page and tests (`tests/content.rs`). Update `docs/extensions/studio/CONTENT.md`.
-- **Further reading**: `docs/extensions/studio/CONTENT.md` (the user-facing format and every JSON key), `docs/extensions/studio/PLAN.md` (ST-3 to ST-6), `LOOT.md`, `BIOME-ATMOSPHERE-PLAN.md`, `ATM-IMPL.md`, `docs/decisions/pending/studio-parts.md`.
+- **Further reading**: `docs/extensions/studio/CONTENT.md` (the user-facing format and every JSON key), `docs/extensions/studio/PLAN.md` (ST-3 to ST-6), `LOOT.md`, `BIOME-ATMOSPHERE-PLAN.md`, `ATM-IMPL.md`, `docs/decisions/archive/2026-11.md` (section `## studio-parts.md`).
 
 # 4. Backports: `crates/mc-backports`
 ## 4.1 Purpose
@@ -420,7 +420,7 @@ A **flag bit** is given to features a client predicts or draws (dig prediction, 
 Bits (never renumbered): 0 mushroom silk, 1 hoe speed, 2 axe ladder, 3 floor buttons, 4 post mounts, 5 pane post, 6 cart stacking, 7 pick NBT, 8 more stats, 9 sponge, 10 fishing, 11 leads,
 12 boats, 13 inverted detector, 14 stained glass, 15 wither rose, 16 observer, 17 stonecutter, 18 dye wool, 19 fishing enchants, 20 dust dots, 21 air refill, 22 bed wood, 23 VOX blocks,
 24 packed ice, 25 coarse dirt, 26 `MOUNTS_USED_BIT` (not a feature: the world has had a floor/ceiling button or post-mounted lever placed, so those stay flat plates on a client whatever
-the switch says). The set type is 64 bits wide; the wire flags are u32, so new bits must stay below 32 or `EXT_VERSION` must change.
+the switch says). The set type is 64 bits wide; the wire flags are u32, so new bits must stay below 32 or the version must change (`mc_backports::EXT_VERSION` 2, sent as `mc_net::ext_channel::VERSION_2`).
 Server-only features (ghast aim, pet death, explosion drops, baby zombies, dispenser jukebox, witch spawn, jukebox automation, dupe guards, hopper bowl...) have no bit.
 
 ## 4.4 Threading, files, versions

@@ -23,7 +23,7 @@ path is unchanged with the switches off.
 |---|---|---|
 | Reference build | `tools/scripts/setup_reference.py` -> `reference/` (gitignored) | Downloads the owner's jars, remaps with Ornithe "feather" mappings, decompiles, recompiles and verifies the recompiled bytecode against Mojang's (`verify`: instruction-identical round trip; accepted differences baselined in `vendor-private/verify-baseline/`). Porters *read* this source; nothing from it is committed or copied into docs. |
 | Probes | `oracle/java/src` (client-side suites in one JVM), `oracle/java/server-src` (dedicated-server suites), `oracle/java/common` (`oracle.Names` etc.), `oracle/java/boot*` | Java code compiled against the remapped "named" jars, then remapped back to Mojang's obfuscated names with tiny-remapper and run against the **original, unmodified** jars (decision D30; running the named jars once produced a false "vanilla" finding, D28). Every reflective name goes through `oracle.Names`. |
-| Suites | `WORLDS` in `tools/scripts/oracle.py` (~79 inline) + `oracle/suites/world<name>.json` (~600 files, one per suite so parallel work never conflicts) | A world suite starts the real dedicated server in a temp dir (offline, loopback, port 0), generates and populates a spawn area, then runs a mode: `light`, `features`, `structures`, `ticks N`, `players <ticks> <scenario>`, `entitynbt`, ... and records hashes or full dumps. |
+| Suites | `WORLDS` in `tools/scripts/oracle.py` (~79 inline) + `oracle/suites/world<name>.json` (~570 files holding ~600 suites, one file per slice so parallel work never conflicts) | A world suite starts the real dedicated server in a temp dir (offline, loopback, port 0), generates and populates a spawn area, then runs a mode: `light`, `features`, `structures`, `ticks N`, `players <ticks> <scenario>`, `entitynbt`, ... and records hashes or full dumps. |
 | Capture | `python -I tools/scripts/oracle.py [-j N] [suite ...]`; on a VM `remote.py capture SUITE` | Runs each suite **twice**; the two outputs must be byte-identical (else `NON-DETERMINISTIC`). Known nondeterminism in the original (entity UUIDs, unseeded `World.random`, JIT-dependent `Math.sin`, identity hashes) is designed around in the probe. |
 | Goldens | `oracle/golden/<suite>.golden[.gz]` + `MANIFEST.sha256` (gitignored; ~1 165 files, ~52 GB; full sets on the Linux VMs) | The recordings. A worktree writes captures to its own `oracle/golden-overlay/`; `land.py` promotes them into the shared dir after the merge. Readers check the overlay first. |
 | Golden reader | `crates/mc-golden` | `mc_golden::load` / `Lines` / `path` used by the differential tests. |
@@ -54,7 +54,7 @@ path is unchanged with the switches off.
 Accepted deviations (each in `docs/DECISIONS.md`; grep the D-number): NaN sign for infinite / NaN noise inputs (D16);
 vanilla's cross-thread IntCache race not reproduced (D22); `Math.sin` / `cos` JIT variance, fdlibm used (D29); per-biome
 big-oak state modelled as a stateful feature (D31; QUEUE row BIG-OAK-STATE is the remaining work); probe limits for two
-block-entity cases (D57). The one known rendering difference: a sunset scene differing by 116 pixels (D155).
+block-entity cases (D57). The one known rendering difference: a sunset scene differing by 116 pixels off by 1 (D155 step 6; current status unverified).
 
 ## 4. What is verified
 

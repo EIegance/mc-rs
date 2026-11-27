@@ -15,7 +15,7 @@ This file covers four crates and the Python scripts that package what they ship:
 
 There is no Mojang or Microsoft login anywhere in this code base (`CLAUDE.md`, hard rule 1). A launcher profile is a name plus
 an optional skin and cape image copied from disk (`crates/launcher/src/profiles.rs`, doc comment: "nothing is fetched").
-`Layout::write_server_properties` in `crates/launcher/src/game.rs` forces `online-mode=false` in every Java server the launcher
+`write_server_properties` (a free function) in `crates/launcher/src/game.rs` forces `online-mode=false` in every Java server the launcher
 starts. Java builds are started with `--session -` (no token). Do not add any authentication, session-server or profile-lookup
 code. Every update is verified with the owner's ed25519 key instead of any account system.
 
@@ -31,7 +31,7 @@ code. Every update is verified with the owner's ed25519 key instead of any accou
    portable-import <--- installer          (both use portable-import; installer embeds/downloads the suite)
           \                |
            v               v
-                       mc-update  <--- client, mc-server, mc-net, mc-core, server-manager, world-studio, mc-host, mc-agent
+                       mc-update  <--- client, mc-server, mc-net, server-manager, world-studio, mc-host, mc-agent
 ```
 
 - `launcher` depends on `eframe` (egui, glow), `mc-backports`, `mc-core`, `mc-jvm`, `mc-settings`, `mc-update`, `portable-import`,
@@ -42,8 +42,8 @@ code. Every update is verified with the owner's ed25519 key instead of any accou
 - `mc-update` depends on `serde`, `serde_json`, `zip` only. Cargo feature `test-signing` exposes an (insecure, not constant time)
   ed25519 signer for other crates' tests; the launcher and installer enable it as a dev-dependency.
 - `mc-update` is used by: `client` (server-update screens and chat line, `crates/client/src/server_update.rs`), `mc-server` (serves
-  bundles on the game port, `world_stamp.rs`, `host.rs`), `mc-net` (hashes, the `ids_channel` carries the client's `COMPAT`),
-  `mc-core` (`fallback` rows have a `since` level <= `COMPAT`), `server-manager` (the build host, "Add client update"), `world-studio`,
+  bundles on the game port, `world_stamp.rs`, `host.rs`), `mc-net` (hashes; the `ids_channel` payload is the client's `COMPAT`; the test that
+  every `mc_core::fallback` row has `since` <= `COMPAT` lives here, `mc-core` itself does not depend on `mc-update`), `server-manager` (the build host, "Add client update"), `world-studio`,
   `mc-host`, `mc-agent` (Linux bundle `.mcl`).
 - The launcher's build scripts (`crates/launcher/build.rs`, `crates/mc-update/build.rs`) read `VERSION` at the repo root.
   `launcher/build.rs` sets `MC_VERSION` (must be `0.MINOR.PATCH`, asserted); `mc-update/build.rs` sets `MC_STAMP_VERSION` and
@@ -423,7 +423,7 @@ Facts from `tools/scripts/update_sign.py` (the key itself was not read):
 | Launcher | `crates/launcher/src/main.rs::main`; flags `--apply-update <staging> [--then-connect host:port]`, `--apply-self-update <install> <exe> <sha256> [--deelevate]`, `--elevated-update <install> <base> [--allow-downgrade] [--manifest <sha256>]` (parsed by `update_cli::parse`). Env: `MC_LAUNCHER_SHOTS=<folder>` (screenshot mode, `shots.rs`), `MC_LAUNCHER_STARTUP_ONLY=1`. |
 | Installer | `crates/installer/src/main.rs::main`; modes in `cli.rs`. |
 | Updater main | `mc_update::swap::updater_main` (called by the launcher's `startup`). |
-| Server-side update host for game clients | `mc_update::server::UpdateServer` (used by `mc-server/src/netio.rs`). |
+| Server-side update host for game clients | `mc_update::server::UpdateServer` (used by `mc-server/src/netio/mod.rs`). |
 | Build/publish | `tools/scripts/package_personal.py`; publish = Server Manager > Builds > Publish this build. |
 | Key setup | `python -I tools/scripts/update_sign.py keygen` / `pubkey` / `verify X.mcu` / `selftest`. |
 
@@ -482,7 +482,7 @@ Edit only the number in `crates/mc-update/src/lib.rs` (keep the line shape `pub 
 1. Add its package to `cross_build.PACKAGES` and its exe to `EXES` / `PKG_EXE`, and to the `exes` loop in `package_personal.main`.
 2. If the launcher should start it, add a button in `suite_ui.rs` using `suite_ctl::start_app(install, stem)`.
 3. Add it to `suite_update::APPS` if a running copy must block updates, and to `uninstall.rs` `FALLBACK_FILES`.
-4. If it should travel in a server-offered `.mcu`, extend `update_sign.ALLOWED_NAMES` (the Rust `valid_name` already allows any simple `.exe` name) and the `update_files` selection.
+4. If it should travel in a server-offered `.mcu`, extend `update_sign.ALLOWED_NAMES` (the Rust `valid_name` already allows any simple `.exe` name) and the `update_files` selection in `package_personal.main`.
 
 ### A new file or manifest field in the suite
 A file put under `MC-RS/` in `package_personal.py` becomes a manifest entry unless its first path component is in `SUITE_SKIP_TOP` or it fails

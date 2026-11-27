@@ -44,8 +44,7 @@ parameter-file comment schema and registry defaults), `mc-net`, `mc-voice` (rela
 `serde_json`, optional `mimalloc`. Dev-dependencies: `mc-golden` (oracle recordings) and `mc-update` with `test-signing`.
 `crates/mc-net/Cargo.toml` depends on `mc-jvm`, `mc-core`, `aes`, `mc-update` (only for the sha256 of `MCRS|Art`).
 
-Used by: `crates/client` (integrated server, `mc_net` codecs, the multiplayer client) and `crates/server-manager` (links `mc-server` for the Custom Art store
-(`mc_server::art_store`) and other shared code; it starts `mc_serve` as a child process with `--managed`). The Linux agent (`mc-agent`) and `mc-host` do not
+Used by: `crates/client` (integrated server, `mc_net` codecs, the multiplayer client) and `crates/server-manager` (it starts `mc_serve` as a child process with `--managed`; it has `mc-server` only as a dev-dependency, its art tests read the Custom Art store with `mc_server::art_store`). The Linux agent (`mc-agent`) and `mc-host` do not
 link `mc-server`; they start the `mc_serve` binary. See [`./hosting-and-remote.md`](./hosting-and-remote.md).
 
 Cargo features of `mc-server` (none on by default): `perf-layer` (compress chunk packets on worker threads, mimalloc, see
@@ -53,7 +52,7 @@ Cargo features of `mc-server` (none on by default): `perf-layer` (compress chunk
 
 ## 3. Module map
 
-`crates/mc-server/src/` is flat and large (about 39 000 lines in `src/`). The important files:
+`crates/mc-server/src/` is flat and large (about 54 000 lines in `src/`). The important files:
 
 | File | What it holds |
 |---|---|
@@ -67,7 +66,7 @@ Cargo features of `mc-server` (none on by default): `perf-layer` (compress chunk
 | `tracker.rs` | `EntityMap` / `Tracked`: which player is told about which entity, spawn / move / velocity / data packets, the `fallback_sub` rewrite hooks |
 | `dimension.rs`, `respawn.rs` | Portal travel (`PlayerManager.changeDimension`), the respawn path |
 | `menu_net.rs`, `interact.rs`, `chat.rs`, `singleplayer.rs`, `spectator.rs` | Windows / clicks, mining and hand packets, chat, the `isSingleplayer()` branches, game mode 3 |
-| `commands/` | All commands (`mod.rs` registry + dispatch; `admin.rs` op/ban/whitelist/stop/save; `selector.rs`, `scoreboard.rs`, `modern.rs`, `art.rs`, `worldgen.rs`, `village.rs`, `dmd.rs` ...). `console.rs` is the console entry |
+| `commands/` | All commands (`mod.rs` registry + dispatch; `admin.rs` op/ban/whitelist/stop/save; `selector.rs`, `scoreboard.rs`, `modern.rs`, `art.rs`, `worldgen.rs`, `village.rs`, `dmd.rs` ...). the console entry is `src/console.rs` (`console::run`), outside `commands/` |
 | `properties.rs`, `settings.rs` | `server.properties` read exactly as `DedicatedServer.init()` reads it; `DedicatedSettings` (every key, extension keys included) |
 | `*_config_file.rs` | Parameter files of the bigger extensions (`enchanting-rework`, `mob-difficulty`, `villagers`, `bedrock-tnt`) |
 | `save_writer.rs`, `world_stamp.rs`, `crash.rs`, `crash_watch.rs`, `shutdown_signal.rs`, `serverlog.rs` | Async small-file writer, build stamp check, crash reports, watchdog, Ctrl+C, log format |
@@ -95,7 +94,7 @@ Cargo features of `mc-server` (none on by default): `perf-layer` (compress chunk
 | `voice_packet.rs` | Packet 248 `VoiceFrame` (TCP fallback of voice chat) |
 | `*_channel.rs`, `far_ring.rs`, `chunk_pace.rs` | One file per `MCRS\|` channel: constants, message enums, `encode` / `decode` (section 4.6) |
 | `art_client.rs` | Client-side state machine of `MCRS\|Art` (uploads and downloads) |
-| `gen_names.json` | Output of the generator: packet id -> Rust name (generated and registry) |
+| `crates/mc-net/gen_names.json` | Output of the generator (next to `src/`, not in it): packet id -> Rust name (generated and registry) |
 
 ## 4. Main types and data flow
 
@@ -226,7 +225,7 @@ thread**, 20 ticks a second (a 50 ms schedule). Everything else is I/O and numbe
 | `far-ring-N`, `lod-send`, `lod-svc-open`, `lod-list`, LOD ingest | `far_ring.rs`, `lod_service.rs`, `mc_core::lod_ingest` | Read-only region reads, voxelising, section encoding. Never touch a `World` chunk |
 | Voice relay | `mc_voice::relay`, started by `Net::start_voice` | UDP socket beside the game port; relays encrypted frames; never runs game code, never decodes audio |
 | Art validation worker | `art_net.rs` | PNG / Ogg checks of uploads |
-| `Server watchdog` | `crash_watch.rs` | If a tick lasts over 90 s (`MC_WATCHDOG_SECONDS`, 0 = off) writes a crash report and ends the game |
+| `Server watchdog` | `crash_watch.rs`, started in `integrated.rs` | Integrated server only (`mc_serve` has none): if a tick lasts over 90 s (`MC_WATCHDOG_SECONDS`, 0 = off) writes a crash report and ends the game |
 | Update download | `mc_update::server::UpdateServer` | A bundle download is handed to its own thread, outside the tick |
 | LAN pinger / detector, World Studio admin | `lan.rs`, `worldgen_admin.rs` | Small helper threads |
 
@@ -350,7 +349,7 @@ has a `server.properties` key. `mc_settings::server_keys()` lists them; `docs/re
 - **Reading** (`settings.rs`): `DedicatedSettings::read(&mut props, ...)` reads each key with `get_bool` / `get_int` / `get_string`. An
   *extension* key is usually read only `if p.contains(key)` with the registry default otherwise, and is **never added to the file**
   (example: `spectator-mode`), so a vanilla server file is not polluted. Vanilla keys are written back as vanilla does.
-  Dedicated defaults that differ from the single-player default are listed in `SERVER_DIFFERENCES` (one row today:
+  Dedicated defaults that differ from the single-player default are listed in `mc_settings::SERVER_DIFFERENCES` (`registry.rs`; one row today:
   `server_view_distance` 10).
 - **Applying** (`bin/mc_serve.rs`): the values go into `HostConfig` (world-level: applied to all three dimensions) and onto `Net` fields in
   the `Host::open` setup closure (`net.chunk_send_rate`, `net.far_max`, `net.lod_cache`, `net.hardening`, `net.share_skins`, ...).
@@ -428,7 +427,7 @@ live on the VMs, the repo never contains them). Quick agent check: `python -I to
 - **`crates/mc-net/tests/`**: `oracle_packets.rs` (every packet's read / write / getSize / dump against `oracle/golden/packets.golden`,
   needs goldens), `raw_chunks.rs`, `synced_data_slots.rs`, `ench_repair_nbt.rs`, `use_cursor.rs`. Unit tests sit in the modules
   (`proto2/tests.rs`, the channel files).
-- **`crates/mc-server/tests/`** (about 450 files): the bulk are `oracle_*.rs` differential tests (a scenario runs on the original's jars and the
+- **`crates/mc-server/tests/`** (about 550 files): the bulk are `oracle_*.rs` differential tests (a scenario runs on the original's jars and the
   Rust server; the recorded packet stream and world state must match; helpers in `tests/common/`; e.g. `oracle_join.rs` joins and
   runs 300 ticks); they need `oracle/golden/*.golden` and use `mc-golden`. Others are plain integration tests:
   `integrated_loopback.rs`, `netio_threaded.rs` (inline vs threaded transport equivalence), `crash_safety.rs`, `save_audit.rs`,
