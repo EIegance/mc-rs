@@ -24,13 +24,16 @@ pub struct AddHost {
     pub error: Option<String>,
     /// A pairing is running (the dialog stays open until it ends).
     pub pending: bool,
+    /// The game jar was found (the Manager folder or the game folder): the box "Copy the game's English console text" is shown.
+    pub has_jar: bool,
+    pub send_text: bool,
     /// What "Open the full guide" last said (the guide could not be found / opened).
     pub guide_note: Option<String>,
 }
 
 impl Default for AddHost {
     fn default() -> Self {
-        AddHost { open: false, address: String::new(), port: DEFAULT_PORT.to_string(), code: String::new(), name: String::new(), error: None, pending: false, guide_note: None }
+        AddHost { open: false, address: String::new(), port: DEFAULT_PORT.to_string(), code: String::new(), name: String::new(), error: None, pending: false, has_jar: false, send_text: true, guide_note: None }
     }
 }
 
@@ -111,6 +114,9 @@ pub fn add_host_dialog(ctx: &egui::Context, st: &mut AddHost, busy: bool) -> Opt
             ui.end_row();
         });
         ui.add_space(4.0);
+        if st.has_jar {
+            ui.checkbox(&mut st.send_text, "Copy the game's English console text to the host").on_hover_text("Sends client.jar (about 10 MB) to the host once: the server console then shows English text instead of text keys like commands.players.list.");
+        }
         egui::CollapsingHeader::new("How to install").show(ui, |ui| {
             ui.label(INSTALL_TEXT);
             if ui.small_button("Copy the install command").clicked() {
@@ -153,6 +159,8 @@ pub enum HostAction {
     None,
     ReconnectNow,
     Unpair,
+    /// The host does not know this PC any more: open the pairing dialog for it (a new code; the entry is replaced).
+    PairAgain,
 }
 
 /// "Connected", "Reconnecting to vps1... (retry in 5 s)", ... and its colour.
@@ -197,6 +205,9 @@ struct HostUi {
     remove_pc: Option<String>,
     tasks: Tasks,
     btasks: Tasks,
+    /// The remote-access switch: the host's answer to `agent.access.get`, and the buttons in flight.
+    access: Fetch,
+    atasks: Tasks,
 }
 
 impl HostUi {
@@ -227,6 +238,8 @@ impl HostUi {
             remove_pc: None,
             tasks: Tasks::default(),
             btasks: Tasks::default(),
+            access: Fetch::default(),
+            atasks: Tasks::default(),
         }
     }
 
@@ -254,6 +267,8 @@ pub fn host_page(ui: &mut egui::Ui, link: &Arc<HostLink>, confirm: &mut bool) ->
             update_section(ui, link, st);
             ui.separator();
             backup_section(ui, link, st);
+            ui.separator();
+            access_section(ui, link, st);
             ui.separator();
             paired_section(ui, link, st);
         });
@@ -302,6 +317,9 @@ fn overview(ui: &mut egui::Ui, link: &Arc<HostLink>, confirm: &mut bool) -> Host
         if ui.button("Reconnect now").clicked() {
             action = HostAction::ReconnectNow;
         }
+        if matches!(link.state(), LinkState::Failed(_)) && ui.button("Pair again...").on_hover_text("Run `sudo mc-agent pair` on the machine, then type the new code in the dialog.").clicked() {
+            action = HostAction::PairAgain;
+        }
         if *confirm {
             ui.colored_label(WARN, "Unpair this PC from the host?");
             if ui.button("Yes, unpair").clicked() {
@@ -331,6 +349,7 @@ fn new_server_row(ui: &mut egui::Ui, link: &Arc<HostLink>, st: &mut HostUi) {
             st.new_server.clear();
         }
     });
+    ui.weak("It gets the next free game port. Open that port in the host's firewall: sudo ufw allow PORT/tcp.");
 }
 
 // ------------------------------------------------------------------------------------------------ updates
@@ -537,6 +556,25 @@ fn backup_section(ui: &mut egui::Ui, link: &Arc<HostLink>, st: &mut HostUi) {
     if st.start_at_boot != b {
         st.btasks.start(link, "save the boot switch", "server.config.set", json!({"server": server, "start_at_boot": st.start_at_boot}));
     }
+}
+
+// ------------------------------------------------------------------------------------------------ who may manage the host
+
+/// The agent accepts Manager connections from private (local network) addresses only, unless this switch (or `install --allow-internet`) opens it.
+fn access_section(ui: &mut egui::Ui, link: &Arc<HostLink>, st: &mut HostUi) {
+    st.access.poll(link, "agent.access.get", json!({}), Duration::from_secs(10));
+    let _ = st.atasks.poll(link);
+    ui.heading("Remote access");
+    let online = link.connected();
+    let known = st.access.value.is_some();
+    let mut on = st.access.get("mode").as_str() == Some("any");
+    let r = ui.add_enabled(online && known, egui::Checkbox::new(&mut on, "Manage from the internet")).on_hover_text("Off: the host only accepts a Manager on its own network (private addresses, Tailscale included). On: any address may connect (a pair code or a paired key is still needed).");
+    if r.changed() {
+        st.atasks.start(link, "change who may manage the host", "agent.access.set", json!({"mode": if on { "any" } else { "lan" }}));
+        st.access.value = Some(json!({"mode": if on { "any" } else { "lan" }}));
+        st.access.invalidate();
+    }
+    ui.weak("The host's firewall (ufw) is set by `sudo mc-agent install` (add `--allow-internet` to open it); this switch only changes what the agent accepts.");
 }
 
 // ------------------------------------------------------------------------------------------------ paired PCs

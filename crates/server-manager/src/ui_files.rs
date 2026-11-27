@@ -198,6 +198,8 @@ struct Xfer {
     /// The file or zip a download writes (for "Show in Explorer").
     dest: Option<PathBuf>,
     started: Instant,
+    /// How long it took (set when it ends: the row of a finished transfer must not keep counting).
+    took: Option<std::time::Duration>,
     sample: (Instant, u64),
     speed: f64,
 }
@@ -372,7 +374,7 @@ impl FilesUi {
             ctx.request_repaint();
         });
         let now = Instant::now();
-        self.xfers.push(Xfer { title, cx, rx, result: None, refresh, dest, started: now, sample: (now, 0), speed: 0.0 });
+        self.xfers.push(Xfer { title, cx, rx, result: None, refresh, dest, started: now, took: None, sample: (now, 0), speed: 0.0 });
     }
 
     fn pump(&mut self) {
@@ -463,6 +465,7 @@ impl FilesUi {
                 if let (Ok(()), Some(t)) = (&r, &x.refresh) {
                     relist.push(t.clone());
                 }
+                x.took = Some(x.started.elapsed());
                 x.result = Some(r);
             }
         }
@@ -600,12 +603,12 @@ impl FilesUi {
                 }
             }
             Cmd::UploadFiles => {
-                if let Some(files) = rfd::FileDialog::new().set_title("Pick files to upload").pick_files() {
+                if let Some(files) = crate::ctl::pick().map(|p| vec![p]).or_else(|| rfd::FileDialog::new().set_title("Pick files to upload").pick_files()) {
                     self.upload_paths(files);
                 }
             }
             Cmd::UploadFolder => {
-                if let Some(dir) = rfd::FileDialog::new().set_title("Pick a folder to upload").pick_folder() {
+                if let Some(dir) = crate::ctl::pick().or_else(|| rfd::FileDialog::new().set_title("Pick a folder to upload").pick_folder()) {
                     self.upload_paths(vec![dir]);
                 }
             }
@@ -675,7 +678,7 @@ impl FilesUi {
         }
         if sel.len() == 1 && sel[0].kind != Kind::Dir {
             let e = sel[0].clone();
-            let Some(dest) = rfd::FileDialog::new().set_title("Save as").set_file_name(e.name.clone()).save_file() else { return };
+            let Some(dest) = crate::ctl::pick().or_else(|| rfd::FileDialog::new().set_title("Save as").set_file_name(e.name.clone()).save_file()) else { return };
             let (rel, size, d2) = (rels[0].clone(), e.size, dest.clone());
             self.start_xfer(format!("Download {}", e.name), size, None, Some(dest), move |ops, cx| files_ops::download_file(ops, &rel, &d2, size, cx));
             return;
@@ -685,7 +688,7 @@ impl FilesUi {
         } else {
             self.cwd.file_name().map(String::from).unwrap_or_else(|| if self.root == Root::Server { "server".to_string() } else { "backups".to_string() })
         };
-        let Some(dest) = rfd::FileDialog::new().set_title("Save the zip as").set_file_name(format!("{base}.zip")).add_filter("Zip", &["zip"]).save_file() else { return };
+        let Some(dest) = crate::ctl::pick().or_else(|| rfd::FileDialog::new().set_title("Save the zip as").set_file_name(format!("{base}.zip")).add_filter("Zip", &["zip"]).save_file()) else { return };
         let d2 = dest.clone();
         self.start_xfer(format!("Download {base}.zip"), 0, None, Some(dest), move |ops, cx| files_ops::download_zip(ops, &rels, &d2, cx).map(|_| ()));
     }
@@ -1105,7 +1108,7 @@ impl FilesUi {
                             }
                         }
                         Some(Ok(())) => {
-                            ui.colored_label(OK, format!("Done ({}, {:.0} s)", human(done), x.started.elapsed().as_secs_f64()));
+                            ui.colored_label(OK, format!("Done ({}, {:.0} s)", human(done), x.took.unwrap_or_else(|| x.started.elapsed()).as_secs_f64()));
                             if let Some(d) = &x.dest {
                                 if ui.small_button("Show in Explorer").clicked() {
                                     if let Some(parent) = d.parent() {
