@@ -240,6 +240,10 @@ impl App {
                 v.art.select(&who);
             }
         }
+        // MC_MANAGER_ADDHOST=1 opens the "Add Linux host" dialog with example values (screenshots)
+        if std::env::var_os("MC_MANAGER_ADDHOST").is_some() {
+            app.add_host = ui_host::AddHost { open: true, address: "vps1.example.com".into(), code: "K7QF-2MXD".into(), name: "vps1".into(), ..Default::default() };
+        }
         if std::env::var_os("MC_MANAGER_AUTOSTART").is_some() {
             if let Some(n) = app.selected.clone() {
                 app.start(ctx, &n);
