@@ -15,3 +15,4 @@ files and folders of the server, change settings, do restarts etc".
 | Default backup schedule | Not answered (user sent playtest notes instead): plan default, daily 04:00, keep 7, skipped when nobody played; changeable in the Host tab | 2026-11-26 |
 | `mc-agent install` opens ufw | Not answered: plan default, yes when ufw is active (agent port 25590 + game port), says so | 2026-11-26 |
 | Files page for local servers too | Not answered: plan default, one Files page for local and remote | 2026-11-26 |
+| A server that stays `crashed` after the crash-loop stop (L5 of the 2026-11-27 audit) | Retry once an hour by itself; a Host-tab switch "Retry crashed server hourly" (`retry_crashed_hourly`), default ON | 2026-11-27 |

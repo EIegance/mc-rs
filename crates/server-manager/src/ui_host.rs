@@ -126,6 +126,7 @@ struct HostUi {
     only_if_played: bool,
     auto_restart: bool,
     start_at_boot: bool,
+    retry_crashed: bool,
     when_now: bool,
     allow_older: bool,
     send_client: bool,
@@ -154,6 +155,7 @@ impl HostUi {
             only_if_played: true,
             auto_restart: true,
             start_at_boot: true,
+            retry_crashed: true,
             when_now: true,
             allow_older: false,
             send_client: true,
@@ -407,6 +409,7 @@ fn backup_section(ui: &mut egui::Ui, link: &Arc<HostLink>, st: &mut HostUi) {
             st.only_if_played = v["backup"]["only_if_played"].as_bool().unwrap_or(true);
             st.auto_restart = v["auto_restart"].as_bool().unwrap_or(true);
             st.start_at_boot = v["start_at_boot"].as_bool().unwrap_or(true);
+            st.retry_crashed = v["retry_crashed_hourly"].as_bool().unwrap_or(true);
         }
     }
     let online = link.connected();
@@ -440,13 +443,17 @@ fn backup_section(ui: &mut egui::Ui, link: &Arc<HostLink>, st: &mut HostUi) {
     });
     ui.weak("The schedule runs on the host. The default is daily at 04:00, keeping 7, skipped when nobody played.");
     ui.add_space(4.0);
-    let (a, b) = (st.auto_restart, st.start_at_boot);
+    let (a, b, r) = (st.auto_restart, st.start_at_boot, st.retry_crashed);
     ui.add_enabled_ui(online && st.form_loaded, |ui| {
         ui.checkbox(&mut st.auto_restart, "Restart after a crash").on_hover_text("Waits 5 s, then 10, 20 ... up to 5 minutes; gives up after 5 crashes in 15 minutes.");
+        ui.checkbox(&mut st.retry_crashed, "Retry crashed server hourly").on_hover_text("After the 5-crashes stop, the host starts the server again by itself once an hour. Stop it to keep it down.");
         ui.checkbox(&mut st.start_at_boot, "Start when the machine boots").on_hover_text("A server that was running comes back when the host restarts.");
     });
     if st.auto_restart != a {
         st.btasks.start(link, "save the crash restart switch", "server.config.set", json!({"server": server, "auto_restart": st.auto_restart}));
+    }
+    if st.retry_crashed != r {
+        st.btasks.start(link, "save the hourly retry switch", "server.config.set", json!({"server": server, "retry_crashed_hourly": st.retry_crashed}));
     }
     if st.start_at_boot != b {
         st.btasks.start(link, "save the boot switch", "server.config.set", json!({"server": server, "start_at_boot": st.start_at_boot}));
