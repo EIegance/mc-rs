@@ -197,6 +197,18 @@ pub fn check_compat(m: &Manifest, own_compat: u32, wanted_compat: u32) -> Result
     Ok(())
 }
 
+/// fsyncs a directory so a rename / new file inside it survives a power cut (best effort: not every platform can open a directory).
+pub fn sync_dir(dir: &Path) {
+    if let Ok(d) = File::open(dir) {
+        let _ = d.sync_all();
+    }
+}
+
+/// fsyncs a file (RM-FIX-B, M6).
+pub fn sync_file(path: &Path) -> std::io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
 /// Extracts the files a verified manifest names into `dir` (created), each checked against its size and sha256; `progress(done, total)` counts
 /// unpacked bytes. Nothing the manifest does not name is read. (No permission bits are set: the Linux agent makes `mc_serve` executable itself.)
 pub fn extract_files<R: Read + Seek>(zip: &mut ZipArchive<R>, manifest: &Manifest, dir: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<(), UpdateError> {
@@ -231,7 +243,9 @@ pub fn extract_files<R: Read + Seek>(zip: &mut ZipArchive<R>, manifest: &Manifes
         if got != e.size || hex(&hash.finish()) != e.sha256 {
             return Err(UpdateError::BadFile(format!("{} does not match its hash", e.name)));
         }
+        out.sync_all()?;
     }
+    sync_dir(dir);
     Ok(())
 }
 
@@ -671,5 +685,21 @@ mod tests {
         assert!(matches!(verify_staged(&st, Some(&pk)), Err(UpdateError::Refused(_))));
         // staging only into a folder called update-staging
         assert!(stage(&b, &d.path().join("elsewhere"), Some(&pk), 1, 2, &mut |_, _| {}).is_err());
+    }
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+
+    #[test]
+    fn syncing_files_and_folders_works_and_a_missing_folder_is_harmless() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("a.bin");
+        std::fs::write(&f, b"x").unwrap();
+        sync_file(&f).unwrap();
+        sync_dir(d.path());
+        sync_dir(&d.path().join("missing"));
+        assert!(sync_file(&d.path().join("missing")).is_err());
     }
 }

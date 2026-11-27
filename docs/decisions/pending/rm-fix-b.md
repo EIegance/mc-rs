@@ -1,0 +1,8 @@
+# RM-FIX-B: agent update safety (H2, M6)
+
+- H2 probe: before any swap, `update.apply` (now and next_start), `update.rollback` and `activate_pending` run `<new mc-agent> --version` (env cleared, 10 s timeout, ETXTBSY retried): exit 0 and stdout starting `mc-agent `. Otherwise `bad_bundle`, the extracted build is deleted, nothing recorded or swapped. Only when the file differs from the installed agent.
+- `activate_pending` (next_start path) now writes `update-trial.json` like `apply now`. The record is `armed: false` until the new file's first start (`trial_on_start` arms and counts it), because the running old agent calls `trial_ok` 30 s after its own start and would otherwise end the trial and delete `mc-agent.prev` before the new file ever ran. A pending trial blocks a second agent replacement from `activate_pending` (it would overwrite `.prev` with an unproven file).
+- Rollback that does not depend on the new binary: the probe is the guard (the old agent does the trial before the swap). A new agent that passes `--version` but dies later is still rolled back by `trial_on_start` inside the new file, as before.
+- M6: `extract_files` fsyncs each file and the folder; `extract_build` fsyncs the build folder and `builds/`; `install_agent` fsyncs `mc-agent.new`, `.prev` and `bin/`; `.mcu` copy and the JSON state files (`write_json`) fsync file and folder. `point_current` fsync is package C (cli.rs).
+
+Open: a systemd-side fallback (ExecStartPre / OnFailure restoring `mc-agent.prev` when the new file dies before `trial_on_start`) needs the unit text in cli.rs (package C). The probe covers the cannot-exec case; a file that runs `--version` but crashes before `daemon::run` stays uncovered.
