@@ -31,7 +31,11 @@ const TICK_INDEX_BLOCK_LIMIT: i32 = 1 << 30;
 const TICK_INDEX_CHUNK_LIMIT: i32 = 1 << 26;
 /// `RegionIo.getRegionFile`: with this many files open, all are closed.
 const MAX_OPEN_REGIONS: usize = 256;
-/// SAVE-FIX F8: a clean region file unused for this long leaves memory (a world kept open for weeks on a big map would hold hundreds of MB).
+/// SERVER-LONGRUN P2: clean regions beyond this many open ...
+const MAX_CLEAN_OPEN: usize = 32;
+/// ... or beyond this many bytes held are closed, least recently used first.
+const MAX_CLEAN_BYTES: usize = 256 << 20;
+/// SAVE-FIX F8: a clean region file unused for this long leaves memory.
 const IDLE_REGION: std::time::Duration = std::time::Duration::from_secs(300);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -252,8 +256,24 @@ impl Core {
                     }
                 }
             }
+            self.evict_over_budget(key);
         }
         self.regions.get_mut(&key)
+    }
+
+    /// SERVER-LONGRUN P2: after a region was opened, the least recently used CLEAN regions are closed while more than `MAX_CLEAN_OPEN` are held or
+    /// they hold more than `MAX_CLEAN_BYTES` (a server that roams for weeks would otherwise climb to 256 whole region files per dimension).
+    /// A changed region is only closed by a flush; `keep` (the one just opened) stays.
+    fn evict_over_budget(&mut self, keep: (i32, i32)) {
+        let mut bytes: usize = self.regions.values().map(|r| r.file().data.len()).sum();
+        while self.regions.len() > MAX_CLEAN_OPEN || bytes > MAX_CLEAN_BYTES {
+            let victim = self.regions.keys().filter(|k| **k != keep && !self.dirty.contains_key(*k)).min_by_key(|k| self.last_used.get(*k).copied()).copied();
+            let Some(v) = victim else { break };
+            if let Some(r) = self.regions.remove(&v) {
+                bytes = bytes.saturating_sub(r.file().data.len());
+            }
+            self.last_used.remove(&v);
+        }
     }
 
     /// `RegionIo.flush()`: every region file closed. Ours are in memory, so the changed ones are written first (and stay open
@@ -508,10 +528,8 @@ fn io_thread(shared: Arc<Shared>) {
                 drop(data);
             }
             Job::Flush(n) => {
+                // (SERVER-LONGRUN P2: the error goes back to the world through `take_async_flush_error`, which the host logs)
                 let result = flush_dirty(&shared);
-                if let Err(e) = &result {
-                    eprintln!("Saving the region files failed: {e}");
-                }
                 let mut q = lock(&shared.queue);
                 q.flush_done = n;
                 q.flush_error = result.err().map(|e| (e.kind(), e.to_string()));
@@ -826,6 +844,11 @@ impl RegionStorage {
         self.shared.wake.notify_one();
     }
 
+    /// SERVER-LONGRUN P2: the error of the last region-file flush the IO thread made on its own (an autosave's), once.
+    pub fn take_async_flush_error(&mut self) -> Option<std::io::Error> {
+        lock(&self.shared.queue).flush_error.take().map(|(kind, msg)| std::io::Error::new(kind, msg))
+    }
+
     /// `ChunkIo.waitUntilFinished`: waits until every queued chunk is in its region file and every asked flush is done.
     pub fn wait_for_finish(&self) {
         let mut q = lock(&self.shared.queue);
@@ -1103,12 +1126,16 @@ impl World {
     /// The 900-tick autosave: the same chunk saves as [`World::save_all_chunks`] (the NBT of each chunk picked is built and encoded here,
     /// now), but with the queued storage the IO thread writes them and the region files after this returns, as vanilla's does.
     /// (The `MinecraftServer.saveWorlds` of the 900-tick autosave and of the shutdown both call `ServerWorld.save(true, null)`: one rule.)
-    pub fn autosave_chunks(&mut self) {
+    ///
+    /// Returns the error of the previous autosave's region-file flush (written by the IO thread after that call returned), if it failed.
+    pub fn autosave_chunks(&mut self) -> Option<std::io::Error> {
+        let previous = self.storage.as_mut().and_then(|s| s.take_async_flush_error());
         self.vox_gates_close_for_save(false);
         if !self.queue_all_chunks() {
-            return;
+            return previous;
         }
         self.storage.as_mut().unwrap().flush_async();
+        previous
     }
 
     /// `ChunkIo.waitUntilFinished` for this world's storage: every queued chunk is in its region file.
@@ -1729,6 +1756,43 @@ mod region_safety {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// SERVER-LONGRUN P2: clean regions beyond 32 open are closed, least recently used first, and read back from disk identical.
+    #[test]
+    fn clean_regions_past_the_budget_are_closed_and_read_back_identical() {
+        let dir = scratch("budget");
+        let mut s = RegionStorage::new(&dir);
+        for i in 0..40 {
+            s.write(i * 32, 0, &root(i * 32, 0));
+        }
+        s.flush().unwrap();
+        for round in 0..2 {
+            for i in 0..40 {
+                assert_eq!(xpos(&s.read(i * 32, 0).unwrap_or_else(|| panic!("round {round}: region {i} lost its chunk"))), i * 32);
+                assert!(s.held_regions() <= MAX_CLEAN_OPEN, "{} regions held", s.held_regions());
+            }
+        }
+    }
+
+    #[test]
+    fn a_dirty_region_is_never_dropped_before_its_flush() {
+        let dir = scratch("dirtykept");
+        let mut s = RegionStorage::new(&dir);
+        for i in 0..40 {
+            s.write(i * 32, 0, &root(i * 32, 0));
+        }
+        assert_eq!(s.held_regions(), 40, "nothing changed was closed");
+        for i in 0..40 {
+            assert_eq!(xpos(&s.read(i * 32, 0).unwrap()), i * 32);
+        }
+        assert_eq!(s.held_regions(), 40);
+        s.flush().unwrap();
+        assert!(s.read(41 * 32, 0).is_none());
+        assert!(s.held_regions() <= MAX_CLEAN_OPEN, "after the flush the clean ones go: {}", s.held_regions());
+        for i in 0..40 {
+            assert_eq!(xpos(&s.read(i * 32, 0).unwrap()), i * 32);
+        }
+    }
+
     #[test]
     fn closing_and_reopening_a_region_gives_the_same_bytes() {
         // the same writes with and without a close in between: identical files
@@ -1870,6 +1934,23 @@ mod queued_io {
         std::fs::remove_dir(dir.join("region").join("r.0.0.mca.tmp")).unwrap();
         s.flush().unwrap();
         assert_ne!(std::fs::read(&file).unwrap(), first);
+    }
+
+    /// SERVER-LONGRUN P2: the IO thread's own flush error is kept for the world to return (and log), once.
+    #[test]
+    fn an_async_flush_error_is_handed_back_once() {
+        let dir = scratch("asyncerr");
+        let mut s = RegionStorage::new(&dir);
+        s.set_async_io(true);
+        s.write(1, 2, &root(1, 2, 1));
+        s.flush().unwrap();
+        std::fs::create_dir(dir.join("region").join("r.0.0.mca.tmp")).unwrap();
+        s.write(5, 6, &root(5, 6, 2));
+        s.flush_async();
+        s.wait_for_finish();
+        assert!(s.take_async_flush_error().is_some());
+        assert!(s.take_async_flush_error().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

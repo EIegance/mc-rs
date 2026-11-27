@@ -6,6 +6,7 @@
 //! `World.tickEntities`, the chunk map's inside `ServerWorld.tick`); [`Server`] is the handle.
 
 pub mod chunk_map;
+pub mod save_notice;
 pub mod save_writer;
 pub mod crash;
 pub mod crash_watch;
@@ -2303,8 +2304,14 @@ impl Server {
                 }
                 if let Ok(Some(bytes)) = file {
                     match mc_core::nbt::read_compressed(&bytes) {
+                        Ok(root) if mc_core::entity_nbt::read_player(&mut p, &root.compound).is_none() => {
+                            // (SAVE-FIX F10: a file that decodes but has a wrong tag type no longer ends the server at every login of the player:
+                            // the player starts fresh, the file is kept)
+                            crate::slog!("Failed to load player data for {name}: a tag has the wrong type");
+                            keep_corrupt_player_file(dir, name, &bytes);
+                            p = world.new_server_player(name, spawn, net.spawn_protection, net.default_game_mode);
+                        }
                         Ok(root) => {
-                            mc_core::entity_nbt::read_player(&mut p, &root.compound).expect("the player file reads");
                             // ServerPlayerEntity.readCustomNbt: with force-gamemode the saved mode gives way to the server's
                             if net.force_game_mode && root.compound.get("playerGameType").is_some() {
                                 p.game_mode = net.property_game_mode;
@@ -2319,11 +2326,7 @@ impl Server {
                         Err(e) => {
                             crate::slog!("Failed to load player data for {name}: {e:?}");
                             // SAVE-AUDIT 6: the player starts fresh and the next save replaces the file: the unreadable one is kept
-                            let bad = dir.join(format!("{name}.dat.corrupt"));
-                            match std::fs::write(&bad, &bytes) {
-                                Ok(()) => crate::slog!("(the unreadable file is kept as {})", bad.display()),
-                                Err(e2) => crate::slog!("(the unreadable file could not be kept: {e2})"),
-                            }
+                            keep_corrupt_player_file(dir, name, &bytes);
                         }
                     }
                 }
@@ -2620,6 +2623,23 @@ impl Server {
             net.far_brake.tick(started.elapsed().as_secs_f32() * 1000.0);
         }
     }
+}
+
+/// SAVE-FIX F10: keeps an unreadable player file as `NAME.dat.corrupt` (`.corrupt.1`, ... when the name is taken: an earlier damaged copy is
+/// never replaced) before the next save replaces `NAME.dat`.
+pub(crate) fn keep_corrupt_player_file(dir: &std::path::Path, name: &str, bytes: &[u8]) {
+    for n in 0..1000 {
+        let bad = dir.join(if n == 0 { format!("{name}.dat.corrupt") } else { format!("{name}.dat.corrupt.{n}") });
+        if bad.exists() {
+            continue;
+        }
+        match std::fs::write(&bad, bytes) {
+            Ok(()) => crate::slog!("(the unreadable file is kept as {})", bad.display()),
+            Err(e) => crate::slog!("(the unreadable file could not be kept: {e})"),
+        }
+        return;
+    }
+    crate::slog!("(the unreadable file of {name} could not be kept: too many .corrupt copies)");
 }
 
 /// Whether a player name can be a file name under `players/`: no path separator, drive colon or Windows-reserved character (the world's

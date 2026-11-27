@@ -789,7 +789,17 @@ impl Host {
         self.after_tick(false)
     }
 
+    /// SAVE-FIX F5: keeps `session.lock` fresh while the world is open, saved or not, paused or not (the tools look at its age).
+    pub fn heartbeat(&self) {
+        mc_core::session_lock::heartbeat(&self.dir);
+    }
+
     fn after_tick(&mut self, save_on_stop: bool) -> bool {
+        self.heartbeat();
+        // SAVE-FIX F4: a dedicated server tells its operators once a minute while a save keeps failing
+        if self.server.net().dedicated && self.server.net().ticks % 1200 == 0 {
+            self.server.net().tell_ops_save_trouble();
+        }
         self.server.net().console_lines.clear();
         // MinecraftServer.tick: every 900 ticks the worlds are saved (save-off keeps the chunks; the players are saved)
         if self.server.net().ticks % 900 == 0 {
@@ -878,8 +888,12 @@ impl Host {
         // (`ServerWorld.saveData`: `checkSessionLock()` first; `MinecraftServer.saveWorlds` logs the exception's message and saves nothing)
         if let Err(message) = mc_core::session_lock::check_token(&self.dir, self.session_token) {
             crate::slog!("{message}");
+            mc_core::save_health::failed(&format!("the world {}", self.dir.display()), &message);
             return;
         }
+        mc_core::save_health::ok(&format!("the world {}", self.dir.display()));
+        // (SAVE-FIX F9: the small files whose last queued write failed are written again)
+        crate::save_writer::retry_failed();
         write_world(&mut self.server, &self.dir, &self.level, wait, self.world_stamp);
         self.write_backport_stamp();
         write_fallbacks_file(&self.dir);
@@ -971,44 +985,69 @@ pub fn generator_type(name: &str) -> WorldGeneratorType {
 
 /// `wait`: the chunks are on disk when this returns (`save-all`, `stop`, the first save); else the File IO Threads finish them.
 fn write_world(server: &mut Server, dir: &std::path::Path, level: &NewLevel, wait: bool, stamp: bool) {
-    server.save_players();
+    // (SAVE-FIX F3: every step is its own `catch_unwind`: a panic in one - after the File IO Thread died, a data file that does not encode - no
+    // longer skips the other dimensions, the data files and level.dat, which is what the crash save needs most)
+    step("the players", || server.save_players());
     // (the extension `worldgen`, chunk blending: the old chunks' summaries built since the last save go to worldgen/blend/)
-    if let Some(blend) = server.world.source.as_ref().and_then(|s| s.blend.clone()) {
-        if let Err(e) = blend.flush() {
-            crate::slog!("Saving the blend summaries failed: {e}");
+    step("the blend summaries", || {
+        if let Some(blend) = server.world.source.as_ref().and_then(|s| s.blend.clone()) {
+            if let Err(e) = blend.flush() {
+                crate::slog!("Saving the blend summaries failed: {e}");
+            }
         }
-    }
+    });
     if wait {
-        if let Err(e) = server.world.save_all_chunks() {
-            crate::slog!("Saving the chunks failed: {e}");
-        }
+        let what = |dim: &str| format!("the {dim} chunks of {}", dir.display());
+        let report = |dim: &str, r: std::io::Result<()>| match r {
+            Ok(()) => mc_core::save_health::ok(&what(dim)),
+            Err(e) => {
+                crate::slog!("Saving the {dim} chunks failed: {e}");
+                mc_core::save_health::failed(&what(dim), &e.to_string());
+            }
+        };
+        step("the overworld chunks", || report("overworld", server.world.save_all_chunks()));
         // (the Nether's chunks: DIM-1/region)
-        if let Err(e) = server.with_nether(|w| w.save_all_chunks()) {
-            crate::slog!("Saving the Nether's chunks failed: {e}");
-        }
+        step("the Nether chunks", || report("Nether", server.with_nether(|w| w.save_all_chunks())));
         // (the End's chunks: DIM1/region)
-        if let Err(e) = server.with_end(|w| w.save_all_chunks()) {
-            crate::slog!("Saving the End's chunks failed: {e}");
-        }
+        step("the End chunks", || report("End", server.with_end(|w| w.save_all_chunks())));
     } else {
-        server.world.autosave_chunks();
-        server.with_nether(|w| w.autosave_chunks());
-        server.with_end(|w| w.autosave_chunks());
+        // (SERVER-LONGRUN P2: the error of the previous autosave's region-file flush, which the IO thread made after that call returned)
+        let log = |dim: &str, e: Option<std::io::Error>| {
+            if let Some(e) = e {
+                crate::slog!("Saving the {dim} region files failed: {e}");
+            }
+        };
+        step("the overworld chunks", || log("overworld", server.world.autosave_chunks()));
+        step("the Nether chunks", || log("Nether", server.with_nether(|w| w.autosave_chunks())));
+        step("the End chunks", || log("End", server.with_end(|w| w.autosave_chunks())));
     }
-    save_villages(server, dir);
-    save_vox_villages(server, dir);
-    save_played(&server.world, dir);
-    save_scoreboard(server, dir);
-    save_maps(server, dir);
-    save_structures(server, dir);
-    // (`WorldData.writeNbt`: LastPlayed is the clock at the save)
-    let mut stamped = level.clone();
-    stamped.last_played = now_millis();
-    // (`ServerWorld.saveData`: `storage.saveData(data, playerManager.getSingleplayerData())`: the integrated server's owner)
-    let player = server.net().sp_save.clone();
-    // (WORLD-STAMP: the build that saved the world, when the setting is on)
-    let build = stamp.then_some((mc_update::build_stamp::VERSION, mc_update::build_stamp::COMMIT));
-    write_level_dat(dir, &server.world.level_dat_stamped(&stamped, player.as_ref(), build));
+    step("the villages", || save_villages(server, dir));
+    step("the villagers", || save_vox_villages(server, dir));
+    step("the played time", || save_played(&server.world, dir));
+    step("the scoreboard", || save_scoreboard(server, dir));
+    step("the maps", || save_maps(server, dir));
+    step("the structures", || save_structures(server, dir));
+    step("level.dat", || {
+        // (`WorldData.writeNbt`: LastPlayed is the clock at the save)
+        let mut stamped = level.clone();
+        stamped.last_played = now_millis();
+        // (`ServerWorld.saveData`: `storage.saveData(data, playerManager.getSingleplayerData())`: the integrated server's owner)
+        let player = server.net().sp_save.clone();
+        // (WORLD-STAMP: the build that saved the world, when the setting is on)
+        let build = stamp.then_some((mc_update::build_stamp::VERSION, mc_update::build_stamp::COMMIT));
+        write_level_dat(dir, &server.world.level_dat_stamped(&stamped, player.as_ref(), build));
+    });
+}
+
+/// SAVE-FIX F3: one step of a save; a panic in it is logged (and reported to `save_health`) and the save goes on with the next step.
+fn step(what: &str, f: impl FnOnce()) {
+    if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        let message = crate::crash::payload_message(&*payload);
+        crate::slog!("Saving {what} failed: {message}");
+        mc_core::save_health::failed(&format!("saving {what}"), &message);
+    } else {
+        mc_core::save_health::ok(&format!("saving {what}"));
+    }
 }
 
 /// `System.currentTimeMillis()`.
@@ -1985,6 +2024,58 @@ mod tests {
         let reports: Vec<_> = std::fs::read_dir(tmp.0.join("crash-reports")).expect("crash-reports").flatten().collect();
         assert_eq!(reports.len(), 1);
         assert!(saved_time(&tmp.0) >= 1);
+    }
+
+    /// SAVE-FIX F3: a panic in one step of the save does not skip the later steps.
+    #[test]
+    fn a_save_step_that_panics_does_not_skip_the_next_one() {
+        let mut ran = Vec::new();
+        step("first", || {
+            ran.push(1);
+            panic!("boom");
+        });
+        step("second", || ran.push(2));
+        assert_eq!(ran, vec![1, 2]);
+        assert!(mc_core::save_health::all().iter().any(|h| h.what == "saving first" && h.err.contains("boom")));
+        step("first", || ());
+        assert!(mc_core::save_health::all().iter().all(|h| h.what != "saving first"), "a good save clears it");
+    }
+
+    /// SAVE-FIX F3: the File IO Thread died (a region file that cannot be read); the crash save still writes everything else, level.dat first.
+    #[test]
+    fn a_crash_save_after_the_io_thread_died_still_writes_level_dat() {
+        let tmp = Temp::new("crash-io");
+        crate::crash::install_panic_hook();
+        let mut host = open(&tmp.0);
+        let w = tmp.0.join("world");
+        std::fs::create_dir_all(w.join("region").join("r.5.5.mca")).unwrap();
+        let mut root = mc_core::nbt::NbtCompound::new();
+        root.put("Level", mc_core::nbt::Nbt::Compound(mc_core::nbt::NbtCompound::new()));
+        host.server.world.storage.as_mut().unwrap().write(160, 160, &root);
+        std::fs::remove_file(w.join("level.dat")).unwrap();
+        host.crash(Box::new("test crash"));
+        assert!(w.join("level.dat").exists(), "level.dat was written although the IO thread had died");
+        assert!(w.join("region").join("r.5.5.mca").is_dir(), "the unreadable region is untouched");
+    }
+
+    /// SAVE-FIX F10: a player file that decodes but has a wrong tag type starts the player fresh (it used to panic at every login), and the file is
+    /// kept; an earlier `.corrupt` copy is never replaced.
+    #[test]
+    fn a_player_file_with_a_wrong_tag_type_logs_in_fresh_and_is_kept() {
+        let tmp = Temp::new("badplayer");
+        let mut host = open(&tmp.0);
+        let dir = tmp.0.join("world").join("players");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = mc_core::nbt::NbtCompound::new();
+        c.put("Pos", mc_core::nbt::Nbt::String(mc_jvm::JString::from("not a list")));
+        let raw = mc_core::nbt::write_ref(&mc_jvm::JString::new(), &c).unwrap();
+        let bytes = mc_core::compression::gzip_compress(&raw);
+        std::fs::write(dir.join("Bob.dat"), &bytes).unwrap();
+        std::fs::write(dir.join("Bob.dat.corrupt"), b"an earlier copy").unwrap();
+        let idx = host.server.login("Bob");
+        assert_eq!(host.server.net().players[idx].name, "Bob");
+        assert_eq!(std::fs::read(dir.join("Bob.dat.corrupt")).unwrap(), b"an earlier copy", "the earlier copy stays");
+        assert_eq!(std::fs::read(dir.join("Bob.dat.corrupt.1")).unwrap(), bytes, "this one is kept beside it");
     }
 
     #[test]

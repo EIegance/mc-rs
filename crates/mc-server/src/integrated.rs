@@ -841,6 +841,8 @@ impl IntegratedServer {
             self.pause_saves += 1;
         }
         if self.paused {
+            // (SAVE-FIX F5: a paused game still owns its world: the lock stays fresh for the tools)
+            self.host.heartbeat();
             return;
         }
         let Self { host, link, .. } = self;
