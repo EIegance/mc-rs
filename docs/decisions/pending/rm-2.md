@@ -23,3 +23,4 @@ Plan sections 1, 2, 3, 5, 7. Closest reading of the plan; change freely. No `mc-
   A new server (`server.create`) takes the first free port from 25565. `uninstall --purge` asks for the host name first and refuses a folder without `state/` or `bin/`.
 - **Deps.** Only `libc` (unix; already in the lock file) was added; SIGTERM / SIGINT use `libc::signal` with an atomic flag instead of `signal-hook`; cap-std is RM-3's.
 - **Touched mc-host:** `ServerProcess::pid()` (one accessor). Not done here (RM-3): `fs.*`, `worlds.*`, `backup.*`, `agent.put_lang_jar`; (RM-7): `update.*`.
+- **Unpair of the caller itself** (`pair.remove {name:"self"}` or its own name): answered first, the key is removed 300 ms later. mc-remote now checks "still paired" on every writer turn, so removing it first could close the session before the answer was written (flake found by the land gate: `Closed` instead of ok).

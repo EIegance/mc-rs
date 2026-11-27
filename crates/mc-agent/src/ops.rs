@@ -17,6 +17,9 @@ pub type OpFn = fn(&Ctx, Request);
 /// The wire protocol version the agent speaks (mc-remote's `MAX_VERSION`).
 pub const PROTOCOL: u16 = 1;
 
+/// `pair.remove` of the caller's own key takes effect this long after the answer (see `pair_remove`).
+const SELF_UNPAIR_DELAY: Duration = Duration::from_millis(300);
+
 /// What every handler can reach.
 pub struct Ctx {
     pub paths: Paths,
@@ -176,6 +179,20 @@ fn pair_list(ctx: &Ctx, req: Request) {
 }
 
 fn pair_remove(ctx: &Ctx, req: Request) {
+    // Removing the caller's own key closes its session at the next still-paired check, which can run before the answer is written
+    // (mc-remote checks on every writer turn): answer first, take the key away a moment later.
+    let me = *req.conn.peer_key();
+    if let Some(name) = req.args.get("name").and_then(Value::as_str) {
+        let own = name == "self" || ctx.policy.paired.list().iter().any(|p| p.name == name && p.key() == Some(me));
+        if own && ctx.policy.paired.is_paired(&me) {
+            let policy = ctx.policy.clone();
+            let _ = std::thread::Builder::new().name("mc-agent-unpair-self".into()).spawn(move || {
+                std::thread::sleep(SELF_UNPAIR_DELAY);
+                let _ = policy.paired.remove_key(&me);
+            });
+            return answer(req, Ok(json!({"removed": 1})));
+        }
+    }
     let r = (|| {
         let name = str_arg(&req.args, "name")?;
         let n = if name == "self" { ctx.policy.paired.remove_key(req.conn.peer_key()) } else { ctx.policy.paired.remove_name(name) }.map_err(|m| SupErr::new("io", m))?;
