@@ -309,6 +309,7 @@ impl Inner {
             s.indirect.reset();
             s.pose.reset();
         }
+        gpu.trim_rings(ctx.slot, ctx.serial);
         self.pose_begin_frame(ctx.slot);
         let Some(gpu) = self.gpu.as_mut() else { return };
         if let Some(b) = gpu.bindless.as_mut() {
