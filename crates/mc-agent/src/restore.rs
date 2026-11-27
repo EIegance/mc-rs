@@ -13,7 +13,17 @@ use crate::supervisor::{Status, SupErr};
 use mc_host::{profiles, worlds};
 use mc_remote::Request;
 use serde_json::{json, Value};
+use mc_remote::RelPath;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+/// Limits of a restorable zip (the files of a backup come from `backup.now`, but the backups folder is also writable through `fs.write`, so a zip is
+/// never trusted): bytes of one entry, of all entries, entries, and the largest ratio of an entry over 16 MiB (a zip bomb).
+pub static MAX_ENTRY_BYTES: AtomicU64 = AtomicU64::new(4 << 30);
+pub static MAX_TOTAL_BYTES: AtomicU64 = AtomicU64::new(64 << 30);
+pub static MAX_RATIO: AtomicU64 = AtomicU64::new(2000);
+const MAX_ENTRIES: usize = 1_000_000;
+const RATIO_FROM: u64 = 16 << 20;
 
 pub fn register(t: &mut Table) {
     t.cap("restore");
@@ -29,11 +39,54 @@ fn restore(ctx: &Ctx, req: Request) {
     answer(req, r);
 }
 
-/// The size of the world the zip holds (for the free-space check).
-fn unpacked_size(zip: &std::path::Path) -> u64 {
-    let Ok(f) = std::fs::File::open(zip) else { return 0 };
-    let Ok(mut a) = zip::ZipArchive::new(f) else { return 0 };
-    (0..a.len()).filter_map(|i| a.by_index(i).ok().map(|e| e.size())).sum()
+/// Looks at every entry before anything is written: each name must be a `RelPath` (no `..`, no absolute path, no `\`, no NUL), no entry may be a link or a
+/// device, the sizes and the ratio stay under the limits. Returns the unpacked size of the zip (for the free-space check).
+fn check_zip(zip: &std::path::Path) -> Result<u64, SupErr> {
+    let bad = |m: String| SupErr::new("bad_args", m);
+    let f = std::fs::File::open(zip).map_err(|e| SupErr::new("io", e.to_string()))?;
+    let mut a = zip::ZipArchive::new(f).map_err(|e| bad(format!("not a readable zip ({e})")))?;
+    if a.len() > MAX_ENTRIES {
+        return Err(bad("the zip has too many entries".into()));
+    }
+    let (max_entry, max_total, max_ratio) = (MAX_ENTRY_BYTES.load(Ordering::Relaxed), MAX_TOTAL_BYTES.load(Ordering::Relaxed), MAX_RATIO.load(Ordering::Relaxed));
+    let mut total = 0u64;
+    for i in 0..a.len() {
+        let e = a.by_index_raw(i).map_err(|e| bad(e.to_string()))?;
+        let name = e.name().to_string();
+        RelPath::parse(name.trim_end_matches('/')).map_err(|err| bad(format!("unsafe path in the zip: {name} ({err})")))?;
+        if let Some(mode) = e.unix_mode() {
+            // only regular files and folders (a link could point out of the server folder, a device is no world file)
+            if !matches!(mode & 0o170000, 0 | 0o100000 | 0o040000) {
+                return Err(bad(format!("the zip holds a link or special file: {name}")));
+            }
+        }
+        let (size, packed) = (e.size(), e.compressed_size());
+        if size > max_entry {
+            return Err(bad(format!("{name} is too big to restore ({size} bytes)")));
+        }
+        if size > RATIO_FROM && size / packed.max(1) > max_ratio {
+            return Err(bad(format!("{name} unpacks to {size} bytes from {packed}: not a world backup")));
+        }
+        total = total.saturating_add(size);
+        if total > max_total {
+            return Err(bad("the zip unpacks to too much data".into()));
+        }
+    }
+    Ok(total)
+}
+
+/// A stamp no `<world>.before-restore-<stamp>` of the folder has yet (two restores in one second must not meet on one folder name).
+fn unique_stamp(dir: &std::path::Path) -> String {
+    let mut unix = crate::state::now_unix();
+    loop {
+        let stamp = worlds::stamp(unix);
+        let suffix = format!(".before-restore-{stamp}");
+        let taken = std::fs::read_dir(dir).is_ok_and(|rd| rd.flatten().any(|e| e.file_name().to_string_lossy().ends_with(&suffix)));
+        if !taken {
+            return stamp;
+        }
+        unix += 1;
+    }
 }
 
 fn restore_impl(ctx: &Ctx, req: &Request) -> Result<Value, SupErr> {
@@ -51,6 +104,8 @@ fn restore_impl(ctx: &Ctx, req: &Request) -> Result<Value, SupErr> {
         return Err(SupErr::new("not_found", "no such backup"));
     }
     let _guard = try_task_lock(&ctx.paths, server).ok_or_else(busy)?;
+    // (nothing is stopped or written for a zip that is refused)
+    let unpacked = check_zip(&zip)?;
     let was_running = alive(srv.status());
     if was_running {
         if !stop_first {
@@ -67,8 +122,8 @@ fn restore_impl(ctx: &Ctx, req: &Request) -> Result<Value, SupErr> {
     }
     let dir = ctx.paths.server_dir(server);
     // the new world and (until it is deleted) the old one are both on the disk
-    check_space(&dir, unpacked_size(&zip))?;
-    let stamp = worlds::now_stamp();
+    check_space(&dir, unpacked)?;
+    let stamp = unique_stamp(&dir);
     srv.ring.push_system(&format!("restoring {file} ..."));
     let world = worlds::restore(&dir, &zip, &stamp).map_err(|m| {
         srv.ring.push_system(&format!("restore of {file} failed: {m}"));
