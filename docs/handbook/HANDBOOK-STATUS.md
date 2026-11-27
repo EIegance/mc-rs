@@ -10,7 +10,7 @@ Part of the project handbook (`docs/handbook/README.md`). Updated after every sl
 | 4 | EXTENSIONS.md | done |
 | 5 | PARITY.md | done |
 | 6 | PROCESS.md | done |
-| 7 | ROADMAP-AND-OPEN-WORK.md | todo |
+| 7 | ROADMAP-AND-OPEN-WORK.md | done |
 | 8 | GLOSSARY.md | todo |
 
 ## How to continue
