@@ -274,11 +274,7 @@ impl SetupApp {
         if self.run_after {
             let launcher = self.dir.join("mc-launcher.exe");
             // (an elevated setup hands the start to Explorer, so the game does not run as administrator)
-            let started = if self.os.is_elevated() {
-                self.os.start(std::path::Path::new("explorer.exe"), &[launcher.to_string_lossy().into_owned()], &self.dir)
-            } else {
-                self.os.start(&launcher, &[], &self.dir)
-            };
+            let started = start_launcher(self.os.as_ref(), &launcher, &self.dir);
             if let Err(e) = started {
                 self.error = Some(e);
                 return;
@@ -523,5 +519,43 @@ impl SetupApp {
         if let Some(panel) = &mut self.import {
             panel.ui(ui);
         }
+    }
+}
+
+/// Starts the launcher after setup. An elevated setup hands the start to Explorer (so the game does not run as administrator) by the absolute path of
+/// the Windows folder's `explorer.exe`: a bare name would find an `explorer.exe` next to the setup in Downloads first and run it elevated (audit 2026-11-27, #2).
+fn start_launcher(os: &dyn Os, launcher: &std::path::Path, dir: &std::path::Path) -> Result<(), String> {
+    if os.is_elevated() {
+        os.start(&mc_update::sysutil::windows_tool("explorer.exe"), &[launcher.to_string_lossy().into_owned()], dir)
+    } else {
+        os.start(launcher, &[], dir)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::os::FakeOs;
+
+    #[test]
+    fn an_elevated_finish_starts_explorer_by_its_absolute_path() {
+        let t = tempfile::tempdir().unwrap();
+        let mut os = FakeOs::new(t.path());
+        os.elevated = true;
+        let launcher = t.path().join("mc-launcher.exe");
+        start_launcher(&os, &launcher, t.path()).unwrap();
+        let log = os.logged();
+        let explorer = mc_update::sysutil::windows_tool("explorer.exe");
+        assert_eq!(log, vec![format!("start {} {}", explorer.display(), launcher.display())]);
+        assert!(!log[0].starts_with("start explorer.exe"));
+    }
+
+    #[test]
+    fn a_normal_finish_starts_the_launcher_itself() {
+        let t = tempfile::tempdir().unwrap();
+        let os = FakeOs::new(t.path());
+        let launcher = t.path().join("mc-launcher.exe");
+        start_launcher(&os, &launcher, t.path()).unwrap();
+        assert_eq!(os.logged(), vec![format!("start {} ", launcher.display())]);
     }
 }

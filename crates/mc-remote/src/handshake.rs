@@ -13,10 +13,13 @@ use spake2::{Ed25519Group, Identity, Password, Spake2};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
+
+/// The "version" word of a refusal answer: `MAGIC, 0xFFFF, len u8, text` (see [`AgentPolicy::check_peer`]).
+const REFUSED: u16 = 0xFFFF;
 
 const ID_MANAGER: &[u8] = b"mc-rs manager";
 const ID_AGENT: &[u8] = b"mc-rs agent";
@@ -47,6 +50,11 @@ pub trait AgentPolicy: Send + Sync {
     fn pair_failed(&self);
     /// Is this static key paired? Asked at every IK handshake and every `Options::recheck_interval` of a live session.
     fn is_paired(&self, key: &[u8; 32]) -> bool;
+    /// May this source address talk to the agent at all? Asked before any handshake work (no slot, no crypto). `Err(text)`: the socket
+    /// gets `text` as a short readable refusal ([`Error::Refused`] on the Manager) and is closed. The default accepts everybody.
+    fn check_peer(&self, _ip: IpAddr) -> std::result::Result<(), String> {
+        Ok(())
+    }
 }
 
 // ---- connection limits ----
@@ -442,6 +450,13 @@ pub(crate) fn client_handshake(addr: SocketAddr, mode: ClientMode<'_>, key: &Key
         return Err(Error::Protocol("bad magic in the agent's answer".into()));
     }
     let chosen = u16::from_be_bytes([answer[4], answer[5]]);
+    if chosen == REFUSED {
+        let mut len = [0u8; 1];
+        hs(io.read_exact(&mut len))?;
+        let mut text = vec![0u8; len[0] as usize];
+        hs(io.read_exact(&mut text))?;
+        return Err(Error::Refused(String::from_utf8_lossy(&text).into_owned()));
+    }
     if chosen == 0 {
         let mut r = [0u8; 4];
         hs(io.read_exact(&mut r))?;
@@ -492,12 +507,17 @@ pub struct Acceptor {
     gate: Arc<ConnGate>,
     opts: Options,
     pair_last: Mutex<Option<Instant>>,
+    /// Refusal writers in flight (bounded: a flood from a refused range costs no more than a few threads).
+    refusing: AtomicUsize,
 }
+
+/// Refusal writers that may run at once; more refused sockets are closed without an answer.
+const MAX_REFUSALS: usize = 8;
 
 impl Acceptor {
     pub fn new(key: Keypair, policy: Arc<dyn AgentPolicy>, opts: Options) -> Arc<Acceptor> {
         let gate = ConnGate::with_handshake_limits(opts.max_connections, opts.max_per_ip, opts.max_handshakes, opts.max_handshakes_per_ip);
-        Arc::new(Acceptor { key, policy, gate, opts, pair_last: Mutex::new(None) })
+        Arc::new(Acceptor { key, policy, gate, opts, pair_last: Mutex::new(None), refusing: AtomicUsize::new(0) })
     }
 
     pub fn public_key(&self) -> &[u8; 32] {
@@ -513,6 +533,11 @@ impl Acceptor {
     pub fn handle(self: &Arc<Self>, stream: TcpStream, handler: Arc<dyn Handler>) {
         let _ = stream.set_nonblocking(false);
         let Ok(peer_addr) = stream.peer_addr() else { return };
+        // The policy's address filter comes first: nothing is spent on a refused source but a bounded refusal writer.
+        if let Err(text) = self.policy.check_peer(peer_addr.ip()) {
+            self.refuse(stream, text);
+            return;
+        }
         // A handshake slot: it becomes a session slot only when the peer's first frame decrypts (see `conn::start`).
         let Some(mut permit) = self.gate.admit_handshake_evictable(peer_addr.ip(), &stream) else { return };
         let me = self.clone();
@@ -524,13 +549,62 @@ impl Acceptor {
         });
     }
 
+    /// Answers a refused source with `MAGIC, 0xFFFF, len, text` (after its 9-byte prelude, so the close is a clean FIN) and closes.
+    fn refuse(self: &Arc<Self>, stream: TcpStream, text: String) {
+        if self.refusing.fetch_add(1, Ordering::AcqRel) >= MAX_REFUSALS {
+            self.refusing.fetch_sub(1, Ordering::AcqRel);
+            return;
+        }
+        let me = self.clone();
+        let spawned = std::thread::Builder::new().name("mc-remote-refuse".into()).spawn(move || {
+            let t = Duration::from_secs(2);
+            let _ = stream.set_read_timeout(Some(t));
+            let _ = stream.set_write_timeout(Some(t));
+            let mut pre = [0u8; 9];
+            if (&stream).read_exact(&mut pre).is_ok() {
+                let mut end = text.len().min(255);
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                let mut m = Vec::with_capacity(7 + end);
+                m.extend_from_slice(&MAGIC);
+                m.extend_from_slice(&REFUSED.to_be_bytes());
+                m.push(end as u8);
+                m.extend_from_slice(&text.as_bytes()[..end]);
+                let _ = (&stream).write_all(&m);
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+            }
+            me.refusing.fetch_sub(1, Ordering::AcqRel);
+        });
+        if spawned.is_err() {
+            self.refusing.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
     /// Accept loop until `stop` is set (polls a non-blocking listener).
     ///
     /// An error of `accept` never ends the loop (EMFILE / ENFILE under load, ECONNABORTED, ...): it is logged (at most once a
     /// minute), the loop waits ([`accept_retry`]) and goes on. Only an error that says the listener itself is dead returns.
     pub fn serve(self: &Arc<Self>, listener: &TcpListener, handler: Arc<dyn Handler>, stop: &AtomicBool) -> io::Result<()> {
         listener.set_nonblocking(true)?;
-        self.serve_with(|| listener.accept().map(|(s, _)| s), handler, stop, std::thread::sleep)
+        // (the idle wait grows while nobody connects, 20 ms to 200 ms: a socket polled at 50 Hz all day keeps an idle machine's CPU awake)
+        let idle = std::cell::Cell::new(0u32);
+        let accept = || {
+            let r = listener.accept().map(|(s, _)| s);
+            if r.is_ok() {
+                idle.set(0);
+            }
+            r
+        };
+        let sleep = |d: Duration| {
+            if d == Duration::from_millis(20) {
+                idle.set((idle.get() + 1).min(10));
+                std::thread::sleep(d * idle.get());
+            } else {
+                std::thread::sleep(d);
+            }
+        };
+        self.serve_with(accept, handler, stop, sleep)
     }
 
     /// `serve` over any source of sockets (a test feeds errors) and any way of waiting.

@@ -109,6 +109,8 @@ pub fn backup(profile_dir: &Path, world: &str, backups_dir: &Path, stamp: &str) 
         return Err(format!("'{world}' is not a world (no level.dat)."));
     }
     std::fs::create_dir_all(backups_dir).map_err(|e| format!("{}: {e}", backups_dir.display()))?;
+    // (SAVE-FIX-D F11: the zip can be as large as the world: not started when the drive would be left nearly full, a running server's saves would fail)
+    check_backup_space(tree_size(&src).1 / 2, mc_update::sysutil::free_space(backups_dir))?;
     let zip_path = backups_dir.join(format!("{world}-{stamp}.zip"));
     // written under `.zip.part`, synced, then renamed: a closed program or a power cut never leaves a short file that looks like a backup
     // (a task never runs twice at once, so every `.part` still here is a leftover)
@@ -127,6 +129,22 @@ pub fn backup(profile_dir: &Path, world: &str, backups_dir: &Path, stamp: &str) 
         return Err(format!("backup of '{world}': {e}"));
     }
     Ok(zip_path)
+}
+
+/// Free space that stays after a backup (a running server still has to save).
+pub const BACKUP_MIN_FREE: u64 = 512 << 20;
+
+/// `Err` when a file of about `world_bytes` would leave less than [`BACKUP_MIN_FREE`] free; `free` None = unknown, allowed.
+pub fn check_backup_space(world_bytes: u64, free: Option<u64>) -> Result<(), String> {
+    match free {
+        Some(free) if free < world_bytes.saturating_add(BACKUP_MIN_FREE) => Err(format!(
+            "Not enough free disk space for the backup: about {} MB are needed and {} MB are free (at least {} MB must stay free).",
+            world_bytes >> 20,
+            free >> 20,
+            BACKUP_MIN_FREE >> 20
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Removes the unfinished backups (`*.zip.part`) a closed program left.
@@ -293,6 +311,7 @@ pub fn duplicate(profile_dir: &Path, world: &str, new_name: &str) -> Result<(), 
     if dest.exists() {
         return Err(format!("'{new_name}' exists already."));
     }
+    check_backup_space(tree_size(&profile_dir.join(world)).1, mc_update::sysutil::free_space(profile_dir))?;
     copy_tree(&profile_dir.join(world), &dest, &["session.lock"])?;
     // (M2: the copy is another world: it gets its own identity at its first start, the clients' cached far terrain of the original is not shown for it)
     drop_identity(&dest)
@@ -301,6 +320,17 @@ pub fn duplicate(profile_dir: &Path, world: &str, new_name: &str) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SAVE-FIX-D F11: a backup needs the world's (compressed) size plus a reserve; an unknown free size does not block.
+    #[test]
+    fn a_backup_below_the_free_space_is_refused() {
+        assert!(check_backup_space(1 << 30, Some(2 << 30)).is_ok());
+        let e = check_backup_space(1 << 30, Some((1 << 30) + (100 << 20))).unwrap_err();
+        assert!(e.contains("Not enough free disk space"), "{e}");
+        assert!(check_backup_space(1 << 30, None).is_ok());
+        assert!(check_backup_space(0, Some(0)).is_err(), "the reserve must stay free");
+        assert!(check_backup_space(u64::MAX, Some(u64::MAX - 1)).is_err(), "no overflow");
+    }
 
     fn write(p: &Path, text: &str) {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();

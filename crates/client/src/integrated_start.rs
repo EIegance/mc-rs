@@ -412,7 +412,7 @@ impl App {
         let pipe = handle.pipe.clone();
         // (SAVE-FIX F4: the failures of an earlier world are not this world's)
         mc_core::save_health::clear();
-        crate::exit_save::register(&handle.pipe);
+        crate::exit_save::register(&handle.pipe, &save_dir);
         self.integrated = Some(Integrated { handle: Some(handle), pipe, remote: None, joined: false, publish_pending: false, save_dir });
         self.clear_stack();
         self.stack.push(Box::new(LoadingScreen::new(title)));

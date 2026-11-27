@@ -107,11 +107,28 @@ impl Daemon {
             config.bind = b.clone();
         }
         let addr = (config.bind.as_str(), config.port).to_socket_addrs().map_err(|e| format!("bad address {}:{}: {e}", config.bind, config.port))?.next().ok_or("bad address")?;
-        let listener = TcpListener::bind(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
+        // The default bind (every address): IPv6 as well as IPv4, so a host that is only reachable over IPv6 (or a user who types the IPv6 address
+        // `install` prints) connects too. `::` takes IPv4 as well on a normal Linux; with net.ipv6.bindv6only=1 IPv4 needs a socket of its own; a
+        // machine without IPv6 gets the plain IPv4 socket.
+        let mut extra: Vec<TcpListener> = Vec::new();
+        let listener = if config.bind == "0.0.0.0" && config.port != 0 {
+            match TcpListener::bind(("::", config.port)) {
+                Ok(l6) => {
+                    if let Ok(l4) = TcpListener::bind(("0.0.0.0", config.port)) {
+                        extra.push(l4);
+                    }
+                    l6
+                }
+                Err(_) => TcpListener::bind(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?,
+            }
+        } else {
+            TcpListener::bind(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?
+        };
         let addr = listener.local_addr().map_err(|e| e.to_string())?;
         let public_key = *key.public();
 
         let policy = Arc::new(FilePolicy::new(&paths, opts.policy_poll));
+        policy.set_remote_any(config.remote_any());
         let sup = Supervisor::new(paths.clone(), opts.timing, opts.serve_override);
         let table = ops::table();
         let ctx = Arc::new(Ctx { paths: paths.clone(), sup: sup.clone(), policy: policy.clone(), config, public_key, conns: Mutex::new(Vec::new()),
@@ -127,6 +144,12 @@ impl Daemon {
         let stop = Arc::new(AtomicBool::new(false));
         let mut threads = Vec::new();
 
+        for l in extra {
+            let (a, s2, h) = (acceptor.clone(), stop.clone(), handler.clone());
+            threads.push(std::thread::Builder::new().name("mc-agent-accept4".into()).spawn(move || {
+                let _ = a.serve(&l, h, &s2);
+            }).map_err(|e| e.to_string())?);
+        }
         let (a, s2, h) = (acceptor, stop.clone(), handler);
         threads.push(std::thread::Builder::new().name("mc-agent-accept".into()).spawn(move || {
             let _ = a.serve(&listener, h, &s2);
@@ -146,7 +169,8 @@ impl Daemon {
         let (c2, s2) = (ctx.clone(), stop.clone());
         threads.push(std::thread::Builder::new().name("mc-agent-status".into()).spawn(move || {
             while !s2.load(Ordering::Relaxed) {
-                if let Ok(ev) = rx.recv_timeout(Duration::from_millis(100)) {
+                // (idle wakeups: a server that is paused for lack of players must leave the CPU asleep; 2 a second)
+                if let Ok(ev) = rx.recv_timeout(Duration::from_millis(500)) {
                     broadcast_status(&c2, &ev);
                 }
             }
@@ -159,8 +183,9 @@ impl Daemon {
                     let now = state::now_unix();
                     crate::backup::tick(&c2, now, crate::backup::local_offset(now));
                     let end = std::time::Instant::now() + crate::backup::TICK;
+                    // (parked, not polled: shutdown unparks the thread; one wakeup a second while idle)
                     while std::time::Instant::now() < end && !s2.load(Ordering::Relaxed) {
-                        std::thread::sleep(Duration::from_millis(100));
+                        std::thread::park_timeout(Duration::from_secs(1));
                     }
                 }
             }).map_err(|e| e.to_string())?);
@@ -205,6 +230,9 @@ impl Daemon {
             c.close();
         }
         let threads: Vec<JoinHandle<()>> = std::mem::take(&mut *self.threads.lock().unwrap_or_else(|e| e.into_inner()));
+        for t in &threads {
+            t.thread().unpark();
+        }
         for t in threads {
             let _ = t.join();
         }
@@ -261,7 +289,7 @@ pub fn run(opts: DaemonOptions) -> i32 {
     let started = std::time::Instant::now();
     let mut trial_cleared = false;
     while !TERM.load(Ordering::SeqCst) && !d.ctx.restart.load(Ordering::SeqCst) {
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(500));
         if !trial_cleared && started.elapsed() >= crate::update::TRIAL_OK_AFTER {
             trial_cleared = true;
             crate::update::trial_ok(&Paths::new(&root));

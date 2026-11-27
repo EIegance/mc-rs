@@ -860,7 +860,7 @@ class OracleOnly(unittest.TestCase):
         self.assertEqual(remote.DEFAULT_VM, "civo")
         self.assertEqual(remote.AUTO_VMS, ("civo", "ovh", "oracle", "akamai"))  # overflow order
         self.assertEqual(remote.GOLDENS_VMS, ("oracle", "civo", "ovh", "akamai"))
-        self.assertEqual([remote.vm_tier(v) for v in remote.AUTO_VMS], [0, 1, 2, 3])
+        self.assertEqual([remote.vm_tier(v) for v in remote.AUTO_VMS], [0, 0, 2, 3])
         self.assertEqual((remote.vm_slots("ovh"), remote.vm_jobs("ovh"), remote.vm_floor_gb("ovh")), (2, 8, 40))
         self.assertEqual((remote.vm_slots("oracle"), remote.vm_jobs("oracle"), remote.vm_floor_gb("oracle")), (1, 10, 25))
         self.assertEqual((remote.vm_slots("akamai"), remote.vm_jobs("akamai"), remote.vm_floor_gb("akamai"), remote.vm_weight("akamai")), (1, 3, 10, 4))

@@ -28,6 +28,7 @@ mod ui_builds;
 mod ui_content;
 mod ui_content_remote;
 mod ui_ext;
+mod ctl;
 mod ui_files;
 mod ui_host;
 mod ui_misc;
@@ -53,7 +54,16 @@ const OK: Color32 = Color32::from_rgb(110, 200, 110);
 const WARN: Color32 = Color32::from_rgb(230, 180, 60);
 const ERR: Color32 = Color32::LIGHT_RED;
 
-fn main() -> eframe::Result {
+fn main() {
+    if let Err(e) = run() {
+        // (a windows-subsystem exe has no stderr: without a graphics driver the user would see nothing; audit 2026-11-27 #3)
+        let text = mc_update::sysutil::start_failure_text(mc_update::sysutil::GpuKind::OpenGl, &e.to_string());
+        mc_update::sysutil::show_error_box("Minecraft 1.6.4 Remake - Server Manager", &text);
+        std::process::exit(1);
+    }
+}
+
+fn run() -> eframe::Result {
     let viewport = egui::ViewportBuilder::default()
         .with_title("Minecraft 1.6.4 Remake - Server Manager")
         .with_inner_size([1040.0, 680.0])
@@ -71,7 +81,7 @@ fn main() -> eframe::Result {
     // one manager per data folder (a second window would show every server as stopped); test windows (screenshots, MC_MANAGER_MULTI) skip it
     let layout = Layout::discover();
     let data_dir = layout.servers_dir.parent().map(PathBuf::from).unwrap_or_else(|| layout.app_dir.clone());
-    let lock = if std::env::var_os("MC_MANAGER_SHOT").is_some() || std::env::var_os("MC_MANAGER_MULTI").is_some() {
+    let lock = if std::env::var_os("MC_MANAGER_SHOT").is_some() || std::env::var_os("MC_MANAGER_MULTI").is_some() || ctl::dir().is_some() {
         single::Lock::Unavailable
     } else {
         single::acquire(&data_dir)
@@ -174,6 +184,8 @@ struct App {
     host_view: Option<u32>,
     add_host: ui_host::AddHost,
     unpair_confirm: bool,
+    /// RM-9: the test control channel (MC_MANAGER_CTL=<dir>), see ctl.rs.
+    ctl: Option<ctl::Ctl>,
 }
 
 /// Why a button that works on this PC's server folder does nothing for a server on a Linux host (RM-8: no button says only "not available").
@@ -206,6 +218,7 @@ impl App {
             host_view: None,
             add_host: ui_host::AddHost::default(),
             unpair_confirm: false,
+            ctl: ctl::Ctl::from_env(),
             firewall,
             builds,
             log_view,
@@ -614,9 +627,11 @@ impl App {
             Action::DuplicateWorld(world) => {
                 let dir = self.layout.profile_dir(&name);
                 let new_name = profiles::unique_name(&dir, &format!("{world} copy"));
-                self.spawn_task_for(ctx, Some(name.clone()), format!("Copying {world}"), move || Outcome::Done {
-                    select: None,
-                    result: worlds::duplicate(&dir, &world, &new_name).map(|_| format!("Copied to '{new_name}'.")),
+                let sender = self.procs.get(&name).and_then(|p| p.sender());
+                self.spawn_task_for(ctx, Some(name.clone()), format!("Copying {world}"), move || {
+                    // (SAVE-FIX-D F11: like a backup, a copy of a running world saves everything first and stops saving while it copies)
+                    let (r, saved) = console::with_save_off(sender.as_ref(), std::time::Duration::from_secs(120), |saved| (worlds::duplicate(&dir, &world, &new_name), saved));
+                    Outcome::Done { select: None, result: copy_result(r.map(|()| new_name.clone()), saved) }
                 });
             }
             Action::BackupWorld(world) => {
@@ -776,7 +791,7 @@ impl App {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 14.0), egui::Sense::hover());
                 ui.painter().circle_filled(rect.center(), 4.5, dot);
-                let text = format!("{} - {}", link.entry.name, link.entry.address);
+                let text = if link.entry.name == link.entry.address { link.entry.name.clone() } else { format!("{} - {}", link.entry.name, link.entry.address) };
                 if ui.selectable_label(self.host_view == Some(link.entry.id), RichText::new(text).strong()).on_hover_text(state_text).clicked() {
                     host_pick = Some(link.entry.id);
                 }
@@ -838,9 +853,16 @@ impl App {
     }
 
     fn header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, name: &str) {
-        let (running, ready, stopping) = match self.procs.get_mut(name) {
-            Some(p) => (p.is_running(), p.console().lock().unwrap().ready, p.stopping()),
-            None => (false, false, false),
+        let (running, ready, stopping, paused) = match self.procs.get_mut(name) {
+            Some(p) => {
+                let console = p.console();
+                let (ready, paused) = {
+                    let c = console.lock().unwrap();
+                    (c.ready, c.paused)
+                };
+                (p.is_running(), ready, p.stopping(), paused)
+            }
+            None => (false, false, false, false),
         };
         // a remote server: its host's link (the buttons wait for it) and the agent's status (a crash shows)
         let remote_link = host::remote_of(name).and_then(|(id, n)| self.remote.host(id).cloned().map(|l| (l, n.to_string())));
@@ -860,6 +882,9 @@ impl App {
                 ("host not connected".to_string(), WARN)
             } else if stopping {
                 ("stopping...".to_string(), WARN)
+            } else if running && ready && paused {
+                // (`pause-when-empty-seconds`: the server is up and answers the server list, but does not tick while nobody is on)
+                ("Paused (no players)".to_string(), OK)
             } else if running && ready {
                 ("running".to_string(), OK)
             } else if running {
@@ -1115,6 +1140,12 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(c) = self.ctl.as_mut() {
+            c.inject(raw);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
@@ -1155,6 +1186,9 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
         self.screenshot(ctx);
+        if let Some(c) = self.ctl.as_mut() {
+            c.frame(ctx);
+        }
 
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -1193,6 +1227,9 @@ impl eframe::App for App {
                     Some(link) => match ui_host::host_page(ui, &link, &mut self.unpair_confirm) {
                         ui_host::HostAction::None => {}
                         ui_host::HostAction::ReconnectNow => link.reconnect_now(),
+                        ui_host::HostAction::PairAgain => {
+                            self.add_host = ui_host::AddHost { open: true, address: link.entry.address.clone(), port: link.entry.port.to_string(), name: link.entry.name.clone(), ..Default::default() };
+                        }
                         ui_host::HostAction::Unpair => match self.remote.unpair(id) {
                             Ok(()) => self.host_view = None,
                             Err(e) => self.note(false, e),
@@ -1284,7 +1321,9 @@ impl eframe::App for App {
         });
 
         self.dialogs(ctx);
+        self.add_host.has_jar = self.layout.jar.is_some();
         if let Some(req) = ui_host::add_host_dialog(ctx, &mut self.add_host, self.remote.pairing()) {
+            self.remote.set_lang_jar(self.layout.jar.clone().filter(|_| self.add_host.send_text));
             match self.remote.begin_pair(req) {
                 Ok(()) => {
                     self.add_host.error = None;
@@ -1512,6 +1551,15 @@ impl App {
 
 /// The text of a finished backup task: written, and whether the server's save was confirmed (a copy of a world the server was still writing may
 /// be inconsistent).
+/// The result line of a copy made while the server was saving ([`console::with_save_off`]).
+fn copy_result(r: Result<String, String>, saved: Option<console::SaveState>) -> Result<String, String> {
+    let new_name = r?;
+    match saved {
+        Some(console::SaveState::Unconfirmed) => Err(format!("Copied to '{new_name}', but the server did not confirm that its save finished: the copy may be inconsistent (copy again when the server is quiet).")),
+        _ => Ok(format!("Copied to '{new_name}'.")),
+    }
+}
+
 fn backup_result(r: Result<PathBuf, String>, saved: Option<console::SaveState>) -> Result<String, String> {
     let p = r?;
     match saved {
@@ -1527,9 +1575,18 @@ fn world_task_running<'a>(mut profiles: impl Iterator<Item = Option<&'a str>>, n
 
 #[cfg(test)]
 mod world_task_tests {
-    use super::{backup_result, world_task_running};
+    use super::{backup_result, copy_result, world_task_running};
     use crate::console::SaveState;
     use std::path::PathBuf;
+
+    /// SAVE-FIX-D F11: a copy made while the server's save was not confirmed says so.
+    #[test]
+    fn a_copy_of_a_running_world_reports_an_unconfirmed_save() {
+        assert_eq!(copy_result(Ok("w copy".into()), None), Ok("Copied to 'w copy'.".to_string()));
+        assert_eq!(copy_result(Ok("w copy".into()), Some(SaveState::Confirmed)), Ok("Copied to 'w copy'.".to_string()));
+        assert!(copy_result(Ok("w copy".into()), Some(SaveState::Unconfirmed)).unwrap_err().contains("did not confirm"));
+        assert_eq!(copy_result(Err("no space".into()), Some(SaveState::Confirmed)), Err("no space".to_string()));
+    }
 
     #[test]
     fn a_backup_is_only_reported_written_when_the_save_was_confirmed() {

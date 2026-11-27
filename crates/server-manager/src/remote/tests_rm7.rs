@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// A stand-in agent file that runs: the agent probes a new `mc-agent` with `--version` before it replaces its own file (RM-FIX-B).
+const AGENT_STUB: &[u8] = b"#!/bin/sh\necho \"mc-agent 9.9.9\"\n";
 const WAIT: Duration = Duration::from_secs(30);
 const SEED: [u8; 32] = [21; 32];
 const OTHER: [u8; 32] = [22; 32];
@@ -96,7 +98,7 @@ fn finished(j: &Job) -> (bool, String) {
 
 fn bundle(path: &Path, seed: &[u8; 32], version: &str) -> Vec<u8> {
     let serve: &[u8] = b"#!/bin/sh\necho \"Done. Listening on 0.0.0.0:25565\"\nwhile IFS= read -r line; do\n  case \"$line\" in stop) exit 0;; esac\ndone\n";
-    let files: [(&str, &[u8]); 2] = [("mc_serve", serve), ("mc-agent", b"AGENTELF")];
+    let files: [(&str, &[u8]); 2] = [("mc_serve", serve), ("mc-agent", AGENT_STUB)];
     let mut m = testing::manifest_for(version, 2, &files);
     m.platform = PLATFORM_LINUX.into();
     testing::write_bundle(path, seed, &m, &files);
@@ -161,7 +163,7 @@ fn the_signed_bundle_of_the_install_folder_is_pushed_with_the_client_update() {
     let cur = mc_agent::update::current_build(env.d.paths()).unwrap();
     assert_eq!(cur, "0.7.5-abcd1234");
     assert!(env.d.paths().builds().join(&cur).join("updates/client-0.7.5.mcu").is_file(), "the client update went along");
-    assert_eq!(std::fs::read(env.d.paths().agent_exe()).unwrap(), b"AGENTELF", "the agent file of the bundle");
+    assert_eq!(std::fs::read(env.d.paths().agent_exe()).unwrap(), AGENT_STUB, "the agent file of the bundle");
 
     // the host's answer is the host's: the same build again changes nothing
     let found = jobs::find_server_bundle(&app, Some(&key)).unwrap();

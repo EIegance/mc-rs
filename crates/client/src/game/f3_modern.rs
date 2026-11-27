@@ -81,6 +81,8 @@ impl Game {
         v.extend(m::display_lines(ctx.display_width, ctx.display_height, &vendor, &renderer, &version));
         // the graphics card test's class (GPU-MICROBENCH), where a Vulkan start measured or loaded one
         v.extend(crate::gpu_bench::f3_line());
+        // the device memory in use / the OS budget (PKG-E; a Vulkan device that lists `VK_EXT_memory_budget`)
+        v.extend(crate::vk_backend::vram_line());
         // the targeted block or fluid
         if let Some(h) = self.target {
             let lx = h.x & 15;

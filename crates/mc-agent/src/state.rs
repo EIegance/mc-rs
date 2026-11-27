@@ -4,6 +4,8 @@
 use mc_remote::{AgentPolicy, PairCode, CODE_TTL};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -99,22 +101,58 @@ fn save_json<T: Serialize>(path: &Path, v: &T) -> Result<(), String> {
 
 // ---- config.json ----
 
-/// `state/config.json`: `{port: 25590, bind: "0.0.0.0", name}`.
+/// `state/config.json`: `{port: 25590, bind: "0.0.0.0", name, remote_access: "lan"}`.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 #[serde(default)]
 pub struct AgentConfig {
     pub port: u16,
     pub bind: String,
     pub name: String,
+    /// Who may manage this host: `"lan"` (default: private source addresses only) or `"any"` (the internet too). Anything else reads as `"lan"`.
+    pub remote_access: String,
 }
 
 impl Default for AgentConfig {
     fn default() -> Self {
-        AgentConfig { port: DEFAULT_PORT, bind: "0.0.0.0".into(), name: host_name() }
+        AgentConfig { port: DEFAULT_PORT, bind: "0.0.0.0".into(), name: host_name(), remote_access: ACCESS_LAN.into() }
+    }
+}
+
+pub const ACCESS_LAN: &str = "lan";
+pub const ACCESS_ANY: &str = "any";
+
+/// What a Manager outside the private ranges is told (the user's wording, 2026-11-27).
+pub const LAN_ONLY_REFUSAL: &str = "This agent only accepts managers on its local network; on the Linux PC run `sudo mc-agent install --allow-internet` or switch it on the Host tab";
+
+/// The private IPv4 ranges the LAN-only mode accepts (`a.b.c.d`, prefix length): 10/8, 172.16/12, 192.168/16, link-local 169.254/16, loopback
+/// 127/8 and 100.64/10 (Tailscale / CGNAT). The firewall rules are generated from the same table.
+pub const PRIVATE_V4: [([u8; 4], u8); 6] = [([10, 0, 0, 0], 8), ([172, 16, 0, 0], 12), ([192, 168, 0, 0], 16), ([169, 254, 0, 0], 16), ([127, 0, 0, 0], 8), ([100, 64, 0, 0], 10)];
+/// The IPv6 ranges: unique-local fc00::/7 and link-local fe80::/10 (loopback `::1` is always accepted by the classifier).
+pub const PRIVATE_V6: [&str; 2] = ["fc00::/7", "fe80::/10"];
+
+/// Is `ip` a private / local source address? v4-mapped IPv6 (`::ffff:192.168.1.5`) counts as its IPv4 form.
+pub fn is_private_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => {
+            let o = u32::from(v4);
+            PRIVATE_V4.iter().any(|(net, bits)| {
+                let mask = u32::MAX << (32 - u32::from(*bits));
+                o & mask == u32::from_be_bytes(*net) & mask
+            })
+        }
+        IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            v6.is_loopback() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
+        }
     }
 }
 
 impl AgentConfig {
+    /// The internet may manage this host (`remote_access = "any"`).
+    pub fn remote_any(&self) -> bool {
+        self.remote_access.trim().eq_ignore_ascii_case(ACCESS_ANY)
+    }
+
     pub fn load(paths: &Paths) -> Self {
         load_json(&paths.config())
     }
@@ -340,11 +378,24 @@ pub struct FilePolicy {
     pub paired: PairedStore,
     code: Mutex<CodeState>,
     poll: Duration,
+    /// Only private source addresses may connect (the default; switched live by `agent.access.set`).
+    lan_only: AtomicBool,
+    /// Rate limit of the refusal log line, and the refusals since the last line.
+    refused_log: Mutex<(Option<Instant>, u32)>,
 }
 
 impl FilePolicy {
     pub fn new(paths: &Paths, poll: Duration) -> Self {
-        FilePolicy { paths: paths.clone(), paired: PairedStore::new(paths), code: Mutex::new(CodeState { current: None, last_read: None }), poll }
+        FilePolicy { paths: paths.clone(), paired: PairedStore::new(paths), code: Mutex::new(CodeState { current: None, last_read: None }), poll, lan_only: AtomicBool::new(true), refused_log: Mutex::new((None, 0)) }
+    }
+
+    /// `remote_access = "any"` (true) or `"lan"` (false), live.
+    pub fn set_remote_any(&self, any: bool) {
+        self.lan_only.store(!any, Ordering::Relaxed);
+    }
+
+    pub fn remote_any(&self) -> bool {
+        !self.lan_only.load(Ordering::Relaxed)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, CodeState> {
@@ -416,6 +467,20 @@ impl AgentPolicy for FilePolicy {
     fn is_paired(&self, key: &[u8; 32]) -> bool {
         self.paired.is_paired(key)
     }
+
+    fn check_peer(&self, ip: IpAddr) -> Result<(), String> {
+        if !self.lan_only.load(Ordering::Relaxed) || is_private_ip(ip) {
+            return Ok(());
+        }
+        // one log line a minute, counting what it stands for
+        let mut g = self.refused_log.lock().unwrap_or_else(|e| e.into_inner());
+        g.1 += 1;
+        if g.0.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+            eprintln!("mc-agent: refused a manager connection from {ip} ({} since the last line): this agent only accepts private (local network) addresses; `sudo mc-agent install --allow-internet` or the Host tab switch \"Manage from the internet\" allows others", g.1);
+            *g = (Some(Instant::now()), 0);
+        }
+        Err(LAN_ONLY_REFUSAL.to_string())
+    }
 }
 
 // ---- unix helpers (owner of the files, root check) ----
@@ -451,40 +516,136 @@ pub fn lookup_user(_name: &str) -> Option<(u32, u32)> {
     None
 }
 
-/// `chown -R` without following links.
-#[cfg(unix)]
-pub fn chown_tree(path: &Path, uid: u32, gid: u32) {
-    use std::os::unix::ffi::OsStrExt;
-    if let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) {
-        // SAFETY: lchown with a valid NUL-terminated path.
-        unsafe {
-            libc::lchown(c.as_ptr(), uid, gid);
-        }
+// ---- privileges (`sudo mc-agent pair / unpair / status`) ----
+
+/// What the CLI needs from the process's privileges: a seam so the tests can stand in for root.
+pub trait Privileges {
+    fn uid(&self) -> u32;
+    fn service_user(&self) -> Option<(u32, u32)>;
+    /// `setgroups(0)`, `setgid`, `setuid`; fails when the process could still get root back.
+    fn drop_to(&self, uid: u32, gid: u32) -> Result<(), String>;
+}
+
+/// The real process.
+pub struct RealPrivileges;
+
+impl Privileges for RealPrivileges {
+    fn uid(&self) -> u32 {
+        getuid()
     }
-    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
-        if let Ok(rd) = std::fs::read_dir(path) {
-            for e in rd.flatten() {
-                chown_tree(&e.path(), uid, gid);
+    fn service_user(&self) -> Option<(u32, u32)> {
+        lookup_user(SERVICE_USER)
+    }
+    #[cfg(unix)]
+    fn drop_to(&self, uid: u32, gid: u32) -> Result<(), String> {
+        // SAFETY: plain syscalls on this process; the CLI has no other thread running yet.
+        unsafe {
+            if libc::setgroups(0, std::ptr::null()) != 0 {
+                return Err(format!("setgroups: {}", std::io::Error::last_os_error()));
+            }
+            if libc::setgid(gid as libc::gid_t) != 0 {
+                return Err(format!("setgid: {}", std::io::Error::last_os_error()));
+            }
+            if libc::setuid(uid as libc::uid_t) != 0 {
+                return Err(format!("setuid: {}", std::io::Error::last_os_error()));
+            }
+            if uid != 0 && libc::setuid(0) == 0 {
+                return Err("could not drop root".into());
             }
         }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    fn drop_to(&self, _uid: u32, _gid: u32) -> Result<(), String> {
+        Ok(())
     }
 }
 
-#[cfg(not(unix))]
-pub fn chown_tree(_path: &Path, _uid: u32, _gid: u32) {}
-
-/// When running as root (`sudo mc-agent pair`), gives the state folder to the service user so the daemon can still read and replace the files.
-pub fn hand_state_to_service_user(paths: &Paths) {
-    if getuid() == 0 {
-        if let Some((uid, gid)) = lookup_user(SERVICE_USER) {
-            chown_tree(&paths.state(), uid, gid);
-        }
+/// `sudo mc-agent pair / unpair / status`: the state folder belongs to the service user, which a compromised game server controls, so root must
+/// never walk or write it by path. A root process becomes the service user first (then no chown is needed either). `Ok(true)`: dropped;
+/// `Ok(false)`: not root, or no service user exists (the `--no-systemd` dry path).
+pub fn drop_to_service_user(p: &dyn Privileges) -> Result<bool, String> {
+    if p.uid() != 0 {
+        return Ok(false);
     }
+    let Some((uid, gid)) = p.service_user() else { return Ok(false) };
+    if uid == 0 {
+        return Ok(false);
+    }
+    p.drop_to(uid, gid).map_err(|e| format!("cannot switch to the '{SERVICE_USER}' user: {e}"))?;
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_address_table() {
+        let t = |s: &str| is_private_ip(s.parse().unwrap());
+        for ok in ["10.0.0.1", "10.255.255.255", "172.16.0.1", "172.31.255.255", "192.168.1.20", "169.254.3.4", "127.0.0.1", "127.9.9.9", "100.64.0.1", "100.127.255.255", "fc00::1", "fd12:3456::1", "fe80::1", "febf::1", "::1", "::ffff:192.168.1.5", "::ffff:10.1.2.3", "::ffff:127.0.0.1", "::ffff:100.100.1.1"] {
+            assert!(t(ok), "{ok} is private");
+        }
+        for no in ["8.8.8.8", "172.15.255.255", "172.32.0.1", "192.167.1.1", "192.169.0.1", "100.63.255.255", "100.128.0.1", "11.0.0.1", "169.253.1.1", "0.0.0.0", "255.255.255.255", "2001:db8::1", "2a00:1450::1", "fe00::1", "fec0::1", "fbff::1", "::", "::ffff:8.8.8.8", "::ffff:172.32.0.1"] {
+            assert!(!t(no), "{no} is not private");
+        }
+    }
+
+    #[test]
+    fn the_policy_refuses_public_sources_in_lan_mode_and_the_switch_is_live() {
+        let t = tempfile::tempdir().unwrap();
+        let pol = FilePolicy::new(&Paths::new(t.path()), Duration::ZERO);
+        let (lan, net): (IpAddr, IpAddr) = ("192.168.1.9".parse().unwrap(), "203.0.113.7".parse().unwrap());
+        assert!(!pol.remote_any(), "the default is lan");
+        assert_eq!(pol.check_peer(lan), Ok(()));
+        assert_eq!(pol.check_peer(net), Err(LAN_ONLY_REFUSAL.to_string()));
+        pol.set_remote_any(true);
+        assert_eq!(pol.check_peer(net), Ok(()));
+        pol.set_remote_any(false);
+        assert!(pol.check_peer(net).is_err());
+        assert!(LAN_ONLY_REFUSAL.contains("--allow-internet") && LAN_ONLY_REFUSAL.len() < 255);
+    }
+
+    #[test]
+    fn config_remote_access_reads_fail_closed() {
+        let c = |v: &str| serde_json::from_str::<AgentConfig>(&format!(r#"{{"remote_access":"{v}"}}"#)).unwrap();
+        assert!(AgentConfig::default().remote_access == "lan" && !AgentConfig::default().remote_any());
+        assert!(c("any").remote_any() && c("ANY").remote_any());
+        assert!(!c("lan").remote_any() && !c("everywhere").remote_any() && !c("").remote_any());
+        assert!(!serde_json::from_str::<AgentConfig>(r#"{"port":1}"#).unwrap().remote_any(), "an old config file reads as lan");
+    }
+
+    struct Fake {
+        uid: u32,
+        user: Option<(u32, u32)>,
+        dropped: Mutex<Vec<(u32, u32)>>,
+    }
+    impl Privileges for Fake {
+        fn uid(&self) -> u32 {
+            self.uid
+        }
+        fn service_user(&self) -> Option<(u32, u32)> {
+            self.user
+        }
+        fn drop_to(&self, uid: u32, gid: u32) -> Result<(), String> {
+            self.dropped.lock().unwrap().push((uid, gid));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn root_drops_to_the_service_user_and_nobody_else_does() {
+        let f = |uid, user| Fake { uid, user, dropped: Mutex::new(Vec::new()) };
+        let root = f(0, Some((998, 997)));
+        assert_eq!(drop_to_service_user(&root), Ok(true));
+        assert_eq!(*root.dropped.lock().unwrap(), vec![(998, 997)]);
+        let me = f(1000, Some((998, 997)));
+        assert_eq!(drop_to_service_user(&me), Ok(false));
+        assert!(me.dropped.lock().unwrap().is_empty());
+        let dry = f(0, None);
+        assert_eq!(drop_to_service_user(&dry), Ok(false), "no service user (--no-systemd): nothing to drop to");
+        assert!(dry.dropped.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn clock_and_defaults() {

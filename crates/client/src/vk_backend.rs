@@ -72,6 +72,9 @@ mod real {
     use render_vk::{PresentWant, Renderer, RendererOptions};
     use std::sync::{Arc, Mutex, MutexGuard};
 
+    /// The device of the running renderer, weakly (the F3's VRAM line polls its memory budget; a dead renderer shows nothing).
+    static DEVICE: Mutex<Option<std::sync::Weak<render_vk::Device>>> = Mutex::new(None);
+
     /// The native terrain of the running Vulkan renderer (`init` makes it with `terrain_path=native`; `VkState::drop` lets go of it).
     static TERRAIN: Mutex<Option<Arc<Terrain>>> = Mutex::new(None);
     /// The native terrain is the one the world draws through (`terrain_path=native`; LIVE-GFX: the in-game screen changes it, the pass of an
@@ -279,6 +282,13 @@ mod real {
     }
 
     /// The F3 lines about the native terrain's last frame (VK10); none while the GL renderer runs or `terrain_path=emulated`.
+    /// The F3 line `VRAM: used/budget MB (n%)` (PKG-E; `VK_EXT_memory_budget`, polled at most once a second); `None` without a Vulkan device or the extension.
+    pub fn vram_line() -> Option<String> {
+        let dev = DEVICE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.upgrade()?;
+        let b = dev.memory_budget()?;
+        Some(crate::debug_info::vram_text(b.used, b.budget))
+    }
+
     pub fn terrain_f3_lines() -> Vec<String> {
         if !terrain_active() {
             return Vec::new();
@@ -731,6 +741,7 @@ mod real {
         }
         // the device's name, for the modern F3 (`bp_modern_f3`)
         crate::debug_info::set_gpu("", &info.device_name, "Vulkan");
+        *DEVICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(renderer.device()));
         // (ATM-2: the biome atmosphere's `auto` quality follows the device type until the micro-bench exists)
         crate::atmos_client::set_device_type(&renderer.device().instance().caps().device_type);
         eprintln!(
@@ -1163,18 +1174,23 @@ mod real {
                     self.skipped.store(!b, std::sync::atomic::Ordering::Relaxed);
                     b
                 }
-                Err(e) => {
-                    eprintln!("mc-client: Vulkan: {e}");
-                    crate::exit_save::exit_saving(1);
-                }
+                Err(e) => Self::die(&e),
             }
+        }
+
+        /// A frame error ends the game: saves the world; a lost (or hung) device relaunches it (RENDER-FIX-BD), any other error leaves.
+        fn die(e: &render_vk::VkError) -> ! {
+            eprintln!("mc-client: Vulkan: {e}");
+            if e.is_fatal_for_device() {
+                crate::exit_save::exit_saving_lost();
+            }
+            crate::exit_save::exit_saving(1);
         }
 
         /// A Vulkan error of a frame the render thread began or ended: reported as the main thread's own are.
         fn check(emu: &render_vk::emu::Emu) {
             if let Some(e) = emu.take_frame_error() {
-                eprintln!("mc-client: Vulkan: {e}");
-                crate::exit_save::exit_saving(1);
+                Self::die(&e);
             }
         }
 
@@ -1193,8 +1209,7 @@ mod real {
                 std::thread::sleep(std::time::Duration::from_millis(16));
             }
             if let Err(e) = self.lock().end_frame() {
-                eprintln!("mc-client: Vulkan: {e}");
-                crate::exit_save::exit_saving(1);
+                Self::die(&e);
             }
         }
 
@@ -1257,7 +1272,7 @@ mod real {
 }
 
 #[cfg(feature = "vulkan")]
-pub use real::{lod_retain_tier, shafts_frame, taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, emu_active, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, set_chunk_audit, set_pipeline_cache, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_share_op_list_now, share_op_list_counts, set_model_walk_now, set_gpu_pose_now, gpu_pose_counts, set_entity_indirect_now, apply_fog_curve, set_atmos, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_handle, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_pass_calls, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use real::{lod_retain_tier, shafts_frame, taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, emu_active, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, set_chunk_audit, set_pipeline_cache, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_active, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_share_op_list_now, share_op_list_counts, set_model_walk_now, set_gpu_pose_now, gpu_pose_counts, set_entity_indirect_now, apply_fog_curve, set_atmos, fog_curve_active, init, particle_sink, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_handle, terrain_f3_lines, vram_line, terrain_filter_key, terrain_frame_figures, terrain_pass_calls, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 
 #[cfg(not(feature = "vulkan"))]
 mod none {
@@ -1426,6 +1441,11 @@ mod none {
         Vec::new()
     }
 
+    /// No Vulkan in this build: no VRAM line.
+    pub fn vram_line() -> Option<String> {
+        None
+    }
+
     /// No Vulkan in this build: nothing to switch.
     pub fn set_entity_indirect_now(_on: bool) {}
 
@@ -1586,7 +1606,7 @@ mod none {
 }
 
 #[cfg(not(feature = "vulkan"))]
-pub use none::{shafts_frame, taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, emu_active, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, set_chunk_audit, set_pipeline_cache, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_share_op_list_now, share_op_list_counts, set_model_walk_now, set_gpu_pose_now, gpu_pose_counts, set_entity_indirect_now, apply_fog_curve, set_atmos, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, terrain_filter_key, terrain_frame_figures, terrain_pass_calls, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
+pub use none::{shafts_frame, taau_dynamic, taau_camera, taau_jitter, taau_jitter_projection, world_begin, world_end, world_scale_available, emu_active, cached_clouds, cloud_counts, cloud_pass, set_cached_clouds_now, set_sky_after_opaque_now, sky_late_count, set_early_alpha_now, set_chunk_audit, set_pipeline_cache, early_alpha_count, sky_after_opaque, sky_depth_flat, dry_begin, dry_end, dry_sink_counts, entity_batch_counts, model_walk_counts, set_dry_sink_now, set_share_op_list_now, share_op_list_counts, set_model_walk_now, set_gpu_pose_now, gpu_pose_counts, set_entity_indirect_now, apply_fog_curve, set_atmos, fog_curve_active, init, particles_native, pop_current_normal, push_current_normal, resources_reloaded, front_to_back_totals, set_front_to_back, set_gpu_occlusion, occlusion_totals, set_gpu_translucent, set_solid_split, solid_split_generation, solid_split_totals, set_terrain_filter, sky_native, snapshot_camera, terrain_active, terrain_f3_lines, vram_line, terrain_filter_key, terrain_frame_figures, terrain_pass_calls, terrain_sink, translucent_totals, vertex_palette_generation, VkState};
 #[cfg(not(feature = "vulkan"))]
 #[allow(unused_imports)]
 pub use none::particle_sink;

@@ -97,16 +97,90 @@ fn null_mic() -> Option<NullMic> {
 /// that reports no stream error would stay "OK" and silent until the game restarted).
 pub(crate) const STALL: Duration = Duration::from_secs(2);
 
+/// How long a microphone may deliver nothing but exact zeros before it counts as silent (a headset's hardware mute, a device muted in the Sound
+/// settings, Windows' microphone privacy switch: the driver still delivers samples, all of them 0.0). A real microphone always has some noise.
+pub(crate) const SILENT_AFTER: Duration = Duration::from_secs(5);
+
+/// The open microphone has delivered only digital silence for [`SILENT_AFTER`] (set by its callback, cleared by any other sample and when it closes).
+static MIC_SILENT: AtomicBool = AtomicBool::new(false);
+
+/// Whether the open microphone delivers only digital silence (see [`SILENT_AFTER`]).
+pub fn is_silent() -> bool {
+    MIC_SILENT.load(Ordering::Relaxed)
+}
+
+/// The text of the last failed open (`None` after a successful one).
+static LAST_OPEN_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+/// Why a microphone cannot be opened, in the cases a player can act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicProblem {
+    /// The system refuses desktop apps the microphone (Windows Settings > Privacy > Microphone).
+    Privacy,
+    /// Another program holds the device exclusively.
+    InUse,
+    /// No input device is there (none plugged in, or it went away).
+    NoDevice,
+    /// Anything else (the text is on stderr).
+    Other,
+}
+
+/// The problem a failed open's message stands for (`cpal` / WASAPI texts: `E_ACCESSDENIED` 0x80070005, `AUDCLNT_E_DEVICE_IN_USE` 0x8889000A).
+pub fn classify_open_error(msg: &str) -> MicProblem {
+    let m = msg.to_ascii_lowercase();
+    if m.contains("0x80070005") || m.contains("access is denied") || m.contains("access denied") {
+        MicProblem::Privacy
+    } else if m.contains("0x8889000a") || m.contains("in use") || m.contains("exclusive") {
+        MicProblem::InUse
+    } else if m.contains("no microphone found") || m.contains("no longer available") || m.contains("no device") {
+        MicProblem::NoDevice
+    } else {
+        MicProblem::Other
+    }
+}
+
+/// Why the last microphone open failed (`None`: it did not fail, or no open ran).
+pub fn open_problem() -> Option<MicProblem> {
+    LAST_OPEN_ERROR.lock().unwrap_or_else(|e| e.into_inner()).as_deref().map(classify_open_error)
+}
+
 /// When the stream last delivered samples.
 pub(crate) struct Feed {
     opened: Instant,
     /// Milliseconds since `opened` of the last delivery, plus one (0: none yet).
     last: AtomicU64,
+    /// Milliseconds since `opened` of the last callback that held a sample other than 0.0, plus one (0: none yet).
+    nonzero: AtomicU64,
 }
 
 impl Feed {
     fn new() -> Arc<Feed> {
-        Arc::new(Feed { opened: Instant::now(), last: AtomicU64::new(0) })
+        Arc::new(Feed { opened: Instant::now(), last: AtomicU64::new(0), nonzero: AtomicU64::new(0) })
+    }
+
+    /// A callback delivered `samples`: whether the microphone has now delivered nothing but exact zeros for [`SILENT_AFTER`] (counted from the opening
+    /// while no other sample came yet).
+    fn observe_at(&self, samples: &[f32], at: Instant) -> bool {
+        if samples.iter().any(|s| *s != 0.0) {
+            self.nonzero.store(at.saturating_duration_since(self.opened).as_millis() as u64 + 1, Ordering::Relaxed);
+        }
+        self.silent_at(at)
+    }
+
+    /// [`Feed::observe_at`] for the clock now, and the answer into [`is_silent`].
+    fn observe(&self, samples: &[f32]) {
+        MIC_SILENT.store(self.observe_at(samples, Instant::now()), Ordering::Relaxed);
+    }
+
+    /// Nothing but zeros for [`SILENT_AFTER`] before `at`.
+    fn silent_at(&self, at: Instant) -> bool {
+        let last = self.nonzero.load(Ordering::Relaxed).saturating_sub(1);
+        at.saturating_duration_since(self.opened).saturating_sub(Duration::from_millis(last)) > SILENT_AFTER
+    }
+
+    /// The grace of an open that took a while: the zeros count from now.
+    fn restart_silence(&self) {
+        self.nonzero.store(self.opened.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
     }
 
     /// A callback delivered samples at `at`.
@@ -158,6 +232,7 @@ where
                 feed.touch();
                 mono.clear();
                 mono.extend(data.chunks_exact(channels).map(|f| f.iter().map(|s| f32::from_sample(*s)).sum::<f32>() / channels as f32));
+                feed.observe(&mono);
                 ring.push(&mono);
             },
             move |e| {
@@ -193,6 +268,7 @@ impl MicInput {
     /// Opens the chosen input device (or the system default).
     pub fn open(device: &DeviceSel) -> Result<MicInput, String> {
         let r = Self::open_inner(device.clone());
+        *LAST_OPEN_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = r.as_ref().err().cloned();
         let g = crate::audio_stats::global();
         match &r {
             Ok(_) => g.mic_opens.fetch_add(1, Ordering::Relaxed),
@@ -226,6 +302,7 @@ impl MicInput {
                                 NullMic::Offset(dc) => dc + noise,
                             };
                         }
+                        feed2.observe(&buf);
                         r2.push(&buf);
                         done += 1;
                     }
@@ -315,6 +392,7 @@ impl MicInput {
             Ok(Ok((rate, name, ring, fell_back))) => {
                 // (the open may have taken seconds: the grace for the first samples starts now)
                 feed.touch();
+                feed.restart_silence();
                 Ok(MicInput { rate, ring, name, device, fell_back, dead, feed, stop, thread: Some(thread) })
             }
             Ok(Err(e)) => {
@@ -337,6 +415,8 @@ impl Drop for MicInput {
             t.thread().unpark();
             let _ = t.join();
         }
+        // (after the thread: its last callback cannot set the flag again)
+        MIC_SILENT.store(false, Ordering::Relaxed);
     }
 }
 
@@ -396,6 +476,67 @@ mod tests {
         m.thread.take().unwrap().join().unwrap();
         assert!(!m.feed.stalled_at(Instant::now() + Duration::from_millis(500)));
         assert!(m.feed.stalled_at(Instant::now() + STALL + Duration::from_millis(500)), "no samples for longer than the limit: dead");
+    }
+
+    #[test]
+    fn open_errors_map_to_what_a_player_can_do() {
+        use MicProblem::*;
+        let cases = [
+            ("The operation completed with error 0x80070005: Access is denied.", Privacy),
+            ("Access is denied. (os error 5)", Privacy),
+            ("backend specific error: 0x8889000A", InUse),
+            ("The device is in use by an application that requested exclusive mode", InUse),
+            ("no microphone found", NoDevice),
+            ("The requested device is no longer available. For example, it has been unplugged.", NoDevice),
+            ("an earlier microphone open has not returned yet", Other),
+            ("the microphone did not answer", Other),
+            ("", Other),
+        ];
+        for (msg, want) in cases {
+            assert_eq!(classify_open_error(msg), want, "{msg}");
+        }
+    }
+
+    #[test]
+    fn a_stream_of_exact_zeros_is_silent_after_five_seconds_and_any_sample_resets_it() {
+        let f = Feed::new();
+        let t0 = f.opened;
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let zeros = [0.0f32; 480];
+        assert!(!f.observe_at(&zeros, at(100)));
+        assert!(!f.observe_at(&zeros, at(4_900)), "not yet");
+        assert!(f.observe_at(&zeros, at(5_100)), "five seconds of nothing but zeros");
+        // one tiny sample: alive again, and the count starts over
+        let mut noisy = zeros;
+        noisy[7] = 1e-6;
+        assert!(!f.observe_at(&noisy, at(5_200)));
+        assert!(!f.observe_at(&zeros, at(10_100)));
+        assert!(f.observe_at(&zeros, at(10_300)));
+        // an empty callback or a clock that went backwards never reports silence early
+        assert!(!f.observe_at(&[], at(0)));
+    }
+
+    #[test]
+    fn a_null_silence_microphone_reports_silent_and_closing_it_clears_the_flag() {
+        let f = Feed::new();
+        // (the static is shared by the tests: this one only checks the open path sets and clears it through its own feed)
+        f.observe(&[0.0; 10]);
+        assert!(!is_silent(), "a fresh feed is not silent yet");
+        MIC_SILENT.store(true, Ordering::Relaxed);
+        let m = MicInput::open_null(NullMic::Silence, DeviceSel::Default).expect("a null microphone opens");
+        drop(m);
+        assert!(!is_silent(), "dropping the microphone clears the flag");
+    }
+
+    #[test]
+    fn the_null_silence_microphone_sends_exact_zeros_which_the_feed_calls_silent() {
+        let m = MicInput::open_null(NullMic::Silence, DeviceSel::Default).expect("a null microphone opens");
+        std::thread::sleep(Duration::from_millis(60));
+        let mut buf = [1.0f32; 4096];
+        let n = m.ring.pop(&mut buf);
+        assert!(n > 0 && buf[..n].iter().all(|s| *s == 0.0));
+        assert!(!m.feed.silent_at(Instant::now()), "5 s have not passed");
+        assert!(m.feed.silent_at(Instant::now() + SILENT_AFTER + Duration::from_secs(1)), "all zeros since the opening");
     }
 
     #[test]

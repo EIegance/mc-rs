@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry that a screen shows: 356 rows on 9 pages, in registry order, one table per page with its category rows. 9 hidden rows (`FileOnly`: the file still reads them, no screen lists them) are left out.
+Every key of the settings registry that a screen shows: 358 rows on 9 pages, in registry order, one table per page with its category rows. 9 hidden rows (`FileOnly`: the file still reads them, no screen lists them) are left out.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -124,6 +124,7 @@ Every key of the settings registry that a screen shows: 356 rows on 9 pages, in 
 | `rain_radius` | Rain | `fancy` | `fancy` / `fast` | `MC_GFX_RAIN_RADIUS` | Live | Saves time | Fast draws the falling rain and snow over 11 x 11 columns, not 21 x 21; splashes and sounds stay. |
 | **Diagnostics** | | | | | | | |
 | `client_relight` | Client Relight | `off` | on / off | `MC_GFX_CLIENT_RELIGHT` | Live | - | The client repairs stale light itself on servers that do not (the server's server-relight does it better). |
+| `relaunch_after_gpu_reset` | Relaunch on GPU Reset | `on` | on / off | - | Live | - | After a graphics driver reset the game saves and restarts in the same world; 3 resets in 10 minutes use OpenGL. |
 | `flight_recorder` | Flight Recorder | `on` | on / off | `MC_FLIGHT_RECORDER` | Live | Low cost | Keeps the last seconds of the game in memory; F3 plus the capture key, or a crash, writes them to a file. |
 | `flight_seconds` | Seconds Kept | `30` | 5..120 s step 5 | `MC_FLIGHT_SECONDS` | Live | Low cost | How much history a capture holds; the memory grows with it. |
 | `flight_key` | Capture Key | `R` | `E` / `G` / `I` / `J` / `K` / `L` / `M` / `N` / `O` / `Q` / `R` / `U` / `V` / `W` / `X` / `Y` / `Z` | `MC_FLIGHT_KEY` | Live | - | The letter pressed with F3 to save a capture; the letters 1.6.4 already uses with F3 are not offered. |
@@ -445,6 +446,7 @@ Every key of the settings registry that a screen shows: 356 rows on 9 pages, in 
 | key | label | default | values/range | env var | Live/restart | cost | description |
 |---|---|---|---|---|---|---|---|
 | **Server** | | | | | | | |
+| `pause-when-empty-seconds` | Pause When Empty | `300` | 0..3600 s step 30 | - | Restart | - | After this many seconds with no player the server saves and stops ticking until the next join; 0 is off. |
 | `max-lod-render-distance` | Max LOD Distance | `0` | 0..80 step 1 | - | Restart | - | Past view-distance, up to this many chunks, clients are sent saved chunks that are never ticked; 0 is off. |
 | `far-upload-limit` | Far Upload Limit | `8` | 0..1000 Mbit/s step 1 | - | Restart | - | The most distant saved-chunk data all players together are sent each second (Max LOD Distance); 0 is no limit. |
 | `lod-server-cache` | LOD Server Cache | `false` | on / off | - | Restart | - | With Max LOD Distance above 0 the server keeps a distant-terrain store and sends it to Rust clients that ask. |

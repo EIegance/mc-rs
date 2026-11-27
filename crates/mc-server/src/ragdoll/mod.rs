@@ -184,20 +184,24 @@ impl Net {
         if !self.ragdoll_physics {
             return;
         }
-        let Some(m) = data.and_then(ch::decode_up) else {
-            eprintln!("[ragdoll] a message of {} bytes from player {} is not understood", data.map_or(0, <[u8]>::len), self.players[idx].network_id);
-            return;
-        };
         let nid = self.players[idx].network_id;
         let now = self.ticks;
-        let rate = self.ragdoll_rate.entry(nid).or_insert((now, 0));
+        // (every message counts against the window, an undecodable one too: a flood of garbage must not reach the log or the decoder)
+        let rate = self.ragdoll_rate.entry(nid).or_insert((now, 0, false));
         if now.wrapping_sub(rate.0) >= RATE_WINDOW || now < rate.0 {
-            *rate = (now, 0);
+            *rate = (now, 0, false);
         }
         if rate.1 >= RATE_LIMIT {
             return;
         }
         rate.1 += 1;
+        let Some(m) = data.and_then(ch::decode_up) else {
+            if !rate.2 {
+                rate.2 = true;
+                eprintln!("[ragdoll] a message of {} bytes from player {} is not understood", data.map_or(0, <[u8]>::len), nid);
+            }
+            return;
+        };
         let eid = self.players[idx].eid;
         match m {
             ch::Up::Collapse | ch::Up::CollapseFrom(_) => {

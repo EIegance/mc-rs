@@ -39,6 +39,8 @@ pub struct Bridge {
     pub notice: Option<(Notice, Instant)>,
     /// The last "voice off" state told to the server (`None`: nothing sent, the server assumes on).
     pub sent_disabled: Option<bool>,
+    /// The next UDP datagram counter of this session (the engine writes it back; a rebuilt link resumes there, a new Hello starts at 0).
+    pub send_counter: u64,
 }
 
 pub static BRIDGE: Mutex<Bridge> = Mutex::new(Bridge {
@@ -53,6 +55,7 @@ pub static BRIDGE: Mutex<Bridge> = Mutex::new(Bridge {
     group: None,
     notice: None,
     sent_disabled: None,
+    send_counter: 0,
 });
 
 /// The most control messages that wait for the connection (a frame's worth is a handful).
@@ -75,6 +78,7 @@ pub fn on_control(data: &[u8], server_ip: IpAddr) {
             b.group = None;
             b.notice = None;
             b.sent_disabled = None;
+            b.send_counter = 0;
         }
         Some(Message::PlayerStates(list)) => {
             let mut b = BRIDGE.lock().unwrap();
@@ -199,6 +203,29 @@ pub fn is_off(name: &str) -> bool {
     !b.states.values().any(|(flags, n)| n.eq_ignore_ascii_case(name) && flags & STATE_DISABLED == 0)
 }
 
+/// Hooks for the tests of other modules (the bridge is a process-wide static: the tests that use it take this lock).
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    pub fn serial() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Starts a session (as the server's Hello does).
+    pub fn start_session() {
+        reset();
+        let h = Hello { udp_port: 1234, session: 9, key: [1; 32], range: 48, shout_range: 112, whisper_range: 8, max_bitrate_kbps: 48, flags: mc_voice::control::HELLO_GROUPS };
+        on_control(&h.encode(), "10.0.0.5".parse().unwrap());
+    }
+
+    /// The fallback frames the engine has not taken yet.
+    pub fn tcp_in_len() -> usize {
+        BRIDGE.lock().unwrap().tcp_in.len()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,8 +241,7 @@ mod tests {
 
     /// The bridge is a process-wide static: the tests that use it run one at a time.
     fn serial() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: Mutex<()> = Mutex::new(());
-        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        super::test_support::serial()
     }
 
     #[test]
@@ -246,6 +272,22 @@ mod tests {
         assert!(!has_session());
         assert_eq!(BRIDGE.lock().unwrap().generation, g0 + 2);
         assert!(BRIDGE.lock().unwrap().tcp_in.is_empty());
+    }
+
+    #[test]
+    fn a_new_hello_and_a_reset_zero_the_send_counter_but_a_rebuilt_link_keeps_it() {
+        let _g = serial();
+        reset();
+        on_control(&hello().encode(), ip());
+        BRIDGE.lock().unwrap().send_counter = 77;
+        // (the engine rebuilds its link from the same Hello: nothing here touches the counter)
+        on_control(&control::encode_ready(0), ip());
+        assert_eq!(BRIDGE.lock().unwrap().send_counter, 77);
+        on_control(&hello().encode(), ip());
+        assert_eq!(BRIDGE.lock().unwrap().send_counter, 0, "a new session starts at 0");
+        BRIDGE.lock().unwrap().send_counter = 5;
+        reset();
+        assert_eq!(BRIDGE.lock().unwrap().send_counter, 0);
     }
 
     #[test]

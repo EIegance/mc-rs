@@ -2028,6 +2028,17 @@ impl Game {
         }
     }
 
+    /// DIMS-PANIC: the world was replaced (a dimension change): the mesh-ahead jobs, its column copies and the waiting picks held the old world.
+    fn drop_mesh_jobs(&mut self) {
+        #[cfg(feature = "perf-layer")]
+        {
+            if let Some(a) = self.mesh_ahead.as_mut() {
+                a.clear();
+            }
+            self.deferred.clear();
+        }
+    }
+
     /// `WorldRenderer.reload()`: the window and the sort start over and every section is compiled again.
     fn rebuild_chunks(&mut self, ctx: &Ctx) {
         self.renderer.reset_window();

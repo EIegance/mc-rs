@@ -9,7 +9,17 @@ use crate::chunk::BlockPos;
 use crate::entity::PathMob;
 use std::sync::Arc;
 
+/// (VOXA-1 F1) The record with the smallest `Some(d2)` (ties go to the lower index): two villages never share a record while each has its own.
+pub(in crate::world) fn nearest_record(villages: &[VoxVillage], dist2: impl Fn(&VoxVillage) -> Option<i64>) -> Option<usize> {
+    villages.iter().enumerate().filter_map(|(i, v)| dist2(v).map(|d| (d, i))).min().map(|(_, i)| i)
+}
+
 impl World {
+    /// The VOX record with the smallest `Some(d2)` of `dist2` (ties to the lower index): the one lookup of all the village matches.
+    pub(in crate::world) fn vox_record_nearest(&self, dist2: impl Fn(&VoxVillage) -> Option<i64>) -> Option<usize> {
+        nearest_record(&self.vox.as_ref()?.villages, dist2)
+    }
+
     /// The VOX record of the village at a point: the nearest vanilla village within 32 blocks, matched to a stored centre within radius + 16 (else a new
     /// record). None when there is no village or VOX is off.
     pub(in crate::world) fn vox_village_at(&mut self, x: i32, y: i32, z: i32) -> Option<usize> {
@@ -19,7 +29,7 @@ impl World {
         let vox = self.vox.as_mut()?;
         let lim = (r + 16) as i64 * (r + 16) as i64;
         let d2 = |p: (i32, i32, i32)| -> i64 { (p.0 - c.0) as i64 * (p.0 - c.0) as i64 + (p.1 - c.1) as i64 * (p.1 - c.1) as i64 + (p.2 - c.2) as i64 * (p.2 - c.2) as i64 };
-        let idx = match vox.villages.iter().position(|v| d2(v.center) <= lim) {
+        let idx = match nearest_record(&vox.villages, |v| Some(d2(v.center)).filter(|d| *d <= lim)) {
             Some(i) => i,
             None => {
                 let id = vox.villages.iter().map(|v| v.id).max().map_or(1, |m| m + 1);
@@ -82,9 +92,7 @@ impl World {
             let (a, b) = (prev % 24000, dt % 24000);
             let crossed = |t: i32| b >= a && a < t as i64 && b >= t as i64;
             if crossed(cfg.patrol_muster_start) {
-                for vi in 0..villages {
-                    self.vox_patrols_muster(&cfg, vi);
-                }
+                self.vox_patrols_muster_all(&cfg);
             }
             if crossed(cfg.guard_patrol_end) {
                 if let Some(vox) = self.vox.as_mut() {
@@ -92,9 +100,7 @@ impl World {
                 }
             }
             if crossed(cfg.guard_patrol_start) {
-                for vi in 0..villages {
-                    self.vox_patrols_dusk(&cfg, vi);
-                }
+                self.vox_patrols_dusk_all(&cfg);
             }
         }
         if now < next_pass {
@@ -262,6 +268,23 @@ impl World {
             }
             if r.bits & rules::bit(Need::Family) != 0 {
                 a.families += 1;
+            }
+        }
+        // (VOXA-1 F2) a loaded village that no villager row maps to is empty: its census is zero, so the threat director rolls no siege or wolf pack for it. An unloaded
+        // record stays frozen; happiness, tier and chronicle stay.
+        if !rt_only {
+            let n = self.vox.as_ref().map_or(0, |v| v.villages.len());
+            for i in (0..n).filter(|i| !accs.iter().any(|(j, _)| j == i)) {
+                if !self.vox_threat_loaded(i) {
+                    continue;
+                }
+                if let Some(rec) = self.vox.as_mut().and_then(|v| v.villages.get_mut(i)) {
+                    rec.adults = 0;
+                    rec.guards = 0;
+                    rec.guard_morale = 0;
+                    rec.guard_watch.clear();
+                    rec.porters.clear();
+                }
             }
         }
         let now = self.time;
@@ -491,5 +514,97 @@ mod tests {
         assert!(w.vox.is_none());
         w.vox_tick();
         assert!(w.vox_villages_nbt().is_none());
+    }
+
+    use crate::world::vox::*;
+    use crate::world::World;
+    use crate::vox_ext::threat::Act;
+    use crate::vox_ext::VoxWorld;
+    use std::sync::Arc;
+
+    fn vanilla(w: &mut World, centres: &[(i32, i32, i32)], radius: i32) {
+        for &c in centres {
+            let v = w.villages.new_village();
+            w.villages.arena[v].center = c;
+            w.villages.arena[v].radius = radius;
+            w.villages.list.push(v);
+        }
+    }
+
+    fn world_with_records(recs: Vec<VoxVillage>) -> World {
+        let mut w = World::new(true);
+        for cx in -4..=4 {
+            for cz in -4..=4 {
+                w.insert_chunk(crate::chunk::Chunk::empty(cx, cz));
+            }
+        }
+        let mut cfg = VoxConfig::default();
+        cfg.parts.village_life = true;
+        let mut vox = VoxWorld::new(Arc::new(cfg));
+        vox.villages = recs;
+        w.vox = Some(Box::new(vox));
+        w.time = 1_000;
+        w
+    }
+
+    #[test]
+    fn voxa1_two_close_villages_keep_their_own_records() {
+        let (ca, cb) = ((0, 64, 0), (40, 64, 0));
+        let mut w = world_with_records(vec![
+            VoxVillage { id: 1, center: ca, radius: 32, ..Default::default() },
+            VoxVillage { id: 2, center: cb, radius: 32, ..Default::default() },
+        ]);
+        vanilla(&mut w, &[ca, cb], 32);
+        for _ in 0..3 {
+            assert_eq!(w.vox_village_at(ca.0, ca.1, ca.2), Some(0));
+            assert_eq!(w.vox_village_at(cb.0, cb.1, cb.2), Some(1));
+        }
+        let v = &w.vox.as_ref().unwrap().villages;
+        assert_eq!((v.len(), v[0].center, v[1].center), (2, ca, cb), "no record is made or moved");
+    }
+
+    #[test]
+    fn voxa1_the_nearest_record_wins_and_a_tie_goes_to_the_lower_index() {
+        let w = world_with_records(vec![
+            VoxVillage { id: 1, center: (30, 64, 0), radius: 32, ..Default::default() },
+            VoxVillage { id: 2, center: (10, 64, 0), radius: 32, ..Default::default() },
+            VoxVillage { id: 3, center: (10, 64, 0), radius: 32, ..Default::default() },
+        ]);
+        let at = |x: i32| w.vox_record_nearest(|r| Some(i64::from(r.center.0 - x) * i64::from(r.center.0 - x)).filter(|d| *d < 2_500));
+        assert_eq!(at(0), Some(1));
+        assert_eq!(at(100), None);
+        assert_eq!(World::new(true).vox_record_nearest(|_| Some(0)), None, "VOX off");
+    }
+
+    fn empty_village_world(center: (i32, i32, i32)) -> World {
+        let mut w = world_with_records(vec![VoxVillage { id: 1, center, radius: 16, adults: 10, guards: 2, guard_morale: 50, ..Default::default() }]);
+        let t = &mut w.vox.as_mut().unwrap().villages[0].threat;
+        (t.last_end_day, t.born_day) = (1, 1);
+        w
+    }
+
+    fn run_days(w: &mut World, days: std::ops::Range<i64>) {
+        for day in days {
+            w.day_time = day * 24_000 + 100;
+            w.time += 24_000;
+            w.vox_village_pass();
+        }
+    }
+
+    #[test]
+    fn voxa1_an_empty_loaded_village_rolls_no_threat() {
+        let mut w = empty_village_world((8, 64, 8));
+        run_days(&mut w, 30..70);
+        let r = &w.vox.as_ref().unwrap().villages[0];
+        assert_eq!((r.adults, r.guards, r.guard_morale), (0, 0, 0));
+        assert_eq!(r.threat.act, Act::Idle, "no siege or wolf pack at an abandoned site");
+    }
+
+    #[test]
+    fn voxa1_an_unloaded_empty_village_keeps_its_census() {
+        let mut w = empty_village_world((10_000, 64, 10_000));
+        run_days(&mut w, 30..40);
+        let r = &w.vox.as_ref().unwrap().villages[0];
+        assert_eq!((r.adults, r.guards, r.guard_morale), (10, 2, 50), "frozen while nobody is there");
     }
 }

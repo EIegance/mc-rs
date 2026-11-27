@@ -2,6 +2,7 @@
 //! the player list), its red crossed-out twin for a player you muted, and the microphone of the HUD. A picture is 9 x 9 pixels in the GUI's own scale, drawn
 //! once in a dark outline (offset by one pixel, as the font's shadow) and once in its colour, as one batch of quads.
 
+use super::mic::MicProblem;
 use crate::gui;
 use render_gl::{gl, Tesselator};
 
@@ -62,18 +63,21 @@ pub enum HudMic {
     Talking,
     /// The microphone could not be opened.
     NoMic,
+    /// The microphone is open but delivers only digital silence (a headset's mute switch, a muted device, Windows' microphone privacy).
+    Silent,
 }
 
 impl HudMic {
     /// The state from the engine's facts: `transport` (0 no session, 1 connecting, 2 UDP, 3 TCP), whether the microphone opened (`None`: not yet tried)
-    /// and whether a frame went out just now. `None`: no session, nothing is drawn.
-    pub fn of(transport: u8, mic_ok: Option<bool>, transmitting: bool) -> Option<HudMic> {
+    /// and whether a frame went out just now; `silent`: the open microphone delivers only zeros. `None`: no session, nothing is drawn.
+    pub fn of(transport: u8, mic_ok: Option<bool>, transmitting: bool, silent: bool) -> Option<HudMic> {
         if transport == 0 {
             return None;
         }
         Some(match (mic_ok, transport, transmitting) {
             (Some(false), _, _) => HudMic::NoMic,
             (_, 1, _) => HudMic::Connecting,
+            _ if silent && mic_ok == Some(true) => HudMic::Silent,
             (_, _, true) => HudMic::Talking,
             _ => HudMic::Idle,
         })
@@ -85,6 +89,7 @@ impl HudMic {
             HudMic::Idle => 0xAAAAAA,
             HudMic::Talking => 0x55FF55,
             HudMic::NoMic => 0xFF5555,
+            HudMic::Silent => 0xFFFF55,
         }
     }
 
@@ -93,10 +98,24 @@ impl HudMic {
         match self {
             HudMic::Connecting => Some("Voice: connecting..."),
             HudMic::NoMic => Some("Voice: no microphone"),
+            HudMic::Silent => Some("Voice: microphone is silent"),
             _ => None,
         }
     }
 }
+
+/// The hint of the Voice screen for a microphone that could not be opened (about 45 characters: the hint column is two lines of 150 px).
+pub fn no_mic_hint(problem: Option<MicProblem>) -> &'static str {
+    match problem {
+        Some(MicProblem::Privacy) => "Blocked by Windows: Privacy > Microphone.",
+        Some(MicProblem::InUse) => "Another program is using the microphone.",
+        Some(MicProblem::NoDevice) => "No microphone is plugged in.",
+        _ => "No microphone could be opened.",
+    }
+}
+
+/// The hint for an open microphone that delivers only silence.
+pub const SILENT_HINT: &str = "Silent: check the headset mute and Privacy.";
 
 /// The text and colour of the transport line of the Voice screen from the engine's transport code and round trip.
 pub fn transport_line(transport: u8, rtt_ms: u32, session: bool) -> (String, i32) {
@@ -227,15 +246,39 @@ mod tests {
     #[test]
     fn the_hud_microphone_follows_the_session() {
         // no session: nothing is drawn, whatever the microphone does
-        assert_eq!(HudMic::of(0, Some(true), true), None);
-        assert_eq!(HudMic::of(1, None, false), Some(HudMic::Connecting));
-        assert_eq!(HudMic::of(2, Some(true), false), Some(HudMic::Idle));
-        assert_eq!(HudMic::of(2, Some(true), true), Some(HudMic::Talking));
-        assert_eq!(HudMic::of(3, Some(true), true), Some(HudMic::Talking));
-        assert_eq!(HudMic::of(2, Some(false), false), Some(HudMic::NoMic));
-        assert_eq!(HudMic::of(1, Some(false), false), Some(HudMic::NoMic));
-        assert_eq!(HudMic::of(2, None, false), Some(HudMic::Idle));
+        assert_eq!(HudMic::of(0, Some(true), true, false), None);
+        assert_eq!(HudMic::of(1, None, false, false), Some(HudMic::Connecting));
+        assert_eq!(HudMic::of(2, Some(true), false, false), Some(HudMic::Idle));
+        assert_eq!(HudMic::of(2, Some(true), true, false), Some(HudMic::Talking));
+        assert_eq!(HudMic::of(3, Some(true), true, false), Some(HudMic::Talking));
+        assert_eq!(HudMic::of(2, Some(false), false, false), Some(HudMic::NoMic));
+        assert_eq!(HudMic::of(1, Some(false), false, false), Some(HudMic::NoMic));
+        assert_eq!(HudMic::of(2, None, false, false), Some(HudMic::Idle));
         assert!(HudMic::Idle.note().is_none() && HudMic::NoMic.note().is_some());
+    }
+
+    #[test]
+    fn a_silent_microphone_shows_the_yellow_note_unless_it_is_missing_or_connecting() {
+        assert_eq!(HudMic::of(2, Some(true), false, true), Some(HudMic::Silent));
+        assert_eq!(HudMic::of(2, Some(true), true, true), Some(HudMic::Silent), "sending silence is the case to warn about");
+        assert_eq!(HudMic::of(3, Some(true), false, true), Some(HudMic::Silent));
+        assert_eq!(HudMic::of(2, Some(false), false, true), Some(HudMic::NoMic));
+        assert_eq!(HudMic::of(1, Some(true), false, true), Some(HudMic::Connecting));
+        assert_eq!(HudMic::of(2, None, false, true), Some(HudMic::Idle), "a stale flag without an open microphone says nothing");
+        assert_eq!(HudMic::Silent.note(), Some("Voice: microphone is silent"));
+        assert_ne!(HudMic::Silent.color(), HudMic::NoMic.color());
+    }
+
+    #[test]
+    fn the_hints_name_the_cause_and_stay_within_the_two_line_hint_column() {
+        assert_eq!(no_mic_hint(None), "No microphone could be opened.");
+        assert_eq!(no_mic_hint(Some(MicProblem::Other)), no_mic_hint(None));
+        let all = [no_mic_hint(Some(MicProblem::Privacy)), no_mic_hint(Some(MicProblem::InUse)), no_mic_hint(Some(MicProblem::NoDevice)), SILENT_HINT];
+        for t in all {
+            assert!(t.chars().count() <= 46, "{t}");
+        }
+        assert!(all[0].contains("Privacy") && SILENT_HINT.contains("Privacy") && SILENT_HINT.contains("mute"));
+        assert!(all[1].contains("Another program") && all[2].contains("plugged in"));
     }
 
     #[test]

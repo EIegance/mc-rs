@@ -37,8 +37,9 @@ pub fn perform(job: &Job) -> std::io::Result<()> {
     mc_core::atomic_io::write_atomic(&job.path, &job.bytes)
 }
 
-/// Performs `job`, logging a failure as `<label>: <error>` and reporting it to `mc_core::save_health` (SAVE-FIX F4); true when written.
+/// True when the file was written (a failure is logged).
 fn run(job: &Job) -> bool {
+    // (SAVE-FIX F4: what could not be written is reported to `mc_core::save_health`, which the chat warning and the ops notice read)
     let what = job.path.display().to_string();
     match perform(job) {
         Ok(()) => {
@@ -53,18 +54,18 @@ fn run(job: &Job) -> bool {
     }
 }
 
+fn same_file(a: &Job, b: &Job) -> bool {
+    a.path == b.path && a.backup == b.backup
+}
+
 #[derive(Default)]
 struct State {
-    /// The queued jobs with the submit number of each.
-    jobs: VecDeque<(u64, Job)>,
+    jobs: VecDeque<Job>,
+    /// SAVE-FIX-D F9: writes that failed (a full disk, a locked file): tried again at the next submit and at every `drain` (`save-all`, `stop`),
+    /// unless a newer write of the same file came first. At most one per file.
+    failed: Vec<Job>,
     busy: bool,
     closed: bool,
-    counter: u64,
-    /// The newest submit number of each file.
-    latest: std::collections::HashMap<PathBuf, u64>,
-    /// SAVE-FIX F9: the jobs whose write failed and that no newer write of the same file replaced; [`Writer::retry_failed`] queues them again
-    /// (the caller's dirty flag was cleared when the job was handed over, so nothing else would ever write them).
-    failed: Vec<Job>,
 }
 
 struct Shared {
@@ -113,13 +114,13 @@ impl Writer {
                     st = shared.work.wait(st).unwrap_or_else(|e| e.into_inner());
                 }
             };
-            let Some((gen, job)) = job else { return };
+            let Some(job) = job else { return };
             // (a panic must not leave `busy` set: `drain` would wait for ever)
-            let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&job))).unwrap_or(false);
+            let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&job))).unwrap_or(true);
             let mut st = lock(&shared.state);
             st.busy = false;
-            // (a newer write of the same file, queued while this one ran, makes this one moot)
-            if !written && st.latest.get(&job.path) == Some(&gen) {
+            if !ok && !st.jobs.iter().any(|q| same_file(q, &job)) {
+                st.failed.retain(|f| !same_file(f, &job));
                 st.failed.push(job);
             }
             if st.jobs.is_empty() {
@@ -135,29 +136,34 @@ impl Writer {
             return;
         }
         let mut st = lock(&self.shared.state);
-        st.counter += 1;
-        let gen = st.counter;
-        st.latest.insert(job.path.clone(), gen);
-        st.failed.retain(|f| f.path != job.path);
-        if let Some(queued) = st.jobs.iter_mut().find(|(_, q)| q.path == job.path && q.backup == job.backup) {
-            *queued = (gen, job);
+        // (the newer write of a file replaces its failed one)
+        st.failed.retain(|f| !same_file(f, &job));
+        Self::requeue_failed(&mut st);
+        if let Some(queued) = st.jobs.iter_mut().find(|q| same_file(q, &job)) {
+            *queued = job;
         } else {
-            st.jobs.push_back((gen, job));
+            st.jobs.push_back(job);
         }
         drop(st);
         self.shared.work.notify_one();
     }
 
-    /// SAVE-FIX F9: queues every job whose write failed again (a full disk at one autosave must not lose the state for good).
-    pub fn retry_failed(&self) {
-        let failed = std::mem::take(&mut lock(&self.shared.state).failed);
-        for job in failed {
-            self.submit(job);
+    /// Puts the failed writes back in the queue (once: a write that fails again lands in `failed` again and waits for the next call).
+    fn requeue_failed(st: &mut State) {
+        for f in std::mem::take(&mut st.failed) {
+            if !st.jobs.iter().any(|q| same_file(q, &f)) {
+                st.jobs.push_back(f);
+            }
         }
     }
 
-    /// The jobs that failed and wait for a retry.
-    pub fn failed_jobs(&self) -> usize {
+    /// Forgets the failed write of `path` (a synchronous write of it succeeded).
+    fn forget(&self, path: &Path) {
+        lock(&self.shared.state).failed.retain(|f| f.path != path);
+    }
+
+    /// How many writes failed and still wait for another try.
+    pub fn failed_count(&self) -> usize {
         lock(&self.shared.state).failed.len()
     }
 
@@ -170,6 +176,10 @@ impl Writer {
     /// Waits until everything queued so far is on disk.
     pub fn drain(&self) {
         let mut st = lock(&self.shared.state);
+        if !st.failed.is_empty() {
+            Self::requeue_failed(&mut st);
+            self.shared.work.notify_one();
+        }
         while !st.jobs.is_empty() || st.busy {
             st = self.shared.idle.wait(st).unwrap_or_else(|e| e.into_inner());
         }
@@ -212,18 +222,13 @@ fn dispatch(job: Job) -> bool {
     }
     // (an older queued write of this file must not land after this one)
     drain();
-    if let Some(w) = GLOBAL.get() {
-        // (this write is the newer state: an older failed one is moot)
-        lock(&w.shared.state).failed.retain(|f| f.path != job.path);
+    let written = run(&job);
+    if written {
+        if let Some(w) = GLOBAL.get() {
+            w.forget(&job.path);
+        }
     }
-    run(&job)
-}
-
-/// SAVE-FIX F9: the next save retries the files whose last queued write failed.
-pub fn retry_failed() {
-    if let Some(w) = GLOBAL.get() {
-        w.retry_failed();
-    }
+    written
 }
 
 /// Replaces `path` with `bytes`, atomically. Inside [`asynchronous`] the write is queued and true means "queued"; outside it is done at once
@@ -365,6 +370,45 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_write_is_tried_again_at_the_next_drain() {
+        let d = temp("retry");
+        let target = d.join("map_0.dat");
+        std::fs::create_dir_all(target.join("inner")).unwrap();
+        let w = Writer::new();
+        w.submit(job(&target, b"state"));
+        w.drain();
+        assert_eq!(w.failed_count(), 1, "the failed write is kept");
+        w.drain();
+        assert_eq!(w.failed_count(), 1, "still failing: kept again, and the drain ends");
+        std::fs::remove_dir_all(&target).unwrap();
+        w.drain();
+        assert_eq!(std::fs::read(&target).unwrap(), b"state");
+        assert_eq!(w.failed_count(), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_newer_write_replaces_the_failed_one_and_other_files_are_retried_at_the_next_submit() {
+        let d = temp("retry2");
+        let (a, b) = (d.join("a.dat"), d.join("b.dat"));
+        std::fs::create_dir_all(a.join("inner")).unwrap();
+        std::fs::create_dir_all(b.join("inner")).unwrap();
+        let w = Writer::new();
+        w.submit(job(&a, b"old a"));
+        w.submit(job(&b, b"old b"));
+        w.drain();
+        assert_eq!(w.failed_count(), 2);
+        std::fs::remove_dir_all(&a).unwrap();
+        std::fs::remove_dir_all(&b).unwrap();
+        w.submit(job(&a, b"new a"));
+        w.drain();
+        assert_eq!(std::fs::read(&a).unwrap(), b"new a", "the failed old state did not land over the newer one");
+        assert_eq!(std::fs::read(&b).unwrap(), b"old b", "the other file was retried by the submit");
+        assert_eq!(w.failed_count(), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_failing_write_is_logged_and_does_not_stop_the_queue() {
         let d = temp("fail");
         let target = d.join("dir.dat");
@@ -376,40 +420,6 @@ mod tests {
         w.drain();
         assert_eq!(std::fs::read(&ok).unwrap(), b"fine");
         assert!(target.join("inner").exists(), "the folder is untouched");
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    /// SAVE-FIX F9: a failed queued write is kept and written by the next retry; a newer write of the file makes it moot.
-    #[test]
-    fn a_failed_map_write_is_retried_at_the_next_save() {
-        let d = temp("retry");
-        let target = d.join("map_0.dat");
-        std::fs::create_dir_all(target.join("inner")).unwrap();
-        let w = Writer::new();
-        w.submit(job(&target, b"the map"));
-        w.drain();
-        assert_eq!(w.failed_jobs(), 1);
-        w.retry_failed();
-        w.drain();
-        assert_eq!(w.failed_jobs(), 1, "still failing: kept again");
-        std::fs::remove_dir_all(&target).unwrap();
-        w.retry_failed();
-        w.drain();
-        assert_eq!(w.failed_jobs(), 0);
-        assert_eq!(std::fs::read(&target).unwrap(), b"the map");
-        // a newer write of the file replaces a failed older one
-        let other = d.join("other.dat");
-        std::fs::create_dir_all(other.join("inner")).unwrap();
-        w.submit(job(&other, b"old"));
-        w.drain();
-        assert_eq!(w.failed_jobs(), 1);
-        std::fs::remove_dir_all(&other).unwrap();
-        w.submit(job(&other, b"new"));
-        w.drain();
-        assert_eq!(w.failed_jobs(), 0);
-        w.retry_failed();
-        w.drain();
-        assert_eq!(std::fs::read(&other).unwrap(), b"new");
         let _ = std::fs::remove_dir_all(&d);
     }
 

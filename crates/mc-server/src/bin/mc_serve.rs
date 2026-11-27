@@ -463,16 +463,20 @@ fn main() {
     mc_server::slog!("Done. Listening on {bind_ip}:{port} (type op NAME, then use commands in chat; stop to quit)");
     // the console
     let (tx, rx) = mpsc::channel::<String>();
+    // (`pause-when-empty-seconds`: a paused server sleeps on the listener's doorbell; a console line rings it)
+    let bell = listener.borrow().doorbell();
     std::thread::spawn(move || {
         let stdin = std::io::stdin();
         let mut line = String::new();
         while stdin.read_line(&mut line).map(|n| n > 0).unwrap_or(false) {
             let _ = tx.send(line.trim().to_string());
+            bell.notify();
             line.clear();
         }
         // (`--managed`: the Server Manager's pipe closed, it crashed or was ended: stop (and save) instead of running on invisibly)
         if managed {
             let _ = tx.send("stop".to_string());
+            bell.notify();
         }
     });
     // SAVE-AUDIT 1: Ctrl+C / SIGTERM / console close stop the server like `stop` (everything is saved first)
@@ -497,6 +501,8 @@ fn main() {
     let mut last_warn: Option<Instant> = None;
     // `MC_TICKSTAT=SECONDS`: the tick times and the memory every SECONDS (a playtest aid; nothing else changes)
     let mut tickstat = mc_server::tickstat::TickStat::from_env();
+    // the extension `pause-when-empty-seconds`: 0 is off, and the loop below is then the one it always was
+    let mut pause = mc_server::pause_empty::EmptyPause::new(s.pause_when_empty_seconds);
     loop {
         let work_started = Instant::now();
         // `MinecraftServer.run`: whatever the tick loop throws is caught here (a panic: a feature that is not ported)
@@ -567,6 +573,66 @@ fn main() {
                 host.crash(payload);
                 mc_server::shutdown_signal::mark_done();
                 std::process::exit(1);
+            }
+        }
+        // `pause-when-empty-seconds`: nobody on for that long: save, stop ticking, serve the sockets until somebody joins
+        if pause.enabled() {
+            let players = host.server.net().players.len();
+            let blocked = admin.as_ref().is_some_and(|a| a.clients() > 0);
+            if pause.observe(players, blocked, Instant::now()) {
+                let paused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    host.save_for_pause();
+                    pause.enter();
+                    mc_server::slog!("[pause] paused: nobody was on for {} s, the world is saved (the server list still answers; the next join resumes at once)", pause.after().map_or(0, |d| d.as_secs()));
+                    let cap = if query.is_some() || rcon.is_some() {
+                        mc_server::pause_empty::POLLED_CAP
+                    } else if admin.is_some() {
+                        mc_server::pause_empty::ADMIN_CAP
+                    } else {
+                        mc_server::pause_empty::IDLE_CAP
+                    };
+                    let resume = mc_server::pause_empty::wait_paused(
+                        &mut host,
+                        &mut listener.borrow_mut(),
+                        &rx,
+                        cap,
+                        &mut |server| {
+                            if let Some(q) = query.as_mut() {
+                                q.poll(server);
+                            }
+                            if let Some(r) = rcon.as_mut() {
+                                r.poll(server);
+                            }
+                        },
+                        &|| {
+                            if mc_server::shutdown_signal::requested() {
+                                Some(mc_server::pause_empty::Resume::Stop)
+                            } else if admin.as_ref().is_some_and(|a| a.clients() > 0) {
+                                Some(mc_server::pause_empty::Resume::Studio)
+                            } else {
+                                None
+                            }
+                        },
+                    );
+                    match resume {
+                        mc_server::pause_empty::Resume::Player => mc_server::slog!("[pause] resumed: a player is logging in"),
+                        mc_server::pause_empty::Resume::Console(line) => {
+                            mc_server::slog!("[pause] resumed: the console command `{line}` needs the world");
+                            host.server.net().pending_console.push(line);
+                        }
+                        mc_server::pause_empty::Resume::Stop => mc_server::slog!("[pause] resumed: the server is stopping"),
+                        mc_server::pause_empty::Resume::Studio => mc_server::slog!("[pause] resumed: a World Studio client connected"),
+                    }
+                }));
+                if let Err(payload) = paused {
+                    host.crash(payload);
+                    mc_server::shutdown_signal::mark_done();
+                    std::process::exit(1);
+                }
+                pause.leave(Instant::now());
+                // (no "Can't keep up!" for the time spent paused: the next tick is due now)
+                next = Instant::now();
+                continue;
             }
         }
         next += tick;

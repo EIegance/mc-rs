@@ -39,7 +39,7 @@ pub fn load_or_create(path: &Path) -> Result<Loaded, Vec<String>> {
     let shown = path.display().to_string();
     let mut notes = Vec::new();
     if !path.exists() {
-        std::fs::write(path, default_file_text()).map_err(|e| vec![format!("{shown}: cannot write: {e}")])?;
+        mc_core::atomic_io::write_atomic_text(path, default_file_text()).map_err(|e| vec![format!("{shown}: cannot write: {e}")])?;
         notes.push(format!("{shown} did not exist: wrote it with the default parameters"));
         return Ok(Loaded { config: EnchConfig::default(), notes });
     }
@@ -49,7 +49,7 @@ pub fn load_or_create(path: &Path) -> Result<Loaded, Vec<String>> {
     // a value that still equals an old default moves to the new one (a user-changed value stays); checked after the parse above, so an
     // invalid file is refused with its own line numbers and left alone
     if let Some((new_text, changed)) = ext::migrate_defaults(&text, ext_ench::DEFAULTS_VERSION, ext_ench::OLD_DEFAULTS, &ext_ench::default_of) {
-        std::fs::write(path, &new_text).map_err(|e| vec![format!("{shown}: cannot write: {e}")])?;
+        mc_core::atomic_io::write_atomic_text(path, &new_text).map_err(|e| vec![format!("{shown}: cannot write: {e}")])?;
         notes.extend(changed.iter().map(|c| format!("{shown}: {c} (defaults version {})", ext_ench::DEFAULTS_VERSION)));
         text = new_text;
         parsed = EnchConfig::parse_report(&text).map_err(|errs| errs.iter().map(|e| format!("{shown}: {e}")).collect::<Vec<_>>())?;
@@ -58,7 +58,7 @@ pub fn load_or_create(path: &Path) -> Result<Loaded, Vec<String>> {
         notes.push(format!("{shown}: line {line}: unknown key '{key}' ignored"));
     }
     if !parsed.missing.is_empty() {
-        std::fs::write(path, with_missing_keys(&text, &parsed.missing)).map_err(|e| vec![format!("{shown}: cannot write: {e}")])?;
+        mc_core::atomic_io::write_atomic_text(path, with_missing_keys(&text, &parsed.missing)).map_err(|e| vec![format!("{shown}: cannot write: {e}")])?;
         notes.push(format!("{shown}: added {} missing key(s) with their defaults", parsed.missing.len()));
     }
     Ok(Loaded { config: parsed.config, notes })

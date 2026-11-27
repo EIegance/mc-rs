@@ -59,7 +59,7 @@ impl World {
         let a = self.villages.arena.get(self.villages.nearest_village(x, y, z, 32)?)?;
         let (c, lim) = (a.center, i64::from(a.radius + 16) * i64::from(a.radius + 16));
         let d2 = |p: (i32, i32, i32)| -> i64 { (0..3).map(|k| [p.0 - c.0, p.1 - c.1, p.2 - c.2][k]).map(|d| i64::from(d) * i64::from(d)).sum() };
-        self.vox.as_ref()?.villages.iter().position(|r| d2(r.center) <= lim)
+        self.vox_record_nearest(|r| Some(d2(r.center)).filter(|d| *d <= lim))
     }
 
     /// The village of a villager (by where it stands).

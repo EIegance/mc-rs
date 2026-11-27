@@ -1,6 +1,7 @@
 //! Host-visible buffers the emulator writes during a frame: a bump allocator over a list of mapped chunks, one ring per frame in flight and
 //! purpose (vertices, uniform blocks, texture staging). A ring is reset when its frame slot comes round again (the renderer has waited for
-//! that slot's fence by then), so nothing is freed during the run; a chunk is added when a frame needs more than it has had before.
+//! that slot's fence by then); a chunk is added when a frame needs more than it has had before, and a chunk after the first that no frame
+//! has used for [`TRIM_AFTER_FRAMES`] resets is given back (`Ring::trim`: a pack reload's one-off 64 MB upload does not stay for the session).
 
 use ash::vk;
 use gpu_allocator::vulkan::Allocation;
@@ -93,26 +94,52 @@ pub struct RingSlice {
     pub ptr: *mut u8,
 }
 
+/// Resets of a ring (its slot's frames) a chunk after the first may stay unused before it is given back: about 30 s at 60 fps with
+/// 3 slots (1800 frames), so a chunk a busy scene needs every few seconds stays.
+pub const TRIM_AFTER_FRAMES: u32 = 600;
+
 pub struct Ring {
     name: &'static str,
     usage: vk::BufferUsageFlags,
     chunk_size: u64,
     pub chunks: Vec<Buffer>,
     bumps: Vec<Bump>,
+    /// Per chunk: resets since a frame last allocated from it.
+    idle: Vec<u32>,
     cur: usize,
 }
 
 impl Ring {
     pub fn new(name: &'static str, usage: vk::BufferUsageFlags, chunk_size: u64) -> Ring {
-        Ring { name, usage, chunk_size, chunks: Vec::new(), bumps: Vec::new(), cur: 0 }
+        Ring { name, usage, chunk_size, chunks: Vec::new(), bumps: Vec::new(), idle: Vec::new(), cur: 0 }
     }
 
     /// Starts the ring over (its previous contents are no longer in use).
     pub fn reset(&mut self) {
         self.cur = 0;
-        for b in &mut self.bumps {
+        self.idle.resize(self.bumps.len(), 0);
+        for (b, idle) in self.bumps.iter_mut().zip(&mut self.idle) {
+            *idle = if b.off > 0 { 0 } else { idle.saturating_add(1) };
             b.off = 0;
         }
+    }
+
+    /// Takes out the chunks after the first that were idle for [`TRIM_AFTER_FRAMES`] resets (call right after `reset`, when nothing of
+    /// this ring is in use). The caller destroys them (and anything keyed by their buffer handles).
+    pub fn trim(&mut self) -> Vec<Buffer> {
+        let mut out = Vec::new();
+        let mut i = 1;
+        while i < self.chunks.len() {
+            if self.idle.get(i).copied().unwrap_or(0) >= TRIM_AFTER_FRAMES {
+                out.push(self.chunks.remove(i));
+                self.bumps.remove(i);
+                self.idle.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        self.cur = 0;
+        out
     }
 
     pub fn total_bytes(&self) -> u64 {
@@ -138,6 +165,8 @@ impl Ring {
         let at = if self.chunks.is_empty() { 0 } else { self.cur + 1 };
         self.chunks.insert(at, chunk);
         self.bumps.insert(at, Bump { cap: want, off: 0 });
+        self.idle.resize(self.bumps.len() - 1, 0);
+        self.idle.insert(at, 0);
         self.cur = at;
         let off = self.bumps[at].alloc(size, align).ok_or_else(|| VkError::Alloc(format!("{}: {size} bytes do not fit a new chunk", self.name)))?;
         Ok(self.slice(at, off))
@@ -156,6 +185,7 @@ impl Ring {
         }
         self.chunks.clear();
         self.bumps.clear();
+        self.idle.clear();
         self.cur = 0;
     }
 }
@@ -211,5 +241,50 @@ mod tests {
         r.reset();
         assert_eq!(r.bumps[0].off, 0);
         assert_eq!(r.cur, 0);
+    }
+
+    fn ring_with(sizes: &[u64]) -> Ring {
+        let mut r = Ring::new("test", vk::BufferUsageFlags::VERTEX_BUFFER, 1024);
+        for &cap in sizes {
+            r.chunks.push(Buffer { buffer: vk::Buffer::null(), alloc: None, size: cap });
+            r.bumps.push(Bump { cap, off: 0 });
+        }
+        r
+    }
+
+    #[test]
+    fn trim_keeps_the_first_chunk_and_drops_an_idle_big_one() {
+        let mut r = ring_with(&[1024, 64 << 20, 2048]);
+        for n in 0..TRIM_AFTER_FRAMES + 5 {
+            // chunk 0 is used every frame, chunk 2 every 100th, the big chunk 1 never again
+            r.bumps[0].alloc(16, 1);
+            if n % 100 == 0 && r.bumps.len() == 3 {
+                r.bumps[2].alloc(16, 1);
+            } else if n % 100 == 0 {
+                r.bumps[1].alloc(16, 1);
+            }
+            r.reset();
+            let gone = r.trim();
+            if n < TRIM_AFTER_FRAMES - 1 {
+                assert!(gone.is_empty(), "frame {n}");
+            }
+            if !gone.is_empty() {
+                assert_eq!(gone.len(), 1);
+                assert_eq!(gone[0].size, 64 << 20);
+            }
+        }
+        assert_eq!(r.chunks.iter().map(|c| c.size).collect::<Vec<_>>(), [1024, 2048]);
+        assert_eq!((r.bumps.len(), r.idle.len()), (2, 2));
+        // a ring that never used its first chunk keeps it all the same
+        let mut r = ring_with(&[1024]);
+        for _ in 0..TRIM_AFTER_FRAMES * 2 {
+            r.reset();
+            assert!(r.trim().is_empty());
+        }
+        assert_eq!(r.chunks.len(), 1);
+        // an empty ring does not crash
+        let mut e = ring_with(&[]);
+        e.reset();
+        assert!(e.trim().is_empty());
     }
 }

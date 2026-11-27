@@ -147,7 +147,7 @@ pub fn one_time_submit(device: &Arc<Device>, record: impl FnOnce(vk::CommandBuff
         let fence = unsafe { d.create_fence(&vk::FenceCreateInfo::default(), None) }.ctx("vkCreateFence")?;
         let cmds = [cmd];
         let submit = [vk::SubmitInfo::default().command_buffers(&cmds)];
-        let r = unsafe { d.queue_submit(device.queue(), &submit, fence) }.ctx("vkQueueSubmit").and_then(|()| unsafe { d.wait_for_fences(&[fence], true, u64::MAX) }.ctx("vkWaitForFences"));
+        let r = unsafe { d.queue_submit(device.queue(), &submit, fence) }.ctx("vkQueueSubmit").and_then(|()| unsafe { d.wait_for_fences(&[fence], true, crate::frame::FENCE_TIMEOUT_NS) }.ctx("vkWaitForFences"));
         unsafe { d.destroy_fence(fence, None) };
         r
     })();

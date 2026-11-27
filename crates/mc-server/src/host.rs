@@ -832,6 +832,26 @@ impl Host {
         stop_asked
     }
 
+    /// `pause-when-empty-seconds`: the save before the server stops ticking (as `save-all`, but a `save-off` is kept: a backup that is copying the files
+    /// must not see them change; the players are saved then). The chunks of the three dimensions, the players and the data files are on disk when it returns.
+    pub fn save_for_pause(&mut self) {
+        self.save_worlds(true, false);
+        crate::save_writer::drain();
+    }
+
+    /// A console line a paused server runs without waking up (see [`crate::pause_empty::world_free`]): it runs at once, not at the end of a tick, and a
+    /// `save-all` it asked for is written here (the answer line is the one the Server Manager's backup waits for). `stop` only sets the flag: the loop
+    /// that sees it ticks once more and stops as it always does.
+    pub fn run_paused_command(&mut self, line: &str) {
+        let t = self.server.net().ticks;
+        crate::console::run(&mut self.server, line, t);
+        self.server.net().console_lines.clear();
+        if std::mem::take(&mut self.server.net().save_requested) {
+            self.save(false);
+            crate::slog!("[save-all] the world is written");
+        }
+    }
+
     /// `MinecraftServer.saveAllWorlds`: the level's default game mode is taken from the commands' (`defaultgamemode`), then
     /// the players, the chunks of the three dimensions, villages, scoreboard, maps and `level.dat` are written. (`silent` is
     /// vanilla's `saveWorlds(boolean)` flag, which only hides its progress log; this server logs nothing on a save.)
@@ -892,8 +912,6 @@ impl Host {
             return;
         }
         mc_core::save_health::ok(&format!("the world {}", self.dir.display()));
-        // (SAVE-FIX F9: the small files whose last queued write failed are written again)
-        crate::save_writer::retry_failed();
         write_world(&mut self.server, &self.dir, &self.level, wait, self.world_stamp);
         self.write_backport_stamp();
         write_fallbacks_file(&self.dir);
@@ -1489,13 +1507,13 @@ fn write_fallbacks_file(dir: &std::path::Path) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::path::Path;
 
-    struct Temp(PathBuf);
+    pub(crate) struct Temp(pub(crate) PathBuf);
     impl Temp {
-        fn new(tag: &str) -> Temp {
+        pub(crate) fn new(tag: &str) -> Temp {
             let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
             let p = std::env::temp_dir().join(format!("mc-host-{tag}-{}-{n}", std::process::id()));
             std::fs::create_dir_all(&p).unwrap();
@@ -1508,7 +1526,7 @@ mod tests {
         }
     }
 
-    fn config(dir: &Path) -> HostConfig {
+    pub(crate) fn config(dir: &Path) -> HostConfig {
         HostConfig {
             clock_seed: None,
             dir: dir.join("world"),
@@ -1564,11 +1582,11 @@ mod tests {
         }
     }
 
-    fn open(dir: &Path) -> Host {
+    pub(crate) fn open(dir: &Path) -> Host {
         Host::open(config(dir), |net, level| net.default_game_mode = level.game_type).expect("the world opens")
     }
 
-    fn saved_time(dir: &Path) -> i64 {
+    pub(crate) fn saved_time(dir: &Path) -> i64 {
         // (SRV-SAVE-THREAD: an autosave's files are written by the writer thread; read them once they are on disk)
         crate::save_writer::drain();
         let bytes = std::fs::read(dir.join("world").join("level.dat")).expect("level.dat");

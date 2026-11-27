@@ -191,6 +191,11 @@ impl AdminServer {
         &self.file
     }
 
+    /// Studio clients connected now (a paused server stays awake for them, `pause-when-empty-seconds`).
+    pub fn clients(&self) -> usize {
+        self.shared.clients.load(Ordering::SeqCst)
+    }
+
     /// Connections refused so far (a wrong token, a protocol mismatch, too many).
     pub fn refused(&self) -> u64 {
         self.shared.refused.load(Ordering::SeqCst)
@@ -428,9 +433,12 @@ fn chunks_answer(host: &mut Host, area: Area) -> Answer {
 }
 
 fn accept_loop(listener: TcpListener, shared: Arc<Shared>, tx: Sender<Job>) {
+    // (the wait grows while nobody connects, 15 ms to 240 ms: a socket that is polled at 66 Hz all day keeps a paused server's CPU awake)
+    let mut idle = 0u32;
     while !shared.stop.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((stream, _)) => {
+                idle = 0;
                 let _ = stream.set_nonblocking(false);
                 if shared.clients.fetch_add(1, Ordering::SeqCst) >= MAX_CLIENTS {
                     shared.clients.fetch_sub(1, Ordering::SeqCst);
@@ -455,7 +463,10 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>, tx: Sender<Job>) {
                     shared.clients.fetch_sub(1, Ordering::SeqCst);
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(15)),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                idle = (idle + 1).min(16);
+                std::thread::sleep(Duration::from_millis(15 * u64::from(idle)));
+            }
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
     }

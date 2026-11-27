@@ -378,9 +378,12 @@ fn cleanup_dir(dir: &Path, keep: Option<&str>, depth: u32) {
 
 /// Checks the staging folder again and swaps its files into `install`; on success the staging folder and the pending pointer are removed.
 pub fn apply_staged(install: &Path, staging: &Path, pubkey: Option<&[u8; 32]>) -> Result<(Manifest, Option<Relaunch>), UpdateError> {
+    // The update lock covers the verify and the swap (install audit 2026-11-27 #9): a second launcher window that starts a suite update during this
+    // swap must not undo it. Busy -> Refused; the pointer and the staging folder stay for the next start and the install is not touched.
+    let _lock = crate::suite_update::UpdateLock::acquire(install)?;
     let manifest = bundle::verify_staged(staging, pubkey)?;
-    // (an interrupted swap of an earlier update is undone first; nothing happens while another update of the folder runs)
-    recover_journal(install);
+    // (an interrupted swap of an earlier update is undone first; the lock is already ours, so the unlocked variant is used)
+    recover_unlocked(install);
     let relaunch = read_relaunch(staging);
     let names: Vec<String> = manifest.files.iter().map(|f| f.name.clone()).collect();
     apply_files(install, &staging.join("files"), &names, &mut place)?;
@@ -609,6 +612,25 @@ mod tests {
         // and a build without a key installs nothing either
         let (st2, _) = (st, pk);
         assert!(matches!(apply_staged(&inst, &st2, None), Err(UpdateError::NoPublicKey)));
+    }
+
+    #[test]
+    fn apply_staged_while_another_update_holds_the_lock_is_refused_and_keeps_everything() {
+        let d = tempfile::tempdir().unwrap();
+        let (st, pk) = staged(d.path());
+        let inst = install_with_old(d.path());
+        write_pending(&inst, &st).unwrap();
+        let before = std::fs::read(inst.join("mc-client.exe")).unwrap();
+        let lock = crate::suite_update::UpdateLock::acquire(&inst).unwrap();
+        let e = apply_staged(&inst, &st, Some(&pk)).unwrap_err();
+        assert!(matches!(e, UpdateError::Refused(_)), "{e}");
+        assert!(st.join("files").is_dir(), "the staging folder is kept");
+        assert_eq!(pending_at(&inst), Some(st.clone()), "the pointer is kept for the next start");
+        assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), before, "the install is unchanged");
+        assert!(!inst.join("mc-client.exe.old").exists());
+        drop(lock);
+        apply_staged(&inst, &st, Some(&pk)).unwrap();
+        assert_eq!(std::fs::read(inst.join("mc-client.exe")).unwrap(), b"MZ new client binary");
     }
 
     #[test]

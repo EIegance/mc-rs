@@ -44,11 +44,11 @@ fn night(tod: i32) -> bool {
 impl World {
     /// The index of the VOX record of a vanilla village (no record is made).
     pub(in crate::world) fn vox_rec_of_arena(&self, a: usize) -> Option<usize> {
-        let vox = self.vox.as_ref()?;
+        self.vox.as_ref()?;
         let v = self.villages.arena.get(a)?;
         let (c, lim) = (v.center, (v.radius + 16) as i64 * (v.radius + 16) as i64);
         let d2 = |p: (i32, i32, i32)| -> i64 { (p.0 - c.0) as i64 * (p.0 - c.0) as i64 + (p.1 - c.1) as i64 * (p.1 - c.1) as i64 + (p.2 - c.2) as i64 * (p.2 - c.2) as i64 };
-        vox.villages.iter().position(|r| d2(r.center) <= lim)
+        self.vox_record_nearest(|r| Some(d2(r.center)).filter(|d| *d <= lim))
     }
 
     /// A player within `range` of a block.

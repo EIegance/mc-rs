@@ -697,6 +697,35 @@ impl Gpu {
         self.dead.push((serial, what));
     }
 
+    /// F7: gives back the chunks of this slot's rings that no frame used for a long time (call right after the slot's rings were reset).
+    /// The chunk buffers and the descriptor sets keyed by their handles are retired with `serial` (and the sets leave the maps now, so a
+    /// reused buffer handle never finds a stale set).
+    pub fn trim_rings(&mut self, slot: usize, serial: u64) {
+        use ash::vk::Handle;
+        let Some(s) = self.slots.get_mut(slot) else { return };
+        let vertex = s.vertex.trim();
+        let staging = s.staging.trim();
+        let uniform = s.uniform.trim();
+        let inst = s.inst.trim();
+        let mut sets = Vec::new();
+        for b in &uniform {
+            if let Some(set) = self.ubo_sets.remove(&b.buffer.as_raw()) {
+                sets.push(set);
+            }
+        }
+        for b in &inst {
+            if let Some(set) = self.inst_sets.remove(&b.buffer.as_raw()) {
+                sets.push(set);
+            }
+        }
+        if !sets.is_empty() {
+            self.retire(serial, Dead::Sets(sets));
+        }
+        for b in vertex.into_iter().chain(staging).chain(uniform).chain(inst) {
+            self.retire(serial, Dead::Buffer(b));
+        }
+    }
+
     /// Frame `serial` begins: everything retired by a frame that has finished (`retired + frames in flight <= serial`) is destroyed.
     pub fn collect(&mut self, serial: u64, frames_in_flight: usize) {
         let keep_from = serial.saturating_sub(frames_in_flight as u64);

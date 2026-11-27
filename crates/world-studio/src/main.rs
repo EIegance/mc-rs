@@ -149,6 +149,9 @@ fn main() {
     });
     if let Err(e) = result {
         eprintln!("mc-world-studio: {e}");
+        // (a windows-subsystem exe has no stderr: without a Vulkan driver the user would see nothing; audit 2026-11-27 #3)
+        let text = mc_update::sysutil::start_failure_text(mc_update::sysutil::GpuKind::Vulkan, &e.to_string());
+        mc_update::sysutil::show_error_box("World Studio", &text);
         std::process::exit(1);
     }
 }

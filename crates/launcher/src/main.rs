@@ -24,6 +24,7 @@ mod profiles_tab;
 mod rustreport;
 mod self_update;
 mod shots;
+mod single;
 mod suite_ctl;
 mod suite_ui;
 mod tabs;
@@ -50,7 +51,28 @@ fn main() -> eframe::Result {
     #[cfg(mcrs_window_icon)]
     let viewport = viewport.with_icon(egui::IconData { rgba: WINDOW_ICON_RGBA.to_vec(), width: 256, height: 256 });
     let options = eframe::NativeOptions { persist_window: !shots, viewport, ..Default::default() };
-    eframe::run_native("mc-launcher", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))))
+    // one launcher window per data folder (audit 2026-11-27 #7): a second start asks the first to come to the front and ends. Child modes never get
+    // here (`update_cli::startup` ended them); test windows (screenshots, MC_LAUNCHER_MULTI) skip the lock.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let data_dir = Layout::discover().ok().map(|l| l.run_dir());
+    let lock = match &data_dir {
+        Some(dir) if !shots && std::env::var_os("MC_LAUNCHER_MULTI").is_none() && single::needs_lock(&args) => single::acquire(dir),
+        _ => single::Lock::Unavailable,
+    };
+    if let (single::Lock::Taken, Some(dir)) = (&lock, &data_dir) {
+        single::request_focus(dir);
+        return Ok(());
+    }
+    let focus_dir = if matches!(lock, single::Lock::Held(_)) { data_dir } else { None };
+    let result = eframe::run_native("mc-launcher", options, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, focus_dir)))));
+    drop(lock);
+    if let Err(e) = &result {
+        // (a windows-subsystem exe has no stderr: without a graphics driver the user would see nothing; audit 2026-11-27 #3)
+        let text = mc_update::sysutil::start_failure_text(mc_update::sysutil::GpuKind::OpenGl, &e.to_string());
+        mc_update::sysutil::show_error_box("Minecraft 1.6.4 Remake Launcher", &text);
+        std::process::exit(1);
+    }
+    result
 }
 
 /// The window icon: the build's own art when the build had the icon directory (build-support/icon.rs), 256x256 RGBA8.
@@ -110,6 +132,9 @@ struct App {
     import_prompt: import_prompt::ImportPrompt,
     show_server_log: bool,
     error: Option<String>,
+    /// The data folder whose `launcher.focus` a second start writes (None: this window holds no lock), and when it was last looked at.
+    focus_dir: Option<std::path::PathBuf>,
+    focus_polled: f64,
     /// The screenshot mode (`MC_LAUNCHER_SHOTS`), when on.
     shots: Option<shots::Shots>,
     textures: theme::Textures,
@@ -118,7 +143,7 @@ struct App {
 }
 
 impl App {
-    fn new(ctx: &egui::Context) -> Self {
+    fn new(ctx: &egui::Context, focus_dir: Option<std::path::PathBuf>) -> Self {
         let layout = Layout::discover();
         let installed = mc_update::job::install_dir().join(mc_update::suite::INSTALL_INFO).is_file();
         let mut settings: Settings = layout.as_ref().ok().map(|l| Settings::load_from(&l.settings_file(), installed)).unwrap_or_default();
@@ -181,6 +206,8 @@ impl App {
             import_prompt: import_prompt::ImportPrompt::new(&mc_update::job::install_dir(), std::env::var_os("MC_LAUNCHER_SHOTS").is_none(), ctx, std::sync::Arc::new(import_prompt::RealMachine)),
             show_server_log: false,
             error: None,
+            focus_dir,
+            focus_polled: f64::NEG_INFINITY,
             shots: shots::Shots::from_env(),
             textures: theme::Textures::new(ctx),
             applied_dark: None,
@@ -493,6 +520,22 @@ impl eframe::App for App {
         let client_running = self.client.as_mut().is_some_and(|c| c.is_running());
         let server_running = self.server.as_mut().is_some_and(|s| s.is_running());
         self.read_back_extensions(ctx);
+        // a second program asked for the front (one window per data folder), and a game that ended badly says so (audit 2026-11-27 #7, #8)
+        if let Some(dir) = &self.focus_dir {
+            let now = ctx.input(|i| i.time);
+            if now - self.focus_polled > 0.5 {
+                self.focus_polled = now;
+                if single::take_focus_request(dir) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        if let Some(msg) = self.client.as_mut().and_then(|c| c.exit_notice()) {
+            self.error = Some(msg);
+            self.tab = Tab::Play;
+        }
         // (the panel itself is drawn on the Play page; the check goes on whichever page is open)
         self.pump_prelaunch(ctx);
         // INST-3: the update check on start and every 30 minutes; a finished self-update step closes this launcher for the new one

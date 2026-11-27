@@ -213,11 +213,10 @@ impl World {
         }
         let v = vil.vox.as_deref().filter(|v| v.prof == Prof::Guard)?;
         let p = v.job.or(v.bell)?;
-        let vox = self.vox.as_ref()?;
-        vox.villages.iter().position(|r| {
+        self.vox_record_nearest(|r| {
             let (dx, dz) = (i64::from(p[0] - r.center.0), i64::from(p[2] - r.center.2));
             let lim = i64::from(r.radius + 16);
-            dx * dx + dz * dz <= lim * lim
+            Some(dx * dx + dz * dz).filter(|d| *d <= lim * lim)
         })
     }
 

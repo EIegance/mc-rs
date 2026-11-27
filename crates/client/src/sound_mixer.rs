@@ -131,11 +131,13 @@ struct Voice {
     rec: Option<RecKey>,
     /// JUKEBOX-MULTI: a record beyond the nearest few is silent but goes on (its position advances, so it is in step when it comes near).
     muted: bool,
+    /// VOICE-CAP: a priority sound effect (volume > 1 at the game), counted apart for its 28 cap.
+    priority: bool,
 }
 
 impl Voice {
     fn new(key: Option<i32>, kind: Kind, data: impl Into<Pcm>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) -> Self {
-        Self { key, kind, data: data.into(), pos: 0.0, pitch, gain, spatial, cur: (0.0, 0.0), fresh: true, stopping: false, rec: None, muted: false }
+        Self { key, kind, data: data.into(), pos: 0.0, pitch, gain, spatial, cur: (0.0, 0.0), fresh: true, stopping: false, rec: None, muted: false, priority: false }
     }
 }
 
@@ -242,6 +244,11 @@ fn count_sfx(s: &State) -> usize {
     s.voices.iter().filter(|v| v.kind == Kind::Sfx && v.key.is_none() && !v.stopping).count()
 }
 
+/// VOICE-CAP: the priority sound effects in `s` (see [`count_sfx`]).
+fn count_prio(s: &State) -> usize {
+    s.voices.iter().filter(|v| v.kind == Kind::Sfx && v.key.is_none() && !v.stopping && v.priority).count()
+}
+
 /// CLI-CPU-SMALL: a voice the game thread started, waiting for the mixer to take it (see [`Mixer::incoming`]).
 enum Incoming {
     /// A sound effect.
@@ -260,6 +267,9 @@ pub struct Mixer {
     /// The length of `incoming`, and how many of it are sound effects (checked without the lock).
     queued: AtomicUsize,
     queued_sfx: AtomicUsize,
+    /// VOICE-CAP: the priority ones among the queued sound effects, and the priority count as of the last mix (see `sfx_cached`).
+    queued_prio: AtomicUsize,
+    prio_cached: AtomicUsize,
     /// The number of sound effects playing as of the end of the last mix ([`Output::sfx_voices`] when the state is busy).
     sfx_cached: AtomicUsize,
     /// The output device's sample rate (a device that was lost and opened again can have another one: [`Mixer::set_rate`]).
@@ -365,7 +375,7 @@ fn kind_index(k: Kind) -> usize {
 
 impl Mixer {
     pub(crate) fn new(rate: u32) -> Arc<Self> {
-        Arc::new(Self { listener: ListenerCell::new(Listener::default()), incoming: Mutex::new(Vec::new()), queued: AtomicUsize::new(0), queued_sfx: AtomicUsize::new(0), sfx_cached: AtomicUsize::new(0), state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3], stopped: [0; 3], rec_pending: HashMap::new(), rec_ctr: 0, rec_muted: HashSet::new(), loops_paused: false, streams: Vec::new(), reverb: None, reverb_left: 0, stream_wet: Vec::with_capacity(8192), stream_scratch: Vec::with_capacity(16_384), stream_before: Vec::with_capacity(16_384), last_voice: [0.0; 2], directional_records: false, loop_pending: HashMap::new(), loop_ticket: 0 }), rate: std::sync::atomic::AtomicU32::new(rate), stats: Default::default() })
+        Arc::new(Self { listener: ListenerCell::new(Listener::default()), incoming: Mutex::new(Vec::new()), queued: AtomicUsize::new(0), queued_sfx: AtomicUsize::new(0), queued_prio: AtomicUsize::new(0), prio_cached: AtomicUsize::new(0), sfx_cached: AtomicUsize::new(0), state: Mutex::new(State { voices: Vec::new(), listener: Listener::default(), pending: [false; 3], stopped: [0; 3], rec_pending: HashMap::new(), rec_ctr: 0, rec_muted: HashSet::new(), loops_paused: false, streams: Vec::new(), reverb: None, reverb_left: 0, stream_wet: Vec::with_capacity(8192), stream_scratch: Vec::with_capacity(16_384), stream_before: Vec::with_capacity(16_384), last_voice: [0.0; 2], directional_records: false, loop_pending: HashMap::new(), loop_ticket: 0 }), rate: std::sync::atomic::AtomicU32::new(rate), stats: Default::default() })
     }
 
     /// The device the mixer plays to has another sample rate now (the default output was opened again): what depends on the rate is rebuilt.
@@ -397,6 +407,7 @@ impl Mixer {
             let mut q = self.incoming.lock().unwrap_or_else(|e| e.into_inner());
             self.queued.store(0, Ordering::Release);
             self.queued_sfx.store(0, Ordering::Release);
+            self.queued_prio.store(0, Ordering::Release);
             std::mem::take(&mut *q)
         };
         for v in batch {
@@ -411,8 +422,10 @@ impl Mixer {
 
     fn enqueue(&self, v: Incoming) {
         let mut q = self.incoming.lock().unwrap_or_else(|e| e.into_inner());
-        if matches!(v, Incoming::Sfx(_)) {
-            self.queued_sfx.fetch_add(1, Ordering::Release);
+        let Incoming::Sfx(voice) = &v;
+        self.queued_sfx.fetch_add(1, Ordering::Release);
+        if voice.priority {
+            self.queued_prio.fetch_add(1, Ordering::Release);
         }
         q.push(v);
         self.queued.store(q.len(), Ordering::Release);
@@ -421,6 +434,22 @@ impl Mixer {
     /// The listener the game thread sets (lock-free, see [`ListenerCell`]).
     fn set_listener_now(&self, l: Listener) {
         self.listener.store(l);
+    }
+
+    /// VOICE-CAP: the priority sound effects playing (the count rules of [`Mixer::sfx_voice_count`]).
+    fn priority_count(&self) -> usize {
+        match self.state.try_lock() {
+            Ok(mut g) => {
+                self.take_incoming(&mut g);
+                count_prio(&g)
+            }
+            Err(std::sync::TryLockError::Poisoned(e)) => {
+                let mut g = e.into_inner();
+                self.take_incoming(&mut g);
+                count_prio(&g)
+            }
+            Err(std::sync::TryLockError::WouldBlock) => self.prio_cached.load(Ordering::Acquire) + self.queued_prio.load(Ordering::Acquire),
+        }
     }
 
     /// The number of sound effects playing: exact when the state is free; while the audio callback is mixing, the count as of the end of its last
@@ -440,8 +469,16 @@ impl Mixer {
         }
     }
 
+    #[cfg(test)]
     fn add(&self, kind: Kind, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>) {
-        self.enqueue(Incoming::Sfx(Voice::new(None, kind, data, pitch, gain, spatial)));
+        self.add_sfx(kind, data, pitch, gain, spatial, false);
+    }
+
+    /// VOICE-CAP: [`Mixer::add`] with the priority flag of the sound.
+    fn add_sfx(&self, kind: Kind, data: Arc<Decoded>, pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>, priority: bool) {
+        let mut v = Voice::new(None, kind, data, pitch, gain, spatial);
+        v.priority = priority;
+        self.enqueue(Incoming::Sfx(v));
     }
 
     /// A stream that finished decoding: played from `start` seconds in (nothing when past its end), unless its kind was stopped since `gen`.
@@ -879,6 +916,7 @@ impl Mixer {
         });
         self.mix_streams(st, out, max_move);
         self.sfx_cached.store(count_sfx(st), Ordering::Release);
+        self.prio_cached.store(count_prio(st), Ordering::Release);
         for o in out.iter_mut() {
             *o = o.clamp(-1.0, 1.0);
         }
@@ -910,7 +948,7 @@ enum Slot {
 
 /// A sound that waits for its file.
 enum Waiter {
-    Sfx { pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)> },
+    Sfx { pitch: f32, gain: f32, spatial: Option<([f32; 3], f32)>, priority: bool },
     Loop { key: i32, ticket: u32 },
 }
 
@@ -1012,7 +1050,7 @@ impl MixerOutput {
             }
             for w in waiters {
                 match (w, &data) {
-                    (Waiter::Sfx { pitch, gain, spatial }, Some(d)) => mixer.add(Kind::Sfx, d.clone(), pitch, gain, spatial),
+                    (Waiter::Sfx { pitch, gain, spatial, priority }, Some(d)) => mixer.add_sfx(Kind::Sfx, d.clone(), pitch, gain, spatial, priority),
                     (Waiter::Loop { key, ticket }, Some(d)) => mixer.finish_loop(key, ticket, d.clone()),
                     (Waiter::Loop { key, ticket }, None) => mixer.cancel_loop(key, ticket),
                     (Waiter::Sfx { .. }, None) => {}
@@ -1310,8 +1348,8 @@ impl Output for MixerOutput {
         let path = self.root.join(&v.file);
         match v.kind {
             Kind::Sfx => {
-                if let Lookup::Ready(data) = self.lookup(&v.file, Waiter::Sfx { pitch: v.pitch, gain: v.gain, spatial: v.spatial }) {
-                    self.mixer.add(v.kind, data, v.pitch, v.gain, v.spatial);
+                if let Lookup::Ready(data) = self.lookup(&v.file, Waiter::Sfx { pitch: v.pitch, gain: v.gain, spatial: v.spatial, priority: v.priority }) {
+                    self.mixer.add_sfx(v.kind, data, v.pitch, v.gain, v.spatial, v.priority);
                 }
             }
             Kind::Record => {
@@ -1419,6 +1457,13 @@ impl Output for MixerOutput {
 
     fn set_record_gain_at(&mut self, key: RecKey, gain: f32) {
         self.mixer.set_record_gain_at(key, gain);
+    }
+
+    fn priority_voices(&self) -> usize {
+        let playing = self.mixer.priority_count();
+        // (a priority sound whose file is being decoded already holds its place in the cap)
+        let waiting: usize = lock_cache(&self.cache).map.values().map(|s| if let Slot::Loading(w) = s { w.iter().filter(|w| matches!(w, Waiter::Sfx { priority: true, .. })).count() } else { 0 }).sum();
+        playing + waiting
     }
 
     fn sfx_voices(&self) -> usize {
@@ -2447,7 +2492,7 @@ mod record_stream_tests {
     }
 
     fn sfx(file: &str) -> NewVoice {
-        NewVoice { kind: Kind::Sfx, file: file.into(), pitch: 1.0, gain: 1.0, spatial: None, start: 0.0 }
+        NewVoice { kind: Kind::Sfx, file: file.into(), pitch: 1.0, gain: 1.0, spatial: None, start: 0.0, priority: false }
     }
 
     fn wait_for(what: &str, f: impl Fn() -> bool) {

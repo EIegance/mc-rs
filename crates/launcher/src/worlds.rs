@@ -411,7 +411,12 @@ fn sanitize(name: &str) -> String {
 
 fn set_server_property(dir: &Path, key: &str, value: &str) -> Result<(), String> {
     let path = dir.join("server.properties");
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    // (SAVE-FIX-D: a file that exists but cannot be read is not replaced by one line: only "not found" starts a new file)
+    let text = match std::fs::read(&path) {
+        Ok(b) => String::from_utf8(b).map_err(|_| format!("{}: not UTF-8 text", path.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
     let mut found = false;
     let mut lines: Vec<String> = text
         .lines()
@@ -427,7 +432,7 @@ fn set_server_property(dir: &Path, key: &str, value: &str) -> Result<(), String>
     if !found {
         lines.push(format!("{key}={value}"));
     }
-    std::fs::write(&path, lines.join("\n") + "\n").map_err(|e| e.to_string())
+    mc_settings::file::write_atomic_bytes(&path, (lines.join("\n") + "\n").as_bytes()).map_err(|e| e.to_string())
 }
 
 /// Import a player data file (`.dat`, GZIP NBT) into a world as `players/<username>.dat`: 1.6.4 identifies
@@ -502,6 +507,34 @@ pub fn open_for_viewing(path: &Path) -> Result<Inspected, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SAVE-FIX-D F12: an unreadable server.properties is not replaced by one line, and a failing write leaves the old file whole.
+    #[test]
+    fn set_server_property_never_replaces_what_it_cannot_read_and_writes_atomically() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("server.properties");
+        // a folder stands in for a file a scanner holds
+        std::fs::create_dir(&path).unwrap();
+        assert!(set_server_property(d.path(), "level-name", "w").is_err());
+        assert!(path.is_dir(), "left as it is");
+        std::fs::remove_dir(&path).unwrap();
+        // not UTF-8 text (an ISO-8859-1 level-name): refused, not replaced
+        std::fs::write(&path, b"level-name=caf\xe9\n").unwrap();
+        assert!(set_server_property(d.path(), "motd", "x").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"level-name=caf\xe9\n");
+        // a failing temporary file leaves the old content whole
+        std::fs::write(&path, b"level-name=a\nmotd=keep\n").unwrap();
+        std::fs::create_dir(d.path().join("server.properties.tmp")).unwrap();
+        assert!(set_server_property(d.path(), "level-name", "b").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"level-name=a\nmotd=keep\n");
+        std::fs::remove_dir(d.path().join("server.properties.tmp")).unwrap();
+        set_server_property(d.path(), "level-name", "b").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "level-name=b\nmotd=keep\n");
+        // a missing file starts a new one
+        let d2 = tempfile::tempdir().unwrap();
+        set_server_property(d2.path(), "level-name", "n").unwrap();
+        assert_eq!(std::fs::read_to_string(d2.path().join("server.properties")).unwrap(), "level-name=n\n");
+    }
     use mc_core::nbt::{NamedCompound, NbtList};
     use mc_jvm::JString;
 

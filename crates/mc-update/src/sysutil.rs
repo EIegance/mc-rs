@@ -15,6 +15,10 @@ mod ffi {
         pub fn SetDefaultDllDirectories(flags: u32) -> i32;
         pub fn GetDiskFreeSpaceExW(dir: *const u16, available: *mut u64, total: *mut u64, free: *mut u64) -> i32;
     }
+    #[link(name = "user32")]
+    extern "system" {
+        pub fn MessageBoxW(hwnd: *mut core::ffi::c_void, text: *const u16, caption: *const u16, flags: u32) -> i32;
+    }
 }
 
 /// `LOAD_LIBRARY_SEARCH_SYSTEM32`.
@@ -38,6 +42,60 @@ pub fn system_dir() -> PathBuf {
 pub fn system_tool(name: &str) -> PathBuf {
     debug_assert!(!name.contains(['\\', '/', ':']), "a bare file name: {name}");
     system_dir().join(name)
+}
+
+/// A tool of the Windows folder itself (`C:\Windows\explorer.exe`) by absolute path: the parent of [`system_dir`] plus `name`. The elevated setup
+/// starts Explorer through this, never through a bare `explorer.exe` (install/update audit 2026-11-27, finding 2: `Command` searches the exe's own
+/// folder first, so a `Downloads\explorer.exe` would run as administrator).
+pub fn windows_tool(name: &str) -> PathBuf {
+    debug_assert!(!name.contains(['\\', '/', ':']), "a bare file name: {name}");
+    // (off Windows `system_dir()` is only a string without a parent: name the usual folder, the tests compare strings)
+    #[cfg(not(windows))]
+    return PathBuf::from(format!(r"C:\Windows\{name}"));
+    #[cfg(windows)]
+    {
+        let sys = system_dir();
+        sys.parent().map(PathBuf::from).unwrap_or(sys).join(name)
+    }
+}
+
+/// Which graphics API a GUI app needs, for the message of [`start_failure_text`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GpuKind {
+    /// eframe `glow`: OpenGL 2.
+    OpenGl,
+    /// The Vulkan host (World Studio).
+    Vulkan,
+}
+
+/// The text of the box shown when a GUI app cannot open its window (audit 2026-11-27, finding 3): names the likely cause (no graphics driver) and
+/// keeps the error. Pure.
+pub fn start_failure_text(kind: GpuKind, err: &str) -> String {
+    let need = match kind {
+        GpuKind::OpenGl => "OpenGL 2",
+        GpuKind::Vulkan => "Vulkan",
+    };
+    format!(
+        "This program needs a graphics driver with {need} and could not open its window.\n\nInstall the driver of your graphics card (from its maker or Windows Update) and try again. A virtual machine or a remote desktop session without a graphics adapter cannot run it.\n\nDetails: {err}"
+    )
+}
+
+/// Shows an error box (`MessageBoxW`, error icon, OK) and waits for it: needs no GPU, so it works where the window cannot open. Windows-subsystem
+/// apps have no stderr, so this is the only way to tell the user. No-op off Windows, under `cfg(test)` and for test windows (`MC_NO_FOCUS`, which
+/// bgproc.py sets, or `MC_NO_ERROR_BOX`): a box would block an unattended run.
+pub fn show_error_box(title: &str, text: &str) {
+    if cfg!(test) || std::env::var_os("MC_NO_FOCUS").is_some() || std::env::var_os("MC_NO_ERROR_BOX").is_some() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        const MB_OK_ICONERROR: u32 = 0x0000_0010;
+        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+        let (t, c) = (wide(text), wide(title));
+        // SAFETY: both strings are NUL-terminated and outlive the call; a null owner window is allowed.
+        unsafe { ffi::MessageBoxW(core::ptr::null_mut(), t.as_ptr(), c.as_ptr(), MB_OK_ICONERROR) };
+    }
+    let _ = (title, text);
 }
 
 /// Windows PowerShell 5.1 by absolute path.
@@ -92,6 +150,34 @@ mod tests {
         // never a bare name that the exe folder / PATH could shadow
         assert_ne!(reg, Path::new("reg.exe"));
         assert!(reg.parent().is_some_and(|p| !p.as_os_str().is_empty()) && ps.parent().is_some_and(|p| !p.as_os_str().is_empty()));
+    }
+
+    #[test]
+    fn explorer_is_an_absolute_path_beside_system32() {
+        let e = windows_tool("explorer.exe");
+        assert!(e.is_absolute() || cfg!(not(windows)), "{e:?}");
+        assert_ne!(e, Path::new("explorer.exe"));
+        #[cfg(windows)]
+        {
+            assert_eq!(e.file_name().unwrap(), "explorer.exe");
+            assert_eq!(e.parent(), system_dir().parent());
+            assert!(e.parent().is_some_and(|p| !p.as_os_str().is_empty()));
+        }
+        #[cfg(not(windows))]
+        assert!(e.to_string_lossy().ends_with(r"Windows\explorer.exe"), "{e:?}");
+    }
+
+    #[test]
+    fn start_failure_text_names_the_driver_and_keeps_the_error() {
+        let gl = start_failure_text(GpuKind::OpenGl, "NoSuitableGlConfig");
+        assert!(gl.contains("graphics driver") && gl.contains("OpenGL 2") && gl.contains("NoSuitableGlConfig"), "{gl}");
+        let vk = start_failure_text(GpuKind::Vulkan, "no Vulkan loader");
+        assert!(vk.contains("graphics driver") && vk.contains("Vulkan") && !vk.contains("OpenGL") && vk.contains("no Vulkan loader"), "{vk}");
+    }
+
+    #[test]
+    fn the_error_box_is_silent_in_tests() {
+        show_error_box("t", "x");
     }
 
     #[test]
