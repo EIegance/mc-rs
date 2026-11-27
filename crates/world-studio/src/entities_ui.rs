@@ -1017,11 +1017,12 @@ mod tests {
         let mut entries = c0.pack_entries().unwrap();
         let future = br#"{"format": 99, "name": "From the future"}"#.to_vec();
         entries.insert("entities/future.json".into(), future.clone());
-        // a readable variant whose texture does not normalise (not a PNG)
+        // a readable variant whose texture does not normalise (a PNG that is too wide)
         let mut def = c0.items[0].def.clone();
         def.texture = "broken".into();
         entries.insert("entities/odd_tex.json".into(), def.to_json().into_bytes());
-        entries.insert("textures/entity/broken.png".into(), b"not a png".to_vec());
+        let too_wide = png_bytes(300, 10);
+        entries.insert("textures/entity/broken.png".into(), too_wide.clone());
         entries.insert("spawns.json".into(), br#"{"format": 99, "rules": []}"#.to_vec());
         let pack = mc_content::ContentPack::build(&mc_content::Meta { name: "Deep Mobs".into(), ..Default::default() }, "test", None, entries).unwrap();
         let tmp = tempfile::tempdir().unwrap();
@@ -1036,7 +1037,7 @@ mod tests {
         let out = c.pack_entries().expect("a variant with a kept texture still builds");
         assert_eq!(out.get("entities/future.json"), Some(&future));
         assert_eq!(out.get("spawns.json").map(Vec::as_slice), Some(&br#"{"format": 99, "rules": []}"#[..]));
-        assert_eq!(out.get("textures/entity/broken.png").map(Vec::as_slice), Some(&b"not a png"[..]));
+        assert_eq!(out.get("textures/entity/broken.png"), Some(&too_wide));
         assert!(out.contains_key("entities/odd_tex.json") && out.contains_key("entities/cave_zombie.json"));
         assert_eq!(out.get("textures/entity/cave_zombie.png"), c.textures.iter().find(|t| t.stem == "cave_zombie").map(|t| &t.png));
         // the draft keeps them too, and the unsaved check counts them
