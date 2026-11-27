@@ -7,8 +7,8 @@ PHASE 2 (since 2026-10-26): the 1.6.4 port is done (phase 1, `docs/PROJECT_BRIEF
 No vanilla client/server/world compatibility is required for new work (user, CLAUDE.md). Parity bugs (vanilla mismatch) still follow `docs/ref/PARITY.md`.
 
 ## State
-Updated 2026-11-24 ~02:00 UTC 11-25 (coordinator ledger `U:/mcwt/reports/coord-night-notes-1111.md`, "STATE 15" onward). Main = eb035abeb, COMPAT 52, VERSION 0.7.22.
-- Build 0.7.21 SHIPPED (d59f3e12, gate 422/422, Setup-0.7.21.exe; playtest `docs/playtest/PLAYTEST-0.7.21.md`). Before it: 0.7.20 (20401dc6), 0.7.19. List: `docs/BUILDS.md`. Open rows: `docs/QUEUE.md` TOP.
+Updated 2026-11-27 (coordinator ledger `U:/mcwt/reports/coord-night-notes-1111.md`). Main = 83a028f8e, COMPAT 56, VERSION 0.7.24.
+- Build 0.7.23 SHIPPED (83a028f8, gate 422/422, Setup-0.7.23.exe; playtest `docs/playtest/PLAYTEST-0.7.23.md`): remote Linux manager alpha, LOD DH-style far columns, PT22 fixes. List: `docs/BUILDS.md`. Open rows: `docs/QUEUE.md` TOP.
 - Running / next: lod-v2-5 (c39091d39, landing), lodsvc-audit-2 (S3-S6), ragdoll-audit-fixes, places-audit-fixes, vox-rest-heal (user 11-24: hurt villagers heal while resting, full by next day).
 - VMs: ovh 40.160.15.198 (32 vCPU, default big, 2 heavy slots); civo (16 vCPU); oracle (overflow, captures); akamai (small). gcp closed; AWS suspended.
 - Landed since 0.7.20 (11-24):

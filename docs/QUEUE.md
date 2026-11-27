@@ -10,11 +10,11 @@ batch); find an old id with `grep -n ID docs/history/queue-*.md`. Edit this file
 ## PLAYTEST 0.7.22 (user 2026-11-26, docs/playtest/NOTES-0.7.22.md) + REMOTE MANAGER (docs/extensions/remote-manager/PLAN.md)
 | ID | Task | Size | Agent | Status |
 |---|---|---|---|---|
-| RM-0..RM-7 | Remote Linux manager (user: "needed badly"): mc-host lib, mc-remote crate, mc-agent, Linux build, Manager hosts / Files / worlds+backups+updates; alpha + checklist | XL | builder | RM-0, RM-1 running |
-| PT22-LOD | LOD look (L1-L10): border gaps + flicker/rebuild first, tall grass, dark far shading, grass tint, shimmer/moire, leaves, water tiling, blocky far; DH/Voxy-style far terrain study | L | architect -> builders | diagnosis running |
-| PT22-RAG | Ragdoll R1-R7: start from current pose + momentum, arm clipping, exit stuck in block, damage per impact, water flop + exit, high fall into water desync, weight + impact sounds | M | builder | running |
-| PT22-BUGS | B1 chickens always flap; B2 glass under water misses the water effect at some angles | S | builder | running |
-| PT22-HDR | HDR: SDR base mapping washed out; calibration screen | M | builder | todo |
+| RM-0..RM-7 | Remote Linux manager alpha | XL | builder | landed (in 0.7.23); gaps after the user's VPS test: restore button, upload overwrite prompt, zip resume, remote Content tab |
+| PT22-LOD | LOD look: GAP, SHADE, KEEP-2, F1-F3 DH-style columns landed (0.7.23). Open: slice 4 WATER (world-tiled still water, ice mip, skirts), slice 5 SEAM-LOOK (tall grass, leaves, L1 tint), F4 tuning (PT22-PLAN.md) | L | builder | WATER running; SEAM-LOOK then F4 next (one lod.wgsl writer) |
+| PT22-RAG | Ragdoll R1-R5, R7 landed (0.7.23). R6 (high fall into water freezes) not reproduced: wait for the user's 0.7.23 report | S | builder | open (user) |
+| PT22-BUGS | B1 chickens, B2 glass under water | S | builder | landed (0.7.23) |
+| PT22-HDR | HDR SDR gamma + calibration screen | M | builder | landed (0.7.23); needs the user's HDR screen test |
 
 ## TOP OF QUEUE (2026-11-24 ~02:00 UTC 11-25; order: bugs > perf > LOD > features; open rows only, details in the plan / decision files)
 State: main eb035abeb (COMPAT 52, VERSION 0.7.22). 0.7.21 shipped (d59f3e12, docs/playtest/PLAYTEST-0.7.21.md). VMs: ovh (32 vCPU, default big), civo, oracle + akamai (overflow).
