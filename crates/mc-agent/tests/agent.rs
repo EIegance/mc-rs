@@ -552,8 +552,8 @@ fn install_flags_set_remote_access_and_the_default_is_the_local_network() {
 
 #[test]
 fn ufw_rules_per_mode() {
-    use mc_agent::cli::{ufw_commands, UfwCmd};
-    let line = |c: &UfwCmd| c.args.join(" ");
+    use mc_agent::cli::{ufw_commands, FwCmd};
+    let line = |c: &FwCmd| c.args.join(" ");
     let lan = ufw_commands(25590, false, &[25565], &[25565, 30000]);
     let lines: Vec<String> = lan.iter().map(line).collect();
     assert_eq!(lines[0], "delete allow 25590/tcp");
@@ -573,6 +573,28 @@ fn ufw_rules_per_mode() {
     assert!(lines.contains(&"allow 25590/tcp".to_string()) && lines.contains(&"allow 25565/tcp".to_string()) && lines.contains(&"allow 25565/udp".to_string()));
     assert!(lines.contains(&"delete allow from 10.0.0.0/8 to any port 25590 proto tcp".to_string()), "the lan rules go when the internet is allowed");
     assert!(!lines.iter().any(|l| l.starts_with("allow from")));
+}
+
+#[test]
+fn firewalld_rules_per_mode() {
+    use mc_agent::cli::firewalld_commands;
+    let lines = |any| firewalld_commands(25590, any, &[25565], &[25565]).iter().map(|c| c.args.join(" ")).collect::<Vec<_>>();
+    let lan = lines(false);
+    assert_eq!(lan[0], "--permanent --remove-port=25590/tcp");
+    for src in ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "127.0.0.0/8", "100.64.0.0/10"] {
+        let want = format!("--permanent --add-rich-rule=rule family=\"ipv4\" source address=\"{src}\" port port=\"25590\" protocol=\"tcp\" accept");
+        assert!(lan.contains(&want), "{want}\n{lan:#?}");
+    }
+    for src in ["fc00::/7", "fe80::/10"] {
+        assert!(lan.iter().any(|l| l.contains("family=\"ipv6\"") && l.contains(&format!("address=\"{src}\""))), "{src}");
+    }
+    assert!(!lan.contains(&"--permanent --add-port=25590/tcp".to_string()), "not open to everyone in lan mode");
+    for want in ["--permanent --add-port=25565/tcp", "--permanent --add-port=25565/udp"] {
+        assert!(lan.contains(&want.to_string()), "{want}");
+    }
+    let any = lines(true);
+    assert!(any.contains(&"--permanent --add-port=25590/tcp".to_string()) && any.contains(&"--permanent --add-port=25565/udp".to_string()));
+    assert!(any.iter().any(|l| l.starts_with("--permanent --remove-rich-rule=")) && !any.iter().any(|l| l.contains("--add-rich-rule")));
 }
 
 struct FakeRoot {

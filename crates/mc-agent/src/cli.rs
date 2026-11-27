@@ -264,7 +264,9 @@ pub fn admin_copy_path(o: &Opts, paths: &Paths) -> PathBuf {
 /// Copies `me` to the admin path (0755, replaced atomically). Skipped when `me` already is that file.
 fn install_admin_copy(o: &Opts, paths: &Paths, me: &Path) -> Result<PathBuf, String> {
     let dest = admin_copy_path(o, paths);
-    if std::fs::canonicalize(me).ok() == std::fs::canonicalize(&dest).ok() {
+    // (an older install linked this path to `bin/mc-agent`, which the service user can replace: such a link is replaced by the copy)
+    let is_link = std::fs::symlink_metadata(&dest).is_ok_and(|m| m.file_type().is_symlink());
+    if !is_link && std::fs::canonicalize(me).ok() == std::fs::canonicalize(&dest).ok() {
         return Ok(dest);
     }
     let dir = dest.parent().ok_or("bad admin path")?;
@@ -277,9 +279,9 @@ fn install_admin_copy(o: &Opts, paths: &Paths, me: &Path) -> Result<PathBuf, Str
     Ok(dest)
 }
 
-/// One firewall command: its `ufw` arguments, and whether a failure is expected (deleting a rule that is not there).
+/// One firewall command: its `ufw` / `firewall-cmd` arguments, and whether a failure is expected (deleting a rule that is not there).
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct UfwCmd {
+pub struct FwCmd {
     pub args: Vec<String>,
     pub best_effort: bool,
 }
@@ -287,13 +289,13 @@ pub struct UfwCmd {
 /// The `ufw` commands for the agent port and the game ports. The game ports (TCP, and UDP for the voice chat that runs on the game port or on
 /// `voice-port`) are open to everyone in both modes. The agent port is open to the private ranges only in LAN mode (any source in `any` mode);
 /// the other mode's rules are deleted first, so switching leaves no stale rule (an older install opened the agent port to everybody).
-pub fn ufw_commands(agent_port: u16, any: bool, game_tcp: &[u16], game_udp: &[u16]) -> Vec<UfwCmd> {
+pub fn ufw_commands(agent_port: u16, any: bool, game_tcp: &[u16], game_udp: &[u16]) -> Vec<FwCmd> {
     let mut nets: Vec<String> = state::PRIVATE_V4.iter().map(|(n, bits)| format!("{}.{}.{}.{}/{bits}", n[0], n[1], n[2], n[3])).collect();
     nets.extend(state::PRIVATE_V6.iter().map(|s| s.to_string()));
     let lan_rule = |verb: &str, net: &str| vec![verb.to_string(), "allow".into(), "from".into(), net.to_string(), "to".into(), "any".into(), "port".into(), agent_port.to_string(), "proto".into(), "tcp".into()];
     let any_rule = |verb: &str| vec![verb.to_string(), "allow".into(), format!("{agent_port}/tcp")];
     let mut v = Vec::new();
-    let mut cmd = |args: Vec<String>, best_effort: bool| v.push(UfwCmd { args: if args[0] == "add" { args[1..].to_vec() } else { args }, best_effort });
+    let mut cmd = |args: Vec<String>, best_effort: bool| v.push(FwCmd { args: if args[0] == "add" { args[1..].to_vec() } else { args }, best_effort });
     if any {
         for n in &nets {
             cmd(lan_rule("delete", n), true);
@@ -310,6 +312,33 @@ pub fn ufw_commands(agent_port: u16, any: bool, game_tcp: &[u16], game_udp: &[u1
     }
     for p in game_udp {
         cmd(vec!["add".into(), "allow".into(), format!("{p}/udp")], false);
+    }
+    v
+}
+
+/// The `firewall-cmd` arguments (all `--permanent`; the caller reloads) for the same policy as [`ufw_commands`]: the agent port through rich rules for the
+/// private source ranges (a plain `--add-port` in `any` mode), the game ports TCP and UDP for everyone.
+pub fn firewalld_commands(agent_port: u16, any: bool, game_tcp: &[u16], game_udp: &[u16]) -> Vec<FwCmd> {
+    let mut rules: Vec<String> = state::PRIVATE_V4.iter().map(|(n, bits)| format!("rule family=\"ipv4\" source address=\"{}.{}.{}.{}/{bits}\" port port=\"{agent_port}\" protocol=\"tcp\" accept", n[0], n[1], n[2], n[3])).collect();
+    rules.extend(state::PRIVATE_V6.iter().map(|net| format!("rule family=\"ipv6\" source address=\"{net}\" port port=\"{agent_port}\" protocol=\"tcp\" accept")));
+    let mut v = Vec::new();
+    let mut cmd = |flag: String, best_effort: bool| v.push(FwCmd { args: vec!["--permanent".to_string(), flag], best_effort });
+    if any {
+        for r in &rules {
+            cmd(format!("--remove-rich-rule={r}"), true);
+        }
+        cmd(format!("--add-port={agent_port}/tcp"), false);
+    } else {
+        cmd(format!("--remove-port={agent_port}/tcp"), true);
+        for r in &rules {
+            cmd(format!("--add-rich-rule={r}"), false);
+        }
+    }
+    for p in game_tcp {
+        cmd(format!("--add-port={p}/tcp"), false);
+    }
+    for p in game_udp {
+        cmd(format!("--add-port={p}/udp"), false);
     }
     v
 }
@@ -449,6 +478,23 @@ fn install(o: &Opts, paths: &Paths, out: &mut dyn Write) -> Result<(), String> {
                     _ => {}
                 }
             }
+        } else if sh("firewall-cmd", &["--state"]).is_ok_and(|s| s.trim() == "running") {
+            // Fedora / Rocky / Alma / openSUSE: firewalld blocks everything but ssh until told
+            let mut opened = false;
+            for c in firewalld_commands(cfg.port, cfg.remote_any(), &game_ports, &udp_ports) {
+                let args: Vec<&str> = c.args.iter().map(String::as_str).collect();
+                match sh("firewall-cmd", &args) {
+                    Ok(_) if !c.best_effort => {
+                        opened = true;
+                        say(out, &format!("firewalld: {}", c.args[1..].join(" ")));
+                    }
+                    Err(e) if !c.best_effort => say(out, &format!("firewalld: `{}` failed: {e}", c.args.join(" "))),
+                    _ => {}
+                }
+            }
+            if opened {
+                let _ = sh("firewall-cmd", &["--reload"]);
+            }
         }
     }
 
@@ -460,6 +506,7 @@ fn install(o: &Opts, paths: &Paths, out: &mut dyn Write) -> Result<(), String> {
     say(out, &format!("  Managers:    {}", if cfg.remote_any() { "from any address (the internet too)" } else { "from the local network only (`sudo mc-agent install --allow-internet` changes this)" }));
     say(out, &format!("  Fingerprint: {}", fingerprint(key.public())));
     say(out, &format!("  Servers:     {}", game_ports.iter().map(|p| format!("game port {p}")).collect::<Vec<_>>().join(", ")));
+    say(out, &format!("  Ports:       TCP {} (the Manager{}) and the game ports (TCP, and UDP for the voice chat) must be reachable: also in your provider's firewall / security group (this program only opens the machine's own ufw / firewalld).", cfg.port, if cfg.remote_any() { "" } else { ", from the local network only" }));
     Ok(())
 }
 

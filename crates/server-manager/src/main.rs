@@ -28,6 +28,7 @@ mod ui_builds;
 mod ui_content;
 mod ui_content_remote;
 mod ui_ext;
+mod ctl;
 mod ui_files;
 mod ui_host;
 mod ui_misc;
@@ -71,7 +72,7 @@ fn main() -> eframe::Result {
     // one manager per data folder (a second window would show every server as stopped); test windows (screenshots, MC_MANAGER_MULTI) skip it
     let layout = Layout::discover();
     let data_dir = layout.servers_dir.parent().map(PathBuf::from).unwrap_or_else(|| layout.app_dir.clone());
-    let lock = if std::env::var_os("MC_MANAGER_SHOT").is_some() || std::env::var_os("MC_MANAGER_MULTI").is_some() {
+    let lock = if std::env::var_os("MC_MANAGER_SHOT").is_some() || std::env::var_os("MC_MANAGER_MULTI").is_some() || ctl::dir().is_some() {
         single::Lock::Unavailable
     } else {
         single::acquire(&data_dir)
@@ -174,6 +175,8 @@ struct App {
     host_view: Option<u32>,
     add_host: ui_host::AddHost,
     unpair_confirm: bool,
+    /// RM-9: the test control channel (MC_MANAGER_CTL=<dir>), see ctl.rs.
+    ctl: Option<ctl::Ctl>,
 }
 
 /// Why a button that works on this PC's server folder does nothing for a server on a Linux host (RM-8: no button says only "not available").
@@ -206,6 +209,7 @@ impl App {
             host_view: None,
             add_host: ui_host::AddHost::default(),
             unpair_confirm: false,
+            ctl: ctl::Ctl::from_env(),
             firewall,
             builds,
             log_view,
@@ -776,7 +780,7 @@ impl App {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 14.0), egui::Sense::hover());
                 ui.painter().circle_filled(rect.center(), 4.5, dot);
-                let text = format!("{} - {}", link.entry.name, link.entry.address);
+                let text = if link.entry.name == link.entry.address { link.entry.name.clone() } else { format!("{} - {}", link.entry.name, link.entry.address) };
                 if ui.selectable_label(self.host_view == Some(link.entry.id), RichText::new(text).strong()).on_hover_text(state_text).clicked() {
                     host_pick = Some(link.entry.id);
                 }
@@ -1115,6 +1119,12 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(c) = self.ctl.as_mut() {
+            c.inject(raw);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
@@ -1155,6 +1165,9 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
         self.screenshot(ctx);
+        if let Some(c) = self.ctl.as_mut() {
+            c.frame(ctx);
+        }
 
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -1193,6 +1206,9 @@ impl eframe::App for App {
                     Some(link) => match ui_host::host_page(ui, &link, &mut self.unpair_confirm) {
                         ui_host::HostAction::None => {}
                         ui_host::HostAction::ReconnectNow => link.reconnect_now(),
+                        ui_host::HostAction::PairAgain => {
+                            self.add_host = ui_host::AddHost { open: true, address: link.entry.address.clone(), port: link.entry.port.to_string(), name: link.entry.name.clone(), ..Default::default() };
+                        }
                         ui_host::HostAction::Unpair => match self.remote.unpair(id) {
                             Ok(t) => {
                                 self.host_view = None;
@@ -1287,7 +1303,9 @@ impl eframe::App for App {
         });
 
         self.dialogs(ctx);
+        self.add_host.has_jar = self.layout.jar.is_some();
         if let Some(req) = ui_host::add_host_dialog(ctx, &mut self.add_host, self.remote.pairing()) {
+            self.remote.set_lang_jar(self.layout.jar.clone().filter(|_| self.add_host.send_text));
             match self.remote.begin_pair(req) {
                 Ok(()) => {
                     self.add_host.error = None;
