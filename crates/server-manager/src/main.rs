@@ -1287,7 +1287,9 @@ impl eframe::App for App {
         });
 
         self.dialogs(ctx);
+        self.add_host.has_jar = self.layout.jar.is_some();
         if let Some(req) = ui_host::add_host_dialog(ctx, &mut self.add_host, self.remote.pairing()) {
+            self.remote.set_lang_jar(self.layout.jar.clone().filter(|_| self.add_host.send_text));
             match self.remote.begin_pair(req) {
                 Ok(()) => {
                     self.add_host.error = None;

@@ -379,3 +379,45 @@ fn a_wrong_code_and_a_bad_form_are_refused_with_a_reason() {
     assert_eq!(ok.name, "127.0.0.1", "the name defaults to the address");
     assert_eq!(ok.fingerprint, env.d.fingerprint);
 }
+
+/// RM-9: the "Copy the game's English console text" box of the dialog: the pairing is followed by `agent.put_lang_jar`, and the agent then has the
+/// jar the supervisor starts `mc_serve` with. A bad file is reported on the status line and does not fail the pairing.
+#[test]
+fn pairing_copies_the_game_jar_to_the_host() {
+    let mut env = env();
+    let mut jar = b"PK\x03\x04".to_vec();
+    jar.extend((0..5000u32).map(|i| (i % 251) as u8));
+    let jar_path = env.data.join("client.jar");
+    std::fs::write(&jar_path, &jar).unwrap();
+    let mut remote = Remote::load_with(&env.data, Arc::new(|| {}), fast_opts(), fast_timing(Duration::from_secs(3600)));
+    remote.set_lang_jar(Some(jar_path));
+    let code = state::write_new_code(env.d.paths()).unwrap();
+    remote.begin_pair(PairRequest { address: "127.0.0.1".into(), port: env.front.port(), code, name: "vps1".into() }).unwrap();
+    let mut done = None;
+    wait_for("the pairing", || {
+        done = remote.poll().pair;
+        done.is_some()
+    });
+    let text = done.unwrap().expect("pairing works");
+    assert!(text.contains("English console text was copied"), "{text}");
+    assert_eq!(std::fs::read(env.d.paths().lang_jar()).unwrap(), jar);
+    remote.shutdown();
+
+    // a file that is not a jar: refused by the host, said in the text, the host is paired all the same
+    let bad = env.data.join("not-a-jar.jar");
+    std::fs::write(&bad, b"hello").unwrap();
+    let mut remote2 = Remote::load_with(&env.data.join("second"), Arc::new(|| {}), fast_opts(), fast_timing(Duration::from_secs(3600)));
+    remote2.set_lang_jar(Some(bad));
+    let code = state::write_new_code(env.d.paths()).unwrap();
+    remote2.begin_pair(PairRequest { address: "127.0.0.1".into(), port: env.front.port(), code, name: "vps2".into() }).unwrap();
+    let mut done = None;
+    wait_for("the second pairing", || {
+        done = remote2.poll().pair;
+        done.is_some()
+    });
+    let text = done.unwrap().expect("pairing works");
+    assert!(text.contains("could not be copied") && text.contains("Paired with vps2"), "{text}");
+    assert_eq!(std::fs::read(env.d.paths().lang_jar()).unwrap(), jar, "the earlier jar is untouched");
+    remote2.shutdown();
+    env.remote = None;
+}

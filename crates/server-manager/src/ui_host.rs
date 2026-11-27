@@ -24,11 +24,14 @@ pub struct AddHost {
     pub error: Option<String>,
     /// A pairing is running (the dialog stays open until it ends).
     pub pending: bool,
+    /// The game jar was found (the Manager folder or the game folder): the box "Copy the game's English console text" is shown.
+    pub has_jar: bool,
+    pub send_text: bool,
 }
 
 impl Default for AddHost {
     fn default() -> Self {
-        AddHost { open: false, address: String::new(), port: DEFAULT_PORT.to_string(), code: String::new(), name: String::new(), error: None, pending: false }
+        AddHost { open: false, address: String::new(), port: DEFAULT_PORT.to_string(), code: String::new(), name: String::new(), error: None, pending: false, has_jar: false, send_text: true }
     }
 }
 
@@ -57,6 +60,9 @@ pub fn add_host_dialog(ctx: &egui::Context, st: &mut AddHost, busy: bool) -> Opt
             ui.end_row();
         });
         ui.add_space(4.0);
+        if st.has_jar {
+            ui.checkbox(&mut st.send_text, "Copy the game's English console text to the host").on_hover_text("Sends client.jar (about 10 MB) to the host once: the server console then shows English text instead of text keys like commands.players.list.");
+        }
         egui::CollapsingHeader::new("How to install").show(ui, |ui| {
             ui.label(INSTALL_TEXT);
             if ui.small_button("Copy the install command").clicked() {
