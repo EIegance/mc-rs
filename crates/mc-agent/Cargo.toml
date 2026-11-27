@@ -18,6 +18,11 @@ path = "src/main.rs"
 name = "fake_serve"
 path = "src/bin/fake_serve.rs"
 
+# SOAK-NIGHT: the headless driver of the remote-agent soak (tools/scripts/soak_night.py); not part of the Linux package either
+[[bin]]
+name = "agent_soak"
+path = "src/bin/agent_soak.rs"
+
 [dependencies]
 mc-host = { path = "../mc-host" }
 mc-remote = { path = "../mc-remote" }

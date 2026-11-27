@@ -76,6 +76,7 @@ MINGW_DLL = r"^(lib.*|.*(gcc|stdc\+\+|pthread|mingw).*)\.dll$"
 LINUX_TARGET = "x86_64-unknown-linux-musl"
 LINUX_FEATURES = ("mc-server/perf-layer", "mc-server/mimalloc")
 LINUX_SUBDIR = "linux"
+EXTRA_EXES = ()  # --extra-exe: more programs of the built packages to fetch (soak_night.py: mc_bot.exe); not for packaging
 LINUX_EXES = ("mc_serve", "mc-agent")  # (mc-agent only once crates/mc-agent exists: linux_exes)
 
 
@@ -236,7 +237,7 @@ def windows_part(snap, profile, keep_debug, icons, packages, cflags_extra):
     t = f"$HOME/mcwt/target-{snap}-cross"
     out = f"$HOME/mcwt/cross-out-{snap}/{profile}"
     cargs = " ".join(shlex.quote(x) for x in cargo_args(profile, packages))
-    exes = " ".join(PKG_EXE[p] for p in packages)
+    exes = " ".join([*(PKG_EXE[p] for p in packages), *EXTRA_EXES])
     strip = "" if keep_debug else f'  x86_64-w64-mingw32-strip --strip-debug "$out/$e"\n'
     return f"""# a missing llvm-mingw / rust-std is a set-up step (docs/CLOUD.md), done once per VM
 if [ ! -x "$HOME/llvm-mingw/bin/x86_64-w64-mingw32-clang" ]; then
@@ -403,7 +404,7 @@ def run(vm=remote.DEFAULT_VM, rev=None, fast=False, keep_debug=False, no_sccache
         pgo = None
         auto_pgo = False
     packages = tuple(only) if only else PACKAGES
-    exes = tuple(PKG_EXE[p] for p in packages)
+    exes = tuple(PKG_EXE[p] for p in packages) + EXTRA_EXES
     free = remote.free_bytes(vm)
     if free < 40 * remote.GB:
         raise SystemExit(f"[cross] {vm} has {free / remote.GB:.0f} GB free; the cross target dir needs about 30 GB: remote.py clean --vm {vm}")
@@ -466,6 +467,7 @@ def main(argv):
     ap.add_argument("--tag", default="", help="a separate snapshot + target dir on the VM (run experiment builds side by side)")
     ap.add_argument("--pgo", type=Path, metavar="PROFILE.profdata", help=f"build with this profile data (default: vendor-private/pgo/{PGO_NAME} when it exists, dist profile only)")
     ap.add_argument("--no-pgo", action="store_true", help="no profile data, even when vendor-private/pgo/mc.profdata exists")
+    ap.add_argument("--extra-exe", action="append", default=[], metavar="NAME.exe", help="also fetch this program of the built packages (mc_bot.exe for tools/scripts/soak_night.py); repeatable")
     ap.add_argument("--linux-only", action="store_true", help="RM-4: only the static Linux programs (mc_serve, mc-agent) to target/cross/<profile>/linux: a quick check of the Linux build")
     ap.add_argument("--no-linux", action="store_true", help="leave the Linux programs out of this build")
     ap.add_argument("--pgo-gen", action="store_true", help="the instrumented client + mc_serve (-Cprofile-generate) to target/cross/dist-pgogen: for tools/scripts/pgo_collect.py")
@@ -475,6 +477,8 @@ def main(argv):
         if p not in PKG_EXE:
             raise SystemExit(f"[cross] unknown package {p}: {', '.join(PKG_EXE)}")
     env_extra = dict(kv.split("=", 1) for kv in a.env)
+    global EXTRA_EXES
+    EXTRA_EXES = tuple(a.extra_exe)
     pgo = None if a.no_pgo else (a.pgo or "auto")
     if a.linux_only and (a.no_linux or only or a.pgo_gen):
         raise SystemExit("[cross] --linux-only excludes --no-linux, --only and --pgo-gen")
