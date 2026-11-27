@@ -1860,52 +1860,58 @@ fn open_mesh_disk(store: &StoreHandle) -> Option<Arc<MeshCache>> {
     Some(MeshCache::open(&store.root().join("meshes"), share))
 }
 
+/// PT22 KEEP: what a mesh is made from, as one number: the section's content version and the six neighbours' (`None`: absent, counts 0), and whether the plane's merge key
+/// is on (a section meshed again after that option changed is a new key, never "the same content"). The key of the mesh disk cache.
+fn source_version(own: u32, neighbours: impl Iterator<Item = Option<u32>>, plane_merge: bool) -> u32 {
+    let mut v = own;
+    for n in neighbours {
+        v = (v ^ n.unwrap_or(0)).wrapping_mul(0x0100_0193).rotate_left(7);
+    }
+    if plane_merge {
+        v ^= 0x5b5b_2d25;
+    }
+    v
+}
+
 /// [`mesh_job_with`] that reads the mesh from the disk cache when one was made for this section's and its neighbours' content and these options, and keeps the ones it makes.
 fn mesh_job_full(store: &StoreHandle, cache: &SectionCache, disk: Option<&MeshCache>, key: SectionKey, plane: bool) -> MeshResult {
     let t0 = Instant::now();
     let thread = std::thread::current().name().unwrap_or("?").to_string();
-    let Some(section) = cache.get(store, key) else {
-        return MeshResult { key, version: 0, mesh: None, thread, ns: t0.elapsed().as_nanos() as u64, seq: 0 };
-    };
+    let not_found = |thread: String| MeshResult { key, version: 0, mesh: None, thread, ns: t0.elapsed().as_nanos() as u64, seq: 0 };
     // (the six neighbours of the same level, by face: down, up, north, south, west, east)
-    let mut owned = [None, None, None, None, None, None];
-    for (i, d) in NEIGHBORS.iter().enumerate() {
+    let nkeys: [Option<SectionKey>; 6] = std::array::from_fn(|i| {
+        let d = NEIGHBORS[i];
         let y = key.y() + d.1;
-        if (-256..256).contains(&y) {
-            owned[i] = cache.get(store, SectionKey::new(key.dim(), key.level(), key.x() + d.0, y, key.z() + d.2));
+        (-256..256).contains(&y).then(|| SectionKey::new(key.dim(), key.level(), key.x() + d.0, y, key.z() + d.2))
+    });
+    // (PT22 KEEP: the store's index knows each section's content version without reading it: the disk cache is asked first, from the seven versions alone, and the
+    // sections are read and decoded only for a mesh that has to be made)
+    let Some(meta) = store.meta(key) else { return not_found(thread) };
+    // (V2 level morph, `MC_LOD_MORPH=1` only since V2-4 put the coarse tops at the mean ground: the column tops carry their rise toward the parent level's top; the
+    // renderer reads the same variable)
+    static MORPH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let morph = *MORPH.get_or_init(|| std::env::var("MC_LOD_MORPH").is_ok_and(|v| v == "1")) && morphs_toward_mip(key.level(), meta.source);
+    // (V2-5b: the plane's merge key only while Smooth Lighting is on: the shader lights from the plane then; off, it takes the quad's baked light per face, as before)
+    let plane_merge = plane && key.level() <= SMOOTH_LIGHT_MAX_LEVEL && PLANE_MERGE.load(std::sync::atomic::Ordering::Relaxed) && !crate::cp3_switch::off("lightplane") && !crate::cp3_switch::off("planemerge");
+    // (V2-5: the light plane of the smoothed levels, for the renderer's per-vertex smooth light; the section must draw solid faces; `MC_CP3_OFF=lightplane` is the A/B switch)
+    let want_light = plane && key.level() <= SMOOTH_LIGHT_MAX_LEVEL && !crate::cp3_switch::off("lightplane");
+    // (what else decides the mesh, for the disk cache: the options above; the section's content and the neighbours' are in the version it is made from)
+    let flags = u8::from(want_light) | u8::from(plane_merge) << 1 | u8::from(morph) << 2;
+    if let Some(d) = disk {
+        let made_from = source_version(meta.version, nkeys.iter().map(|k| k.and_then(|k| store.meta(k)).map(|m| m.version)), plane_merge);
+        if let Some(mesh) = d.get(key, made_from, flags) {
+            return MeshResult { key, version: crate::lod_mesh_cache::mesh_sum(&mesh), mesh: Some(mesh), thread, ns: t0.elapsed().as_nanos() as u64, seq: 0 };
         }
     }
+    let Some(section) = cache.get(store, key) else { return not_found(thread) };
+    let owned: [Option<Arc<Section>>; 6] = std::array::from_fn(|i| nkeys[i].and_then(|k| cache.get(store, k)));
     let mut sides = [None; 6];
     for (i, o) in owned.iter().enumerate() {
         sides[i] = o.as_deref();
     }
     let nb = Neighbors { sides };
-    // (V2 level morph, `MC_LOD_MORPH=1` only since V2-4 put the coarse tops at the mean ground: the column tops carry their rise toward the parent level's top; the
-    // renderer reads the same variable)
-    static MORPH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let morph = *MORPH.get_or_init(|| std::env::var("MC_LOD_MORPH").is_ok_and(|v| v == "1")) && morphs_toward_mip(key.level(), section.source);
-    // (V2-5b: the plane's merge key only while Smooth Lighting is on: the shader lights from the plane then; off, it takes the quad's baked light per face, as before)
-    let plane_merge = plane && key.level() <= SMOOTH_LIGHT_MAX_LEVEL && PLANE_MERGE.load(std::sync::atomic::Ordering::Relaxed) && !crate::cp3_switch::off("lightplane") && !crate::cp3_switch::off("planemerge");
-    // (V2-5: the light plane of the smoothed levels, for the renderer's per-vertex smooth light; the section must draw solid faces; `MC_CP3_OFF=lightplane` is the A/B switch)
-    let want_light = plane && key.level() <= SMOOTH_LIGHT_MAX_LEVEL && !crate::cp3_switch::off("lightplane");
-    // (the mesh depends on the neighbours' faces too: what it is made from is the section's and the six neighbours' content together, 0 for an absent one: the disk
-    // cache's key. The result's `version` is the mesh's own checksum below, so a neighbour that changed somewhere the mesh does not read gives the same version
-    // and is not sent to the renderer again)
-    let mut made_from = section.version();
-    for o in &owned {
-        made_from = (made_from ^ o.as_ref().map_or(0, |n| n.version())).wrapping_mul(0x0100_0193).rotate_left(7);
-    }
-    // (the merge key is part of what the mesh is: a section meshed again after the option changed is a new key, never "the same content")
-    if plane_merge {
-        made_from ^= 0x5b5b_2d25;
-    }
-    // (PT22 KEEP: what else decides the mesh, for the disk cache: the options above; the section's content and the neighbours' are in the version)
-    let flags = u8::from(want_light) | u8::from(plane_merge) << 1 | u8::from(morph) << 2;
-    if let Some(d) = disk {
-        if let Some(mesh) = d.get(key, made_from, flags) {
-            return MeshResult { key, version: crate::lod_mesh_cache::mesh_sum(&mesh), mesh: Some(mesh), thread, ns: t0.elapsed().as_nanos() as u64, seq: 0 };
-        }
-    }
+    // (the key of the record is made from what was read, which a write between the index lookup above and the read may have moved on)
+    let made_from = source_version(section.version(), owned.iter().map(|o| o.as_ref().map(|n| n.version())), plane_merge);
     let mut mesh = if morph {
         mesh_section_morph(&section, &nb, mc_core::lod_vox::class_table(), &|state, face| crate::lod_tables::tinted(state, face))
     } else if !plane_merge {
