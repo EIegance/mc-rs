@@ -828,9 +828,11 @@ impl App {
     fn header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, name: &str) {
         let (running, ready, stopping, paused) = match self.procs.get_mut(name) {
             Some(p) => {
-                let c = p.console().lock().unwrap();
-                let (ready, paused) = (c.ready, c.paused);
-                drop(c);
+                let console = p.console();
+                let (ready, paused) = {
+                    let c = console.lock().unwrap();
+                    (c.ready, c.paused)
+                };
                 (p.is_running(), ready, p.stopping(), paused)
             }
             None => (false, false, false, false),
