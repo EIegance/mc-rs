@@ -475,3 +475,39 @@ fn a_poisoned_lock_does_not_crash_the_game_thread() {
     host.unregister(7);
     assert!(!host.has_session(7));
 }
+
+// ---- a rebuilt link of the same session (Voice Chat off and on, a voice-thread restart) ----
+
+/// The client talks 100 frames (100 datagrams: more than the relay's 64-entry replay window), then its link is rebuilt from the same Hello.
+fn talk_then_rebuild(resume: bool) -> Fx {
+    let mut fx = fixture(&[(1, 0, 0.0)], &[true]);
+    fx.all_udp();
+    for i in 0..100 {
+        fx.client(1).link.send_mic(i, 0, &frame(i));
+        fx.pump_ms(1);
+    }
+    let c = fx.client(1);
+    let counter = c.link.send_counter();
+    assert!(counter >= 100, "{counter}");
+    let hello = c.link.hello.clone();
+    c.link = if resume { Link::resume(hello, "127.0.0.1".parse().unwrap(), 0, counter) } else { Link::new(hello, "127.0.0.1".parse().unwrap(), 0) };
+    c.skew_ms = 0;
+    fx
+}
+
+#[test]
+fn a_link_rebuilt_with_the_send_counter_is_on_udp_again_within_a_second() {
+    let mut fx = talk_then_rebuild(true);
+    let start = Instant::now();
+    fx.pump_until("the rebuilt link on UDP", |fx| fx.clients[0].link.transport() == Transport::Udp);
+    assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+}
+
+#[test]
+fn a_link_rebuilt_from_counter_zero_stays_off_udp_documenting_the_replay_window() {
+    let mut fx = talk_then_rebuild(false);
+    // (3 s of fake clock: the connect timeout)
+    fx.client(1).skew_ms = 4_000;
+    fx.pump_ms(200);
+    assert_eq!(fx.clients[0].link.transport(), Transport::Tcp, "every datagram of the old counters is a replay for the relay");
+}

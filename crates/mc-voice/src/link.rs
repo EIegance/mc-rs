@@ -72,12 +72,18 @@ impl Link {
     /// The link for the server's `Hello`; `server_ip` is where the game connection goes (the voice socket has the same address). `udp_port` 0 in the hello (or a
     /// socket that cannot be made) starts on the fallback.
     pub fn new(hello: Hello, server_ip: std::net::IpAddr, now_ms: u64) -> Link {
+        Link::resume(hello, server_ip, now_ms, 0)
+    }
+
+    /// Like [`Link::new`] for a session the server already holds (the same Hello): the datagrams continue at `counter` (see [`Link::send_counter`]), so
+    /// the server's replay window accepts them and no nonce repeats under the key.
+    pub fn resume(hello: Hello, server_ip: std::net::IpAddr, now_ms: u64, counter: u64) -> Link {
         let server = SocketAddr::new(server_ip, hello.udp_port);
         let socket = if hello.udp_port == 0 { None } else { open_socket(&server).ok() };
         let mut l = Link {
             socket,
             server,
-            session: Session::new(hello.session, &hello.key, Dir::ToServer),
+            session: Session::with_counter(hello.session, &hello.key, Dir::ToServer, counter),
             transport: Transport::Connecting,
             hello: hello.clone(),
             started_ms: now_ms,
@@ -99,6 +105,11 @@ impl Link {
             l.go_tcp(now_ms);
         }
         l
+    }
+
+    /// The counter of the next datagram: keep it to [`Link::resume`] the session after the link is dropped.
+    pub fn send_counter(&self) -> u64 {
+        self.session.next_counter()
     }
 
     pub fn transport(&self) -> Transport {

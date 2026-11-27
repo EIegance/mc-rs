@@ -528,7 +528,10 @@ impl VoiceScreen {
             return ("Voice chat is off.".to_string(), 0xAAAAAA);
         }
         if super::mic_failed() {
-            return ("No microphone could be opened.".to_string(), 0xFF5555);
+            return (icons::no_mic_hint(super::mic_problem()).to_string(), 0xFF5555);
+        }
+        if super::mic_silent() {
+            return (icons::SILENT_HINT.to_string(), 0xFFFF55);
         }
         if !self.values.is_on("voice_mic_test") && live.is_none() {
             return ("Turn on Mic Test to see your level and hear yourself.".to_string(), 0xAAAAAA);
