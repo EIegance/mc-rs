@@ -202,7 +202,7 @@ fn ping(host: &str, port: u16) -> Result<String, String> {
     if buf.first() != Some(&0xFF) || buf.len() < 3 {
         return Err(format!("not a ping answer: {} bytes", buf.len()));
     }
-    let units: Vec<u16> = buf[3..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+    let units: Vec<u16> = buf[3..].as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
     Ok(String::from_utf16_lossy(&units).replace('\0', "|"))
 }
 

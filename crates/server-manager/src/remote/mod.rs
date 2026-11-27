@@ -40,11 +40,14 @@ pub struct Polled {
     pub notes: Vec<(bool, String)>,
 }
 
+/// A finished pairing attempt: the host and the line about the console text that was copied with it (if asked for), or why it failed.
+type PairResult = Result<(HostEntry, Option<String>), String>;
+
 pub struct Remote {
     store: Store,
     pub hosts: Vec<Arc<HostLink>>,
     /// The dialog's pairing attempt in flight (the handshake and `pair.finish` run on a thread).
-    pairing: Option<Receiver<Result<(HostEntry, Option<String>), String>>>,
+    pairing: Option<Receiver<PairResult>>,
     /// The game jar to copy to a host right after pairing (the English console text); `None` = do not.
     lang_jar: Option<PathBuf>,
     repaint: Arc<dyn Fn() + Send + Sync>,
