@@ -1017,11 +1017,13 @@ mod tests {
         let mut entries = c0.pack_entries().unwrap();
         let future = br#"{"format": 99, "name": "From the future"}"#.to_vec();
         entries.insert("entities/future.json".into(), future.clone());
-        // a readable variant whose texture does not normalise (a PNG that is too wide)
+        // a readable variant whose texture does not normalise (a PNG with a good header and a cut picture)
         let mut def = c0.items[0].def.clone();
         def.texture = "broken".into();
         entries.insert("entities/odd_tex.json".into(), def.to_json().into_bytes());
-        let too_wide = png_bytes(300, 10);
+        let mut too_wide = png_bytes(16, 16);
+        too_wide.truncate(too_wide.len() - 30); // a good header, a picture that does not decode
+        assert!(normalize_png(&too_wide).is_err());
         entries.insert("textures/entity/broken.png".into(), too_wide.clone());
         entries.insert("spawns.json".into(), br#"{"format": 99, "rules": []}"#.to_vec());
         let pack = mc_content::ContentPack::build(&mc_content::Meta { name: "Deep Mobs".into(), ..Default::default() }, "test", None, entries).unwrap();
