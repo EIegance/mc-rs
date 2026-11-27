@@ -2321,11 +2321,9 @@ const NOTE_STDERR_PER_PREFIX: u32 = 64;
 /// One note: to stderr for the first [`NOTE_STDERR_PER_PREFIX`] of its prefix, and into the capped log.
 fn push_note(log: &mut Vec<String>, counts: &mut BTreeMap<String, u32>, s: String) {
     let prefix = s.split(':').next().unwrap_or("");
-    let n = match counts.get_mut(prefix) {
-        Some(n) => n,
-        None if counts.len() < 1024 => counts.entry(prefix.to_string()).or_insert(0),
-        None => counts.entry(String::new()).or_insert(0),
-    };
+    // (more than 1024 distinct prefixes share one counter: the map stays small whatever the server sends)
+    let key = if counts.contains_key(prefix) || counts.len() < 1024 { prefix } else { "" };
+    let n = counts.entry(key.to_string()).or_insert(0);
     if *n < NOTE_STDERR_PER_PREFIX {
         eprintln!("[net] {s}");
     }
