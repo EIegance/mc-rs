@@ -176,7 +176,7 @@ fn show(ui: &mut egui::Ui, link: &Arc<HostLink>, server: &str, st: &mut WorldsUi
             }
         });
         if let Some((file, size)) = download {
-            if let Some(dest) = rfd::FileDialog::new().set_title("Save the backup").set_file_name(&file).add_filter("Zip", &["zip"]).save_file() {
+            if let Some(dest) = crate::ctl::pick().or_else(|| rfd::FileDialog::new().set_title("Save the backup").set_file_name(&file).add_filter("Zip", &["zip"]).save_file()) {
                 st.jobs.push(jobs::start_download(link, server, &file, dest, size));
             }
         }

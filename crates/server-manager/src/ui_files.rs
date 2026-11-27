@@ -515,12 +515,12 @@ impl FilesUi {
                 }
             }
             Cmd::UploadFiles => {
-                if let Some(files) = rfd::FileDialog::new().set_title("Pick files to upload").pick_files() {
+                if let Some(files) = crate::ctl::pick().map(|p| vec![p]).or_else(|| rfd::FileDialog::new().set_title("Pick files to upload").pick_files()) {
                     self.upload_paths(files);
                 }
             }
             Cmd::UploadFolder => {
-                if let Some(dir) = rfd::FileDialog::new().set_title("Pick a folder to upload").pick_folder() {
+                if let Some(dir) = crate::ctl::pick().or_else(|| rfd::FileDialog::new().set_title("Pick a folder to upload").pick_folder()) {
                     self.upload_paths(vec![dir]);
                 }
             }
@@ -571,7 +571,7 @@ impl FilesUi {
         }
         if sel.len() == 1 && sel[0].kind != Kind::Dir {
             let e = sel[0].clone();
-            let Some(dest) = rfd::FileDialog::new().set_title("Save as").set_file_name(e.name.clone()).save_file() else { return };
+            let Some(dest) = crate::ctl::pick().or_else(|| rfd::FileDialog::new().set_title("Save as").set_file_name(e.name.clone()).save_file()) else { return };
             let (rel, size, d2) = (rels[0].clone(), e.size, dest.clone());
             self.start_xfer(format!("Download {}", e.name), size, None, Some(dest), move |ops, cx| files_ops::download_file(ops, &rel, &d2, size, cx));
             return;
@@ -581,7 +581,7 @@ impl FilesUi {
         } else {
             self.cwd.file_name().map(String::from).unwrap_or_else(|| if self.root == Root::Server { "server".to_string() } else { "backups".to_string() })
         };
-        let Some(dest) = rfd::FileDialog::new().set_title("Save the zip as").set_file_name(format!("{base}.zip")).add_filter("Zip", &["zip"]).save_file() else { return };
+        let Some(dest) = crate::ctl::pick().or_else(|| rfd::FileDialog::new().set_title("Save the zip as").set_file_name(format!("{base}.zip")).add_filter("Zip", &["zip"]).save_file()) else { return };
         let d2 = dest.clone();
         self.start_xfer(format!("Download {base}.zip"), 0, None, Some(dest), move |ops, cx| files_ops::download_zip(ops, &rels, &d2, cx).map(|_| ()));
     }
