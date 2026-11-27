@@ -110,6 +110,8 @@ pub fn wait_paused(host: &mut Host, listener: &mut Listener, console: &Receiver<
     loop {
         listener.poll(&mut host.server);
         extra(&mut host.server);
+        // an rcon `save-all` (run by `extra`) is written now, the server stays paused
+        host.write_requested_save();
         if !host.server.net().players.is_empty() {
             return Resume::Player;
         }
@@ -298,6 +300,34 @@ mod tests {
         assert_eq!(r, Resume::Console("time set day".into()));
         assert_eq!(host.server.net().ticks, ticks);
         assert_eq!(saved_time(&tmp.0), 4, "the save-all of the paused server wrote the world");
+    }
+
+    #[test]
+    fn an_rcon_save_all_while_paused_writes_the_world_and_does_not_resume() {
+        let (tmp, mut host, mut listener) = paused_host("pause-rcon-save");
+        for _ in 0..5 {
+            host.tick(|_| {});
+        }
+        let ticks = host.server.net().ticks;
+        let polls = AtomicUsize::new(0);
+        let (_tx, rx) = mpsc::channel::<String>();
+        let r = wait_paused(
+            &mut host,
+            &mut listener,
+            &rx,
+            Duration::from_millis(5),
+            // the rcon poll runs `save-all`, which only raises the flag
+            &mut |server| {
+                if polls.fetch_add(1, Ordering::SeqCst) == 1 {
+                    server.net().save_requested = true;
+                }
+            },
+            &|| (polls.load(Ordering::SeqCst) >= 4).then_some(Resume::Stop),
+        );
+        assert_eq!(r, Resume::Stop, "the save did not end the pause");
+        assert_eq!(saved_time(&tmp.0), 5, "the world was written while paused");
+        assert!(!host.server.net().save_requested);
+        assert_eq!(host.server.net().ticks, ticks);
     }
 
     #[test]

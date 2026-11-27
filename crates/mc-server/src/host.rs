@@ -836,6 +836,12 @@ impl Host {
         let t = self.server.net().ticks;
         crate::console::run(&mut self.server, line, t);
         self.server.net().console_lines.clear();
+        self.write_requested_save();
+    }
+
+    /// A `save-all` that a paused server was asked for (the console line, or an rcon command run by the socket poll): the world is written here, without
+    /// resuming the ticks. Nothing when none was asked.
+    pub fn write_requested_save(&mut self) {
         if std::mem::take(&mut self.server.net().save_requested) {
             self.save(false);
             crate::slog!("[save-all] the world is written");

@@ -466,13 +466,7 @@ fn main() {
     // (`pause-when-empty-seconds`: a paused server sleeps on the listener's doorbell; a console line rings it)
     let bell = listener.borrow().doorbell();
     std::thread::spawn(move || {
-        let stdin = std::io::stdin();
-        let mut line = String::new();
-        while stdin.read_line(&mut line).map(|n| n > 0).unwrap_or(false) {
-            let _ = tx.send(line.trim().to_string());
-            bell.notify();
-            line.clear();
-        }
+        console_lines(std::io::stdin().lock(), &tx, &|| bell.notify());
         // (`--managed`: the Server Manager's pipe closed, it crashed or was ended: stop (and save) instead of running on invisibly)
         if managed {
             let _ = tx.send("stop".to_string());
@@ -635,6 +629,27 @@ fn main() {
     }
 }
 
+/// The console reader: every line of `input` (trimmed; an invalid UTF-8 byte is read as U+FFFD, the line still runs) goes to `tx`, then `bell` rings the
+/// listener's doorbell. Only the end of the input (or a closed `tx`, or an I/O error that cannot be retried) ends it; an interrupted read is retried with
+/// the bytes it had already read kept. (`read_line` failed on invalid UTF-8 and the old loop took that for the end of the console.)
+fn console_lines(mut input: impl std::io::BufRead, tx: &mpsc::Sender<String>, bell: &dyn Fn()) {
+    let mut line: Vec<u8> = Vec::new();
+    loop {
+        match input.read_until(b'\n', &mut line) {
+            Ok(0) => return,
+            Ok(_) => {
+                if tx.send(String::from_utf8_lossy(&line).trim().to_string()).is_err() {
+                    return;
+                }
+                bell();
+                line.clear();
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        }
+    }
+}
+
 /// `--art-scan`: the exit code (0 = `custom_art/uses.json` written). The lines are what the Server Manager shows (the same `[art] scan ...` lines as the console command).
 fn art_scan_command(world: &std::path::Path) -> i32 {
     use mc_server::art_scan as scan;
@@ -715,4 +730,70 @@ fn load_lang(jar: Option<&std::path::Path>) -> Option<mc_server::commands::Lang>
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::io::{BufRead, Read};
+
+    fn run(input: impl BufRead) -> (Vec<String>, usize) {
+        let (tx, rx) = mpsc::channel();
+        let rings = Cell::new(0);
+        console_lines(input, &tx, &|| rings.set(rings.get() + 1));
+        drop(tx);
+        (rx.iter().collect(), rings.get())
+    }
+
+    #[test]
+    fn an_invalid_utf8_line_is_read_lossy_and_the_console_goes_on() {
+        let (lines, rings) = run(&b"list\nsay h\xffi\n  stop  \r\nlast"[..]);
+        assert_eq!(lines, ["list", "say h\u{fffd}i", "stop", "last"]);
+        assert_eq!(rings, 4);
+        assert_eq!(run(&b""[..]).0.len(), 0, "EOF ends it");
+    }
+
+    /// A reader that fails with `Interrupted` before every chunk (and so in the middle of a line).
+    struct Flaky<'a> {
+        data: &'a [u8],
+        pos: usize,
+        fail: bool,
+    }
+    impl Read for Flaky<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let b = self.fill_buf()?;
+            let n = b.len().min(buf.len());
+            buf[..n].copy_from_slice(&b[..n]);
+            self.consume(n);
+            Ok(n)
+        }
+    }
+    impl BufRead for Flaky<'_> {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            self.fail = !self.fail;
+            if self.fail {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            // three bytes at a time, so a line is split across reads
+            let end = (self.pos + 3).min(self.data.len());
+            Ok(&self.data[self.pos..end])
+        }
+        fn consume(&mut self, n: usize) {
+            self.pos += n;
+        }
+    }
+
+    #[test]
+    fn an_interrupted_read_is_retried_and_keeps_the_partial_line() {
+        let (lines, _) = run(Flaky { data: b"say hello\nlist\n", pos: 0, fail: false });
+        assert_eq!(lines, ["say hello", "list"]);
+    }
+
+    #[test]
+    fn a_closed_receiver_ends_the_reader() {
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        console_lines(&b"a\nb\n"[..], &tx, &|| {});
+    }
 }
