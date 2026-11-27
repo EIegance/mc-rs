@@ -192,6 +192,8 @@ struct VsOut {
     @location(11) @interpolate(flat) card: u32,
     // V2 thin dither: the section's role word (ROLE_CHILD | ROLE_FADE | ROLE_BIRTH, the two birth codes above them; 0 = no dither)
     @location(12) @interpolate(flat) role: u32,
+    // LOD F3: 1 for a column quad (mc-lod colmesh.rs: flag bits 28 and 29 both set), the far levels' DH-style column boxes; 0 for every voxel quad
+    @location(13) @interpolate(flat) colq: u32,
 }
 
 @vertex
@@ -308,6 +310,24 @@ fn dither_keep(word: u32, h: vec2<f32>, scale: f32, pix: vec2<f32>) -> bool {
     return keep;
 }
 
+// LOD F3 (user 2026-11-26: hard swaps between column levels; `look.rs` `column_keep` is the CPU mirror): whether a fragment of a COLUMN quad drawn in `role` keeps its pixel.
+// Between two column levels (a fade copy of level 4 and up has column children, a child of level 3 and up a column parent) there is no crossfade: the child is always drawn, the fade
+// copy never. At level 3 a fade copy stands over voxel children (level 2): it keeps the dither pattern as a voxel quad does (the Level Blend crossfade stays there).
+fn column_keep(word: u32, h: vec2<f32>, scale: f32, pix: vec2<f32>) -> bool {
+    if (word == 0u) {
+        return true;
+    }
+    let role = word & 7u;
+    if ((role & ROLE_FADE) == 0u) {
+        return true;
+    }
+    if (scale >= 16.0 || frame.dither.z <= 0.0) {
+        return false;
+    }
+    let t = dither_threshold(pix);
+    return t < max(f32((word >> 7u) & 15u) * (1.0 / 15.0), dither_weight(h, 0.5 * scale));
+}
+
 fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32, role: u32) -> VsOut {
     var corner_of = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
     let c = corner_of[vi];
@@ -315,12 +335,27 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32, ro
     let is_card = raw_face >= 6u;
     // (a card is a side face of its voxel as far as the tables go: face 2 / 3, the same sprite on every side)
     let face = select(raw_face, raw_face - 4u, is_card);
+    // LOD F3 column quad (mc-lod colmesh.rs): the quad of a far column box. x, z the owner column, w the columns along the face, an up face has h columns along z and its height
+    // A (10 bits: word 1 bits 24..32, word 0 bits 30..32) in `unit` blocks above the section's bottom, a side face spans from A (bottom) to B (top: word 0 bits 5..10 and 20..25).
+    // Both are converted to voxel units of the section here (a voxel is `scale` blocks), so the corner math below is the voxel quad's.
+    let colq = (q.x & 0x30000000u) == 0x30000000u;
     let x = f32(q.x & 31u);
-    let y = f32((q.x >> 5u) & 31u);
+    var y = f32((q.x >> 5u) & 31u);
     let z = f32((q.x >> 10u) & 31u);
     // (a card is 1 x 1: its w / h fields hold the jitter nibbles)
     let w = select(f32(((q.x >> 15u) & 31u) + 1u), 1.0, is_card);
-    let h = select(f32(((q.x >> 20u) & 31u) + 1u), 1.0, is_card);
+    var h = select(f32(((q.x >> 20u) & 31u) + 1u), 1.0, is_card);
+    if (colq) {
+        let unit = max(1.0, scale * (1.0 / 16.0));
+        let ca = f32((q.y >> 24u) | ((q.x >> 30u) << 8u));
+        if (face == 1u) {
+            y = ca * unit / scale - 1.0;
+        } else {
+            let cb = f32(((q.x >> 5u) & 31u) | (((q.x >> 20u) & 31u) << 5u));
+            y = ca * unit / scale;
+            h = (cb - ca) * unit / scale;
+        }
+    }
     var au_of = array<u32, 6>(0u, 0u, 0u, 0u, 2u, 2u);
     var av_of = array<u32, 6>(2u, 2u, 1u, 1u, 1u, 1u);
     var an_of = array<u32, 6>(1u, 1u, 2u, 2u, 0u, 0u);
@@ -387,7 +422,12 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32, ro
     // GP-1 R1 / LK-1: a water surface (mc-lod mesh.rs FLAG_WATER_TOP) lies below the top of its voxel: at level 0 by 1/9 of a block, as vanilla's fluid
     // renderer has it; at a coarser level the mip keeps the fill height (16ths of the voxel, 0 = full) in the water's meta nibble. The top face, and the
     // top edge of the side faces.
-    if ((q.x & 0x10000000u) != 0u) {
+    if (colq) {
+        // (a column's water top, whole blocks in the plane, lies 1/9 of a block under its top as the real water does)
+        if (frame.misc.w >= 0.5 && (face == 1u || (face >= 2u && cv > 0.5))) {
+            p[1] = p[1] - 0.11111111 / scale;
+        }
+    } else if ((q.x & 0x10000000u) != 0u) {
         if (face == 1u || (face >= 2u && cv > 0.5)) {
             var drop = 0.11111111;
             if (scale > 1.5) {
@@ -449,11 +489,17 @@ fn place(vi: u32, q: vec2<u32>, origin: vec3<f32>, scale: f32, side_off: u32, ro
     out.face = face;
     out.qd = vec3<f32>(w * scale, h * scale, scale);
     out.rel = rel;
-    out.leaf = q.x >> 30u;
+    out.leaf = select(q.x >> 30u, 0u, colq);
+    out.colq = select(0u, 1u, colq);
     out.qx = q.x;
     out.side_off = select(side_off, NO_SIDE, is_card);
     out.card = select(0u, raw_face - 5u, is_card);
     out.role = role;
+    // LOD F3 hard swap (user 2026-11-26): a column level's fade copy (the parent standing in the band, or the ghost of a swap) is a column level too from level 4 up (its children
+    // are columns): it is not drawn at all, the children take over at once (the fragment's `column_keep` does the same for the levels that dither)
+    if (colq && (role & ROLE_FADE) != 0u && scale >= 16.0) {
+        out.clip = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
     let w0 = vec3<i32>(round(origin + vec3<f32>(x, y, z) * scale + frame.camf.xyz)) + frame.cami.xyz;
     var wa = array<i32, 3>(w0.x, w0.y, w0.z);
     out.anchor = vec2<i32>(wa[au], wa[av]);
@@ -853,11 +899,16 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
         }
     }
     // V2 thin dither: the pixels of the level band that the other level of the pair owns
-    if (!dither_keep(in.role, in.rel.xz, in.qd.z, in.clip.xy)) {
+    if (in.colq != 0u) {
+        if (!column_keep(in.role, in.rel.xz, in.qd.z, in.clip.xy)) {
+            discard;
+        }
+    } else if (!dither_keep(in.role, in.rel.xz, in.qd.z, in.clip.xy)) {
         discard;
     }
     // seam fix: a cut wall (mc-lod mesh.rs FLAG_CUT) closes the open cut of the cover mask: drawn only where the column in front of it is real terrain
-    if ((in.qx & 0x20000000u) != 0u) {
+    // (a column quad's cut wall is flagged in its light byte instead: bits 28 and 29 of word 0 mark the column quad itself)
+    if (select((in.qx & 0x20000000u) != 0u, ((in.word1 >> 16u) & 1u) != 0u, in.colq != 0u)) {
         var dir = vec2<f32>(0.0);
         if (in.face == 2u) {
             dir.y = -1.0;
@@ -873,9 +924,10 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
         }
     }
     let state = in.word1 & 65535u;
-    let light = (in.word1 >> 16u) & 255u;
+    // (a column quad's block light nibble holds its cut / skirt flags, its top byte a height: sky light only, no biome)
+    let light = select((in.word1 >> 16u) & 255u, (in.word1 >> 16u) & 0xF0u, in.colq != 0u);
     // (a skirt's biome byte is its marker, not a biome; so are the level morph's bytes, 0xE0..0xF3)
-    let biome = select(in.word1 >> 24u, 0u, (in.word1 >> 24u) >= 0xE0u || (in.qx & 0x40000000u) != 0u);
+    let biome = select(in.word1 >> 24u, 0u, (in.word1 >> 24u) >= 0xE0u || (in.qx & 0x40000000u) != 0u || in.colq != 0u);
     let e = faces[state * 6u + in.face];
     let tile = tiles[e & 65535u];
     let kind = (e >> 16u) & 7u;
@@ -1109,7 +1161,7 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     if (!water_pass) {
         col = vec4<f32>(col.rgb * tint_rgb, col.a);
         // far-look slice: the subtle per-voxel luminance variation of the far levels (a voxel under VAR_PX0 pixels shows none: it would only shimmer)
-        if (in.qd.z > FAR_SCALE && frame.look.y > 0.0 && in.card == 0u) {
+        if (in.qd.z > FAR_SCALE && frame.look.y > 0.0 && in.card == 0u && in.colq == 0u) {
             let wv = smoothstep(VAR_PX0, VAR_PX1, in.qd.z / max(max(length(dx), length(dy)), 1e-6));
             if (wv > 0.0) {
                 let lvl = u32(round(log2(in.qd.z)));

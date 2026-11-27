@@ -57,6 +57,10 @@ pub const SKIRT_BIOME: u8 = 0xF8;
 pub const SKIRT_MAX: usize = SECTION_DIM * SECTION_DIM;
 /// True for a skirt quad (see [`SKIRT_BIOME`]: a marker byte of 0xF8 and up, the low three bits the drop of its top edge; not a surface quad, whose byte holds its two edges).
 pub fn is_skirt(q: &Quad) -> bool {
+    if crate::colmesh::is_column(q) {
+        // (LOD F3: a column quad's top byte is a height; its skirt mark is in the light byte)
+        return crate::colmesh::is_skirt(q);
+    }
     q[1] >> 24 >= SKIRT_BIOME as u32 && q[0] & crate::surf::FLAG_SURF == 0
 }
 /// LK-3: the quad's leaf depth minus one (word 0, bits 30..32): the leaf voxels behind a leaf face, counted inward from its owner, at most [`LEAF_DEPTH_MAX`]. The
@@ -545,8 +549,32 @@ pub fn mesh_section(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: 
     mesh_impl(s, n, table, tinted, true, false, false, false)
 }
 
+/// LOD F3 (PT22-PLAN slice 8): the far levels (>= [`crate::colplane::COLUMN_MIN_LEVEL`]) are meshed from their column plane ([`crate::colmesh`]), DH style, by the three
+/// renderer entry points below ([`mesh_section`], the plain voxel mesher the tests and tools use, stays as it was). `MC_LOD_COLUMNS=0` is the A/B switch (voxel quads, as before F3).
+pub fn columns_enabled() -> bool {
+    #[cfg(test)]
+    if let Some(v) = COLUMNS_TEST.with(std::cell::Cell::get) {
+        return v;
+    }
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("MC_LOD_COLUMNS").as_deref() != Ok("0"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The tests' override of [`columns_enabled`] (a test thread only).
+    pub(crate) static COLUMNS_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+fn columns_for(s: &Section) -> bool {
+    s.key.level() >= crate::colplane::COLUMN_MIN_LEVEL && columns_enabled()
+}
+
 /// [`mesh_section`] plus the cut walls of the LOD / real seam ([`FLAG_CUT`]): what the renderer draws.
 pub fn mesh_section_cut(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool) -> SectionMesh {
+    if columns_for(s) {
+        return crate::colmesh::mesh_columns(s, n, table, true);
+    }
     mesh_impl(s, n, table, tinted, true, true, false, false)
 }
 
@@ -554,6 +582,9 @@ pub fn mesh_section_cut(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tint
 /// their baked light is (the key leaves it out, [`PLANE_LIT`]), so the near levels have fewer quads for the same picture. A section without a plane, a face without a
 /// known light in front of it, the walls and every level above [`SMOOTH_LIGHT_MAX_LEVEL`] keep the light in the key.
 pub fn mesh_section_cut_plane(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool) -> SectionMesh {
+    if columns_for(s) {
+        return crate::colmesh::mesh_columns(s, n, table, true);
+    }
     mesh_impl(s, n, table, tinted, true, true, false, true)
 }
 
@@ -561,6 +592,9 @@ pub fn mesh_section_cut_plane(s: &Section, n: &Neighbors<'_>, table: &ClassTable
 /// with faces of the same rise) and the morph walls follow the quads of each side direction. With the shader's morph weight at 0 the picture is
 /// [`mesh_section_cut`]'s. Faces the caller tints by biome keep their biome and do not rise (the client tints none since LK-4).
 pub fn mesh_section_morph(s: &Section, n: &Neighbors<'_>, table: &ClassTable, tinted: &dyn Fn(u16, u8) -> bool) -> SectionMesh {
+    if columns_for(s) {
+        return crate::colmesh::mesh_columns(s, n, table, true);
+    }
     mesh_impl(s, n, table, tinted, true, true, true, false)
 }
 
@@ -1159,7 +1193,8 @@ mod tests {
     #[test]
     fn cut_walls_are_left_out_where_they_cannot_show() {
         let ground = |_x: usize, y: usize, _z: usize| if y < 2 { v(STONE) } else { 0 };
-        // level 5 is not aligned with the chunk planes (and never borders real terrain)
+        // level 5 is not aligned with the chunk planes (and never borders real terrain); the voxel mesher's (the columns of F3 have their own cut walls)
+        COLUMNS_TEST.with(|c| c.set(Some(false)));
         let m = mesh_section_cut(&section_at(5, ground), &Neighbors::default(), &table(), &|_, _| false);
         assert!(cut_quads(&m).is_empty());
         // a solid column deeper than two voxels below the open air: its wall is not exposed at the plane

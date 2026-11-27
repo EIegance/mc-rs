@@ -520,6 +520,20 @@ pub fn dither_keep(word: u32, h: [f32; 2], scale: f32, pix: [f32; 2], l: &Dither
     keep
 }
 
+/// LOD F3 (user 2026-11-26): the shader's `column_keep`, `dither_keep` for a column quad (the DH-style far levels, level >= 3): hard swaps between column levels. A fade copy of
+/// level 4 and up (`scale` >= 16 blocks: its children are columns) is never drawn, a child always is; a fade copy of level 3 stands over voxel children and keeps the dither
+/// pattern of the Level Blend crossfade (the stand-in's share only: the child's side is a voxel quad).
+pub fn column_keep(word: u32, h: [f32; 2], scale: f32, pix: [f32; 2], l: &DitherLanes, cover: &[f32; 4]) -> bool {
+    use super::cull::{ROLE_CODE_F, ROLE_FADE};
+    if word == 0 || word & 7 & ROLE_FADE == 0 {
+        return true;
+    }
+    if scale >= 16.0 || l.sel[2] <= 0.0 {
+        return false;
+    }
+    dither_threshold(pix, l) < (((word >> ROLE_CODE_F) & 15) as f32 * (1.0 / 15.0)).max(dither_weight(h, 0.5 * scale, l, cover))
+}
+
 /// Far-look slice (user 2026-11-18): a voxel of more than this many blocks (level >= 1) draws its block texture once over each voxel face; level 0 keeps the
 /// per-block tiling and has no grain at all. The shader's `FAR_SCALE`.
 pub const FAR_SCALE: f32 = 1.5;
@@ -1339,6 +1353,25 @@ mod dither_tests {
         }
         let w = dither_weight([532.0, 0.0], 1.0, &l, &cover);
         assert!(w > 0.0 && w < 0.5, "the guard ramps from 16 to 32 blocks: {w}");
+    }
+
+    #[test]
+    fn column_levels_swap_hard_and_the_voxel_border_keeps_the_crossfade() {
+        let mut l = lanes(0.0, 0.0, 0.0).0;
+        l.sel[0] = 2.0 / 540.0;
+        let cover = [-512.0f32, -512.0, 512.0, 512.0];
+        for i in 0..2000u32 {
+            let pix = [(i * 13 % W) as f32 + 0.5, (i * 7 % H) as f32 + 0.5];
+            let h = [300.0 + 0.1 * i as f32, -200.0 + 0.3 * i as f32];
+            // a child of a column level is always drawn, in any band; a fade copy of level 4 and up (its children are columns) never
+            assert!(column_keep(ROLE_CHILD, h, 8.0, pix, &l, &cover) && column_keep(ROLE_CHILD, h, 16.0, pix, &l, &cover));
+            assert!(!column_keep(ROLE_FADE, h, 16.0, pix, &l, &cover) && !column_keep(ROLE_CHILD | ROLE_FADE, h, 32.0, pix, &l, &cover));
+            assert!(column_keep(0, h, 32.0, pix, &l, &cover));
+            // level 3 over voxel children: the stand-in's share is the voxel quad's (the same pattern as `dither_keep`)
+            assert_eq!(column_keep(ROLE_FADE, h, 8.0, pix, &l, &cover), dither_keep(ROLE_FADE, h, 8.0, pix, &l, &cover));
+        }
+        let o = DitherLanes::OFF;
+        assert!(!column_keep(ROLE_FADE, [600.0, 0.0], 8.0, [1.5, 2.5], &o, &[0.0; 4]) && column_keep(ROLE_CHILD, [600.0, 0.0], 8.0, [1.5, 2.5], &o, &[0.0; 4]));
     }
 
     #[test]
