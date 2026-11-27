@@ -22,6 +22,12 @@ Branch: worktree-agent-a07da0c8fd6ebae49. No new setting; env knobs only: `MC_LO
    no section; a miss reads them as before and keys its record from what it read. Records are zstd level 1 (uncompressed, one flight overran the 512 MB share).
 7. Items (3) and (4) of L4 (empty mesh keeps its key, gate start flips) were slice 1.
 
+Rig (arm c cold, then arm f warm revisit, same exe, `MC_LOD_MESH_CACHE=0 MC_LOD_DEFER=0` as the A/B; `[lod-order]` lines, pictures `U:/mcwt/reports/pt22-keep/`):
+rings 1-8 full 4.7 s with the cache vs 8.0 s without (the 16-22 s of the 0.7.22 arm f is mostly slice 1); unready leaves 1678 vs 2296 at 8 s, 1202 vs 1513 at 16 s;
+BUT 606 vs 316 at 32 s and 740 vs 418 at 56 s (the tail of the warm flight is slower with the cache: more uploads, 21.5k vs 16.5k, cause not found). Cold flight (arm c): 48.5k jobs
+for 17.5k uploads, half of the jobs give a mesh equal to the resident one (now unsent: 15 % fewer uploads than the old arm c). Mesh jobs per upload on the warm flight: 1.7 (was 3.0 at 8 s).
+The target < 3 s for rings 1-8 and < 1.2 jobs per upload is NOT met. **Default is on; the user decides whether to keep it on** (`MC_LOD_MESH_CACHE=0` is the switch).
+
 Not done / left: the first warm revisit still misses most records (stale = another version of the same key: the near nodes are made quick land -> populated on each
 session, and coarse mips change as more fine land arrives); jobs per upload stays above 1.2 (6 neighbours are asked for again with every landing section, now cheap
 and unsent when equal). A per-section mesh LRU on hits (repack) and a seed that does not rewrite equal content are the next steps.
