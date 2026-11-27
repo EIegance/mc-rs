@@ -938,7 +938,8 @@ impl Mesher {
                 });
                 let next = AtomicUsize::new(0);
                 let faces = AtomicUsize::new(0);
-                std::thread::scope(|s| {
+                // (a panic that gets past the chunks still ends in `Done`: the UI waits on it, and a missing one leaves it busy for good)
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| std::thread::scope(|s| {
                     for _ in 0..threads.min(order.len()).max(1) {
                         s.spawn(|| loop {
                             let i = next.fetch_add(1, Ordering::Relaxed);
@@ -946,12 +947,13 @@ impl Mesher {
                                 return;
                             }
                             let (cx, cz) = order[i];
-                            let mesh = mesh_chunk(&sc, cx, cz);
+                            // a panicking chunk is skipped (a hole in the mesh) and the job still ends with its `Done`
+                            let Ok(mesh) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| mesh_chunk(&sc, cx, cz))) else { continue };
                             faces.fetch_add(mesh.faces(), Ordering::Relaxed);
                             let _ = tx.send(MeshMsg::Chunk { epoch, mesh });
                         });
                     }
-                });
+                })));
                 if shared.latest.load(Ordering::Relaxed) == epoch {
                     let _ = tx.send(MeshMsg::Done { epoch, ms: t0.elapsed().as_millis(), faces: faces.load(Ordering::Relaxed) });
                 }

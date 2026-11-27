@@ -185,7 +185,9 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> Result<Self, String> {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!("mc-studio-blend-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
+        let temp = std::env::temp_dir();
+        crate::flythrough::sweep_stale(&temp);
+        let dir = temp.join(format!("mc-studio-blend-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         Ok(Self(dir))
     }

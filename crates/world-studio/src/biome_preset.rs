@@ -46,9 +46,31 @@ fn config_sources(group: &str, cfg: &mc_worldgen_config::WorldgenConfig) -> Vec<
     arr(&gen, "band_biomes").iter().filter_map(|b| source_of(group, b)).collect()
 }
 
+/// A pack file larger than this is skipped (a preset is a few KiB; a big file in a folder the user opened is not one).
+const MAX_PACK_BYTES: u64 = 4 << 20;
+/// The most pack files one scan looks at.
+const MAX_PACK_FILES: usize = 200;
+
+/// What one file's scan gave: its sources, keyed by the file's length and modification time.
+type FileKey = (u64, Option<std::time::SystemTime>);
+static FILE_CACHE: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, (FileKey, Vec<Source>)>>> = std::sync::Mutex::new(None);
+
+/// One scan: the sources, and how many files were parsed (the rest came from the cache).
+pub struct Scan {
+    pub sources: Vec<Source>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub parsed: usize,
+}
+
 /// The biomes of the packs (`.json` config packs and `.mcwg` packs) in `dirs`, at most 200 files; `skip` (the open file) is left out because
 /// the open document is the "This pack" group. A file that does not read is skipped.
 pub fn other_packs(dirs: &[PathBuf], skip: Option<&Path>) -> Vec<Source> {
+    scan(dirs, skip).sources
+}
+
+/// [`other_packs`] with the parse count. A file is parsed again only when its length or modification time changed; a file over 4 MiB is
+/// skipped without being read.
+pub fn scan(dirs: &[PathBuf], skip: Option<&Path>) -> Scan {
     let mut files: Vec<PathBuf> = Vec::new();
     for d in dirs {
         let Ok(rd) = std::fs::read_dir(d) else { continue };
@@ -61,16 +83,31 @@ pub fn other_packs(dirs: &[PathBuf], skip: Option<&Path>) -> Vec<Source> {
     }
     files.sort();
     let mut out = Vec::new();
-    for p in files.into_iter().take(200) {
+    let mut parsed = 0;
+    for p in files.into_iter().take(MAX_PACK_FILES) {
         if skip.is_some_and(|s| same_file(s, &p)) {
             continue;
         }
-        let cfg = if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mcwg")) { mc_worldgen_config::pack::config_from_pack_file(&p).ok() } else { crate::model::load_pack(&p).ok() };
-        let Some(cfg) = cfg else { continue };
-        let group = p.file_name().and_then(|n| n.to_str()).unwrap_or("pack").to_string();
-        out.extend(config_sources(&group, &cfg));
+        let Ok(md) = std::fs::metadata(&p) else { continue };
+        if md.len() > MAX_PACK_BYTES {
+            continue;
+        }
+        let key: FileKey = (md.len(), md.modified().ok());
+        let cached = FILE_CACHE.lock().unwrap().get_or_insert_with(Default::default).get(&p).filter(|(k, _)| *k == key).map(|(_, s)| s.clone());
+        let sources = match cached {
+            Some(s) => s,
+            None => {
+                parsed += 1;
+                let cfg = if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mcwg")) { mc_worldgen_config::pack::config_from_pack_file(&p).ok() } else { crate::model::load_pack(&p).ok() };
+                let group = p.file_name().and_then(|n| n.to_str()).unwrap_or("pack").to_string();
+                let s = cfg.map(|cfg| config_sources(&group, &cfg)).unwrap_or_default();
+                FILE_CACHE.lock().unwrap().get_or_insert_with(Default::default).insert(p.clone(), (key, s.clone()));
+                s
+            }
+        };
+        out.extend(sources);
     }
-    out
+    Scan { sources: out, parsed }
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -106,26 +143,38 @@ pub struct PackFolders {
 }
 
 const FOLDERS_KEY: &str = "studio-pack-folders";
-const CACHE_KEY: &str = "studio-preset-sources";
 const CACHE_AGE: Duration = Duration::from_secs(10);
 
 pub fn publish_folders(ctx: &egui::Context, f: PackFolders) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::new(FOLDERS_KEY), f));
 }
 
-/// The sources outside the open document (other packs, built-in presets), read from disk at most every 10 seconds.
+/// The last finished scan (its time and result), and whether a scan thread is running.
+static SCAN: std::sync::Mutex<Option<(Instant, Arc<Vec<Source>>)>> = std::sync::Mutex::new(None);
+static SCANNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The sources outside the open document (other packs, built-in presets). The folders are read on a worker thread, at most every 10 seconds, so
+/// the UI never waits on the disk: the menu shows the last scan (nothing until the first one finishes) and repaints when a new one lands.
 pub fn outside_sources(ctx: &egui::Context) -> Arc<Vec<Source>> {
-    let key = egui::Id::new(CACHE_KEY);
-    if let Some((at, list)) = ctx.data(|d| d.get_temp::<(Instant, Arc<Vec<Source>>)>(key)) {
-        if at.elapsed() < CACHE_AGE {
-            return list;
+    let (last, list) = match SCAN.lock().unwrap().clone() {
+        Some((at, list)) => (Some(at), list),
+        None => (None, Arc::new(Vec::new())),
+    };
+    let stale = last.is_none_or(|at| at.elapsed() >= CACHE_AGE);
+    if stale && !SCANNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        let f = ctx.data(|d| d.get_temp::<PackFolders>(egui::Id::new(FOLDERS_KEY))).unwrap_or_default();
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new().name("preset-scan".into()).spawn(move || {
+            let mut found = other_packs(&f.dirs, f.current.as_deref());
+            found.extend(builtin().iter().cloned());
+            *SCAN.lock().unwrap() = Some((Instant::now(), Arc::new(found)));
+            SCANNING.store(false, std::sync::atomic::Ordering::SeqCst);
+            ctx.request_repaint();
+        });
+        if spawned.is_err() {
+            SCANNING.store(false, std::sync::atomic::Ordering::SeqCst);
         }
     }
-    let f = ctx.data(|d| d.get_temp::<PackFolders>(egui::Id::new(FOLDERS_KEY))).unwrap_or_default();
-    let mut list = other_packs(&f.dirs, f.current.as_deref());
-    list.extend(builtin().iter().cloned());
-    let list = Arc::new(list);
-    ctx.data_mut(|d| d.insert_temp(key, (Instant::now(), list.clone())));
     list
 }
 
@@ -270,6 +319,29 @@ mod tests {
         let (op, _) = new_from(e.doc(), &[], &found[0].biome, true).unwrap();
         apply(&mut e, op, 0.0);
         assert_eq!(e.cfg().gen.band_biomes[0].base_height, other.cfg().gen.band_biomes[0].base_height);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_big_pack_file_is_skipped_and_an_unchanged_folder_is_not_read_again() {
+        let dir = std::env::temp_dir().join(format!("studio-presets-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::model::save_pack(&dir.join("other.json"), two_biomes().cfg()).unwrap();
+        // 5 MiB of JSON: skipped without being parsed
+        std::fs::write(dir.join("huge.json"), vec![b' '; 5 << 20]).unwrap();
+        let first = scan(std::slice::from_ref(&dir), None);
+        assert_eq!(first.sources.len(), 2, "the big file contributes nothing");
+        assert_eq!(first.parsed, 1, "only other.json is parsed");
+        // the second scan of the unchanged folder parses nothing
+        let second = scan(std::slice::from_ref(&dir), None);
+        assert_eq!(second.parsed, 0);
+        assert_eq!(second.sources, first.sources);
+        // a changed file is parsed again
+        std::fs::write(dir.join("other.json"), "{ not json").unwrap();
+        let third = scan(std::slice::from_ref(&dir), None);
+        assert_eq!(third.parsed, 1);
+        assert!(third.sources.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

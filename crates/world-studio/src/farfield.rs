@@ -128,6 +128,13 @@ pub fn needed_chunks(levels: &[ClipLevel], focus: [f32; 2]) -> Vec<(i32, i32, bo
     v
 }
 
+/// A delivered tile, or the epoch and text of a generator that panicked.
+type Delivered = Result<(u64, i32, i32, Tile), (u64, String)>;
+
+/// The seed that makes the test generator panic (a test seam only).
+#[cfg(test)]
+pub const PANIC_SEED: i64 = -0x5eed_bad;
+
 struct Queue {
     /// Chunks to make, farthest first (a worker pops the nearest from the end).
     items: Vec<(i32, i32, bool)>,
@@ -146,7 +153,9 @@ struct Shared {
 /// The far field's tile pool.
 pub struct FarEngine {
     shared: Arc<Shared>,
-    rx: mpsc::Receiver<(u64, i32, i32, Tile)>,
+    rx: mpsc::Receiver<Delivered>,
+    /// The text of the last generator panic of the current epoch (see [`FarEngine::error`]).
+    error: Option<String>,
     workers: Vec<std::thread::JoinHandle<()>>,
     epoch: u64,
     spec_id: u64,
@@ -169,7 +178,7 @@ impl FarEngine {
                 std::thread::Builder::new().name(format!("far-tiles-{n}")).spawn(move || worker(shared, tx)).expect("a far tile thread")
             })
             .collect();
-        Self { shared, rx, workers, epoch: 0, spec_id: 0, tiles: HashMap::new(), palette: Vec::new(), asked: None, revision: 0 }
+        Self { shared, rx, workers, error: None, epoch: 0, spec_id: 0, tiles: HashMap::new(), palette: Vec::new(), asked: None, revision: 0 }
     }
 
     /// Half the cores (the preview's own generation gets the rest), at least one.
@@ -183,6 +192,7 @@ impl FarEngine {
         self.spec_id += 1;
         self.palette = palette_of(gen);
         self.asked = None;
+        self.error = None;
         let spec = Arc::new(Spec { id: self.spec_id, seed, gen: Arc::new(gen.clone()) });
         let mut q = self.shared.q.lock().unwrap();
         q.items.clear();
@@ -214,16 +224,30 @@ impl FarEngine {
     /// Takes delivered tiles. Returns how many were stored (of the current epoch).
     pub fn poll(&mut self) -> usize {
         let mut n = 0;
-        while let Ok((e, cx, cz, t)) = self.rx.try_recv() {
-            if e == self.epoch {
-                self.tiles.insert((cx, cz), (e, t));
-                n += 1;
+        while let Ok(m) = self.rx.try_recv() {
+            match m {
+                Ok((e, cx, cz, t)) => {
+                    if e == self.epoch {
+                        self.tiles.insert((cx, cz), (e, t));
+                        n += 1;
+                    }
+                }
+                Err((e, text)) => {
+                    if e == self.epoch {
+                        self.error = Some(text);
+                    }
+                }
             }
         }
         if n > 0 {
             self.revision += 1;
         }
         n
+    }
+
+    /// The generator's panic of the current inputs, if one happened (the tiles it failed on are simply missing).
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
     }
 
     /// Chunks still queued or being made.
@@ -249,7 +273,7 @@ impl FarEngine {
 
 }
 
-fn worker(shared: Arc<Shared>, tx: mpsc::Sender<(u64, i32, i32, Tile)>) {
+fn worker(shared: Arc<Shared>, tx: mpsc::Sender<Delivered>) {
     let mut gen: Option<(u64, OverworldGenerator)> = None;
     loop {
         let (epoch, spec, cx, cz, fine) = {
@@ -267,12 +291,28 @@ fn worker(shared: Arc<Shared>, tx: mpsc::Sender<(u64, i32, i32, Tile)>) {
                 q = shared.cv.wait(q).unwrap();
             }
         };
-        if gen.as_ref().is_none_or(|(id, _)| *id != spec.id) {
-            gen = Some((spec.id, crate::map::new_generator(&spec)));
-        }
-        let t = tile_of(&mut gen.as_mut().unwrap().1, cx, cz, fine);
+        // a panicking generator is caught: its chunk is reported as an error and the worker lives on (an uncaught one would
+        // leave the chunk in flight for good, so `pending()` never reached 0)
+        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if spec.seed == PANIC_SEED {
+                panic!("the test generator panicked");
+            }
+            if gen.as_ref().is_none_or(|(id, _)| *id != spec.id) {
+                gen = Some((spec.id, crate::map::new_generator(&spec)));
+            }
+            tile_of(&mut gen.as_mut().unwrap().1, cx, cz, fine)
+        }));
+        let msg = match made {
+            Ok(t) => Ok((epoch, cx, cz, t)),
+            Err(e) => {
+                gen = None;
+                let text = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
+                Err((epoch, text.unwrap_or_else(|| "the generator panicked".into())))
+            }
+        };
         // (delivered first, then no longer in flight: `pending() == 0` means every tile is in the channel)
-        let _ = tx.send((epoch, cx, cz, t));
+        let _ = tx.send(msg);
         let mut q = shared.q.lock().unwrap();
         q.in_flight = q.in_flight.saturating_sub(1);
     }
@@ -371,6 +411,27 @@ mod tests {
         // nearest the focus last in the list (the workers pop from the end)
         let last = *all.last().unwrap();
         assert!(last.0.abs() <= 1 && last.1.abs() <= 1 && last.2, "{last:?}");
+    }
+
+    #[test]
+    fn a_generator_that_panics_ends_its_tiles_and_shows_the_error() {
+        let mut e = FarEngine::new(2);
+        let gen = GenConfig::default();
+        e.set_inputs(PANIC_SEED, &gen);
+        let lv = proj::clip_levels(0.0, 0.0, 8, proj::CLIP_SIZE, 1);
+        e.want(&lv, [0.0, 0.0]);
+        let t0 = Instant::now();
+        while (e.pending() > 0 || e.error().is_none()) && t0.elapsed() < Duration::from_secs(60) {
+            e.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        e.poll();
+        assert_eq!(e.pending(), 0, "every chunk is answered, even the failed ones");
+        assert_eq!(e.error(), Some("the test generator panicked"));
+        assert_eq!(e.fresh(), 0);
+        // new inputs clear the error
+        e.set_inputs(11, &gen);
+        assert!(e.error().is_none());
     }
 
     #[test]
