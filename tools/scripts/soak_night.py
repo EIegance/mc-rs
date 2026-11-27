@@ -53,7 +53,7 @@ NAME = "Soak"
 
 PROBLEM = re.compile(r"panicked at|Encountered an unexpected exception|Game crashed|not ported|Failed to handle packet|Internal server error|"
                      r"integrated server ended with an error|DEVICE_LOST|VK_ERROR|validation error|out of memory|stack overflow|fatal runtime error", re.I)
-LOD_ERR = re.compile(r"^\[lod[a-z-]*\].*(\berror\b|errors: [1-9]|failed|could not|panicked)", re.I)
+LOD_ERR = re.compile(r"^\[lod[a-z-]*\].*(\berror\b|errors: [1-9]|failed(?!: 0)|could not|panicked)", re.I)
 BOT_BAD = re.compile(r"panicked|Failed to handle packet|not ported|stack overflow|Internal server error", re.I)
 HITCHES = (100, 250, 1000)
 
@@ -324,6 +324,7 @@ class PcJob:
     def __init__(self, kind, minutes, slot, a, base):
         self.kind, self.minutes, self.slot, self.a = kind, minutes, slot, a
         self.out = base / "pc" / f"{slot}-{kind}"
+        self.work = Path(a.scratch) / f"{slot}-{kind}"  # worlds, the LOD cache, the phase logs: big, on the scratch drive
         self.seed = a.seed + sum(map(ord, kind))
         self.rng = random.Random(self.seed)
         self.v = Verdict("pc", kind, minutes)
@@ -342,11 +343,11 @@ class PcJob:
     def launch(self, run, left_s):
         client, serve, bot = self.exes()
         jar = ROOT / "vendor-private" / "1.6.4" / "client.jar"
-        game = self.out / "game"
+        game = self.work / "game"
         game.mkdir(parents=True, exist_ok=True)
         (game / "options.txt").write_text("pauseOnLostFocus:false\ndifficulty:3\n")
         env = dict(os.environ, **job_spec_env(self.kind, self.rd, self.rd))
-        phase = self.out / f"phase-{run}.log"
+        phase = self.work / f"phase-{run}.log"
         phase.unlink(missing_ok=True)
         env["MC_PHASE_LOG"] = str(phase)
         cmd = [str(client), "--jar", str(jar), "--gameDir", str(game), "--username", NAME, "--no-tips", "--width", "960", "--height", "540"]
@@ -398,7 +399,7 @@ class PcJob:
         return self.a.port_base + 10 * self.slot
 
     def start_server(self, serve, jar):
-        sdir = self.out / "serve"
+        sdir = self.work / "serve"
         (sdir / "files").mkdir(parents=True, exist_ok=True)
         ops = [x for i in range(1, self.a.bots + 1) for x in ("--op", f"SoakBot{i}")]
         self.server = Child([str(serve), "--seed", str(self.seed), "--port", str(self.port), "--view", "10", "--op", NAME, *ops, "--jar", str(jar), "--world", str(sdir / "world"),
@@ -454,6 +455,8 @@ class PcJob:
     def run(self):
         a, v = self.a, self.v
         self.out.mkdir(parents=True, exist_ok=True)
+        shutil.rmtree(self.work, ignore_errors=True)
+        self.work.mkdir(parents=True, exist_ok=True)
         client, serve, bot = self.exes()
         for f in (client, ROOT / "vendor-private" / "1.6.4" / "client.jar") + ((serve,) if self.kind == "mp-defaults" else ()):
             if not Path(f).exists():
@@ -516,7 +519,7 @@ class PcJob:
                         if self.phase.last:
                             row.update({k: self.phase.last[k] for k in ("dim", "chunks", "x", "y", "z")})
                         if n_sample % 5 == 1:
-                            row["lodcache_mb"] = round(dir_mb(self.out / "game" / "lodcache"), 1)
+                            row["lodcache_mb"] = round(dir_mb(self.work / "game" / "lodcache"), 1)
                         if self.server is not None:
                             row["server_rss"] = si_rss(self.server.p.pid)
                         if c.ttd:
@@ -557,6 +560,8 @@ class PcJob:
             if self.server is not None:
                 self.server.stop()
         self.judge(time.time() - start)
+        if not self.a.keep_worlds:
+            shutil.rmtree(self.work, ignore_errors=True)
         return v
 
     def judge(self, elapsed):
@@ -1103,6 +1108,7 @@ def cmd_run(a):
     base = Path(a.out) if a.out else Path(f"U:/mcwt/reports/soak-night-{datetime.date.today().isoformat()}")
     base.mkdir(parents=True, exist_ok=True)
     (base / "pc").mkdir(exist_ok=True)
+    a.scratch = a.scratch or f"D:/mc-offload/scratch/soak-night-{base.name}"
     lanes = set(a.lanes.split(","))
     a.vm_jobs = {"longhaul", "presets"} if "vm" in lanes else set()
     if "agent" in lanes:
@@ -1161,6 +1167,8 @@ def main(argv):
             p.add_argument("--vm", default="auto")
             p.add_argument("--lanes", default="pc,vm,agent")
             p.add_argument("--bots", type=int, default=2)
+            p.add_argument("--scratch", default=None, help="worlds / LOD caches / phase logs of the PC jobs (default D:/mc-offload/scratch/soak-night-<date>); deleted per job")
+            p.add_argument("--keep-worlds", action="store_true")
             p.add_argument("--port-base", type=int, default=25800)
             p.add_argument("--vm-port", type=int, default=25590)
             p.add_argument("--vm-minutes", type=float, default=0.0, help="the VM lane's length (default: --hours)")
