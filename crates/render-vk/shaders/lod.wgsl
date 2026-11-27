@@ -131,12 +131,16 @@ const SNOW_THIN0: f32 = 0.4;
 const SNOW_THIN1: f32 = 2.0;
 const SNOW_THIN_KEEP: f32 = 0.15;
 const SNOW_THIN_SIDE: f32 = 0.6;
-// ... and a thin top of any other bright block (snow layers, snow blocks, sand) is dimmed by up to SNOW_THIN_DIM, by how far its luminance lies over SNOW_BRIGHT0 .. SNOW_BRIGHT1
+// ... and the white top of a leaf canopy (a snow cap) that is thin on the screen is dimmed by up to SNOW_THIN_DIM, by how far its luminance lies over SNOW_BRIGHT0 .. SNOW_BRIGHT1.
+// LOD-PT22-SHADE (user 2026-11-26): bright GROUND (sand, snow, snow layers) is never dimmed; the thickness of a cap is measured on the merged quad (its extent toward the camera)
 const SNOW_THIN_DIM: f32 = 0.4;
 const SNOW_BRIGHT0: f32 = 0.65;
 const SNOW_BRIGHT1: f32 = 0.9;
 const SNOW_PX_FAR: f32 = 0.2;
 const LEAF_LAYERS_MAX: f32 = 8.0;
+// LOD-PT22-SHADE: point sampling and the open leaf holes (cut per texel) last only while a pixel holds at most TEXEL_RATE_MAX texels (look.rs `point_sampled` / `leaf_holes_open`);
+// beyond it the filtered colour (and, for a leaf, the opaque coverage-shaded far-leaf path) is drawn: a sub-pixel texel pattern only shimmers
+const TEXEL_RATE_MAX: f32 = 1.0;
 // LK-4: the clipmap's levels, the texels of a window's edge, the margin kept inside a window (texels)
 const CLIP_LEVELS: u32 = 6u;
 const CLIP_EDGE: i32 = 256;
@@ -962,6 +966,8 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
     let has_ov = kind == 6u && ov_layer > 0;
     var alpha_ref = frame.misc.y;
     var leaf_hashed = false;
+    // (PT22-SHADE: the coverage an opaque open leaf stands for, the share of its pixels the holes would have left; its snow cap is scaled by it)
+    var open_cov = 1.0;
     var leaf_a = 1.0;
     if (edge_texels > 0.5) {
         let layer = i32(tile.x);
@@ -982,9 +988,10 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
         let rate = g * edge_texels;
         let mips = frame.look.x >= 0.5;
         // slice 5 (texture filter match): with the terrain on vanilla's point sampling, the LOD point-samples too in the stretch beyond it (the seam and the plants' band), else by the rate
-        let near_point = frame.ao.w > 0.0 && max(abs(in.rel.x), abs(in.rel.z)) < frame.ao.w && !far;
-        // (a far leaf face is always filtered: its holes are not cut, the coverage darkens it)
-        let tier_a = (rate <= frame.look.z || near_point) && !mips && !(far && foliage);
+        let near_point = frame.ao.w > 0.0 && max(abs(in.rel.x), abs(in.rel.z)) < frame.ao.w && !far && rate <= TEXEL_RATE_MAX;
+        // (a far leaf face is always filtered: its holes are not cut, the coverage darkens it; a leaf's holes are cut per texel only while a texel is a pixel or more)
+        let tier_limit = select(frame.look.z, min(frame.look.z, TEXEL_RATE_MAX), foliage);
+        let tier_a = (rate <= tier_limit || near_point) && !mips && !(far && foliage);
         let bias = select(frame.look.w, 1.0, mips);
         if (tier_a) {
             col = textureSampleLevel(tile_tex, s_point, uvw, layer, 0.0);
@@ -1016,13 +1023,20 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
         var blk = vec3<i32>(0);
         // (LOD-SNOWGRASS: a coarse card is never a far leaf: it keeps its holes)
         let open_leaf = foliage && (in.qd.z <= LEAF_OPEN_SCALE || is_card);
-        if (foliage && (!far || open_leaf)) {
+        // (an open leaf whose texel is under a pixel takes the opaque far-leaf path too: its holes would only shimmer; a card keeps them)
+        let opaque_leaf = foliage && ((far && !open_leaf) || (open_leaf && !is_card && rate > TEXEL_RATE_MAX));
+        if (foliage && !opaque_leaf) {
             blk = world_block(in);
         }
-        if (foliage && far && !open_leaf) {
+        if (opaque_leaf) {
             // far leaves (user 2026-11-18): opaque, the filtered colour shaded by what the holes show (frame.cam.w) and by the voxel's fill quartile; no hashed holes
             let fq = f32((in.word1 >> 2u) & 3u);
-            col = vec4<f32>(col.rgb * mix(mix(frame.cam.w, 1.0, FAR_LEAF_HOLE_EASE), 1.0, col.a) * (1.0 - FAR_LEAF_FILL_DARK * fq), 1.0);
+            // (an open leaf of levels 0 .. 2 starts from the tile's mean colour: its filtered texels still hold the holes' black at these rates, which would only speckle)
+            let lc = select(col, avg, open_leaf);
+            if (open_leaf) {
+                open_cov = lc.a;
+            }
+            col = vec4<f32>(lc.rgb * mix(mix(frame.cam.w, 1.0, FAR_LEAF_HOLE_EASE), 1.0, lc.a) * (1.0 - FAR_LEAF_FILL_DARK * fq), 1.0);
         } else if (foliage) {
             // the layers of leaves this face stands for: the quad's depth in voxels of `sc` blocks, thinned by the fill quartile of a coarse voxel
             let sc = in.qd.z;
@@ -1106,11 +1120,10 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
         // sine of the elevation of the view of it; `snow_thin` is 0 under SNOW_THIN0 pixels and 1 from SNOW_THIN1
         let thick = in.qd.z * abs(in.rel.y) / max(length(in.rel), 1e-3) / max(min(length(dx), length(dy)), 1e-6);
         let thin = snow_thin(thick);
-        if (in.face == 1u && !foliage && in.card == 0u) {
-            // (a thin bright top beside dark ground is a white dash that flips from frame to frame: it gives up part of its brightness)
-            let bright = smoothstep(SNOW_BRIGHT0, SNOW_BRIGHT1, dot(col.rgb, vec3<f32>(0.3, 0.59, 0.11)));
-            col = vec4<f32>(col.rgb * mix(1.0, SNOW_THIN_DIM, (1.0 - thin) * bright), col.a);
-        }
+        // (the extent of the merged top quad toward the camera: the drawn surface; the ground's tops are not dimmed any more, only the canopy caps below)
+        let dir_h = normalize(in.rel.xz + vec2<f32>(1e-6, 0.0));
+        let top_ext = abs(dir_h.x) * in.qd.x + abs(dir_h.y) * in.qd.y;
+        let thick_quad = top_ext * abs(in.rel.y) / max(length(in.rel), 1e-3) / max(min(length(dx), length(dy)), 1e-6);
         // snow on far canopies (lod-look-2, user 2026-11-18: far snowy trees white, near a frosted top): a leaf voxel of two blocks or more in a cold biome. The quads carry no
         // biome (lod-fix3 H1): the cold flag is the alpha of the column's texel in the foliage layer of the tint clipmap (lod_tint.rs), whatever the leaves' own tint kind.
         // The TOP goes to a flat clean white as the voxel shrinks under a few pixels (no texture or luminance term is left in it: nothing to speckle), near it keeps a frost over
@@ -1124,9 +1137,12 @@ fn frag(in: VsOut, msaa: bool) -> vec4<f32> {
             let lum = dot(col.rgb, vec3<f32>(0.3, 0.59, 0.11));
             if (in.face == 1u) {
                 let white = SNOW_COLOR * mix(0.8 + 0.5 * lum, 1.0, ramp);
-                let cap = mix(SNOW_CAP_NEAR, SNOW_CAP, ramp) * cold * mix(SNOW_THIN_KEEP, 1.0, thin);
+                let cap = mix(SNOW_CAP_NEAR, SNOW_CAP, ramp) * cold * mix(SNOW_THIN_KEEP, 1.0, thin) * open_cov;
                 col = vec4<f32>(mix(col.rgb, white, cap), col.a);
                 snow_amt = cap;
+                // (a thin white cap beside dark leaves is a dash that flips from frame to frame: it gives up part of its brightness)
+                let bright = smoothstep(SNOW_BRIGHT0, SNOW_BRIGHT1, dot(col.rgb, vec3<f32>(0.3, 0.59, 0.11)));
+                col = vec4<f32>(col.rgb * mix(1.0, SNOW_THIN_DIM, (1.0 - snow_thin(thick_quad)) * bright), col.a);
             } else {
                 // a side: the real canopy's side is the leaf's dark green (the snow lies on the tops only; compared on the jungle / taiga cameras with the real chunks at the same
                 // spot), so the side keeps its colour, a little lightened toward a snowy green, whatever the distance: the white tops then read against it as the tiers

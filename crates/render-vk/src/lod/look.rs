@@ -59,7 +59,35 @@ pub const SNOW_THIN_DIM: f32 = 0.4;
 pub const SNOW_BRIGHT0: f32 = 0.65;
 pub const SNOW_BRIGHT1: f32 = 0.9;
 
-/// The factor a thin bright top's colour is multiplied by: 1 for a thick one or a dark one.
+/// LOD-PT22-SHADE (user 2026-11-26): the shader's `TEXEL_RATE_MAX`: point sampling and a leaf's per-texel holes last only while a pixel spans at most this many texels.
+pub const TEXEL_RATE_MAX: f32 = 1.0;
+
+/// Whether a face is point-sampled (the shader's `tier_a` without the mip / far-leaf gates): by the tier limit (`tier_a_rate`, texels a pixel; a foliage face is capped at
+/// [`TEXEL_RATE_MAX`]) or inside the real-terrain match zone (`near_zone`), which holds only while a texel is a pixel or more.
+pub fn point_sampled(rate: f32, tier_a_rate: f32, near_zone: bool, foliage: bool) -> bool {
+    let limit = if foliage { tier_a_rate.min(TEXEL_RATE_MAX) } else { tier_a_rate };
+    rate <= limit || (near_zone && rate <= TEXEL_RATE_MAX)
+}
+
+/// Whether the holes of an open leaf (levels 0..2, not a card) are cut: only while a texel is a pixel or more; beyond it the opaque, coverage-shaded far-leaf path.
+pub fn leaf_holes_open(rate: f32) -> bool {
+    rate <= TEXEL_RATE_MAX
+}
+
+/// The extent of a merged top quad (`ex` blocks along x, `ez` along z) toward the camera at the horizontal offset (`rel_x`, `rel_z`): the shader's `top_ext`.
+pub fn top_extent_toward(ex: f32, ez: f32, rel_x: f32, rel_z: f32) -> f32 {
+    let (x, z) = (rel_x + 1e-6, rel_z);
+    let l = (x * x + z * z).sqrt();
+    (x / l).abs() * ex + (z / l).abs() * ez
+}
+
+/// The thickness of a top in pixels: `extent` blocks toward the camera times the sine of the view elevation over the blocks a pixel spans (`px_blocks`, the smaller gradient).
+/// The shader's `thick_quad` (`extent` = [`top_extent_toward`]); the old per-voxel `thick` is the same with the voxel's size as the extent.
+pub fn top_thickness(extent: f32, rel_y: f32, dist: f32, px_blocks: f32) -> f32 {
+    extent * rel_y.abs() / dist.max(1e-3) / px_blocks.max(1e-6)
+}
+
+/// The factor a thin white leaf cap's colour is multiplied by (ground tops take none): 1 for a thick one or a dark one.
 pub fn thin_top_dim(thick: f32, lum: f32) -> f32 {
     let b = ((lum - SNOW_BRIGHT0) / (SNOW_BRIGHT1 - SNOW_BRIGHT0)).clamp(0.0, 1.0);
     let bright = b * b * (3.0 - 2.0 * b);
@@ -745,6 +773,41 @@ mod tests {
     }
 
     #[test]
+    fn bright_ground_is_never_dimmed_only_leaf_caps_are() {
+        let s = shader();
+        // the old ground branch is gone: no top of a non-foliage block takes the dim; the dim sits in the leaf cap's branch
+        assert!(!s.contains("in.face == 1u && !foliage && in.card == 0u"));
+        let cap = s.find("snow_amt = cap;").unwrap();
+        let dim = s.find("SNOW_THIN_DIM, (1.0 - snow_thin(thick_quad)) * bright").unwrap();
+        assert!(dim > cap && dim - cap < 600, "the dim follows the cap inside the leaf branch");
+        // a far desert: voxels of 1 block seen from 10 up at 200 blocks (0.4 px a block): the voxel thickness is under SNOW_THIN0, the merged 16-block quad is not
+        let (rel_x, rel_y, px_blocks) = (200.0f32, -10.0f32, 1.0 / 0.4);
+        let dist = (rel_x * rel_x + rel_y * rel_y).sqrt();
+        let voxel = top_thickness(1.0, rel_y, dist, px_blocks);
+        let quad = top_thickness(top_extent_toward(16.0, 16.0, rel_x, 0.0), rel_y, dist, px_blocks);
+        assert!(voxel < SNOW_THIN0 && quad > voxel * 10.0);
+        // a quad seen along its x axis counts its x extent; a diagonal view counts both
+        assert!((top_extent_toward(8.0, 2.0, 100.0, 0.0) - 8.0).abs() < 1e-3);
+        assert!((top_extent_toward(8.0, 2.0, 0.0, 100.0) - 2.0).abs() < 1e-3);
+        assert!((top_extent_toward(4.0, 4.0, 1.0, 1.0) - 4.0 * 2.0f32.sqrt()).abs() < 1e-3);
+        assert!(top_extent_toward(4.0, 4.0, 0.0, 0.0).is_finite());
+    }
+
+    #[test]
+    fn point_sampling_and_open_leaf_holes_end_at_one_texel_a_pixel() {
+        let s = shader();
+        assert!(s.contains("const TEXEL_RATE_MAX: f32 = 1.0;"));
+        assert!(s.contains("&& !far && rate <= TEXEL_RATE_MAX;") && s.contains("min(frame.look.z, TEXEL_RATE_MAX)"));
+        assert!(s.contains("(open_leaf && !is_card && rate > TEXEL_RATE_MAX)"));
+        // the match zone no longer point-samples a block that is under 1 px per texel (it did to the plants' band end: 8 texels a pixel at 350 blocks)
+        assert!(point_sampled(1.0, 2.0, true, false));
+        assert!(!point_sampled(8.0, 2.0, true, false));
+        // the tier limit stays for the ground (2 texels), a leaf is capped at 1
+        assert!(point_sampled(2.0, 2.0, false, false) && !point_sampled(2.0, 2.0, false, true) && point_sampled(1.0, 2.0, false, true));
+        assert!(leaf_holes_open(0.5) && leaf_holes_open(1.0) && !leaf_holes_open(1.01));
+    }
+
+    #[test]
     fn the_coarse_card_constants_match_the_mesh_levels() {
         // a tuft of a coarse level: 1.2 blocks across and 1 block high, for the levels the mip keeps plant marks at (1 and 2)
         let s = shader();
@@ -1406,7 +1469,7 @@ mod far_tests {
         assert!((far_leaf_shade(0.6, 0.0, 0) - 0.8).abs() < 1e-6);
         // the far leaf path cuts nothing: it sets alpha to 1 and never reaches the hashed threshold
         let s = shader();
-        let a = s.find("if (foliage && far && !open_leaf) {").expect("far leaf branch");
+        let a = s.find("if (opaque_leaf) {").expect("far leaf branch");
         let b = s.find("} else if (foliage) {").expect("level 0 branch");
         assert!(a < b && !s[a..b].contains("discard") && !s[a..b].contains("hashed_threshold"));
     }
