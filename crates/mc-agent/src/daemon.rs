@@ -169,7 +169,8 @@ impl Daemon {
         let (c2, s2) = (ctx.clone(), stop.clone());
         threads.push(std::thread::Builder::new().name("mc-agent-status".into()).spawn(move || {
             while !s2.load(Ordering::Relaxed) {
-                if let Ok(ev) = rx.recv_timeout(Duration::from_millis(100)) {
+                // (idle wakeups: a server that is paused for lack of players must leave the CPU asleep; 2 a second)
+                if let Ok(ev) = rx.recv_timeout(Duration::from_millis(500)) {
                     broadcast_status(&c2, &ev);
                 }
             }
@@ -182,8 +183,9 @@ impl Daemon {
                     let now = state::now_unix();
                     crate::backup::tick(&c2, now, crate::backup::local_offset(now));
                     let end = std::time::Instant::now() + crate::backup::TICK;
+                    // (parked, not polled: shutdown unparks the thread; one wakeup a second while idle)
                     while std::time::Instant::now() < end && !s2.load(Ordering::Relaxed) {
-                        std::thread::sleep(Duration::from_millis(100));
+                        std::thread::park_timeout(Duration::from_secs(1));
                     }
                 }
             }).map_err(|e| e.to_string())?);
@@ -228,6 +230,9 @@ impl Daemon {
             c.close();
         }
         let threads: Vec<JoinHandle<()>> = std::mem::take(&mut *self.threads.lock().unwrap_or_else(|e| e.into_inner()));
+        for t in &threads {
+            t.thread().unpark();
+        }
         for t in threads {
             let _ = t.join();
         }
@@ -284,7 +289,7 @@ pub fn run(opts: DaemonOptions) -> i32 {
     let started = std::time::Instant::now();
     let mut trial_cleared = false;
     while !TERM.load(Ordering::SeqCst) && !d.ctx.restart.load(Ordering::SeqCst) {
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(500));
         if !trial_cleared && started.elapsed() >= crate::update::TRIAL_OK_AFTER {
             trial_cleared = true;
             crate::update::trial_ok(&Paths::new(&root));

@@ -102,6 +102,8 @@ pub struct Listener {
     pub write_stall: Duration,
     /// NIO-2: the threaded transport (None: inline).
     th: Option<threaded::ThListener>,
+    /// The inline transport's doorbell (the console thread rings it while the server is paused; the sockets are polled on a timer there).
+    bell: Arc<threaded::Wake>,
     polls: u64,
     /// The accept order of the next connection (see [`Conn::seq`]).
     next_seq: usize,
@@ -220,6 +222,8 @@ pub const DEFAULT_LOGIN_TIMEOUT_SECS: u64 = 60;
 /// well above what a slowloris from a few addresses can hold, and a slot is freed by `login-timeout` (60 s).
 pub const DEFAULT_MAX_PENDING_LOGINS: usize = 256;
 pub const DEFAULT_MAX_PENDING_PER_ADDR: usize = 16;
+/// The longest a paused server (`pause-when-empty-seconds`) waits between two polls of inline sockets: a login waits this long at most.
+pub const INLINE_IDLE_POLL: Duration = Duration::from_millis(100);
 /// The capacity a player's outbox keeps after a write (a chunk burst's larger buffer is let go).
 const OUTBOX_KEEP: usize = 256 * 1024;
 
@@ -280,7 +284,7 @@ impl Listener {
         let key = RsaPrivateKey::new(&mut rand::thread_rng(), 1024).expect("an RSA key");
         let public_der = key.to_public_key().to_public_key_der().expect("the public key encodes").as_bytes().to_vec();
         let th = if mode == IoMode::Threaded { Some(threaded::ThListener::start(&listener)?) } else { None };
-        Ok(Self { listener, conns: Vec::new(), key: Arc::new(key), public_der, motd: motd.to_string(), count_every_poll: false, updates: None, max_connections_per_ip: DEFAULT_MAX_CONNECTIONS_PER_IP, login_timeout: Duration::from_secs(DEFAULT_LOGIN_TIMEOUT_SECS), limit_loopback: false, cap_loopback_pending: false, trace: None, throttle_ms: 0, max_pending_logins: DEFAULT_MAX_PENDING_LOGINS, max_pending_per_ip: DEFAULT_MAX_PENDING_PER_ADDR, write_stall: WRITE_STALL, th, polls: 0, next_seq: 0 })
+        Ok(Self { listener, conns: Vec::new(), key: Arc::new(key), public_der, motd: motd.to_string(), count_every_poll: false, updates: None, max_connections_per_ip: DEFAULT_MAX_CONNECTIONS_PER_IP, login_timeout: Duration::from_secs(DEFAULT_LOGIN_TIMEOUT_SECS), limit_loopback: false, cap_loopback_pending: false, trace: None, throttle_ms: 0, max_pending_logins: DEFAULT_MAX_PENDING_LOGINS, max_pending_per_ip: DEFAULT_MAX_PENDING_PER_ADDR, write_stall: WRITE_STALL, th, bell: Arc::new(threaded::Wake::default()), polls: 0, next_seq: 0 })
     }
 
     /// Sets `max-pending-logins` and `max-pending-per-ip` (0: no cap) at once, also on the threaded accept thread (which would otherwise learn them at the
@@ -361,6 +365,21 @@ impl Listener {
                 Some(th) => th.wake.wait(d),
                 None => std::thread::sleep(d),
             }
+        }
+    }
+
+    /// The doorbell a paused server sleeps on (`pause-when-empty-seconds`): the I/O threads ring it when a packet or a connection arrives (the threaded
+    /// transport); whoever else wants the server awake (the console thread) rings it too.
+    pub fn doorbell(&self) -> Arc<threaded::Wake> {
+        self.th.as_ref().map_or_else(|| self.bell.clone(), |th| th.wake.clone())
+    }
+
+    /// A paused server's wait: until the doorbell rings or `d` has passed. The inline transport has no doorbell for its sockets, so it is polled at least
+    /// every [`INLINE_IDLE_POLL`].
+    pub fn wait_idle(&self, d: Duration) {
+        match &self.th {
+            Some(th) => th.wake.wait(d),
+            None => self.bell.wait(d.min(INLINE_IDLE_POLL)),
         }
     }
 

@@ -142,7 +142,13 @@ pub struct Console {
     pub total: u64,
     /// Lines of [`SAVE_DONE`] seen: how many `save-all` the server has finished writing (a backup waits for it).
     pub saves_done: u64,
+    /// The server printed [`PAUSED_MARK`] and no [`RESUMED_MARK`] since (`pause-when-empty-seconds`: it does not tick while nobody is on).
+    pub paused: bool,
 }
+
+/// What `mc_serve` prints when it stops ticking because nobody is on (`pause-when-empty-seconds`), and when it ticks again.
+pub const PAUSED_MARK: &str = "[pause] paused";
+pub const RESUMED_MARK: &str = "[pause] resumed";
 
 /// What `mc_serve` prints when a `save-all` has written the world (the console's `Saved the game` comes before the save, not after).
 pub const SAVE_DONE: &str = "[save-all] the world is written";
@@ -176,6 +182,11 @@ impl Console {
             }
             if text.contains(SAVE_DONE) {
                 self.saves_done += 1;
+            }
+            if text.contains(PAUSED_MARK) {
+                self.paused = true;
+            } else if text.contains(RESUMED_MARK) {
+                self.paused = false;
             }
         }
         self.lines.push_back(Line { text, level, time });
@@ -629,6 +640,17 @@ mod tests {
         }
         println!("sleeping");
         std::thread::sleep(Duration::from_secs(120));
+    }
+
+    #[test]
+    fn the_pause_lines_set_and_clear_the_paused_flag() {
+        let mut c = Console::default();
+        c.push("Done. Listening on 0.0.0.0:25565", None);
+        assert!(c.ready && !c.paused);
+        c.push("[pause] paused: nobody was on for 300 s (the world is saved)", None);
+        assert!(c.paused);
+        c.push("[pause] resumed: a player joined", None);
+        assert!(!c.paused);
     }
 
     #[test]

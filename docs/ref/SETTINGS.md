@@ -2,7 +2,7 @@
 
 # Settings reference
 
-Every key of the settings registry that a screen shows: 357 rows on 9 pages, in registry order, one table per page with its category rows. 9 hidden rows (`FileOnly`: the file still reads them, no screen lists them) are left out.
+Every key of the settings registry that a screen shows: 358 rows on 9 pages, in registry order, one table per page with its category rows. 9 hidden rows (`FileOnly`: the file still reads them, no screen lists them) are left out.
 
 - **Live/restart**: `Live` takes effect at once; `Next world` when the next world or server opens; `Restart` after the next start of the game (or of the server).
 - **env var**: the old environment names still read. Every client key also reads `MC_OPT_<KEY>`.
@@ -446,6 +446,7 @@ Every key of the settings registry that a screen shows: 357 rows on 9 pages, in 
 | key | label | default | values/range | env var | Live/restart | cost | description |
 |---|---|---|---|---|---|---|---|
 | **Server** | | | | | | | |
+| `pause-when-empty-seconds` | Pause When Empty | `300` | 0..3600 s step 30 | - | Restart | - | After this many seconds with no player the server saves and stops ticking until the next join; 0 is off. |
 | `max-lod-render-distance` | Max LOD Distance | `0` | 0..80 step 1 | - | Restart | - | Past view-distance, up to this many chunks, clients are sent saved chunks that are never ticked; 0 is off. |
 | `far-upload-limit` | Far Upload Limit | `8` | 0..1000 Mbit/s step 1 | - | Restart | - | The most distant saved-chunk data all players together are sent each second (Max LOD Distance); 0 is no limit. |
 | `lod-server-cache` | LOD Server Cache | `false` | on / off | - | Restart | - | With Max LOD Distance above 0 the server keeps a distant-terrain store and sends it to Rust clients that ask. |
