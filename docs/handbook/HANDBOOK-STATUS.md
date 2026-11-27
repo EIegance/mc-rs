@@ -5,7 +5,7 @@ Part of the project handbook (`docs/handbook/README.md`). Updated after every sl
 | Slice | File(s) | State |
 |---|---|---|
 | 1 | README.md | done |
-| 2 | BUILD-AND-RUN.md | todo |
+| 2 | BUILD-AND-RUN.md | done |
 | 3 | ARCHITECTURE.md, crates/*.md (9 files) | crate files drafted (survey agents), ARCHITECTURE todo |
 | 4 | EXTENSIONS.md | todo |
 | 5 | PARITY.md | todo |
