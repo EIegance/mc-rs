@@ -52,7 +52,7 @@ fn check_zip(zip: &std::path::Path) -> Result<u64, SupErr> {
     let mut total = 0u64;
     for i in 0..a.len() {
         let e = a.by_index_raw(i).map_err(|e| bad(e.to_string()))?;
-        let name = e.name().to_string();
+        let name = e.name().map(|n| n.into_owned()).map_err(|err| bad(format!("a name in the zip does not read: {err}")))?;
         RelPath::parse(name.trim_end_matches('/')).map_err(|err| bad(format!("unsafe path in the zip: {name} ({err})")))?;
         if let Some(mode) = e.unix_mode() {
             // only regular files and folders (a link could point out of the server folder, a device is no world file)
