@@ -108,8 +108,12 @@ pub enum Resume {
 /// reason to tick again. Nothing here advances the world: `Net::ticks`, the time of day and every entity stay as they were.
 pub fn wait_paused(host: &mut Host, listener: &mut Listener, console: &Receiver<String>, cap: Duration, extra: &mut dyn FnMut(&mut Server), interrupt: &dyn Fn() -> Option<Resume>) -> Resume {
     loop {
+        // SAVE-FIX F5: `session.lock` stays fresh while no tick runs (rate-limited inside: a touch at most every 20 s)
+        host.heartbeat();
         listener.poll(&mut host.server);
         extra(&mut host.server);
+        // an rcon `save-all` (run by `extra`) is written now, the server stays paused
+        host.write_requested_save();
         if !host.server.net().players.is_empty() {
             return Resume::Player;
         }
@@ -298,6 +302,53 @@ mod tests {
         assert_eq!(r, Resume::Console("time set day".into()));
         assert_eq!(host.server.net().ticks, ticks);
         assert_eq!(saved_time(&tmp.0), 4, "the save-all of the paused server wrote the world");
+    }
+
+    #[test]
+    fn an_rcon_save_all_while_paused_writes_the_world_and_does_not_resume() {
+        let (tmp, mut host, mut listener) = paused_host("pause-rcon-save");
+        for _ in 0..5 {
+            host.tick(|_| {});
+        }
+        let ticks = host.server.net().ticks;
+        let polls = AtomicUsize::new(0);
+        let (_tx, rx) = mpsc::channel::<String>();
+        let r = wait_paused(
+            &mut host,
+            &mut listener,
+            &rx,
+            Duration::from_millis(5),
+            // the rcon poll runs `save-all`, which only raises the flag
+            &mut |server| {
+                if polls.fetch_add(1, Ordering::SeqCst) == 1 {
+                    server.net().save_requested = true;
+                }
+            },
+            &|| (polls.load(Ordering::SeqCst) >= 4).then_some(Resume::Stop),
+        );
+        assert_eq!(r, Resume::Stop, "the save did not end the pause");
+        assert_eq!(saved_time(&tmp.0), 5, "the world was written while paused");
+        assert!(!host.server.net().save_requested);
+        assert_eq!(host.server.net().ticks, ticks);
+    }
+
+    #[test]
+    fn the_paused_loop_keeps_session_lock_fresh() {
+        use std::time::SystemTime;
+        let (_tmp, mut host, mut listener) = paused_host("pause-heartbeat");
+        let lock = host.dir.join("session.lock");
+        let age = |secs: u64| {
+            let f = std::fs::OpenOptions::new().write(true).open(&lock).expect("the open world has a session.lock");
+            f.set_modified(SystemTime::now() - Duration::from_secs(secs)).unwrap();
+        };
+        // (nothing has ticked: the first beat of this world is due at once)
+        age(70);
+        assert!(mc_core::worldgen_upgrade::world_in_use(&host.dir, SystemTime::now()).is_none(), "an unrefreshed lock is stale after 60 s");
+        let polls = AtomicUsize::new(0);
+        let (_tx, rx) = mpsc::channel::<String>();
+        let r = wait_paused(&mut host, &mut listener, &rx, Duration::from_millis(5), &mut |_| {}, &|| (polls.fetch_add(1, Ordering::SeqCst) >= 2).then_some(Resume::Stop));
+        assert_eq!(r, Resume::Stop);
+        assert!(mc_core::worldgen_upgrade::world_in_use(&host.dir, SystemTime::now()).is_some(), "the paused loop touched the lock");
     }
 
     #[test]
