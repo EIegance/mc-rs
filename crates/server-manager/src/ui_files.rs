@@ -115,6 +115,8 @@ struct Xfer {
     /// The file or zip a download writes (for "Show in Explorer").
     dest: Option<PathBuf>,
     started: Instant,
+    /// How long it took (set when it ends: the row of a finished transfer must not keep counting).
+    took: Option<std::time::Duration>,
     sample: (Instant, u64),
     speed: f64,
 }
@@ -287,7 +289,7 @@ impl FilesUi {
             ctx.request_repaint();
         });
         let now = Instant::now();
-        self.xfers.push(Xfer { title, cx, rx, result: None, refresh, dest, started: now, sample: (now, 0), speed: 0.0 });
+        self.xfers.push(Xfer { title, cx, rx, result: None, refresh, dest, started: now, took: None, sample: (now, 0), speed: 0.0 });
     }
 
     fn pump(&mut self) {
@@ -378,6 +380,7 @@ impl FilesUi {
                 if let (Ok(()), Some(t)) = (&r, &x.refresh) {
                     relist.push(t.clone());
                 }
+                x.took = Some(x.started.elapsed());
                 x.result = Some(r);
             }
         }
@@ -1001,7 +1004,7 @@ impl FilesUi {
                             }
                         }
                         Some(Ok(())) => {
-                            ui.colored_label(OK, format!("Done ({}, {:.0} s)", human(done), x.started.elapsed().as_secs_f64()));
+                            ui.colored_label(OK, format!("Done ({}, {:.0} s)", human(done), x.took.unwrap_or_else(|| x.started.elapsed()).as_secs_f64()));
                             if let Some(d) = &x.dest {
                                 if ui.small_button("Show in Explorer").clicked() {
                                     if let Some(parent) = d.parent() {

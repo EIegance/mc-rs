@@ -341,6 +341,21 @@ fn install(o: &Opts, paths: &Paths, out: &mut dyn Write) -> Result<(), String> {
                     Err(e) => say(out, &format!("ufw: could not open {port}/tcp: {e}")),
                 }
             }
+        } else if sh("firewall-cmd", &["--state"]).is_ok_and(|s| s.trim() == "running") {
+            // Fedora / Rocky / Alma / openSUSE: firewalld blocks everything but ssh until told
+            let mut opened = false;
+            for port in std::iter::once(cfg.port).chain(game_ports.iter().copied()) {
+                match sh("firewall-cmd", &["--permanent", &format!("--add-port={port}/tcp")]) {
+                    Ok(_) => {
+                        opened = true;
+                        say(out, &format!("firewalld: opened {port}/tcp"));
+                    }
+                    Err(e) => say(out, &format!("firewalld: could not open {port}/tcp: {e}")),
+                }
+            }
+            if opened {
+                let _ = sh("firewall-cmd", &["--reload"]);
+            }
         }
     }
 
@@ -351,6 +366,7 @@ fn install(o: &Opts, paths: &Paths, out: &mut dyn Write) -> Result<(), String> {
     say(out, &format!("  Address:     {}  port {}", if addrs.is_empty() { "(this machine's address)".to_string() } else { addrs.join(", ") }, cfg.port));
     say(out, &format!("  Fingerprint: {}", fingerprint(key.public())));
     say(out, &format!("  Servers:     {}", game_ports.iter().map(|p| format!("game port {p}")).collect::<Vec<_>>().join(", ")));
+    say(out, &format!("  Ports:       TCP {} (the Manager) and the game ports must be reachable: also in your provider's firewall / security group (this program only opens the machine's own ufw / firewalld).", cfg.port));
     Ok(())
 }
 

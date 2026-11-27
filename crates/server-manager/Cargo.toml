@@ -9,6 +9,12 @@ publish.workspace = true
 name = "mc-server-manager"
 path = "src/main.rs"
 
+# RM-9: the headless checklist run against a real agent (docs/decisions/pending/rm-9.md); it compiles the Manager's remote code itself, so it has no tests of its own
+[[bin]]
+name = "rm_selftest"
+path = "src/bin/rm_selftest.rs"
+test = false
+
 [dependencies]
 # the registry rows of the extension keys (no dependencies of its own)
 mc-settings = { version = "0.1.0", path = "../mc-settings" }
