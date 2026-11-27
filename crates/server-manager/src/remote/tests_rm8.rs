@@ -125,6 +125,8 @@ fn the_content_tab_works_on_a_hosts_content_folder() {
     assert_eq!(files.len(), 2);
     world::move_pack(&cache, &files[1], -1).unwrap();
     step(&mut snap);
+    // (moving renumbers the files: read the order again)
+    let files: Vec<String> = world::open(&cache).unwrap().unwrap().packs.iter().map(|p| p.file.clone()).collect();
     world::set_enabled(&cache, &files[0], false).unwrap();
     step(&mut snap);
     world::remove_pack(&cache, &files[1]).unwrap();

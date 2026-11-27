@@ -336,31 +336,54 @@ fn a_cancelled_zip_build_leaves_nothing_behind() {
 // ---- the path class of a restore: nothing outside the server folder, no links, no bombs ----
 
 fn evil_zip(entries: &[(&str, Option<u32>, Vec<u8>)]) -> Vec<u8> {
+    // (the zip writer may tidy a name like `../x`: entries are written under a placeholder of the same length and the real name is patched into the
+    // local header and the central directory)
     let mut buf = Cursor::new(Vec::new());
+    let mut patches: Vec<(String, String)> = Vec::new();
     {
         let mut z = zip::ZipWriter::new(&mut buf);
-        for (name, mode, data) in entries {
+        for (i, (name, mode, data)) in entries.iter().enumerate() {
             let mut o = zip::write::SimpleFileOptions::default();
             if let Some(m) = mode {
                 o = o.unix_permissions(*m);
             }
-            z.start_file(*name, o).unwrap();
+            let ph: String = std::iter::repeat_n((b'Q' + i as u8) as char, name.len()).collect();
+            patches.push((ph.clone(), name.to_string()));
+            z.start_file(ph, o).unwrap();
             z.write_all(data).unwrap();
         }
         z.finish().unwrap();
     }
-    buf.into_inner()
+    let mut bytes = buf.into_inner();
+    for (ph, real) in patches {
+        let (p, r) = (ph.as_bytes(), real.as_bytes());
+        let mut n = 0;
+        let mut at = 0;
+        while at + p.len() <= bytes.len() {
+            if &bytes[at..at + p.len()] == p {
+                bytes[at..at + p.len()].copy_from_slice(r);
+                n += 1;
+                at += p.len();
+            } else {
+                at += 1;
+            }
+        }
+        assert!(n >= 2, "the name {real} was patched in the header and the directory");
+    }
+    bytes
 }
 
 /// Restores `bytes` as the backup `evil-20200101-000000.zip` of `s1`; returns the refusal code and checks nothing was written anywhere.
-fn restore_refused(e: &Env, bytes: &[u8]) -> String {
+fn restore_refused(e: &Env, label: &str, bytes: &[u8]) -> String {
     let c = &e.c;
     let sd = e.server_dir("s1");
     let outside = sd.parent().unwrap();
     let before: Vec<String> = std::fs::read_dir(&sd).unwrap().flatten().map(|d| d.file_name().to_string_lossy().to_string()).collect();
     std::fs::create_dir_all(e.d.paths().backups().join("s1")).unwrap();
     std::fs::write(e.d.paths().backups().join("s1").join("evil-20200101-000000.zip"), bytes).unwrap();
-    let code = code_of(req(c, "backup.restore", json!({"server": "s1", "file": "evil-20200101-000000.zip", "stop_first": true})));
+    let r = req(c, "backup.restore", json!({"server": "s1", "file": "evil-20200101-000000.zip", "stop_first": true}));
+    assert!(r.is_err(), "{label}: the restore went through: {r:?}");
+    let code = code_of(r);
     let after: Vec<String> = std::fs::read_dir(&sd).unwrap().flatten().map(|d| d.file_name().to_string_lossy().to_string()).collect();
     assert_eq!(before, after, "the server folder is untouched");
     assert!(!outside.join("x").exists() && !outside.join("pwned").exists() && !sd.join("x").exists());
@@ -374,28 +397,28 @@ fn a_restore_refuses_zip_slip_links_devices_and_oversized_entries() {
     // zip slip: `..` anywhere, an absolute path, a backslash
     for name in ["../x", "evil/../../x", "/tmp/pwned", "evil\\..\\x"] {
         let z = evil_zip(&[("evil/level.dat", None, b"l".to_vec()), (name, None, b"p".to_vec())]);
-        assert_eq!(restore_refused(&e, &z), "bad_args", "{name}");
+        assert_eq!(restore_refused(&e, name, &z), "bad_args", "{name}");
     }
     // a symlink entry (mode 120777) and a device entry (mode 20666)
     let z = evil_zip(&[("evil/level.dat", None, b"l".to_vec()), ("evil/link", Some(0o120777), b"/etc".to_vec())]);
-    assert_eq!(restore_refused(&e, &z), "bad_args");
+    assert_eq!(restore_refused(&e, "case", &z), "bad_args");
     let z = evil_zip(&[("evil/level.dat", None, b"l".to_vec()), ("evil/dev", Some(0o020666), Vec::new())]);
-    assert_eq!(restore_refused(&e, &z), "bad_args");
+    assert_eq!(restore_refused(&e, "case", &z), "bad_args");
     // one entry over the per-entry cap, and the sum over the total cap (the caps are lowered for this test: the other tests' worlds are tiny)
     use std::sync::atomic::Ordering::Relaxed;
     let (old_e, old_t) = (mc_agent::restore::MAX_ENTRY_BYTES.load(Relaxed), mc_agent::restore::MAX_TOTAL_BYTES.load(Relaxed));
     mc_agent::restore::MAX_ENTRY_BYTES.store(50_000, Relaxed);
     let z = evil_zip(&[("evil/level.dat", None, b"l".to_vec()), ("evil/big.bin", None, vec![7u8; 60_000])]);
-    let c1 = restore_refused(&e, &z);
+    let c1 = restore_refused(&e, "case", &z);
     mc_agent::restore::MAX_ENTRY_BYTES.store(old_e, Relaxed);
     mc_agent::restore::MAX_TOTAL_BYTES.store(100_000, Relaxed);
     let z = evil_zip(&[("evil/level.dat", None, b"l".to_vec()), ("evil/a.bin", None, vec![7u8; 40_000]), ("evil/b.bin", None, vec![8u8; 40_000]), ("evil/c.bin", None, vec![9u8; 40_000])]);
-    let c2 = restore_refused(&e, &z);
+    let c2 = restore_refused(&e, "case", &z);
     mc_agent::restore::MAX_TOTAL_BYTES.store(old_t, Relaxed);
     assert_eq!((c1.as_str(), c2.as_str()), ("bad_args", "bad_args"));
     // a zip bomb: 64 MiB of zeros packs to about 64 KB
     let z = evil_zip(&[("evil/level.dat", None, b"l".to_vec()), ("evil/zeros.bin", None, vec![0u8; 64 << 20])]);
-    assert_eq!(restore_refused(&e, &z), "bad_args");
+    assert_eq!(restore_refused(&e, "case", &z), "bad_args");
     // and a normal backup still restores afterwards
     let ok = req(&e.c, "backup.now", json!({"server": "s1", "world": "world"})).unwrap();
     req(&e.c, "backup.restore", json!({"server": "s1", "file": ok["file"]})).unwrap();
