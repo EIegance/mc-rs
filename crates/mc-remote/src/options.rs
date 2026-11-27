@@ -18,8 +18,26 @@ pub struct Options {
     pub pair_interval: Duration,
     /// Open streams per connection (the 17th gets `busy`).
     pub max_streams: usize,
+    /// Live sessions (authenticated connections) at most. Handshakes in flight have their own slots (`max_handshakes`), so
+    /// strangers cannot lock a paired PC out.
     pub max_connections: usize,
+    /// Live sessions per address (IPv4) or per /64 (IPv6).
     pub max_per_ip: usize,
+    /// Unauthenticated handshakes in flight at most. An address that has a live session or finished a handshake in the last
+    /// hour gets 2 more.
+    pub max_handshakes: usize,
+    /// Handshakes in flight per address (IPv4) or per /64 (IPv6).
+    pub max_handshakes_per_ip: usize,
+    /// Bytes a stream may have queued, not yet read by its owner (each frame counts at least 64). Above it the connection
+    /// is closed: the peer floods, or nobody reads.
+    pub max_stream_queue: u64,
+    /// The same for all streams of a connection together.
+    pub max_conn_queue: u64,
+    /// Queued control frames (answers, events) at most: local producers wait; answers to the peer's own frames close the
+    /// connection at twice this (the peer does not read).
+    pub max_ctl_frames: usize,
+    /// Connection-wide events (stream 0) the Manager has not polled yet; above it the connection is closed.
+    pub max_event_queue: usize,
 }
 
 impl Default for Options {
@@ -34,6 +52,12 @@ impl Default for Options {
             max_streams: 16,
             max_connections: 8,
             max_per_ip: 3,
+            max_handshakes: 4,
+            max_handshakes_per_ip: 2,
+            max_stream_queue: 4 * 1024 * 1024,
+            max_conn_queue: 32 * 1024 * 1024,
+            max_ctl_frames: 1024,
+            max_event_queue: 4096,
         }
     }
 }

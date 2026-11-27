@@ -71,11 +71,14 @@ impl Keypair {
         Keypair::from_vecs(&b[..32], &b[32..])
     }
 
-    /// Reads a key file, or makes a new key and writes it (0600 on Unix) when the file does not exist.
+    /// Reads a key file, or makes a new key and writes it (0600 on Unix) when the file does not exist. On Unix a key file that
+    /// group or others can access (`mode & 0o077 != 0`) is refused, and so is a key folder they can write to (they could swap
+    /// the file); a key folder this call creates is 0700.
     pub fn load_or_create(path: &Path) -> Result<Keypair> {
+        check_key_dir(path)?;
         match std::fs::read(path) {
             Ok(mut b) => {
-                let k = Keypair::from_bytes(&b);
+                let k = check_key_file_mode(path).and_then(|()| Keypair::from_bytes(&b));
                 b.zeroize();
                 k
             }
@@ -92,12 +95,55 @@ impl Keypair {
     }
 }
 
+/// Unix: refuses an existing key folder that group / others can write to. Other platforms: nothing to check.
+fn check_key_dir(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(m) = std::fs::metadata(dir) {
+            if m.permissions().mode() & 0o022 != 0 {
+                return Err(Error::Crypto(format!("key folder {} is writable by group or others (chmod 700 it)", dir.display())));
+            }
+        }
+    }
+    let _ = path;
+    Ok(())
+}
+
+/// Unix: refuses a key file with any group / other permission bit.
+fn check_key_file_mode(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path)?.permissions().mode();
+        if mode & 0o077 != 0 {
+            return Err(Error::Crypto(format!("key file {} has mode {:o}: group or others can access it (chmod 600 it)", path.display(), mode & 0o777)));
+        }
+    }
+    let _ = path;
+    Ok(())
+}
+
+/// `create_dir_all` whose new folders are 0700 on Unix whatever the umask (an existing folder is left as it is). Use it for
+/// the folder that holds key files: `Keypair::load_or_create` refuses a group / world writable one.
+pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(dir)
+}
+
 /// Writes `bytes` to `path` so that no other user can read it at any moment: a temp file created 0600 (Unix), fsync, rename.
-/// Parent folders are created. On Windows the file inherits the folder's ACL (the Manager's key is DPAPI-wrapped anyway).
+/// Parent folders are created (0700 on Unix). On Windows the file inherits the folder's ACL (the Manager's key is DPAPI-wrapped
+/// anyway).
 pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         if !dir.as_os_str().is_empty() {
-            std::fs::create_dir_all(dir)?;
+            create_private_dir(dir)?;
         }
     }
     let mut tmp = path.as_os_str().to_owned();
@@ -179,6 +225,12 @@ struct PcInner {
     expires: Instant,
     failures: u32,
     used: bool,
+}
+
+impl Drop for PcInner {
+    fn drop(&mut self) {
+        self.code.zeroize();
+    }
 }
 
 /// One pair code with its rules: valid for a time, single use, burnt after 10 failed attempts. The agent daemon keeps one
@@ -304,6 +356,34 @@ mod tests {
         assert!(Keypair::from_bytes(&[0u8; 10]).is_err());
         std::fs::write(&p, [1u8; 5]).unwrap();
         assert!(Keypair::load_or_create(&p).is_err(), "a damaged key file is an error, never silently replaced");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn key_dir_is_0700_and_open_key_files_are_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let root = tempfile::tempdir().unwrap();
+        let outer = root.path().join("a");
+        let dir = outer.join("keys");
+        let p = dir.join("agent.key");
+        Keypair::load_or_create(&p).unwrap();
+        assert_eq!(mode(&dir), 0o700, "a key folder made by us is 0700");
+        assert_eq!(mode(&outer), 0o700, "so is every folder made on the way");
+        assert_eq!(mode(&p), 0o600);
+
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(Keypair::load_or_create(&p).is_err(), "a group-readable key file is refused");
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o604)).unwrap();
+        assert!(Keypair::load_or_create(&p).is_err(), "a world-readable key file is refused");
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o400)).unwrap();
+        assert!(Keypair::load_or_create(&p).is_ok(), "0400 is fine");
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(Keypair::load_or_create(&p).is_err(), "a group-writable key folder is refused");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(Keypair::load_or_create(&p).is_ok(), "a readable but not writable folder is fine (the file is 0600)");
     }
 
     #[test]

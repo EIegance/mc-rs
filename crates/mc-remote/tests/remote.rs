@@ -1,6 +1,6 @@
 //! RM-1 tests: pairing, sessions, limits, tampering, multiplexing under a 50 MB transfer. Everything on 127.0.0.1.
 
-use mc_remote::{display_code, Acceptor, AgentPolicy, Conn, ConnHandle, Error, Handler, Inbound, Keypair, Mode, Options, PairCode, Request, CODE_TTL};
+use mc_remote::{display_code, Acceptor, AgentPolicy, Conn, ConnGate, ConnHandle, Error, Handler, Inbound, Keypair, Mode, Options, PairCode, Request, CODE_TTL};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
@@ -546,7 +546,7 @@ fn version_mismatch_is_reported_not_fatal() {
 
 #[test]
 fn connection_limit_per_ip() {
-    let opts = Options { max_per_ip: 2, ..fast() };
+    let opts = Options { max_handshakes_per_ip: 2, ..fast() };
     let fx = fixture(opts, true);
     let _a = TcpStream::connect(fx.addr).unwrap();
     let _b = TcpStream::connect(fx.addr).unwrap();
@@ -676,4 +676,184 @@ fn streams_interleave_with_a_50_mb_upload_and_latency_stays_low() {
     eprintln!("[rm1] {} echoes during the transfers: median {:?}, p90 {:?}, max {:?}", lat.len(), lat[lat.len() / 2], p90, max);
     assert!(p90 < Duration::from_millis(100), "REQ/RES p90 {p90:?} must stay < 100 ms while 50 MB move");
     assert!(max < Duration::from_millis(1000), "REQ/RES max {max:?}");
+}
+
+// ---- RM-SEC-M: handshake slots vs session slots, /64 limits, replayed first messages ----
+
+fn ip(s: &str) -> std::net::IpAddr {
+    s.parse().unwrap()
+}
+
+#[test]
+fn handshake_limits_are_per_address_and_per_ipv6_64() {
+    let gate = ConnGate::with_handshake_limits(8, 3, 4, 1);
+    let a = gate.admit_handshake(ip("203.0.113.5")).expect("first handshake of an address");
+    assert!(gate.admit_handshake(ip("203.0.113.5")).is_none(), "IPv4: one handshake per address");
+    assert!(gate.admit_handshake(ip("203.0.113.6")).is_some(), "another address is another key");
+    assert!(gate.admit_handshake(ip("::ffff:203.0.113.5")).is_none(), "a v4-mapped v6 address is the v4 address");
+
+    let v6 = gate.admit_handshake(ip("2001:db8:1:2::1")).expect("an IPv6 address");
+    assert!(gate.admit_handshake(ip("2001:db8:1:2::2")).is_none(), "the same /64");
+    assert!(gate.admit_handshake(ip("2001:db8:1:2:ffff:ffff:ffff:ffff")).is_none(), "the same /64, other end");
+    assert!(gate.admit_handshake(ip("2001:db8:1:3::1")).is_some(), "the next /64 is another key");
+    drop(v6);
+    assert!(gate.admit_handshake(ip("2001:db8:1:2::2")).is_some(), "the slot is free again when the permit drops");
+    drop(a);
+    assert!(gate.admit_handshake(ip("203.0.113.5")).is_some());
+
+    // Sessions are limited per /64 too.
+    let gate = ConnGate::with_handshake_limits(8, 2, 4, 4);
+    let _s1 = gate.admit(ip("2001:db8::1")).unwrap();
+    let _s2 = gate.admit(ip("2001:db8::2")).unwrap();
+    assert!(gate.admit(ip("2001:db8::3")).is_none(), "3 sessions from one /64 with max_per_ip 2");
+    assert!(gate.admit(ip("2001:db8:0:1::3")).is_some());
+}
+
+#[test]
+fn strangers_cannot_fill_the_session_slots_and_a_known_address_keeps_a_handshake_reserve() {
+    let gate = ConnGate::with_handshake_limits(2, 2, 2, 1);
+    // A paired PC authenticates: its handshake permit becomes a session permit.
+    let pc = ip("198.51.100.7");
+    let session = gate.admit_handshake(pc).unwrap().into_session().expect("a session slot");
+    assert_eq!((gate.count(), gate.handshakes()), (1, 0));
+
+    // Strangers fill every handshake slot.
+    let _s1 = gate.admit_handshake(ip("192.0.2.1")).unwrap();
+    let _s2 = gate.admit_handshake(ip("192.0.2.2")).unwrap();
+    assert!(gate.admit_handshake(ip("192.0.2.3")).is_none(), "the handshake pool is full");
+    assert_eq!(gate.count(), 1, "and the session count is untouched");
+    // The PC (it has a live session) still gets in to reconnect, and its session slot is there.
+    let again = gate.admit_handshake(pc).expect("the paired PC's address has a handshake reserve");
+    assert!(again.into_session().is_some(), "a session slot is free for it");
+    assert!(gate.admit_handshake(ip("192.0.2.3")).is_none(), "a stranger still is not admitted");
+    drop(session);
+
+    // Sessions full: a handshake that authenticated loses its slot and gets none.
+    let gate = ConnGate::with_handshake_limits(1, 1, 4, 4);
+    let _only = gate.admit(ip("198.51.100.1")).unwrap();
+    let hs = gate.admit_handshake(ip("198.51.100.2")).unwrap();
+    assert!(hs.into_session().is_none());
+    assert_eq!(gate.handshakes(), 0, "the handshake slot is released either way");
+}
+
+#[test]
+fn strangers_holding_handshake_slots_do_not_block_paired_sessions() {
+    let opts = Options { max_connections: 2, max_handshakes: 3, max_handshakes_per_ip: 3, ..fast() };
+    let fx = fixture(opts, true);
+    let mgr = Keypair::generate().unwrap();
+    let first = pair_and_finish(&fx, &mgr);
+    // Two strangers connect and say nothing: before the pools were separate they took the two connection slots.
+    let _s1 = TcpStream::connect(fx.addr).unwrap();
+    let _s2 = TcpStream::connect(fx.addr).unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    let second = Conn::connect_with(fx.addr, &mgr, &fx.agent_pub, &fx.opts).expect("a paired session while strangers hold handshakes");
+    assert!(second.request("echo", json!(1)).wait(Duration::from_secs(5)).is_ok());
+    assert!(first.request("echo", json!(2)).wait(Duration::from_secs(5)).is_ok(), "the live session is untouched");
+}
+
+/// Forwards one TCP connection to `target` and records the first bytes the client sent.
+fn recording_proxy(target: SocketAddr, record: Arc<Mutex<Vec<u8>>>) -> SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let Ok((client, _)) = l.accept() else { return };
+        let server = TcpStream::connect(target).unwrap();
+        for (mut from, mut to, rec) in [(client.try_clone().unwrap(), server.try_clone().unwrap(), Some(record)), (server, client, None)] {
+            std::thread::spawn(move || {
+                let mut buf = vec![0u8; 70_000];
+                loop {
+                    let n = match from.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    if let Some(r) = &rec {
+                        let mut r = r.lock().unwrap();
+                        if r.len() < 4096 {
+                            r.extend_from_slice(&buf[..n]);
+                        }
+                    }
+                    if to.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+                let _ = to.shutdown(std::net::Shutdown::Both);
+            });
+        }
+    });
+    addr
+}
+
+#[test]
+fn a_replayed_first_handshake_message_never_announces_a_connection() {
+    let opts = Options { handshake_timeout: Duration::from_millis(1200), ..fast() };
+    let fx = fixture(opts, true);
+    let mgr = Keypair::generate().unwrap();
+    drop(pair_and_finish(&fx, &mgr));
+    wait_until("the pairing connection to end", 5, || fx.state.disconnects.load(SeqCst) == 1);
+
+    // A real session through a recording proxy: the attacker sees prelude + IK message 1.
+    let rec = Arc::new(Mutex::new(Vec::new()));
+    let proxy = recording_proxy(fx.addr, rec.clone());
+    let real = Conn::connect_with(proxy, &mgr, &fx.agent_pub, &fx.opts).unwrap();
+    assert!(real.request("echo", json!(1)).wait(Duration::from_secs(5)).is_ok());
+    assert_eq!(fx.state.conns.lock().unwrap().len(), 2, "the real session was announced (pairing + IK)");
+    drop(real);
+    wait_until("the real session to end", 5, || fx.state.disconnects.load(SeqCst) == 2);
+    let bytes = rec.lock().unwrap().clone();
+    let msg_len = u16::from_be_bytes([bytes[9], bytes[10]]) as usize;
+    let first_msgs = bytes[..9 + 2 + msg_len].to_vec();
+
+    // The replay: the same prelude and the same message, from a client that holds no session key.
+    let mut s = TcpStream::connect(fx.addr).unwrap();
+    s.write_all(&first_msgs).unwrap();
+    s.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
+    let mut buf = [0u8; 4096];
+    let n = s.read(&mut buf).unwrap_or(0);
+    assert!(n >= 6, "the agent answered the replayed message ({n} bytes): the handshake itself is replayable by design");
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(fx.state.conns.lock().unwrap().len(), 2, "no `connected` without a frame the peer could encrypt");
+    // Garbage that does not decrypt does not announce it either, and the connection ends within the handshake budget.
+    let _ = s.write_all(&[0, 40]).and_then(|()| s.write_all(&[9u8; 40]));
+    let t = Instant::now();
+    s.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+    loop {
+        match s.read(&mut buf) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => panic!("the replayed connection was not closed in time"),
+            Err(_) => break,
+        }
+    }
+    assert!(t.elapsed() < Duration::from_secs(4));
+    assert_eq!(fx.state.conns.lock().unwrap().len(), 2);
+    assert_eq!(fx.state.disconnects.load(SeqCst), 2, "never announced, so never reported as disconnected");
+}
+
+#[test]
+fn a_silent_replay_is_closed_at_the_handshake_budget_not_the_dead_timer() {
+    let opts = Options { handshake_timeout: Duration::from_millis(1000), dead_after: Duration::from_secs(30), ..fast() };
+    let fx = fixture(opts, true);
+    let mgr = Keypair::generate().unwrap();
+    drop(pair_and_finish(&fx, &mgr));
+    let rec = Arc::new(Mutex::new(Vec::new()));
+    let proxy = recording_proxy(fx.addr, rec.clone());
+    let real = Conn::connect_with(proxy, &mgr, &fx.agent_pub, &fx.opts).unwrap();
+    assert!(real.request("echo", json!(1)).wait(Duration::from_secs(5)).is_ok());
+    drop(real);
+    let bytes = rec.lock().unwrap().clone();
+    let msg_len = u16::from_be_bytes([bytes[9], bytes[10]]) as usize;
+    let mut s = TcpStream::connect(fx.addr).unwrap();
+    s.write_all(&bytes[..9 + 2 + msg_len]).unwrap();
+    let t = Instant::now();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut buf = [0u8; 4096];
+    loop {
+        match s.read(&mut buf) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => panic!("still open after 5 s"),
+            Err(_) => break,
+        }
+    }
+    assert!(t.elapsed() < Duration::from_secs(4), "closed after {:?} (handshake budget 1 s, dead_after 30 s)", t.elapsed());
 }

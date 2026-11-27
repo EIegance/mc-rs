@@ -77,8 +77,12 @@ impl Paths {
     }
     /// Creates the folders of the layout.
     pub fn ensure_dirs(&self) -> std::io::Result<()> {
-        for d in [self.root.clone(), self.bin(), self.builds(), self.servers(), self.backups(), self.state(), self.server_cfg_dir(), self.incoming(), self.lang_jar().parent().map(Path::to_path_buf).unwrap_or_default()] {
+        for d in [self.root.clone(), self.bin(), self.builds(), self.servers(), self.backups()] {
             std::fs::create_dir_all(d)?;
+        }
+        // The state folder holds the key and the pairing files: new ones are 0700 whatever the umask.
+        for d in [self.state(), self.server_cfg_dir(), self.incoming(), self.lang_jar().parent().map(Path::to_path_buf).unwrap_or_default()] {
+            mc_remote::create_private_dir(&d)?;
         }
         Ok(())
     }

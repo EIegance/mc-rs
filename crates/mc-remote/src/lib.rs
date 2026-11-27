@@ -20,7 +20,7 @@ pub mod wire;
 pub use conn::{Conn, ConnHandle, Handler, Inbound, Pending, Request, Stream, Transfer};
 pub use error::{Error, Result};
 pub use handshake::{Acceptor, AgentPolicy, ConnGate, Mode, Permit};
-pub use keys::{display_code, fingerprint, normalise_code, sha256_hex, write_private_file, Keypair, PairCode, CODE_TTL, MAX_FAILURES};
+pub use keys::{display_code, fingerprint, normalise_code, sha256_hex, create_private_dir, write_private_file, Keypair, PairCode, CODE_TTL, MAX_FAILURES};
 pub use options::Options;
 pub use relpath::{RelPath, RelPathError};
 pub use wire::{MAX_DATA, MAX_JSON};
