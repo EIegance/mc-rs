@@ -123,6 +123,10 @@ pub(crate) struct Core {
     /// The server called `Handler::connected` (after the peer's first authentic frame).
     announced: AtomicBool,
     started: Instant,
+    /// Server side: asks the policy whether the peer's key is still paired (`recheck`).
+    authorizer: Option<Authorizer>,
+    /// When the policy was asked last (shared by the reader and the writer thread).
+    last_check: Mutex<Instant>,
     /// Server side: the handshake slot until the first frame decrypts, then the session slot.
     permit: Mutex<Option<Permit>>,
 }
@@ -149,8 +153,33 @@ impl Core {
             queued: AtomicU64::new(0),
             announced: AtomicBool::new(false),
             started: Instant::now(),
+            authorizer: None,
+            last_check: Mutex::new(Instant::now()),
             permit: Mutex::new(permit),
         }
+    }
+
+    /// Asks the policy whether the peer's key is still paired, at most once per `recheck_interval` (reader and writer share
+    /// the clock). A revoked key closes the connection. Both threads call it: the writer alone is not enough, it can be stuck
+    /// in a write to a peer that reads a trickle while the reader keeps running that peer's requests.
+    fn recheck(&self) -> bool {
+        let pair_waiting = self.mode == Mode::Pair && !self.authorized.load(Acquire);
+        let Some(a) = &self.authorizer else { return true };
+        if pair_waiting {
+            return true;
+        }
+        {
+            let mut last = lock(&self.last_check);
+            if last.elapsed() < self.opts.recheck_interval {
+                return true;
+            }
+            *last = Instant::now();
+        }
+        if a(&self.peer) {
+            return true;
+        }
+        self.close();
+        false
     }
 
     fn is_closed(&self) -> bool {
@@ -441,7 +470,7 @@ impl Core {
 /// Fills `buf`. The connection is dead once `dead_after` has passed since the last frame that decrypted (`last_frame`), not
 /// since the last byte: stray bytes that never complete an authentic frame (a trickle, or a replayed IK first message whose
 /// sender cannot encrypt) must not hold the connection and its slot.
-fn read_full(tcp: &mut TcpStream, buf: &mut [u8], last_frame: Instant, dead_after: Duration) -> Result<()> {
+fn read_full(core: &Core, tcp: &mut TcpStream, buf: &mut [u8], last_frame: Instant, dead_after: Duration) -> Result<()> {
     let mut got = 0;
     while got < buf.len() {
         if last_frame.elapsed() > dead_after {
@@ -450,8 +479,33 @@ fn read_full(tcp: &mut TcpStream, buf: &mut [u8], last_frame: Instant, dead_afte
         match tcp.read(&mut buf[got..]) {
             Ok(0) => return Err(Error::Closed),
             Ok(n) => got += n,
-            Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
+            Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {
+                // An idle tick: a revoked key goes even when the writer is stuck and the peer sends nothing.
+                if !core.recheck() {
+                    return Err(Error::Closed);
+                }
+            }
             Err(e) => return Err(Error::Io(e)),
+        }
+    }
+    Ok(())
+}
+
+/// `write_all` with one deadline for the whole buffer. The socket's write timeout alone applies to each `write` call, so a peer
+/// that reads a trickle (every call makes progress) would hold the writer for as long as it likes; this re-arms the timeout
+/// with the time that is left before every call.
+fn write_all_deadline(tcp: &mut TcpStream, mut buf: &[u8], deadline: Instant) -> io::Result<()> {
+    while !buf.is_empty() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "write deadline passed"));
+        }
+        tcp.set_write_timeout(Some(left))?;
+        match tcp.write(buf) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => buf = &buf[n..],
+            Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+            Err(e) => return Err(e),
         }
     }
     Ok(())
@@ -466,14 +520,17 @@ fn reader_loop(core: Arc<Core>, mut tcp: TcpStream, mut opener: crate::wire::Ope
         // connection (and a handshake slot) for no longer than a real handshake.
         let dead_after = if first { core.opts.handshake_timeout.min(core.opts.dead_after) } else { core.opts.dead_after };
         let mut l = [0u8; 2];
-        read_full(&mut tcp, &mut l, last_frame, dead_after)?;
+        read_full(&core, &mut tcp, &mut l, last_frame, dead_after)?;
         let mut ct = vec![0u8; u16::from_be_bytes(l) as usize];
-        read_full(&mut tcp, &mut ct, last_frame, dead_after)?;
+        read_full(&core, &mut tcp, &mut ct, last_frame, dead_after)?;
         let frame = opener.open(&ct)?;
         last_frame = Instant::now();
         if first {
             first = false;
             core.first_frame(&handler)?;
+        }
+        if !core.recheck() {
+            return Err(Error::Closed);
         }
         core.dispatch(frame, &handler, &mut last_id)?;
         if core.is_closed() {
@@ -489,9 +546,8 @@ fn reader_loop(core: Arc<Core>, mut tcp: TcpStream, mut opener: crate::wire::Ope
     }
 }
 
-fn writer_loop(core: Arc<Core>, mut tcp: TcpStream, mut sealer: Sealer, authorizer: Option<Authorizer>) {
+fn writer_loop(core: Arc<Core>, mut tcp: TcpStream, mut sealer: Sealer) {
     let mut last_sent = Instant::now();
-    let mut last_check = Instant::now();
     loop {
         let next = {
             let mut q = lock(&core.out);
@@ -512,7 +568,7 @@ fn writer_loop(core: Arc<Core>, mut tcp: TcpStream, mut sealer: Sealer, authoriz
         }
         match next {
             Some(f) => {
-                let ok = sealer.seal(&f).ok().is_some_and(|bytes| tcp.write_all(&bytes).is_ok());
+                let ok = sealer.seal(&f).ok().is_some_and(|bytes| write_all_deadline(&mut tcp, &bytes, Instant::now() + core.opts.dead_after).is_ok());
                 if !ok {
                     core.close();
                     return;
@@ -532,14 +588,8 @@ fn writer_loop(core: Arc<Core>, mut tcp: TcpStream, mut sealer: Sealer, authoriz
             core.close();
             return;
         }
-        if !pair_waiting && last_check.elapsed() >= core.opts.recheck_interval {
-            last_check = Instant::now();
-            if let Some(a) = &authorizer {
-                if !a(&core.peer) {
-                    core.close();
-                    return;
-                }
-            }
+        if !core.recheck() {
+            return;
         }
     }
 }
@@ -552,7 +602,9 @@ pub(crate) fn start(est: Established, role: Role, handler: Option<Arc<dyn Handle
     stream.set_write_timeout(Some(opts.dead_after))?;
     let _ = stream.set_nodelay(true);
     let (etx, erx) = mpsc::sync_channel(opts.max_event_queue.max(1));
-    let core = Arc::new(Core::new(role, mode, peer, peer_addr, opts, stream.try_clone()?, etx, permit));
+    let mut core = Core::new(role, mode, peer, peer_addr, opts, stream.try_clone()?, etx, permit);
+    core.authorizer = authorizer;
+    let core = Arc::new(core);
     let handle = ConnHandle(core.clone());
     match role {
         // The "ready" frame the client's handshake waits for. `Handler::connected` follows the peer's first frame instead.
@@ -564,7 +616,7 @@ pub(crate) fn start(est: Established, role: Role, handler: Option<Arc<dyn Handle
     let (c1, h1) = (core.clone(), handler);
     std::thread::Builder::new().name("mc-remote-read".into()).spawn(move || reader_loop(c1, rtcp, opener, h1))?;
     let c2 = core;
-    std::thread::Builder::new().name("mc-remote-write".into()).spawn(move || writer_loop(c2, stream, sealer, authorizer))?;
+    std::thread::Builder::new().name("mc-remote-write".into()).spawn(move || writer_loop(c2, stream, sealer))?;
     Ok((handle, erx))
 }
 
@@ -1317,5 +1369,108 @@ mod tests {
         core.dispatch(fin(5), &h, &mut last).unwrap();
         started_rx.recv_timeout(Duration::from_secs(5)).expect("a retry after the first one ended");
         release_tx.send(()).unwrap();
+    }
+
+    struct Pol(AtomicBool);
+
+    impl crate::handshake::AgentPolicy for Pol {
+        fn pair_code(&self) -> Option<String> {
+            None
+        }
+        fn pair_failed(&self) {}
+        fn is_paired(&self, _key: &[u8; 32]) -> bool {
+            self.0.load(Acquire)
+        }
+    }
+
+    struct Count(AtomicU32);
+
+    impl Handler for Count {
+        fn handle(&self, req: Request) {
+            self.0.fetch_add(1, AcqRel);
+            let _ = req.ok(json!(1));
+        }
+    }
+
+    /// RM-FIX-A H1: the server side has NO writer thread here (a writer stuck in a write to a peer that reads a trickle), only
+    /// the reader. A key that is unpaired meanwhile must not get its next REQ run, and the connection closes.
+    #[test]
+    fn a_revoked_key_cannot_run_requests_while_the_writer_is_stuck() {
+        use crate::handshake::{Acceptor, ConnGate};
+        let opts = Options { recheck_interval: Duration::from_millis(100), handshake_timeout: Duration::from_secs(5), ..Options::default() };
+        let pol = Arc::new(Pol(AtomicBool::new(true)));
+        let (server_key, client_key) = (Keypair::generate().unwrap(), Keypair::generate().unwrap());
+        let server_pub = *server_key.public();
+        let acc = Acceptor::new(server_key, pol.clone(), opts.clone());
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let client = std::thread::spawn(move || handshake::client_handshake(addr, ClientMode::Session { agent_pub: &server_pub }, &client_key, Duration::from_secs(5)));
+        let (sock, _) = l.accept().unwrap();
+        let mut permit = ConnGate::new(8, 3).admit_handshake(addr.ip()).unwrap();
+        let mut est = acc.handshake(sock, &mut permit).expect("server handshake");
+        // The ready PONG the writer thread would have sent.
+        let pong = est.sealer.seal(&Frame::empty(kind::PONG, 0)).unwrap();
+        (&est.stream).write_all(&pong).unwrap();
+        let mut c = client.join().unwrap().expect("client handshake");
+
+        let (etx, _erx) = mpsc::sync_channel(16);
+        let mut core = Core::new(Role::Server, Mode::Session, est.peer, None, opts, est.stream.try_clone().unwrap(), etx, None);
+        let auth_pol = pol.clone();
+        core.authorizer = Some(Arc::new(move |k| crate::handshake::AgentPolicy::is_paired(&*auth_pol, k)));
+        let core = Arc::new(core);
+        let counter = Arc::new(Count(AtomicU32::new(0)));
+        let handler: Arc<dyn Handler> = counter.clone();
+        let (c2, rtcp) = (core.clone(), est.stream.try_clone().unwrap());
+        std::thread::spawn(move || reader_loop(c2, rtcp, est.opener, Some(handler)));
+
+        let send = |c: &mut Established, f: Frame| {
+            let bytes = c.sealer.seal(&f).unwrap();
+            let _ = (&c.stream).write_all(&bytes);
+        };
+        send(&mut c, Frame::empty(kind::PING, 0));
+        send(&mut c, Frame::json(kind::REQ, 1, &json!({ "op": "echo" })).unwrap());
+        let end = Instant::now() + Duration::from_secs(5);
+        while counter.0.load(Acquire) == 0 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(counter.0.load(Acquire), 1, "a paired key runs its request");
+
+        pol.0.store(false, Release);
+        let revoked = Instant::now();
+        std::thread::sleep(Duration::from_millis(150)); // past recheck_interval
+        send(&mut c, Frame::json(kind::REQ, 3, &json!({ "op": "echo" })).unwrap());
+        while !core.is_closed() && revoked.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(core.is_closed(), "the revoked key's connection is closed");
+        assert!(revoked.elapsed() < Duration::from_secs(2), "closed within an idle tick ({:?})", revoked.elapsed());
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(counter.0.load(Acquire), 1, "the request after the revocation never ran");
+    }
+
+    /// RM-FIX-A H1: one deadline for a whole frame, however the peer paces its reads.
+    #[test]
+    fn a_write_to_a_peer_that_reads_a_trickle_hits_the_frame_deadline() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = l.accept().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let s2 = stop.clone();
+        let reader = std::thread::spawn(move || {
+            let mut b = [0u8; 1024];
+            while !s2.load(Acquire) {
+                if peer.read(&mut b).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let t = Instant::now();
+        let r = write_all_deadline(&mut c, &vec![0u8; 64 << 20], Instant::now() + Duration::from_millis(400));
+        stop.store(true, Release);
+        let _ = c.shutdown(std::net::Shutdown::Both);
+        let _ = reader.join();
+        assert_eq!(r.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(t.elapsed() < Duration::from_secs(5), "the deadline is total, not per call ({:?})", t.elapsed());
     }
 }

@@ -71,7 +71,11 @@ fn ip_key(ip: IpAddr) -> IpAddr {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
+    /// Unauthenticated: nothing is known about the peer yet.
     Handshake,
+    /// Noise message 1 named a paired key (not yet proven by a transport frame): a pool of its own, so silent strangers cannot
+    /// starve it.
+    Claimed,
     Session,
 }
 
@@ -81,11 +85,58 @@ struct Slots {
     per_ip: HashMap<IpAddr, usize>,
 }
 
+/// A pre-session permit that can be evicted: the socket to shut down and when it was admitted.
+struct Victim {
+    key: IpAddr,
+    since: Instant,
+    sock: TcpStream,
+    claimed: bool,
+}
+
 #[derive(Default)]
 struct GateState {
     handshakes: Slots,
+    claimed: Slots,
     sessions: Slots,
     known: HashMap<IpAddr, Instant>,
+    victims: HashMap<u64, Victim>,
+    next_id: u64,
+}
+
+impl GateState {
+    fn slots(&mut self, kind: Kind) -> &mut Slots {
+        match kind {
+            Kind::Handshake => &mut self.handshakes,
+            Kind::Claimed => &mut self.claimed,
+            Kind::Session => &mut self.sessions,
+        }
+    }
+
+    /// Frees one slot of the pre-session pool `kind` for a newcomer from `key`: the oldest evictable handshake of an address that
+    /// holds more than one slot more than the newcomer's address would after admission (so a silent crowd from two addresses
+    /// gives way to a third address, and a lone address never evicts its own connections). The victim's socket is shut down.
+    fn evict_for(&mut self, kind: Kind, key: IpAddr) -> bool {
+        let claimed = kind == Kind::Claimed;
+        let mine = self.slots(kind).per_ip.get(&key).copied().unwrap_or(0);
+        let per_ip = self.slots(kind).per_ip.clone();
+        let victim = self
+            .victims
+            .iter()
+            .filter(|(_, v)| v.claimed == claimed && per_ip.get(&v.key).copied().unwrap_or(0) > mine + 1)
+            .min_by_key(|(_, v)| v.since)
+            .map(|(id, _)| *id);
+        let Some(v) = victim.and_then(|id| self.victims.remove(&id)) else { return false };
+        let slots = self.slots(kind);
+        slots.total = slots.total.saturating_sub(1);
+        if let Some(n) = slots.per_ip.get_mut(&v.key) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                slots.per_ip.remove(&v.key);
+            }
+        }
+        let _ = v.sock.shutdown(std::net::Shutdown::Both);
+        true
+    }
 }
 
 /// Two separate pools of slots: handshakes in flight (nobody is authenticated yet: short-lived, few) and live sessions
@@ -104,6 +155,9 @@ pub struct Permit {
     gate: Arc<ConnGate>,
     key: IpAddr,
     kind: Kind,
+    /// The registry entry of an evictable permit (`admit_handshake_evictable`); gone from the registry = evicted, the slot is
+    /// already released.
+    id: Option<u64>,
 }
 
 impl ConnGate {
@@ -122,15 +176,21 @@ impl ConnGate {
 
     /// A live-session slot (no handshake first).
     pub fn admit(self: &Arc<Self>, ip: IpAddr) -> Option<Permit> {
-        self.take(ip_key(ip), Kind::Session)
+        self.take(ip_key(ip), Kind::Session, None)
     }
 
     /// A handshake slot for a new, still unauthenticated connection.
     pub fn admit_handshake(self: &Arc<Self>, ip: IpAddr) -> Option<Permit> {
-        self.take(ip_key(ip), Kind::Handshake)
+        self.take(ip_key(ip), Kind::Handshake, None)
     }
 
-    fn take(self: &Arc<Self>, key: IpAddr, kind: Kind) -> Option<Permit> {
+    /// Like [`admit_handshake`](Self::admit_handshake), and the permit may be evicted (its `sock` shut down) by a newcomer when
+    /// the pool is full: see `Options::max_handshakes`.
+    pub fn admit_handshake_evictable(self: &Arc<Self>, ip: IpAddr, sock: &TcpStream) -> Option<Permit> {
+        self.take(ip_key(ip), Kind::Handshake, Some(sock))
+    }
+
+    fn take(self: &Arc<Self>, key: IpAddr, kind: Kind, sock: Option<&TcpStream>) -> Option<Permit> {
         let mut g = self.state();
         let (limit_total, limit_ip) = match kind {
             Kind::Session => (self.max_total, self.max_per_ip),
@@ -138,14 +198,26 @@ impl ConnGate {
                 let known = g.known.get(&key).is_some_and(|t| t.elapsed() < KNOWN_TTL) || g.sessions.per_ip.contains_key(&key);
                 (self.max_handshakes + if known { KNOWN_RESERVE } else { 0 }, self.max_handshakes_per_ip)
             }
+            Kind::Claimed => (self.max_handshakes, self.max_handshakes_per_ip),
         };
-        let slots = if kind == Kind::Session { &mut g.sessions } else { &mut g.handshakes };
-        if slots.total >= limit_total || slots.per_ip.get(&key).copied().unwrap_or(0) >= limit_ip {
+        let slots = g.slots(kind);
+        if slots.per_ip.get(&key).copied().unwrap_or(0) >= limit_ip {
             return None;
         }
+        if slots.total >= limit_total && (kind == Kind::Session || !g.evict_for(kind, key)) {
+            return None;
+        }
+        let slots = g.slots(kind);
         slots.total += 1;
         *slots.per_ip.entry(key).or_insert(0) += 1;
-        Some(Permit { gate: self.clone(), key, kind })
+        let mut id = None;
+        if let Some(sock) = sock.and_then(|s| s.try_clone().ok()) {
+            g.next_id += 1;
+            let n = g.next_id;
+            id = Some(n);
+            g.victims.insert(n, Victim { key, since: Instant::now(), sock, claimed: kind == Kind::Claimed });
+        }
+        Some(Permit { gate: self.clone(), key, kind, id })
     }
 
     /// Live sessions.
@@ -153,9 +225,10 @@ impl ConnGate {
         self.state().sessions.total
     }
 
-    /// Handshakes in flight.
+    /// Handshakes in flight (strangers and claimed paired keys).
     pub fn handshakes(&self) -> usize {
-        self.state().handshakes.total
+        let g = self.state();
+        g.handshakes.total + g.claimed.total
     }
 }
 
@@ -167,8 +240,13 @@ impl Permit {
             return Some(self);
         }
         let (gate, key) = (self.gate.clone(), self.key);
+        // Evicted while waiting for the first frame: the connection is shut down, no session.
+        let evicted = self.id.is_some_and(|id| !gate.state().victims.contains_key(&id));
         drop(self);
-        let p = gate.take(key, Kind::Session)?;
+        if evicted {
+            return None;
+        }
+        let p = gate.take(key, Kind::Session, None)?;
         let mut g = gate.state();
         if g.known.len() >= KNOWN_MAX {
             g.known.retain(|_, t| t.elapsed() < KNOWN_TTL);
@@ -184,10 +262,56 @@ impl Permit {
     }
 }
 
+impl Permit {
+    /// Server side, Noise message 1 named a paired key: moves this handshake from the strangers' pool to the claimed pool
+    /// (same limits). `false` when that pool is full of connections no more evictable than this one (the caller closes).
+    pub(crate) fn claim(&mut self) -> bool {
+        if self.kind != Kind::Handshake {
+            return true;
+        }
+        let gate = self.gate.clone();
+        let mut g = gate.state();
+        if let Some(id) = self.id {
+            if !g.victims.contains_key(&id) {
+                return false; // evicted meanwhile
+            }
+        }
+        let slots = g.slots(Kind::Claimed);
+        if slots.per_ip.get(&self.key).copied().unwrap_or(0) >= gate.max_handshakes_per_ip {
+            return false;
+        }
+        if slots.total >= gate.max_handshakes && !g.evict_for(Kind::Claimed, self.key) {
+            return false;
+        }
+        let old = g.slots(Kind::Handshake);
+        old.total = old.total.saturating_sub(1);
+        if let Some(n) = old.per_ip.get_mut(&self.key) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                old.per_ip.remove(&self.key);
+            }
+        }
+        let new = g.slots(Kind::Claimed);
+        new.total += 1;
+        *new.per_ip.entry(self.key).or_insert(0) += 1;
+        if let Some(v) = self.id.and_then(|id| g.victims.get_mut(&id)) {
+            v.claimed = true;
+            v.since = Instant::now();
+        }
+        self.kind = Kind::Claimed;
+        true
+    }
+}
+
 impl Drop for Permit {
     fn drop(&mut self) {
         let mut g = self.gate.state();
-        let slots = if self.kind == Kind::Session { &mut g.sessions } else { &mut g.handshakes };
+        if let Some(id) = self.id {
+            if g.victims.remove(&id).is_none() {
+                return; // evicted: the slot was released then
+            }
+        }
+        let slots = g.slots(self.kind);
         slots.total = slots.total.saturating_sub(1);
         if let Some(n) = slots.per_ip.get_mut(&self.key) {
             *n = n.saturating_sub(1);
@@ -196,6 +320,26 @@ impl Drop for Permit {
             }
         }
     }
+}
+
+/// What the accept loop does with an `accept` error: how long to wait before the next try, or `None` when retrying is
+/// pointless (the listening socket itself is dead: bad descriptor, not a socket, not listening; only on Linux, where the
+/// errno values are known). Everything else is retried: a connection that died before we took it (ECONNABORTED, EPROTO, ...),
+/// a blocking-mode `WouldBlock`, a signal, and the resource limits (EMFILE, ENFILE, ENOBUFS, ENOMEM), which pass when load
+/// does and get the longer wait.
+pub(crate) fn accept_retry(e: &io::Error) -> Option<Duration> {
+    match e.kind() {
+        io::ErrorKind::WouldBlock => return Some(Duration::from_millis(20)),
+        io::ErrorKind::Interrupted => return Some(Duration::ZERO),
+        _ => {}
+    }
+    #[cfg(target_os = "linux")]
+    match e.raw_os_error() {
+        Some(9 | 22 | 88) => return None, // EBADF, EINVAL, ENOTSOCK
+        Some(12 | 23 | 24 | 105) => return Some(Duration::from_secs(1)), // ENOMEM, ENFILE, EMFILE, ENOBUFS
+        _ => {}
+    }
+    Some(Duration::from_millis(100))
 }
 
 // ---- helpers ----
@@ -370,10 +514,10 @@ impl Acceptor {
         let _ = stream.set_nonblocking(false);
         let Ok(peer_addr) = stream.peer_addr() else { return };
         // A handshake slot: it becomes a session slot only when the peer's first frame decrypts (see `conn::start`).
-        let Some(permit) = self.gate.admit_handshake(peer_addr.ip()) else { return };
+        let Some(mut permit) = self.gate.admit_handshake_evictable(peer_addr.ip(), &stream) else { return };
         let me = self.clone();
         let _ = std::thread::Builder::new().name("mc-remote-handshake".into()).spawn(move || {
-            let Ok(est) = me.handshake(stream) else { return };
+            let Ok(est) = me.handshake(stream, &mut permit) else { return };
             let policy = me.policy.clone();
             let auth: conn::Authorizer = Arc::new(move |k| policy.is_paired(k));
             let _ = conn::start(est, Role::Server, Some(handler), Some(auth), Some(permit), me.opts.clone());
@@ -381,14 +525,30 @@ impl Acceptor {
     }
 
     /// Accept loop until `stop` is set (polls a non-blocking listener).
+    ///
+    /// An error of `accept` never ends the loop (EMFILE / ENFILE under load, ECONNABORTED, ...): it is logged (at most once a
+    /// minute), the loop waits ([`accept_retry`]) and goes on. Only an error that says the listener itself is dead returns.
     pub fn serve(self: &Arc<Self>, listener: &TcpListener, handler: Arc<dyn Handler>, stop: &AtomicBool) -> io::Result<()> {
         listener.set_nonblocking(true)?;
+        self.serve_with(|| listener.accept().map(|(s, _)| s), handler, stop, std::thread::sleep)
+    }
+
+    /// `serve` over any source of sockets (a test feeds errors) and any way of waiting.
+    pub(crate) fn serve_with(self: &Arc<Self>, mut accept: impl FnMut() -> io::Result<TcpStream>, handler: Arc<dyn Handler>, stop: &AtomicBool, sleep: impl Fn(Duration)) -> io::Result<()> {
+        let mut last_log: Option<Instant> = None;
         while !stop.load(Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((s, _)) => self.handle(s, handler.clone()),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(20)),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
+            match accept() {
+                Ok(s) => self.handle(s, handler.clone()),
+                Err(e) => {
+                    let Some(wait) = accept_retry(&e) else { return Err(e) };
+                    if !matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) && last_log.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+                        last_log = Some(Instant::now());
+                        eprintln!("mc-remote: accept failed ({e}); retrying");
+                    }
+                    if !wait.is_zero() {
+                        sleep(wait);
+                    }
+                }
             }
         }
         Ok(())
@@ -406,12 +566,14 @@ impl Acceptor {
         true
     }
 
-    fn handshake(&self, s: TcpStream) -> Result<Established> {
+    pub(crate) fn handshake(&self, s: TcpStream, permit: &mut Permit) -> Result<Established> {
         let deadline = Instant::now() + self.opts.handshake_timeout;
         let _ = s.set_nodelay(true);
-        let mut io = Timed { s: &s, deadline };
+        // A silent connection gets the short prelude deadline, the Noise messages the rest of the budget.
+        let mut io = Timed { s: &s, deadline: Instant::now() + self.opts.prelude_timeout.min(self.opts.handshake_timeout) };
         let mut pre = [0u8; 9];
         io.read_exact(&mut pre)?;
+        io.deadline = deadline;
         let p = Prelude::from_bytes(&pre)?;
         let Some(chosen) = wire::choose_version(p.min, p.max) else {
             let mut m = [0u8; 10];
@@ -460,7 +622,7 @@ impl Acceptor {
             let mut h = snow::Builder::new(params).local_private_key(self.key.secret()).prologue(&pro).build_responder()?;
             hs_read(&mut h, &mut io)?;
             let peer = key32(h.get_remote_static())?;
-            if !self.policy.is_paired(&peer) {
+            if !self.policy.is_paired(&peer) || !permit.claim() {
                 return Err(Error::Rejected);
             }
             hs_write(&mut h, &mut io)?;
@@ -468,5 +630,196 @@ impl Acceptor {
         };
         let (sealer, opener) = wire::split(hstate.into_stateless_transport_mode()?);
         Ok(Established { stream: s, sealer, opener, peer, version: chosen, mode })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conn::Request;
+    use std::cell::RefCell;
+    use std::sync::atomic::AtomicUsize;
+
+    struct NoPolicy;
+
+    impl AgentPolicy for NoPolicy {
+        fn pair_code(&self) -> Option<String> {
+            None
+        }
+        fn pair_failed(&self) {}
+        fn is_paired(&self, _key: &[u8; 32]) -> bool {
+            false
+        }
+    }
+
+    struct NoHandler;
+
+    impl Handler for NoHandler {
+        fn handle(&self, _req: Request) {}
+    }
+
+    fn acceptor(opts: Options) -> Arc<Acceptor> {
+        Acceptor::new(Keypair::generate().unwrap(), Arc::new(NoPolicy), opts)
+    }
+
+    /// A connected loopback pair (client side first).
+    fn pair() -> (TcpStream, TcpStream) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        (c, l.accept().unwrap().0)
+    }
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    /// True when the other end of `s` was shut down (EOF or an error within a second).
+    fn shut_down(s: &mut TcpStream) -> bool {
+        s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut b = [0u8; 1];
+        match s.read(&mut b) {
+            Ok(0) => true,
+            Ok(_) => false,
+            Err(e) => !matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut),
+        }
+    }
+
+    /// RM-FIX-A H3.
+    #[test]
+    fn accept_errors_are_retried() {
+        use io::ErrorKind::*;
+        for kind in [WouldBlock, Interrupted, ConnectionAborted, ConnectionReset, TimedOut, Other, OutOfMemory, PermissionDenied] {
+            assert!(accept_retry(&io::Error::from(kind)).is_some(), "{kind:?} is retried");
+        }
+        assert_eq!(accept_retry(&io::Error::from(Interrupted)), Some(Duration::ZERO));
+        #[cfg(target_os = "linux")]
+        {
+            for (errno, what) in [(24, "EMFILE"), (23, "ENFILE"), (105, "ENOBUFS"), (12, "ENOMEM")] {
+                assert_eq!(accept_retry(&io::Error::from_raw_os_error(errno)), Some(Duration::from_secs(1)), "{what} waits longer");
+            }
+            for (errno, what) in [(103, "ECONNABORTED"), (71, "EPROTO"), (100, "ENETDOWN"), (113, "EHOSTUNREACH")] {
+                assert_eq!(accept_retry(&io::Error::from_raw_os_error(errno)), Some(Duration::from_millis(100)), "{what} is retried");
+            }
+            for (errno, what) in [(9, "EBADF"), (22, "EINVAL"), (88, "ENOTSOCK")] {
+                assert_eq!(accept_retry(&io::Error::from_raw_os_error(errno)), None, "{what}: the listener is dead");
+            }
+        }
+    }
+
+    /// RM-FIX-A H3: EMFILE, then a good socket: the loop waits, goes on and serves the socket; it stops only on `stop`.
+    #[test]
+    fn serve_survives_an_accept_error_and_serves_the_next_socket() {
+        let acc = acceptor(Options::default());
+        let (_client, server) = pair();
+        let stop = AtomicBool::new(false);
+        let calls = AtomicUsize::new(0);
+        let sleeps = RefCell::new(Vec::new());
+        let mut server = Some(server);
+        let r = acc.serve_with(
+            || match calls.fetch_add(1, Ordering::Relaxed) {
+                0 => Err(io::Error::from_raw_os_error(24)),
+                1 => Ok(server.take().unwrap()),
+                _ => {
+                    stop.store(true, Ordering::Relaxed);
+                    Err(io::Error::from(io::ErrorKind::WouldBlock))
+                }
+            },
+            Arc::new(NoHandler),
+            &stop,
+            |d| sleeps.borrow_mut().push(d),
+        );
+        assert!(r.is_ok(), "{r:?}");
+        let sleeps = sleeps.into_inner();
+        #[cfg(target_os = "linux")]
+        assert_eq!(sleeps[0], Duration::from_secs(1), "EMFILE waits 1 s");
+        assert!(!sleeps.is_empty() && sleeps.iter().all(|d| !d.is_zero()));
+        assert_eq!(acc.gate.handshakes(), 1, "the socket after the error got its handshake slot");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn serve_returns_when_the_listener_is_dead() {
+        let acc = acceptor(Options::default());
+        let r = acc.serve_with(|| Err(io::Error::from_raw_os_error(9)), Arc::new(NoHandler), &AtomicBool::new(false), |_| {});
+        assert!(r.is_err());
+    }
+
+    /// RM-FIX-A M3: 2 addresses hold the strangers' pool with silent sockets; a third address still gets in (the oldest silent
+    /// socket of a crowded address is shut down), the crowd cannot take the slot back, and the paired key's claim moves it to a
+    /// pool of its own.
+    #[test]
+    fn strangers_cannot_lock_out_a_paired_key() {
+        let gate = ConnGate::with_handshake_limits(8, 3, 4, 2);
+        let mut socks = Vec::new(); // client ends, to see which got shut down
+        let mut held = Vec::new();
+        fn admit(gate: &Arc<ConnGate>, socks: &mut Vec<(TcpStream, TcpStream)>, addr: &str) -> Option<Permit> {
+            let (c, s) = pair();
+            let p = gate.admit_handshake_evictable(ip(addr), &s);
+            socks.push((c, s));
+            p
+        }
+        for a in ["10.0.0.1", "10.0.0.1", "10.0.0.2", "10.0.0.2"] {
+            held.push(admit(&gate, &mut socks, a).expect("fills the pool"));
+        }
+        assert_eq!(gate.handshakes(), 4);
+        // The attacker's per-address limit still holds.
+        assert!(admit(&gate, &mut socks, "10.0.0.1").is_none(), "a third socket from a full address is refused");
+        // The paired PC from a third address (not known to the gate) gets in.
+        let mut pc = admit(&gate, &mut socks, "10.0.0.3").expect("a third address evicts a silent socket of a crowded one");
+        assert_eq!(gate.handshakes(), 4);
+        assert!(shut_down(&mut socks[0].0), "the oldest silent socket was shut down");
+        // The crowd reconnects at once: it cannot evict the newcomer (the addresses hold 1 + 2 + 1).
+        assert!(admit(&gate, &mut socks, "10.0.0.1").is_none(), "an attacker address with one slot does not evict");
+        assert!(!shut_down(&mut socks[5].0), "the newcomer is still connected");
+        // Its Noise message 1 names a paired key: it leaves the strangers' pool.
+        assert!(pc.claim());
+        assert_eq!(gate.state().claimed.total, 1);
+        // Dropped / evicted permits do not leak slots.
+        drop(pc);
+        drop(held);
+        assert_eq!(gate.handshakes(), 0);
+    }
+
+    /// RM-FIX-A M3: the claimed pool is fair the same way (a replayed message 1 from 2 addresses does not hold it).
+    #[test]
+    fn claimed_handshakes_are_fair_between_addresses() {
+        let gate = ConnGate::with_handshake_limits(8, 3, 4, 2);
+        let mut keep = Vec::new();
+        let mut claimed = Vec::new();
+        for a in ["10.0.1.1", "10.0.1.1", "10.0.1.2", "10.0.1.2"] {
+            let (c, s) = pair();
+            let mut p = gate.admit_handshake_evictable(ip(a), &s).unwrap();
+            assert!(p.claim());
+            keep.push((c, s));
+            claimed.push(p);
+        }
+        let (_c, s) = pair();
+        let mut p = gate.admit_handshake_evictable(ip("10.0.1.3"), &s).expect("the strangers' pool is empty");
+        assert!(p.claim(), "a third address evicts the oldest claimed handshake of a crowded one");
+        assert!(shut_down(&mut keep[0].0));
+        // An evicted permit releases nothing a second time.
+        drop(claimed);
+        assert_eq!(gate.handshakes(), 1);
+        drop(p);
+        assert_eq!(gate.handshakes(), 0);
+    }
+
+    /// RM-FIX-A M3: a connection that sends no prelude is cut at `prelude_timeout`, not at the handshake budget.
+    #[test]
+    fn a_silent_connection_is_cut_at_the_prelude_deadline() {
+        let opts = Options { prelude_timeout: Duration::from_millis(300), handshake_timeout: Duration::from_secs(10), ..Options::default() };
+        let acc = acceptor(opts);
+        let (mut client, server) = pair();
+        acc.handle(server, Arc::new(NoHandler));
+        let t = Instant::now();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut b = [0u8; 1];
+        assert!(matches!(client.read(&mut b), Ok(0) | Err(_)));
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        let end = Instant::now() + Duration::from_secs(2);
+        while acc.gate.handshakes() > 0 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(acc.gate.handshakes(), 0, "the slot is free again");
     }
 }
