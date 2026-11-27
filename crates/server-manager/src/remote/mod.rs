@@ -46,6 +46,8 @@ pub struct Remote {
     opts: Options,
     timing: Timing,
     pc_name: String,
+    /// Problems found while loading (an unreadable key), shown once on the status line.
+    startup_notes: Vec<(bool, String)>,
 }
 
 /// The name this PC gives itself to the hosts (shown in the host's list of paired PCs).
@@ -61,7 +63,7 @@ impl Remote {
 
     pub fn load_with(data_dir: &Path, repaint: Arc<dyn Fn() + Send + Sync>, opts: Options, timing: Timing) -> Self {
         let store = Store::new(data_dir);
-        let mut r = Remote { store, hosts: Vec::new(), pairing: None, repaint, opts, timing, pc_name: pc_name() };
+        let mut r = Remote { store, hosts: Vec::new(), pairing: None, repaint, opts, timing, pc_name: pc_name(), startup_notes: Vec::new() };
         let entries = r.store.load_hosts();
         if !entries.is_empty() {
             match r.store.manager_key() {
@@ -70,8 +72,9 @@ impl Remote {
                         r.start_link(e, key.clone());
                     }
                 }
-                Err(_) => {
-                    // (a key that cannot be read: the hosts stay in the file; the user sees no hosts until the key problem is fixed)
+                Err(e) => {
+                    // (the hosts stay in the file; they come back when the key can be read again)
+                    r.startup_notes.push((false, format!("The remote hosts are not connected: {e}")));
                 }
             }
         }
@@ -113,7 +116,7 @@ impl Remote {
 
     /// The finished pairing (the new host is saved and its link started) and the hosts' messages, for the status line.
     pub fn poll(&mut self) -> Polled {
-        let mut out = Polled::default();
+        let mut out = Polled { pair: None, notes: std::mem::take(&mut self.startup_notes) };
         if let Some(rx) = &self.pairing {
             if let Ok(res) = rx.try_recv() {
                 self.pairing = None;
