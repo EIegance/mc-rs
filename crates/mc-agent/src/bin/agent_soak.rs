@@ -208,7 +208,7 @@ impl Soak {
         let _ = self.req("fs.delete", json!({"server": self.server, "root": "server", "paths": [moved]}));
         self.req("fs.rename", b(self, &copy, &moved)).map_err(|e| format!("rename: {e}"))?;
         let l = self.req("fs.list", self.s("server", &moved)).map_err(|e| format!("list: {e}"))?;
-        if l["entries"].as_array().map_or(true, |e| e.is_empty()) {
+        if l["entries"].as_array().is_none_or(|e| e.is_empty()) {
             return Err("list of the moved folder is empty".into());
         }
         let (z, _) = self.download("fs.zip", json!({"server": self.server, "root": "server", "paths": [moved]})).map_err(|e| format!("zip: {e}"))?;
