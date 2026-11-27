@@ -720,11 +720,12 @@ mod tests {
         }));
         assert!(matches_after(&|w| edit(w, (sx + 2, sz)).sections[3].as_mut().unwrap().blocks[0] ^= 1));
 
-        // a cached snapshot goes stale when its column changes: a copy made from it is refused, and one made after `invalidate` (what
-        // `MeshAhead::forget` does for a marked section) holds the change
+        // a cached snapshot goes stale when its column changes: since DIMS-PANIC the cache reuses a copy only for the revision it was made
+        // from, so the next capture makes a fresh copy that holds the change; one made after `invalidate` (what `MeshAhead::forget` does
+        // for a marked section) holds it too
         let mut changed = live.clone();
         edit(&mut changed, (sx, sz)).sections[3].as_mut().unwrap().blocks[5] ^= 1;
-        assert!(!MeshInput::capture(&changed, key, &mut cache).matches(&changed), "the stale snapshot is refused");
+        assert!(MeshInput::capture(&changed, key, &mut cache).matches(&changed), "the stale snapshot is not reused");
         cache.invalidate((sx, sz));
         assert!(MeshInput::capture(&changed, key, &mut cache).matches(&changed), "the copy made after the invalidation matches");
         // (and the uncached copy of the unchanged world still matches the world)
