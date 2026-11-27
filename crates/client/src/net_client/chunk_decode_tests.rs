@@ -453,7 +453,14 @@ fn voice_frames_do_not_wait_behind_chunks_or_for_the_tick() {
     let _g = crate::voice::net::test_support::serial();
     crate::voice::net::test_support::start_session();
     pipe.feed_client(stream);
-    remote.conn.answer_keepalives();
+    // (the decoder may be a thread: the frame loop asks every frame, the test asks until it answered)
+    for _ in 0..400 {
+        remote.conn.answer_keepalives();
+        if crate::voice::net::test_support::tcp_in_len() >= 3 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert_eq!(crate::voice::net::test_support::tcp_in_len(), 3, "the frames are with the voice engine before the chunks are applied");
     assert!(remote.queue.is_empty(), "nothing was queued for a tick");
     crate::voice::net::reset();
