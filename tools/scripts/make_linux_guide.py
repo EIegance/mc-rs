@@ -164,7 +164,7 @@ th,td{border:1px solid var(--line);padding:.4rem .6rem;text-align:left;vertical-
 th{background:var(--code)}
 li{margin:.25rem 0}
 nav.toc{background:var(--code);border:1px solid var(--line);border-radius:6px;padding:.6rem 1rem;margin:1rem 0}
-nav.toc ol{margin:.2rem 0;padding-left:1.4rem}
+nav.toc ol{margin:.2rem 0;padding-left:.4rem;list-style:none}
 """
 
 JS = """
