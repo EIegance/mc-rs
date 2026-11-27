@@ -164,6 +164,8 @@ pub struct Memory {
     pub uma: bool,
     /// A discrete GPU whose device-local host-visible window is larger than the classic 256 MiB BAR.
     pub rebar: bool,
+    /// `VK_EXT_memory_budget` is listed (optional: with it the device reports per-heap usage and budget; without it nothing is capped, as before).
+    pub budget_ext: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -498,6 +500,7 @@ impl Caps {
             device_local_host_coherent_bytes: dl_hv_coherent,
             uma: crate::uma::is_uma(soft_or_integrated, dl_hv_coherent, largest_dl_heap),
             rebar: props.device_type == vk::PhysicalDeviceType::DISCRETE_GPU && dl_hv > 256 * 1024 * 1024,
+            budget_ext: has("VK_EXT_memory_budget"),
         };
 
         // ---- queues ----
@@ -671,6 +674,18 @@ mod tests {
         assert!(!c.minimum_met());
         assert_eq!(c.missing().len(), 5);
         assert_eq!(c.tier(), Tier::Baseline);
+    }
+
+    #[test]
+    fn memory_budget_extension_is_optional() {
+        // (PKG-E: a device without `VK_EXT_memory_budget` meets the minimum and keeps its tier; the budget is a bonus)
+        let mut c = modern();
+        assert!(!c.memory.budget_ext);
+        assert!(c.minimum_met());
+        let tier = c.tier();
+        c.memory.budget_ext = true;
+        assert!(c.minimum_met());
+        assert_eq!(c.tier(), tier);
     }
 
     #[test]

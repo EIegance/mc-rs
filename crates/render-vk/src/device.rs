@@ -17,6 +17,41 @@ pub fn pick_queue_family(families: &[(bool, bool)], need_present: bool) -> Optio
     families.iter().position(|&(graphics, present)| graphics && (present || !need_present))
 }
 
+/// Device-local memory in use by this process and what the OS lets it use (`VK_EXT_memory_budget`, summed over the device-local heaps).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemBudget {
+    pub used: u64,
+    pub budget: u64,
+}
+
+/// Fraction of the budget (percent) the LOD arenas may fill: above it no new arena is made.
+pub const LOD_BUDGET_PERCENT: u64 = 90;
+
+/// Whether the LOD may take `want` more bytes of device-local memory: `used` (the whole process, what the driver reports) plus `want` stays within
+/// 90 % of `budget`. A budget of 0 (unknown) never refuses.
+pub fn lod_may_grow(used: u64, budget: u64, want: u64) -> bool {
+    budget == 0 || (used as u128 + want as u128) * 100 <= budget as u128 * LOD_BUDGET_PERCENT as u128
+}
+
+/// Sums usage and budget over the device-local heaps. `heaps` is `(device_local, usage, budget)` per heap.
+pub fn sum_device_local(heaps: &[(bool, u64, u64)]) -> MemBudget {
+    let mut m = MemBudget { used: 0, budget: 0 };
+    for &(_, usage, budget) in heaps.iter().filter(|h| h.0) {
+        m.used = m.used.saturating_add(usage);
+        m.budget = m.budget.saturating_add(budget);
+    }
+    m
+}
+
+/// The last budget any device polled (for the F3 line, which has no device at hand): `(used, budget)`, both 0 until the first poll.
+static LAST_BUDGET: (std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64) = (std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0));
+
+/// The last polled budget, `None` before the first poll or on a device without the extension.
+pub fn last_memory_budget() -> Option<MemBudget> {
+    let b = LAST_BUDGET.1.load(std::sync::atomic::Ordering::Relaxed);
+    (b != 0).then(|| MemBudget { used: LAST_BUDGET.0.load(std::sync::atomic::Ordering::Relaxed), budget: b })
+}
+
 /// An image with its view and memory (the frame loop's colour and depth targets).
 pub struct Target {
     pub image: vk::Image,
@@ -43,6 +78,9 @@ pub struct Device {
     swapchain: Option<ash::khr::swapchain::Device>,
     /// HDR (`crate::hdr`): `VK_EXT_hdr_metadata`, enabled on a device made with a surface when the driver lists it.
     hdr_metadata: Option<ash::ext::hdr_metadata::Device>,
+    /// `VK_EXT_memory_budget` is enabled (PKG-E); `budget_cache` holds the last poll (at most one a second).
+    memory_budget_ext: bool,
+    budget_cache: Mutex<Option<(std::time::Instant, MemBudget)>>,
     queue: vk::Queue,
     family: u32,
     /// `None` only while dropping (the allocator must go before the device).
@@ -314,6 +352,12 @@ impl Device {
             extensions.push(ash::ext::hdr_metadata::NAME.as_ptr());
         }
 
+        // (PKG-E: per-heap usage and budget; optional, without it nothing is capped)
+        let use_memory_budget = has_ext(ash::ext::memory_budget::NAME);
+        if use_memory_budget {
+            extensions.push(ash::ext::memory_budget::NAME.as_ptr());
+        }
+
         let priorities = [1.0f32];
         let queue_info = [vk::DeviceQueueCreateInfo::default().queue_family_index(family).queue_priorities(&priorities)];
         let mut f13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true);
@@ -387,6 +431,8 @@ impl Device {
             eds3_ext: use_eds3.then(|| ash::ext::extended_dynamic_state3::Device::new(instance.raw(), &raw)),
             swapchain: surface.is_some().then(|| ash::khr::swapchain::Device::new(instance.raw(), &raw)),
             hdr_metadata: use_hdr_metadata.then(|| ash::ext::hdr_metadata::Device::new(instance.raw(), &raw)),
+            memory_budget_ext: use_memory_budget,
+            budget_cache: Mutex::new(None),
             instance,
             raw,
             queue,
@@ -472,6 +518,42 @@ impl Device {
     /// The queue family in use supports compute work.
     pub fn family_compute(&self) -> bool {
         self.family_compute
+    }
+
+    /// Device-local memory in use / budget (`VK_EXT_memory_budget`), polled at most once a second; `None` when the device lacks the extension or the
+    /// driver reports no budget.
+    pub fn memory_budget(&self) -> Option<MemBudget> {
+        if !self.memory_budget_ext {
+            return None;
+        }
+        let mut cache = self.budget_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((t, b)) = *cache {
+            if t.elapsed() < std::time::Duration::from_secs(1) {
+                return Some(b);
+            }
+        }
+        let pd = self.instance.physical_device();
+        let mut bp = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+        let mut p2 = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut bp);
+        unsafe { self.instance.raw().get_physical_device_memory_properties2(pd, &mut p2) };
+        let props = p2.memory_properties;
+        let heaps: Vec<(bool, u64, u64)> = (0..props.memory_heap_count as usize)
+            .map(|i| (props.memory_heaps[i].flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL), bp.heap_usage[i], bp.heap_budget[i]))
+            .collect();
+        let b = sum_device_local(&heaps);
+        if b.budget == 0 {
+            *cache = None;
+            return None;
+        }
+        LAST_BUDGET.0.store(b.used, std::sync::atomic::Ordering::Relaxed);
+        LAST_BUDGET.1.store(b.budget, std::sync::atomic::Ordering::Relaxed);
+        *cache = Some((std::time::Instant::now(), b));
+        Some(b)
+    }
+
+    /// Drops the cached budget so the next `memory_budget()` polls again (after a big allocation).
+    pub fn invalidate_memory_budget(&self) {
+        *self.budget_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// `VK_EXT_hdr_metadata` (HDR; only on a device made with a surface whose driver lists it).
@@ -805,6 +887,27 @@ impl Drop for Device {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lod_budget_gate() {
+        const GIB: u64 = 1 << 30;
+        // room: 1 GiB used of 4, a 64 MiB arena
+        assert!(lod_may_grow(GIB, 4 * GIB, 64 << 20));
+        // exactly at 90 %: allowed; one byte over: refused
+        assert!(lod_may_grow(0, 100, 90));
+        assert!(!lod_may_grow(0, 100, 91));
+        assert!(!lod_may_grow(3 * GIB, 4 * GIB, 1 * GIB));
+        assert!(!lod_may_grow(u64::MAX, 4 * GIB, 1));
+        // unknown budget never refuses
+        assert!(lod_may_grow(u64::MAX, 0, u64::MAX));
+    }
+
+    #[test]
+    fn budget_sums_device_local_heaps_only() {
+        let b = sum_device_local(&[(true, 100, 400), (false, 7, 9), (true, 50, 100)]);
+        assert_eq!(b, MemBudget { used: 150, budget: 500 });
+        assert_eq!(sum_device_local(&[]), MemBudget { used: 0, budget: 0 });
+    }
 
     #[test]
     fn a_graveyard_gives_back_only_what_its_frames_have_finished() {
