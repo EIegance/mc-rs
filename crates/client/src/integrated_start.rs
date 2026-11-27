@@ -410,7 +410,7 @@ impl App {
         eprintln!("[client] starting the integrated server");
         let handle = IntegratedServer::spawn(cfg);
         let pipe = handle.pipe.clone();
-        crate::exit_save::register(&handle.pipe);
+        crate::exit_save::register(&handle.pipe, &save_dir);
         self.integrated = Some(Integrated { handle: Some(handle), pipe, remote: None, joined: false, publish_pending: false, save_dir });
         self.clear_stack();
         self.stack.push(Box::new(LoadingScreen::new(title)));

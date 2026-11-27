@@ -459,6 +459,11 @@ pub fn update_from_servers() -> bool {
     with(|s| s.effective("update_from_servers", &|name| std::env::var(name).ok())).and_then(|v| parse_bool(&v)).unwrap_or(true)
 }
 
+/// RENDER-FIX-BD (F1): a lost graphics device relaunches the game into the same world or server (`relaunch_after_gpu_reset`, on by default; no typed view).
+pub fn relaunch_after_gpu_reset() -> bool {
+    with(|s| s.effective("relaunch_after_gpu_reset", &|name| std::env::var(name).ok())).and_then(|v| parse_bool(&v)).unwrap_or(true)
+}
+
 /// SRV-UPDATE-2: a join that finds an update starts the download at once, without the prompt (`update_auto`, off by default; no typed view).
 pub fn update_auto() -> bool {
     with(|s| s.effective("update_auto", &|name| std::env::var(name).ok())).and_then(|v| parse_bool(&v)).unwrap_or(false)
