@@ -1,4 +1,4 @@
-//! RM-3 tests: the file API, worlds and backups of the agent, over a real daemon on 127.0.0.1 in a temp root (`fake_serve` as the server).
+//! RM-8 tests: backup.restore and the resumable zips of the agent, over a real daemon on 127.0.0.1 in a temp root (`fake_serve` as the server).
 #![cfg(unix)]
 #![allow(dead_code)]
 
