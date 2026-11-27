@@ -11,7 +11,7 @@ primer is `.claude/agents/builder.md` (features) or `.claude/agents/porter.md` (
 | **Build gate** | before every build for the user, or about once a day when lands piled up | coordinator | - | `land.py --full` (no branch), then `package_personal.py` |
 | **Parity** | the game differs from the original 1.6.4 with every extension off | `porter` / `architect` | oracle test identical, `preland.py` | `land.py --full <branch>`; see `docs/ref/PARITY.md` |
 
-Why: phase 1 checked every change against the original game (goldens, mutation runs, two 414-scene screenshot passes,
+Why: phase 1 checked every change against the original game (goldens, mutation runs, two 422-scene screenshot passes,
 both test profiles), about 3 h per item. Extensions are new behaviour behind a setting: with the setting off, the
 existing tests already prove the vanilla path is unchanged, so the feature only needs tests of its own, and the heavy
 regression gate runs once per user build instead of once per item.
@@ -24,8 +24,8 @@ regression gate runs once per user build instead of once per item.
 - **architect (Opus):** design specs of big features (e.g. sorting, mob difficulty), reviews of subtle diffs, perf
   investigations. Costs ~3 Sonnets: runs instead of other agents, not on top.
 - Every agent works in its own worktree (`isolation: "worktree"`). Two writers never own the same files.
-- Usage: the `/pace` skill; every headless job runs on a VM through `tools/scripts/remote.py` (GCP `gcp` is the default since 2026-11-06,
-  Oracle second; perf/PMU work on Oracle). The PC is for editing, GPU screenshots and benches, never cargo.
+- Usage: the `/pace` skill; every headless job runs on a VM through `tools/scripts/remote.py` (`civo` is the default VM and `--vm auto` spreads over civo, ovh, oracle, akamai since 2026-11-27;
+  perf/PMU work on ovh or oracle). The PC is for editing, GPU screenshots and benches, never cargo.
 
 ## Feature specs
 - Big features (several slices): an `architect` design doc in `docs/extensions/<feature>-design.md` first; the user's
@@ -63,20 +63,20 @@ only failures and result lines printed; env `MCR_SUMMARY=1` does the same); `pre
 prints only tails. Briefs name the exact spec section / line range (builders read in <= 250-line ranges, builder.md "Reading").
 
 ## Landing
-- VM mode (2026-10-28, default): CPU-heavy work (preland, the land check, the `--full` verify) runs on the GCP build VM
-  (`--vm gcp`, Oracle second); the PC keeps the GPU jobs. PC mode is the COORDINATOR's fallback only (`land.py --local`; agents never pass `--local` and stop and report when
+- VM mode (2026-10-28, default): CPU-heavy work (preland, the land check, the `--full` verify) runs on the build VMs
+  (`--vm auto`: civo / ovh, then oracle, akamai); the PC keeps the GPU jobs. PC mode is the COORDINATOR's fallback only (`land.py --local`; agents never pass `--local` and stop and report when
   the VM does not answer, builder.md): `preland.py --local` (default when no VM
   answers, or env `MCR_LOCAL=1`) runs at below-normal priority in the persistent
   `target/preland`: ONE clippy pass (perf-layer + client/vulkan, `--all-targets`) and the release tests, touched crates only
   (`--deps` adds dependents). A pass on a clean committed tree writes `U:/mcwt/reports/preland-ok/<tree hash>.txt`.
   Caveat: the PC's `oracle/golden` lacks goldens the Oracle VM holds (bonus chest, nbtfuzz, ~15 mc-server `oracle_*`
   suites as of 2026-10-28): in PC mode tests of mc-core / mc-server then fail with "N golden file(s) are missing on this PC";
-  use the VM mode (GCP and Oracle hold the full set) for those crates.
+  use the VM mode (every current VM holds the full set) for those crates.
 - Flake gate (VM mode, `preland.py`): a `#[test]` fn NEW or CHANGED on the branch runs 3 times on the VM; a failed run prints
   `FLAKY: <test> passed k/3` and fails. `tools/flaky_tests.txt` lists known-flaky tests (`crate/test  # reason, date`; a reason is required).
   A listed test that fails is re-run once, alone: it prints `RETRIED` and passes if the rerun passes.
 - `python -I tools/scripts/land.py <branch> [<branch> ...]`: merge, regenerate NOT_PORTED, then the check: skipped when
-  the merged tree has a stamp (one branch based on the current main: `check OK (stamp)`), else `preland.py --quick --vm gcp --full-clippy`
+  the merged tree has a stamp (one branch based on the current main: `check OK (stamp)`), else `preland.py --quick --vm auto --full-clippy`
   on the merged main (the VM; PC mode `--local --deps` when no VM answers, `--local` or `MCR_LOCAL=1`), push. One line: `LANDED <sha>: ..., check OK, screens
   skipped, pushed` or `LAND FAILED at <step>: ...`. The land's VM check keeps the two workspace clippy passes (`--full-clippy`); an agent's
   `preland.py --quick` runs ONE pass (perf feature set) over the touched crates (`remote.py clippy --one-pass -p ...`); `--remote` forces the VM check even when `MCR_LOCAL=1`.
@@ -138,7 +138,7 @@ docs/QUEUE.md").
   `U:/mcwt/reports/land-*.log`.
 - Never `cd` into an agent worktree (`git -C <path>`); never `rm -rf` a glob or parent dir; before deleting a worktree,
   remove its junctions (`worktree.py`), since a forced remove once wiped the goldens.
-- VM disk (gcp, 377 GB): an agent's three target dirs reach ~70 GB (booked as 70), the guard (`remote.py` GC) starts under 150 GB free and
+- VM disk (civo 296 GB, ovh 400 + 500 GB, oracle 193 GB, akamai 161 GB; the 377 GB figure was the retired gcp VM): an agent's three target dirs reach ~70 GB (booked as 70), the guard (`remote.py` GC) starts under 150 GB free and
   frees idle (30 min) agent dirs up to 220 GB; `land.py` and `preland.py` clean the targets of merged agents; check `remote.py
   status` when a job fails with "No space" / bus errors and delete finished agents' `~/mcwt/*agent-<id>*`. Cargo jobs run with
   `CARGO_BUILD_JOBS=8` (2 heavy slots x 8 = 16 vCPU); clippy jobs take one flock (`/tmp/mcwt-locks/heavy-clippy.lock`).

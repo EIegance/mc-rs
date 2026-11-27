@@ -128,7 +128,8 @@ necessities; a successor should keep them unless the owner says otherwise.
 - The owner's PC is for GPU tasks only: no cargo on it. Heavy work runs on VMs. Test windows never take focus, keyboard or
   mouse. PC game sessions are capped (3 at once, half the cores, low power by default); benchmarks run alone. The PC
   once overheated with too many sessions.
-- Big temporary files go to `D:/mc-offload/scratch`, never the C drive; worktrees live under `U:/mcwt`.
+- Big temporary files go to `D:/mc-offload/scratch`, never the C drive; the agents' worktrees are `.claude/worktrees/agent-<id>` in the repo and
+  `worktree.py` scratch worktrees live under `U:/mcwt` (which also holds reports, preland stamps and leases).
 - Server perf A/Bs are judged by tick-thread instruction counts (cloud wall time drifts 30 % with load); client perf
   benches at render distance 12 / 16 / 24 / 32 with before / after tables.
 - Before deleting any worktree, remove its junctions: a forced remove once wiped the goldens, reference and JDK.
@@ -144,7 +145,10 @@ necessities; a successor should keep them unless the owner says otherwise.
 
 - **Audits** (`audit` skill): one bug class at a time (save/load, containers, sounds, movement, interactions, packets,
   LOD service, ragdolls, villager places ...), every site in a table, ranked findings, fix packages. Reports in
-  `docs/decisions/pending/*-audit*.md` and the archive. Audit findings rank above new features.
+  `docs/decisions/pending/*-audit*.md` and the archive. Audit findings rank above new features. The audit wave of 2026-11-27 (remote
+  manager security, save safety, villagers, multiplayer sync, render robustness, voice / sound, install / update, settings, the code new in
+  0.7.23, the long-running server) produced fix packages that landed the same night (`rm-fix-a..e`, `save-fix-d`, `voxa-fix`, `mps-fix`,
+  `render-fix-*`, `sound-cap`, `install-fix-a..d`, `settings-audit-fix`, `audit-0723-*`).
 - **Parity reading audits**: read-only comparisons of a subsystem with the vanilla source, then oracle probes for the
   suspected mismatches (2026-11-11..13; `docs/decisions/archive/2026-11.md`).
 - **Soak tests**: `tools/scripts/soak_serve.py`, `soak_night.py` (long nightly runs with bots: `mc_bot --bots N --fuzz
@@ -152,7 +156,8 @@ necessities; a successor should keep them unless the owner says otherwise.
 - **Stress suite**: `tools/scripts/stress.py` (client: flyover RD 32, dense forest, 420-mob hall, redstone wall, TNT chain,
   LOD 256; server: busy survey, crowd, mob farm) with a baseline and `docs/perf/STRESS-HISTORY.md`.
 - **Flake gate**: every new or changed test runs 3 times in preland; known-flaky tests are listed with a reason in
-  `tools/flaky_tests.txt`.
+  `tools/flaky_tests.txt`. Preland also runs `gen_settings_doc.py --check` (step `settings-doc`): a branch that changes the settings
+  registry must regenerate `docs/ref/SETTINGS.md`.
 - **Nightly gate** on a VM (`nightly.py`, 09:00 UTC) verifies the main the PC last synced.
 - **Playtests**: each build ships with `docs/playtest/PLAYTEST-<v>.md`; the owner's notes (`NOTES-<v>.md`) become queue
   rows; vanilla glitches are confirmed with oracle probes before anything is changed.

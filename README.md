@@ -1,77 +1,67 @@
-# Minecraft Java 1.6.4, rewritten in Rust
+# Minecraft 1.6.4 RS: a Rust rewrite of Minecraft Java 1.6.4, grown into its own game
 
-A bug-for-bug Rust rewrite of Minecraft Java Edition 1.6.4: server, client and launcher. The original jars are the
-oracle. Their behaviour is recorded headlessly into golden files, and the Rust code must reproduce those recordings
-exactly (ticks, packets, world generation, NBT bytes, Java `Random` and `HashMap` order, float rounding). If the port
-and the original disagree, the port is wrong. Mutation testing checks that the tests catch small deliberate changes,
-and a screenshot oracle compares rendered frames with the original client.
+A Rust rewrite of Minecraft Java Edition 1.6.4 (server, client, launcher, installer, server manager, world editor)
+that began as a bug-for-bug port and is now developed as the owner's own version of the game.
 
 **Not affiliated with Mojang AB or Microsoft.** Minecraft is a trademark of its owners.
-Built with Claude agents (Anthropic) under human direction.
+Built with Claude agents (Anthropic) under human direction. The repository is private.
+
+## What it is
+
+- **Phase 1 (2026-10-09 to 2026-10-26): the port.** The Rust code reproduces the original 1.6.4 game exactly, bugs
+  included. The original jars are run headlessly as an *oracle*; their behaviour (ticks, packets, world generation, NBT
+  bytes, Java `Random` and `HashMap` order, float rounding) is recorded into golden files and the Rust code must match
+  them. A screenshot oracle compares rendered frames with the original client (422 scenes).
+- **Phase 2 (since 2026-10-26): the owner's game.** On top of the vanilla base, **extensions** add gameplay (villager
+  overhaul, guards, enchanting rework, modern backports, voice chat ...), quality of life (inventory sorting, zoom,
+  modern F3 ...), graphics (a Vulkan renderer, LOD distant terrain, HDR ...) and performance. Every extension sits behind
+  its own setting; with all of them off the game is vanilla 1.6.4.
+- **The programs:** `mc-client` (the game, Vulkan or OpenGL), `mc_serve` (dedicated server; single player runs the same
+  server in process), `mc-launcher`, `mc-installer` (signed suite and updates), `mc-server-manager` (Windows GUI; also
+  drives servers on Linux machines through the `mc-agent` daemon), and `mc-world-studio` (world generation editor).
+- **Accounts:** offline only. There is no Mojang or Microsoft login.
+
+## Where to read next
+
+Start with **[docs/handbook/README.md](docs/handbook/README.md)**: what the project is, its rules, the crate map, how to
+build, run and test it, the process, and the list of open work. For end users:
+`docs/guides/PLAYER-GUIDE.md`, `docs/guides/SERVER-GUIDE.md` and `docs/guides/LINUX-SERVER.md`. The always-on rules for
+working on the code are in `CLAUDE.md`; the current state and queue are `docs/PROGRESS.md` and `docs/QUEUE.md`.
 
 ## You need your own game files
 
-This repository does not contain Mojang's jars, game assets or decompiled source. Several Rust modules transcribe the
-logic of the original game, and some generated tables hold values read from the jars, so this is not an independent
-reimplementation. You need a legally obtained Minecraft Java Edition 1.6.4 `client.jar` and `server.jar`:
+The repository contains no Mojang jars, assets or decompiled source. Several Rust modules transcribe the logic of the
+original game, so this is not an independent reimplementation. At run time the game reads the textures and sounds of a
+legally obtained Minecraft Java Edition 1.6.4 `client.jar`; the oracle and the parity tests also need `server.jar` and a
+JDK 8. `python -I tools/scripts/setup_reference.py fetch` downloads the jars to `vendor-private/1.6.4/`. `vendor-private/`,
+`reference/` and `oracle/golden/` are git-ignored and must never be committed.
 
-- `python -I tools/scripts/setup_reference.py fetch` downloads them to `vendor-private/1.6.4/` (the files the official
-  launcher downloads from Mojang), or copy your own jars there.
-- `vendor-private/`, `reference/` and the oracle golden data (`oracle/golden/`, generated from your jars) are git-ignored.
+## Build and run (short)
 
-## Status
-
-Verified against the original jars (differential tests unless noted):
-
-- **Java semantics:** `java.util.Random`, `StrictMath`, float `%`, `HashMap` iteration order, modified UTF-8.
-- **Data formats:** NBT, GZIP / zlib (byte-identical), region files, `level.dat`, Anvil chunk NBT.
-- **World generation:** biomes, terrain, caves, ravines, ores, vegetation, trees, villages, strongholds, Nether fortresses.
-- **World simulation:** block updates, light engine, scheduled ticks, redstone, mining, explosions.
-- **Mobs and players:** zombies, skeletons, creepers, wolves, horses, golems, pigmen, ghasts, blazes and more; spawning,
-  combat, potions, enchanting, anvils, brewing, the Nether and the End.
-- **Rendering:** scenes match the original client pixel for pixel in most captured scenes (`docs/DECISIONS.md` D155;
-  one sunset scene differs by 116 pixels).
-- **Server:** `mc_serve` speaks the 1.6.4 protocol; the original client can join it on localhost.
-- **Client (preview):** title screen, world view with lighting, sky and weather, survival mining, inventories, a sandbox.
-- **Launcher (Windows):** instances, offline accounts, world import with a 1.6.4 compatibility report.
-
-Not done: the Vulkan renderer (only OpenGL exists), the mod loader and mods, online accounts, many rarer mobs and
-blocks. `docs/NOT_PORTED.md` lists the gaps; unported paths panic rather than guess.
-
-## Build and run
-
-Requirements: Windows 11 (where the project is developed and tested), Rust stable (`rustup`), Python 3.10+.
-A JDK 8 in `tools/jdk/zulu8` and Java 17+ on `PATH` are needed only for the reference build and the oracle.
+Windows 11 is where the game is played; the normal build is a cross build on a Linux machine, and cargo is not run on
+the owner's PC. Full instructions, including one Linux box plus one Windows PC without cloud VMs, are in
+[docs/handbook/BUILD-AND-RUN.md](docs/handbook/BUILD-AND-RUN.md). Typical commands (Python is always `python -I`; the Rust
+toolchain is pinned in `rust-toolchain.toml`):
 
 ```
-cargo build --release -p mc-server     # target/release/mc_serve.exe
-cargo build --release -p client        # target/release/mc-client.exe
-cargo build --release -p launcher      # target/release/mc-launcher.exe
+python -I tools/scripts/remote.py test --summary -- --profile release -k <test filter>   # tests on a build VM
+python -I tools/scripts/package_personal.py                                              # a player build (the personal zip)
+target\release\mc_serve.exe --world DIR --port 25565 --seed 1                            # dedicated server (--host 0.0.0.0 for LAN)
 ```
 
-```
-target\release\mc_serve.exe --world DIR --port 25565 --seed 1      # loopback; --host 0.0.0.0 for LAN
-target\release\mc-client.exe --jar vendor-private\1.6.4\client.jar
-```
-
-## Tests
-
-The differential tests read golden data, so record it first (needs your jars and JDK 8):
-
-```
-python -I tools/scripts/oracle.py -j 8 <suite>
-python -I tools/scripts/testpar.py --profile release -p mc-server -p mc-core --no-doc
-```
-
-`tools/scripts/verify.py` runs both profiles and clippy on a snapshot worktree; `tools/scripts/mutate.py` runs the
-mutation checks.
+All commands: `docs/ref/COMMANDS.md`; how work is organised and landed: `docs/ref/WORKFLOW.md` and
+[docs/handbook/PROCESS.md](docs/handbook/PROCESS.md).
 
 ## Layout
 
-- `crates/mc-jvm` Java semantics; `crates/mc-core` world, entities, mobs, structures, game rules.
-- `crates/mc-net`, `crates/mc-server` protocol and server; `crates/client`, `crates/render-gl` client and renderer.
-- `crates/launcher` Windows launcher; `oracle/` probes and scenario suites; `tools/` setup, capture and generators.
-- `docs/` project brief, decision log (`DECISIONS.md`), fidelity notes, handoff and progress logs.
+- `crates/` the Rust workspace (26 crates): `mc-jvm` Java semantics, `mc-core` game logic, `mc-net` / `mc-server`
+  protocol and server, `client` / `render-vk` / `render-gl` client and renderers, `mc-settings` the settings registry,
+  `mc-host` / `mc-remote` / `mc-agent` / `server-manager` hosting, plus the launcher, installer, updater, voice, LOD and
+  World Studio crates (map: handbook section 3).
+- `oracle/` probes and scenario suites that drive the original jars; `tools/` scripts (land, preland, remote, oracle,
+  screenshots, packaging); `tests/` mutation lists and cross-program tests.
+- `docs/` handbook, guides, extension designs and the owner's decisions (`docs/extensions/`, `docs/decisions/`),
+  playtest checklists (`docs/playtest/`), the queue and progress index.
 
 ## Licence
 
@@ -80,5 +70,5 @@ modify and distribute it for any purpose, with or without fee, and no attributio
 but not needed.
 
 The licence covers this project's own code only. Minecraft is a trademark of Mojang / Microsoft; this project is not
-affiliated with them, and their game files (client jar, textures, sounds) are not included and are not covered - you
+affiliated with them, and their game files (client jar, textures, sounds) are not included and are not covered; you
 need your own copy (see above).

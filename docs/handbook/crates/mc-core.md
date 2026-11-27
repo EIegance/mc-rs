@@ -446,6 +446,13 @@ anything unverified, run `land.py --full`. The `porter` agent exists for this.
 Add the module in `crates/mc-jvm/src/`, export it in `lib.rs`, record the oracle golden (`javamath2`-style) and add a test
 that compares raw bits against it. Never use the platform libm in a code path that must match Java or must match across OSes.
 
+## 11b. Changes after this file was written (2026-11-27, commit `b2b1c6d3b`)
+
+- **Villager audit 1127 (VOXA-FIX)**: one `nearest_record` helper behind `World::vox_record_nearest`; a record no villager maps to with a loaded
+  centre chunk gets adults / guards / morale 0 in the daily pass; `vox_guards_by_record` (one entity pass) and `vox_patrols_muster_all` /
+  `vox_patrols_dusk_all`; `vox_rt_prune_ids` prunes squad / goto / quota ids. All behind `vox` (`voxa-fix.md`).
+- The atomic write helper `mc_core::atomic_io::write_atomic_text` is new (save-fix-d).
+
 ## 12. Further reading
 
 | Path | Why |

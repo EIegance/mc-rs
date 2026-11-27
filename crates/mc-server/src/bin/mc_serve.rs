@@ -475,6 +475,20 @@ fn main() {
     });
     // SAVE-AUDIT 1: Ctrl+C / SIGTERM / console close stop the server like `stop` (everything is saved first)
     mc_server::shutdown_signal::install();
+    // SAVE-FIX F6: a blocking save that takes long prints `Saving the world: N/M region files` every 5 s (a watcher that kills a silent
+    // stop - the Linux agent after 90 s - sees that it is alive)
+    {
+        let last = std::sync::Mutex::new(Instant::now());
+        mc_core::save_health::set_progress_callback(Some(Box::new(move |done, total| {
+            let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+            if done > 0 && done < total && last.elapsed() >= Duration::from_secs(5) {
+                *last = Instant::now();
+                mc_server::slog!("Saving the world: {done}/{total} region files");
+            } else if done == 0 || done >= total {
+                *last = Instant::now();
+            }
+        })));
+    }
     let tick = Duration::from_millis(50);
     let mut next = Instant::now();
     // `lastWarnTime`: "Can't keep up!" at most once in 15 s, as `MinecraftServer.run` (user 2026-11-08: it spammed the console)

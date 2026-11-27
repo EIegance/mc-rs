@@ -39,10 +39,16 @@ pub fn perform(job: &Job) -> std::io::Result<()> {
 
 /// True when the file was written (a failure is logged).
 fn run(job: &Job) -> bool {
+    // (SAVE-FIX F4: what could not be written is reported to `mc_core::save_health`, which the chat warning and the ops notice read)
+    let what = job.path.display().to_string();
     match perform(job) {
-        Ok(()) => true,
+        Ok(()) => {
+            mc_core::save_health::ok(&what);
+            true
+        }
         Err(e) => {
             crate::slog!("{}: {e}", job.label);
+            mc_core::save_health::failed(&what, &e.to_string());
             false
         }
     }
@@ -216,18 +222,13 @@ fn dispatch(job: Job) -> bool {
     }
     // (an older queued write of this file must not land after this one)
     drain();
-    match perform(&job) {
-        Ok(()) => {
-            if let Some(w) = GLOBAL.get() {
-                w.forget(&job.path);
-            }
-            true
-        }
-        Err(e) => {
-            crate::slog!("{}: {e}", job.label);
-            false
+    let written = run(&job);
+    if written {
+        if let Some(w) = GLOBAL.get() {
+            w.forget(&job.path);
         }
     }
+    written
 }
 
 /// Replaces `path` with `bytes`, atomically. Inside [`asynchronous`] the write is queued and true means "queued"; outside it is done at once

@@ -47,12 +47,18 @@ The programs need the Microsoft Visual C++ Redistributable (x64; `VCRUNTIME140.d
 | `--motd TEXT` | `A Minecraft Server` | the server list message |
 
 `server.properties` (in `--files`, default the current folder) is read as the original server reads it, and completed with the
-defaults it did not have; the options above override it. Supported: server-ip, server-port, max-players, view-distance, motd,
-level-name, level-seed, level-type (DEFAULT, LARGEBIOMES, DEFAULT_1_1), generator-settings, generate-structures, gamemode,
-difficulty, pvp, allow-flight, spawn-animals, spawn-monsters, spawn-protection, op-permission-level, white-list (`whitelist
-on|off` writes it back). Offline accounts only: online-mode=true is ignored with a warning. A setting the port does not have
-(spawn-npcs=false, texture-pack, force-gamemode=true, player-idle-timeout, allow-nether=false,
-enable-command-block, max-build-height other than 256, hardcore=true, level-type=FLAT) stops the start and names the line.
+defaults it did not have; the options above override it. Every key of the vanilla 1.6.4 file is supported: server-ip, server-port, max-players,
+view-distance, motd, level-name, level-seed, level-type (DEFAULT, LARGEBIOMES, DEFAULT_1_1, FLAT), generator-settings, generate-structures,
+gamemode, force-gamemode, difficulty, hardcore, pvp, allow-flight, allow-nether, spawn-animals, spawn-monsters, spawn-npcs, spawn-protection,
+op-permission-level, enable-command-block, max-build-height, white-list (`whitelist on|off` writes it back), and so on. Offline accounts only:
+online-mode=true is ignored with a warning. Nothing stops the start any more (`DedicatedSettings::unsupported()` is empty since the superflat generator
+landed); a setting the port treats differently from vanilla prints a note at the start. The extension keys (the ones below, and every other
+`server.properties` row of the settings registry) are listed with their defaults in `docs/ref/SETTINGS.md` and on the Server Manager's
+Extensions tab; a key that is not in the file keeps its default.
+
+Pause When Empty (extension, default on): `pause-when-empty-seconds=300` (0 = off, restart to change). After that many seconds with nobody on
+the server saves and stops ticking; it still answers the server list and the next join resumes it at once. The log says `[pause] paused: ...` and
+`[pause] resumed: ...`; the Server Manager shows "Paused (no players)". The single-player (integrated) server has no such switch.
 
 Spawning and spawn point (extensions, not vanilla):
 

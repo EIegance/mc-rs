@@ -489,6 +489,17 @@ A file put under `MC-RS/` in `package_personal.py` becomes a manifest entry unle
 `suite_valid_path`. A new manifest field is `#[serde(default)]` in `SuiteManifest` (`min_reader` stays 1) plus `update_sign.build_suite`; a change an
 old reader would misread raises `min_reader` above `suite::FORMAT`.
 
+## Changes after this file was written (2026-11-27, commit `b2b1c6d3b`)
+
+- **Start-failure texts** are one shared function, `mc_update::sysutil::start_failure_text(GpuKind, err)`, shown by `show_error_box` (skipped under
+  `cfg(test)`, `MC_NO_FOCUS`, `MC_NO_ERROR_BOX`) by the installer, Server Manager, World Studio and launcher when a window cannot open, then exit 1
+  (`install-fix-a.md`). The elevated "Start now" runs `explorer.exe` by absolute path.
+- **Launcher** (`install-fix-b.md`): one window per data dir (`launcher.lock` + `launcher.focus`; `MC_LAUNCHER_MULTI` for tests); the cheap 30-minute
+  check stats only the listed `.exe` / `.dll` files; a failed client exit shows its code in the Play page; texts for a missing build name the Rust port.
+- **Update swap** (`install-fix-d.md`): `apply_staged` takes `UpdateLock::acquire(install)` before verifying and swapping (busy = `Refused`, nothing touched).
+- **Linux guide packaging**: `linux/` in the zip holds `mc-agent`, `LINUX-SERVER.md`, `LINUX-SERVER.html` (made by `tools/scripts/make_linux_guide.py`), `README.txt`;
+  the Manager's "Open the full guide" button opens the html.
+
 ## Further reading
 
 - `docs/extensions/installer/PLAN.md` - the INST design, the user's decisions (2026-10-31) and the INST-1..5 slice list.
