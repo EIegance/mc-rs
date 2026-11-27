@@ -265,6 +265,7 @@ impl World {
 
     /// Called once per village when the time of day passes `patrol.muster-start` (12000): the patrols form (memberships persist, the ranks are filled) and the
     /// guards head for the bell. Only with `vox_patrols`.
+    #[cfg(test)]
     pub(in crate::world) fn vox_patrols_muster(&mut self, cfg: &std::sync::Arc<VoxConfig>, vi: usize) {
         let guards = self.vox_guards_of(vi);
         self.vox_patrols_muster_with(cfg, vi, guards);
