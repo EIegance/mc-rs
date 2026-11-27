@@ -343,10 +343,8 @@ fn evil_zip(entries: &[(&str, Option<u32>, Vec<u8>)]) -> Vec<u8> {
     {
         let mut z = zip::ZipWriter::new(&mut buf);
         for (i, (name, mode, data)) in entries.iter().enumerate() {
-            let mut o = zip::write::SimpleFileOptions::default();
-            if let Some(m) = mode {
-                o = o.unix_permissions(*m);
-            }
+            let o = zip::write::SimpleFileOptions::default();
+            let _ = mode;
             let ph: String = std::iter::repeat_n((b'Q' + i as u8) as char, name.len()).collect();
             patches.push((ph.clone(), name.to_string()));
             z.start_file(ph, o).unwrap();
@@ -369,6 +367,19 @@ fn evil_zip(entries: &[(&str, Option<u32>, Vec<u8>)]) -> Vec<u8> {
             }
         }
         assert!(n >= 2, "the name {real} was patched in the header and the directory");
+    }
+    // the file type of an entry (the zip writer keeps only the permission bits): `unix mode << 16` in the central directory's external attributes
+    for (name, mode, _) in entries {
+        let Some(mode) = mode else { continue };
+        let mut found = false;
+        for at in 0..bytes.len().saturating_sub(46 + name.len()) {
+            if &bytes[at..at + 4] == b"PK\x01\x02" && &bytes[at + 46..at + 46 + name.len()] == name.as_bytes() {
+                bytes[at + 5] = 3; // made on Unix
+                bytes[at + 38..at + 42].copy_from_slice(&(mode << 16).to_le_bytes());
+                found = true;
+            }
+        }
+        assert!(found, "central entry of {name}");
     }
     bytes
 }
