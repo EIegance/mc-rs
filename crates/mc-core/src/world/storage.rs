@@ -436,7 +436,12 @@ fn flush_dirty(shared: &Shared) -> std::io::Result<()> {
         }
     }
     crate::save_health::progress(total, total);
-    lock(&shared.core).evict_idle();
+    {
+        let mut core = lock(&shared.core);
+        core.evict_idle();
+        // (SERVER-LONGRUN P2: what the flush just made clean may go past the budget)
+        core.evict_over_budget((i32::MIN, i32::MIN));
+    }
     first_error.map_or(Ok(()), Err)
 }
 
@@ -1748,7 +1753,10 @@ mod region_safety {
             core.idle_limit = std::time::Duration::ZERO;
             core.evict_idle();
         }
-        assert_eq!(s.held_regions(), 1, "only the changed region stays");
+        {
+            let core = lock(&s.shared.core);
+            assert_eq!(core.regions.len(), 1, "only the changed region stays; dirty {:?}, last_used {:?}", core.dirty, core.last_used.keys().collect::<Vec<_>>());
+        }
         assert_eq!(xpos(&s.read(0, 0).unwrap()), 0, "a dropped region is read from disk again");
         assert_eq!(xpos(&s.read(64, 0).unwrap()), 64);
         let _ = std::fs::remove_dir_all(&dir);

@@ -142,6 +142,10 @@ pub fn heartbeat(world: &Path) -> bool {
 
 /// [`heartbeat`] with the clock given (tests).
 pub fn heartbeat_at(world: &Path, now: std::time::Instant) -> bool {
+    // (only a world this process opened and still owns)
+    if !owned().iter().any(|(d, _)| d == world) || check(world).is_err() {
+        return false;
+    }
     {
         let mut beats = BEATS.lock().unwrap_or_else(|e| e.into_inner());
         match beats.iter_mut().find(|(d, _)| d == world) {
@@ -153,10 +157,6 @@ pub fn heartbeat_at(world: &Path, now: std::time::Instant) -> bool {
             }
             None => beats.push((world.to_path_buf(), now)),
         }
-    }
-    // (only a world this process opened and still owns)
-    if !owned().iter().any(|(d, _)| d == world) || check(world).is_err() {
-        return false;
     }
     touch(world);
     true
