@@ -218,6 +218,11 @@ impl World {
                 }
             }
         }
+        // (not vanilla state: the logs only tests read, and the names of players long gone)
+        self.trim_observation_logs();
+        if self.time % 100 == 0 {
+            self.prune_player_names();
+        }
         self.tick_weather();
         if self.can_skip_night() {
             if self.game_rules.get_bool("doDaylightCycle") {

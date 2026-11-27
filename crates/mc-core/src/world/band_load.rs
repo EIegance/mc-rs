@@ -339,7 +339,7 @@ impl World {
                     let placed = self.chunks.get_mut(&(cx, cz)).is_some_and(|c| {
                         let ok = c.add_block_entity(be, t.x, t.y, t.z).is_ok();
                         if ok {
-                            if let Some(e) = c.ext.as_deref_mut() {
+                            if let Some(e) = c.ext_mut() {
                                 e.section_mut(sy);
                             }
                         }
@@ -422,7 +422,7 @@ impl World {
         if !self.band_ready(cx, cz, band) {
             return false;
         }
-        let Some(e) = self.chunks.get_mut(&(cx, cz)).and_then(|c| c.ext.as_deref_mut()) else { return false };
+        let Some(e) = self.chunks.get_mut(&(cx, cz)).and_then(|c| c.ext_mut()) else { return false };
         let m = e.meta_mut(band);
         if m.awake {
             return true;
@@ -519,7 +519,7 @@ impl World {
             .map(|t| crate::chunk::StoredTick { block: t.block, x: t.x, y: t.y, z: t.z, delay: t.time.wrapping_sub(now) as i32, priority: t.priority })
             .collect();
         self.be_list.retain(|&(x, y, z)| !(x >> 4 == cx && z >> 4 == cz && Band::of_y(y) == Some(band)));
-        if let Some(e) = self.chunks.get_mut(&(cx, cz)).and_then(|c| c.ext.as_deref_mut()) {
+        if let Some(e) = self.chunks.get_mut(&(cx, cz)).and_then(|c| c.ext_mut()) {
             let m = e.meta_mut(band);
             m.awake = false;
             m.dormant_entities.extend(saved);
@@ -694,7 +694,7 @@ impl World {
             }
             let mut saved = Vec::new();
             self.park_entity(id, &mut saved);
-            if let Some(e) = self.chunks.get_mut(&(cx, cz)).and_then(|c| c.ext.as_deref_mut()) {
+            if let Some(e) = self.chunks.get_mut(&(cx, cz)).and_then(|c| c.ext_mut()) {
                 e.meta_mut(band).dormant_entities.extend(saved);
             }
             self.band_load.parked += 1;
@@ -737,7 +737,7 @@ impl World {
         }
         let now = self.time;
         let st = crate::chunk::StoredTick { block: t.block, x: t.x, y: t.y, z: t.z, delay: t.time.wrapping_sub(now) as i32, priority: t.priority };
-        if let Some(e) = self.chunks.get_mut(&(cx, cz)).and_then(|c| c.ext.as_deref_mut()) {
+        if let Some(e) = self.chunks.get_mut(&(cx, cz)).and_then(|c| c.ext_mut()) {
             let d = &mut e.meta_mut(band).dormant_ticks;
             if !d.iter().any(|o| (o.x, o.y, o.z, o.block) == (st.x, st.y, st.z, st.block)) {
                 d.push(st);
@@ -825,7 +825,7 @@ impl World {
             let Some(band) = Band::of_y(t.y) else { continue };
             let Some(c) = self.chunks.get_mut(&(cx, cz)) else { continue };
             let _ = c.ensure_band(band, has_sky);
-            match c.ext.as_deref_mut() {
+            match c.ext_mut() {
                 Some(e) if matches!(e.state(band), BandState::Loaded) && !e.meta(band).awake => {
                     e.meta_mut(band).dormant_ticks.push(t);
                     self.band_load.watch.insert((cx, cz));
@@ -853,7 +853,7 @@ impl World {
             };
             let c = self.chunks.get_mut(&(cx, cz)).expect("the chunk");
             let _ = c.ensure_band(band, has_sky);
-            let e = c.ext.as_deref_mut().expect("bands");
+            let e = c.ext_mut().expect("bands");
             if matches!(e.state(band), BandState::Loaded) && !e.meta(band).awake {
                 e.meta_mut(band).dormant_entities.push(n);
                 self.band_load.watch.insert((cx, cz));

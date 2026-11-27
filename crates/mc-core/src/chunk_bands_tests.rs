@@ -396,3 +396,68 @@ fn a_new_player_lands_on_top_of_a_peak_above_256() {
 }
 
 mod wg_d5;
+
+// LONGRUN-FIX-13 (P1): a chunk with bands is saved when it changed, like a vanilla one (it used to be saved at every autosave)
+
+#[test]
+fn a_deep_chunk_saved_once_is_not_saved_again_unchanged() {
+    let mut c = core_chunk();
+    c.adopt_bounds(TALL);
+    assert!(c.ext.is_some());
+    assert!(c.set_block(3, -20, 4, 1, 0, true));
+    assert!(c.should_save(100), "a changed deep chunk is saved");
+    c.saved(100, false);
+    assert!(!c.should_save(100) && !c.should_save(5000), "unchanged, no entities: not saved again");
+    // read paths do not dirty it
+    let _ = (c.get_block(3, -20, 4), c.section_at(-20), c.bounds());
+    assert!(!c.should_save(6000));
+}
+
+#[test]
+fn a_band_block_or_light_write_makes_the_chunk_dirty() {
+    let mut c = core_chunk();
+    c.adopt_bounds(TALL);
+    c.saved(0, false);
+    // a deep and a high block write
+    assert!(c.set_block(1, -9, 1, 1, 0, true));
+    assert!(c.should_save(1));
+    c.saved(1, false);
+    assert!(c.set_block(1, 300, 1, 1, 0, true));
+    assert!(c.should_save(2));
+    c.saved(2, false);
+    // the explicit band writer
+    assert!(c.ext_mut().is_some());
+    assert!(c.should_save(3));
+    c.saved(3, false);
+    // a light write is not a change of what is stored (the light of a band is computed when it loads)
+    let _ = c.section_at_light_mut(-9);
+    assert!(!c.should_save(4));
+    // a high-band section is stored with its light: a light write there is a change
+    let _ = c.section_at_light_mut(300);
+    assert!(c.should_save(5));
+    // so is a core section's light in a chunk with bands
+    c.saved(5, false);
+    let _ = c.section_at_light_mut(70);
+    assert!(c.should_save(6));
+    // a chunk without bands: ext_mut is None
+    let mut plain = core_chunk();
+    plain.saved(0, false);
+    assert!(plain.ext.is_none() && !plain.should_save(1));
+}
+
+#[test]
+fn a_world_with_bands_autosaves_only_the_chunks_that_changed() {
+    let mut w = World::new(true);
+    w.set_bounds(TALL);
+    for cx in -1..=1 {
+        for cz in -1..=1 {
+            w.insert_chunk(Chunk::empty(cx, cz));
+        }
+    }
+    let _ = w.autosave_flags_only();
+    assert!(w.chunk_map().values().all(|c| c.ext.is_some()), "every chunk of the world has bands");
+    assert!(w.autosave_flags_only().is_empty(), "nothing changed: the second autosave queues no chunk");
+    w.set_block_with_metadata(1, -61, 1, 1, 0, 2);
+    assert_eq!(w.autosave_flags_only(), vec![(0, 0)], "only the chunk with the edit");
+    assert!(w.autosave_flags_only().is_empty());
+}
