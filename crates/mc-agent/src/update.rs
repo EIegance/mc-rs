@@ -149,20 +149,89 @@ fn agent_differs(paths: &Paths, new: &Path) -> bool {
 }
 
 /// `bin/mc-agent` := `new` (the old file is kept as `bin/mc-agent.prev`), both by rename: a running agent keeps its old inode.
+/// Files and the `bin/` folder are fsynced (a power cut must not leave a 0-byte `mc-agent`, RM-FIX-B M6).
 fn install_agent(paths: &Paths, new: &Path) -> std::io::Result<()> {
     let bin = paths.bin();
     std::fs::create_dir_all(&bin)?;
     let tmp = bin.join("mc-agent.new");
     std::fs::copy(new, &tmp)?;
     chmod(&tmp, 0o755);
+    bundle::sync_file(&tmp)?;
     let exe = paths.agent_exe();
+    let prev = bin.join("mc-agent.prev");
     if exe.is_file() {
-        let prev = bin.join("mc-agent.prev");
         let _ = std::fs::remove_file(&prev);
         std::fs::copy(&exe, &prev)?;
         chmod(&prev, 0o755);
+        bundle::sync_file(&prev)?;
     }
-    std::fs::rename(&tmp, &exe)
+    std::fs::rename(&tmp, &exe)?;
+    bundle::sync_dir(&bin);
+    Ok(())
+}
+
+/// How long the new agent may take to answer `--version`.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// RM-FIX-B H2: the new agent file must run before it replaces the old one (a binary that cannot start, e.g. a glibc newer than the host's or a
+/// torn file, would otherwise be restarted by systemd for ever with the rollback code inside the file that cannot run). Runs `<new> --version`
+/// with a cleared environment: exit 0 and a first line starting with `mc-agent `.
+fn probe_agent(new: &Path) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let mut child = None;
+    let mut last = String::new();
+    // a file that was written a moment ago can report "text file busy" (ETXTBSY) while another thread forks
+    for _ in 0..20 {
+        match Command::new(new).arg("--version").env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+            Ok(c) => {
+                child = Some(c);
+                break;
+            }
+            Err(e) if e.raw_os_error() == Some(26) => {
+                last = e.to_string();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Err(format!("it cannot be started: {e}")),
+        }
+    }
+    let Some(mut child) = child else { return Err(format!("it cannot be started: {last}")) };
+    let mut out = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(o) = out.as_mut() {
+            let _ = o.take(4096).read_to_end(&mut buf);
+        }
+        buf
+    });
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("it did not answer `--version` in 10 s".into());
+            }
+            Err(e) => return Err(format!("it cannot be waited for: {e}")),
+        }
+    };
+    let text = reader.join().unwrap_or_default();
+    if !status.success() {
+        return Err(format!("`--version` failed ({status})"));
+    }
+    if !String::from_utf8_lossy(&text).starts_with("mc-agent ") {
+        return Err("`--version` does not answer like an mc-agent".into());
+    }
+    Ok(())
+}
+
+/// [`probe_agent`] for a bundle's agent file, only when it would replace the installed one.
+fn check_new_agent(paths: &Paths, new: &Path) -> Result<(), SupErr> {
+    if !new.is_file() || !agent_differs(paths, new) {
+        return Ok(());
+    }
+    probe_agent(new).map_err(|e| SupErr::new("bad_bundle", format!("the bundle's mc-agent does not run on this host ({e}): nothing was changed")))
 }
 
 /// The old agent file back (after a failed update).
@@ -286,6 +355,14 @@ pub struct Trial {
     pub from_build: String,
     pub to_build: String,
     pub attempts: u32,
+    /// false: written by `activate_pending` for an agent file that no process runs yet; the old agent that is still up must not clear it
+    /// ([`trial_ok`]); the first start of the new file arms it ([`trial_on_start`]).
+    #[serde(default = "armed_default")]
+    pub armed: bool,
+}
+
+fn armed_default() -> bool {
+    true
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(p: &Path) -> Option<T> {
@@ -294,7 +371,11 @@ fn read_json<T: for<'de> Deserialize<'de>>(p: &Path) -> Option<T> {
 
 fn write_json<T: Serialize>(p: &Path, v: &T) -> Result<(), SupErr> {
     let text = serde_json::to_string_pretty(v).map_err(jerr)?;
-    mc_remote::write_private_file(p, text.as_bytes()).map_err(io)
+    mc_remote::write_private_file(p, text.as_bytes()).map_err(io)?;
+    if let Some(d) = p.parent() {
+        bundle::sync_dir(d);
+    }
+    Ok(())
 }
 
 fn find_incoming(paths: &Paths, sha: &str) -> Option<(PathBuf, Kind)> {
@@ -319,6 +400,8 @@ fn extract_build(paths: &Paths, file: &Path, m: &bundle::Manifest) -> Result<Str
     let dir = paths.builds().join(&name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::rename(&tmp, &dir).map_err(io)?;
+    bundle::sync_dir(&dir);
+    bundle::sync_dir(&paths.builds());
     Ok(name)
 }
 
@@ -332,7 +415,9 @@ fn install_client_mcu(paths: &Paths, build: &str, file: &Path, m: &bundle::Manif
     let name = format!("client-{}.mcu", m.version);
     let tmp = dir.join(format!("{name}.part"));
     std::fs::copy(file, &tmp).map_err(io)?;
+    bundle::sync_file(&tmp).map_err(io)?;
     std::fs::rename(&tmp, dir.join(&name)).map_err(io)?;
+    bundle::sync_dir(&dir);
     Ok(name)
 }
 
@@ -513,6 +598,11 @@ fn apply_impl(ctx: &Ctx, req: &Request) -> Result<Value, SupErr> {
         None => None,
     };
     let name = extract_build(paths, &file, &manifest)?;
+    // H2: a new agent that cannot run is refused before anything is changed (the extracted build goes again; the bundle stays for a retry)
+    if let Err(e) = check_new_agent(paths, &paths.builds().join(&name).join("mc-agent")) {
+        let _ = std::fs::remove_dir_all(paths.builds().join(&name));
+        return Err(e);
+    }
     let _ = std::fs::remove_file(&file);
     if let Some((cfile, cm)) = &client {
         install_client_mcu(paths, &name, cfile, cm)?;
@@ -531,7 +621,7 @@ fn apply_impl(ctx: &Ctx, req: &Request) -> Result<Value, SupErr> {
         return Ok(json!({"kind": "server", "version": manifest.version, "build": name, "previous": cur, "when": "now", "rolled_back": true, "reason": s.reason, "agent_restart": false, "servers": s.servers}));
     }
     if s.agent_replaced {
-        let _ = write_json(&paths.state().join(TRIAL), &Trial { from_build: cur.clone().unwrap_or_default(), to_build: name.clone(), attempts: 0 });
+        let _ = write_json(&paths.state().join(TRIAL), &Trial { from_build: cur.clone().unwrap_or_default(), to_build: name.clone(), attempts: 0, armed: true });
     }
     prune_builds(paths, KEEP_BUILDS);
     Ok(json!({"kind": "server", "version": manifest.version, "build": name, "previous": cur, "when": "now", "rolled_back": false, "verified": s.verified, "agent_restart": s.agent_replaced, "servers": s.servers}))
@@ -547,13 +637,24 @@ pub fn activate_pending(paths: &Paths) -> Option<String> {
     if !dir.join("mc_serve").is_file() {
         return None;
     }
+    let from = current_build(paths).unwrap_or_default();
     point_current(paths, &p.build).ok()?;
     let agent = dir.join("mc-agent");
+    let mut note = format!("Using the server build {} from this start on.", p.build);
     if agent.is_file() && agent_differs(paths, &agent) {
-        let _ = install_agent(paths, &agent);
+        // the agent file is replaced only when it runs (H2); it is on trial from its first start, like after `update.apply now`. The running agent
+        // keeps the old program in memory, so the record is not armed for it. An agent file that is already on trial is not replaced again.
+        let trial = paths.state().join(TRIAL);
+        if trial.is_file() {
+            note.push_str(" (A new agent program is already waiting for its first start: this one's is not installed.)");
+        } else if probe_agent(&agent).is_err() {
+            note.push_str(" (This build's agent program does not run on this host: it is not installed.)");
+        } else if install_agent(paths, &agent).is_ok() {
+            let _ = write_json(&trial, &Trial { from_build: from, to_build: p.build.clone(), attempts: 0, armed: false });
+        }
     }
     prune_builds(paths, KEEP_BUILDS);
-    Some(format!("Using the server build {} from this start on.", p.build))
+    Some(note)
 }
 
 fn status(ctx: &Ctx, req: Request) {
@@ -593,12 +694,13 @@ fn rollback_impl(ctx: &Ctx) -> Result<Value, SupErr> {
     let target = list_builds(paths).into_iter().find(|b| Some(b) != cur.as_ref() && paths.builds().join(b).join("mc_serve").is_file()).ok_or_else(|| SupErr::new("not_found", "there is no earlier build to go back to"))?;
     let _ = std::fs::remove_file(paths.state().join(PENDING));
     let agent = paths.builds().join(&target).join("mc-agent");
+    check_new_agent(paths, &agent)?;
     let s = switch_build(ctx, &target, agent.is_file().then_some(agent.as_path()))?;
     if s.rolled_back {
         return Ok(json!({"build": target, "version": build_version(&target), "previous": cur, "rolled_back": true, "reason": s.reason, "agent_restart": false}));
     }
     if s.agent_replaced {
-        let _ = write_json(&paths.state().join(TRIAL), &Trial { from_build: cur.clone().unwrap_or_default(), to_build: target.clone(), attempts: 0 });
+        let _ = write_json(&paths.state().join(TRIAL), &Trial { from_build: cur.clone().unwrap_or_default(), to_build: target.clone(), attempts: 0, armed: true });
     }
     Ok(json!({"build": target, "version": build_version(&target), "previous": cur, "rolled_back": false, "verified": s.verified, "agent_restart": s.agent_replaced}))
 }
@@ -610,6 +712,7 @@ fn rollback_impl(ctx: &Ctx) -> Result<Value, SupErr> {
 pub fn trial_on_start(paths: &Paths) -> bool {
     let file = paths.state().join(TRIAL);
     let Some(mut t) = read_json::<Trial>(&file) else { return false };
+    t.armed = true;
     t.attempts += 1;
     if t.attempts <= TRIAL_MAX_STARTS {
         let _ = write_json(&file, &t);
@@ -626,6 +729,10 @@ pub fn trial_on_start(paths: &Paths) -> bool {
 
 /// The new agent has run long enough: the update stands.
 pub fn trial_ok(paths: &Paths) {
+    // a trial that no process has started yet (`activate_pending`) is not this agent's to clear
+    if read_json::<Trial>(&paths.state().join(TRIAL)).is_some_and(|t| !t.armed) {
+        return;
+    }
     let _ = std::fs::remove_file(paths.state().join(TRIAL));
     let _ = std::fs::remove_file(paths.bin().join("mc-agent.prev"));
 }
