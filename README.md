@@ -4,7 +4,7 @@ A Rust rewrite of Minecraft Java Edition 1.6.4 (server, client, launcher, instal
 that began as a bug-for-bug port and is now developed as the owner's own version of the game.
 
 **Not affiliated with Mojang AB or Microsoft.** Minecraft is a trademark of its owners.
-Built with Claude agents (Anthropic) under human direction. The repository is private.
+Built with Claude agents (Anthropic) under human direction.
 
 ## What it is
 
