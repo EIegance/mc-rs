@@ -7,7 +7,7 @@ PHASE 2 (since 2026-10-26): the 1.6.4 port is done (phase 1, `docs/PROJECT_BRIEF
 No vanilla client/server/world compatibility is required for new work (user, CLAUDE.md). Parity bugs (vanilla mismatch) still follow `docs/ref/PARITY.md`.
 
 ## State
-Updated 2026-11-28 (coordinator ledger `U:/mcwt/reports/coord-night-notes-1111.md`; handover rows: `docs/QUEUE.md` "HANDOVER 2026-11-27"). Main = 09a58402f, COMPAT 56, VERSION 0.7.25.
+Updated 2026-11-28 (coordinator ledger `U:/mcwt/reports/coord-night-notes-1111.md`; handover rows: `docs/QUEUE.md` "HANDOVER 2026-11-27"). Main = 908aebf9d (+ this wrap-up), COMPAT 56, VERSION 0.7.25.
 - Build 0.7.24 SHIPPED (09a58402, Setup-0.7.24.exe; `dist/linux-server-0.7.24/` = Linux install file + server bundle + LINUX-SERVER.html; playtest `docs/playtest/PLAYTEST-0.7.24.md`).
   Gate: full verify ran twice on 76d62fea9+docs; the only failures were load flakes (region_safety dirty-region, worldgen_admin publish; both pass alone)
   and one outdated mesh-ahead test (fixed d1d48f61d). The RELIGHT-HANG fix landed after it with the fast check. Screenshot pass NOT run on 0.7.24.
@@ -15,6 +15,7 @@ Updated 2026-11-28 (coordinator ledger `U:/mcwt/reports/coord-night-notes-1111.m
   LOD-FLY-LEAK (snapshot cap + Drop Unloaded Ticks), RELIGHT-HANG (quadratic relight flush -> 90 s watchdog at RD 32), DIMS-PANIC, voice PTT mic, Studio P1-P13.
 - Soak 11-27 (`U:/mcwt/reports/soak-night-2026-11-27/SUMMARY.md`): server, agent, presets, village, MP pass; LOD flights failed on the pre-fix build.
   Rechecks: leak gone (RSS flat 80 min); freeze gone (70 min); open: RSS still grows ~2.6 GB/h on a nonstop RD 32 flight (server-held chunks).
+- Wrap-up 11-28: merged `U:/mcwt` worktrees cleaned; 58 leaked test servers killed on civo/ovh (TEST-SERVER-LEAK queued).
 - Project handbook: `docs/handbook/README.md` (code, features, philosophy, process) - read it before anything not in this index.
 - VMs: ovh 40.160.15.198 (32 vCPU, default big); civo (16 vCPU); oracle (overflow, low disk); akamai (small). gcp closed; AWS suspended.
 - Rules (memory): no spawning during a land; agents in `U:/mcwt/<name>`; graphics off / lossless perf on; LODs client-side (discrete GPUs); no version kick; Fable sparingly; PC = low-power screenshot sessions only.
